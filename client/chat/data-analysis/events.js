@@ -60,9 +60,9 @@
         }
         if (targetTab === 'ai') resumeAiWorkspace();
         app.onDataAnalysisTabActivated?.(targetTab);
-        // 切换 Tab 时同步更新顶部标题和简介
+        // 切换 Tab 时同步更新顶部标题和简介；数据建模为独立应用入口，不覆盖数据分析的已保存页签。
         updateToolbarHeader(targetTab);
-        persistActiveTab(targetTab);
+        if (targetTab !== 'modeling') persistActiveTab(targetTab);
     }
 
     function resetInputs(values) {
@@ -236,7 +236,8 @@
                 renderCompareKeyOptions();
                 return;
             }
-            if (['data-analysis-compare-left-key', 'data-analysis-compare-right-key', 'data-analysis-compare-field'].includes(event.target?.id)) {
+            if (['data-analysis-compare-left-key', 'data-analysis-compare-right-key', 'data-analysis-compare-field', 'data-analysis-compare-right-field'].includes(event.target?.id)) {
+                if (event.target.id === 'data-analysis-compare-field') app.alignCompareField?.();
                 app.invalidateRequest('compare'); state.compare = null; app.renderCompare?.(); return;
             }
             if (event.target?.id === 'data-analysis-chart-y') {
@@ -461,8 +462,10 @@
             const rowExportBtn = event.target.closest('[data-data-analysis-action-export]');
             if (rowExportBtn) {
                 const datasetId = rowExportBtn.dataset.dataAnalysisActionExport;
-                // 默认以 Excel (.xlsx) 格式导出原始数据集
-                window.location.href = `${API}/datasets/${encodeURIComponent(datasetId)}/export?format=xlsx`;
+                const dataset = state.datasets.find(item => item.id === datasetId);
+                const format = Number(dataset?.rowCount) > 1048575 ? 'csv' : 'xlsx';
+                if (format === 'csv') toast('超过 Excel 单表行数上限，将导出完整 CSV。', 'warning');
+                window.location.href = `${API}/datasets/${encodeURIComponent(datasetId)}/export?format=${format}`;
                 return;
             }
             // 数据集行内“删除”按钮
@@ -504,7 +507,7 @@
                 return;
             }
             // 点击比对列表放大查看
-            const compareSection = event.target.closest('.data-analysis-compare-lists section');
+            const compareSection = event.target.closest('[data-compare-type]');
             if (compareSection) {
                 const type = compareSection.dataset.compareType;
                 if (type) showCompareDetailModal(type);
@@ -803,8 +806,12 @@
                 await runCompare();
                 return;
             }
+            if (event.target.closest('#data-analysis-compare-csv')) {
+                await exportCompareToExcel('csv');
+                return;
+            }
             if (event.target.closest('#data-analysis-compare-export-btn')) {
-                exportCompareToExcel();
+                await exportCompareToExcel();
                 return;
             }
             const queryField = event.target.closest('[data-data-analysis-query-field]');
@@ -828,7 +835,7 @@
             }
             if (event.target.closest('#data-analysis-query-export-btn')) {
                 if (typeof app.exportQueryResultToCsv === 'function') {
-                    app.exportQueryResultToCsv();
+                    await app.exportQueryResultToCsv();
                 } else {
                     const table = document.querySelector('.data-analysis-query-table table');
                     exportTableToCsv(table, '数据查询结果.csv');

@@ -32,8 +32,8 @@
             while (task?.status === 'working') {
                 assertWatching(signal);
                 const progress = task.progress;
-                onProgress(progress?.phase === 'materials'
-                    ? `正在提取材料（${progress.processed}/${progress.total}）…` : '正在生成大纲…');
+                onProgress(task.modelQueueMessage || (progress?.phase === 'materials'
+                    ? `正在提取材料（${progress.processed}/${progress.total}）…` : '正在生成大纲…'));
                 await pause(task.pollAfterMs || 1500, signal);
                 assertWatching(signal);
                 try {

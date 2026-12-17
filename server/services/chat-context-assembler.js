@@ -425,6 +425,7 @@ async function assembleChatContext({
                 history = injectLongTermMemoryBeforeLatestUser(history, memoryMessage);
                 pendingMemoryUsage = {
                     matches: memoryMatches.filter(memory => memoryMessage.metadata?.memoryIds?.includes(memory.id)),
+                    content: memoryMessage.content,
                     queryText: memoryQuery
                 };
                 if (readTypedEnv('PIVOT_LONG_TERM_MEMORY_SHADOW_MODE')) {
@@ -629,6 +630,13 @@ async function assembleChatContext({
     }
 
     // 仅 Qwen3.8 严格要求唯一首条 system；其他模型保留原来的 system 分段。
+    if (pendingMemoryUsage && !(await require('./long-term-memory/memory-retrieval-query')
+        .memoryMatchesCurrent(userId, pendingMemoryUsage.matches, { sessionId, projectId: state.projectId }).catch(() => false))) {
+        visionHistory = visionHistory.filter(message => message.content !== pendingMemoryUsage.content)
+            .map(message => agentProfile && message.role === 'system' && String(message.content).startsWith('PIVOT_AGENT_PROFILE_BEGIN')
+                ? { ...message, content: buildAgentProfileContext(agentProfile) } : message);
+        pendingMemoryUsage = null;
+    }
     if (chatVideo) visionHistory = appendChatVideo(visionHistory, chatVideo);
     if (requiresSingleLeadingSystemMessage(modelCfg)) visionHistory = coalesceSystemMessages(visionHistory);
     visionHistory = applyChatNoThinkSoftSwitch(visionHistory, modelCfg, { disableChatThinking });

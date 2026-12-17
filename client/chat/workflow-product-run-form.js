@@ -42,7 +42,7 @@
             if (type === 'number' && value !== '') { value = Number(value); if (!Number.isFinite(value)) throw new Error(`“${name}”必须为有效数字。`); }
             if (value !== '') values[name] = value;
         });
-        return values;
+        return window.Pivot.moduleApi('agent.dagDefinition').normalizeRunInputs(values);
     }
     function bindInputFields(panel) {
         window.Pivot.moduleApi('agent.workflowDataFields')?.enhance(panel, '[data-product-input]');
@@ -158,12 +158,38 @@
         catch (error) { sourceError = error.message; }
         if (!current()) return;
         const canReuse = () => !launch?.source && lastInputs && lastInputs.userId === userId && lastInputs.versionId === data.versionId && Date.now() - lastInputs.createdAt < 900000;
+        const fieldMarkup = fields(data.dagSpec, supplied);
         panel.hidden = false;
         document.getElementById('automation-editor-view').classList.add('workflow-product-run-mode');
-        PivotSafeHtml.setHtml(panel, `<h3>${escape(workflow.name)} · 已发布 V${data.version}</h3><p>${escape(workflow.description || '填写参数并获取本次业务结果。')}</p><p>以下参数属于本次发布版本，草稿修改不会参与运行。</p>${workflow.can_edit ? '<button type="button" class="btn-secondary" data-edit-workflow>编辑编排</button>' : ''}
-            ${data.binding?.blockers?.length ? `<p role="alert">${escape(data.binding.blockers.join('；'))}</p><button class="btn-secondary" type="button" data-config-deps>配置运行依赖</button>` : ''}
-            ${sourceError ? `<p role="alert">${escape(sourceError)}</p>` : launch?.source ? `<p>已带入 ${escape(launch.source.name)}，请核对来源列和统计范围。</p>` : ''}
-            <form data-product-form>${fields(data.dagSpec, supplied)}<p>按当前账号权限读取资料并执行已发布步骤；模型调用可能消耗用量，写入或发送仍遵守原审批规则。</p><p data-input-error role="alert"></p><div class="workflow-product-row"><button class="btn-primary" type="submit" ${sourceError ? 'disabled' : ''}>运行发布版</button><button class="btn-secondary" type="button" data-previous ${canReuse() ? '' : 'disabled'}>使用上次参数</button><button class="btn-secondary" type="button" data-close-form>${launch ? '返回来源' : '关闭'}</button></div></form>`);
+        PivotSafeHtml.setHtml(panel, `<div class="workflow-run-card">
+            <div class="workflow-run-card-head">
+                <div class="workflow-run-card-title-wrap">
+                    <div class="workflow-run-card-title-row">
+                        <h3>${escape(workflow.name)}</h3>
+                        <span class="workflow-run-version-badge">已发布 V${escape(data.version)}</span>
+                    </div>
+                    <p class="workflow-run-card-desc">${escape(workflow.description || '填写参数并获取本次业务结果。')}</p>
+                    <p class="workflow-run-card-note">以下参数属于本次发布版本，草稿修改不会参与运行。</p>
+                </div>
+                ${workflow.can_edit ? '<div class="workflow-run-card-head-actions"><button type="button" class="btn-secondary" data-edit-workflow>编辑编排</button></div>' : ''}
+            </div>
+            ${data.binding?.blockers?.length ? `<div class="workflow-run-alert is-warning" data-deps-alert><p role="alert">${escape(data.binding.blockers.join('；'))}</p><button class="btn-secondary" type="button" data-config-deps>配置运行依赖</button></div>` : ''}
+            ${sourceError ? `<div class="workflow-run-alert is-error"><p role="alert">${escape(sourceError)}</p></div>` : launch?.source ? `<div class="workflow-run-alert is-info"><p>已带入 ${escape(launch.source.name)}，请核对来源列和统计范围。</p></div>` : ''}
+            <form class="workflow-run-form" data-product-form>
+                <div class="workflow-run-form-body">
+                    ${fieldMarkup || '<p class="workflow-run-no-fields">当前发布版本无需额外填写运行参数，确认运行依赖就绪后即可直接运行。</p>'}
+                </div>
+                <div class="workflow-run-card-footer">
+                    <p class="workflow-run-policy">按当前账号权限读取资料并执行已发布步骤；模型调用可能消耗用量，写入或发送仍遵守原审批规则。</p>
+                    <p class="workflow-run-error" data-input-error role="alert"></p>
+                    <div class="workflow-product-row workflow-run-actions">
+                        <button class="btn-primary" type="submit" ${sourceError ? 'disabled' : ''}>运行发布版</button>
+                        <button class="btn-secondary" type="button" data-previous ${canReuse() ? '' : 'disabled'}>使用上次参数</button>
+                        <button class="btn-secondary workflow-run-close-btn" type="button" data-close-form>${launch ? '返回来源' : '关闭'}</button>
+                    </div>
+                </div>
+            </form>
+        </div>`);
         const dependencyButton = panel.querySelector('[data-config-deps]');
         dependencyButton?.addEventListener('click', () => bridge().openDependencies(workflow.id, { onSaved: async () => {
             if (!current()) return;
@@ -175,8 +201,7 @@
                 if (updated.versionId !== data.versionId) throw new Error('发布版本已变化，请重新打开运行表单。');
                 if (updated.binding?.blockers?.length) throw new Error(updated.binding.blockers[0]);
                 data = updated;
-                dependencyButton.previousElementSibling?.remove();
-                dependencyButton.remove();
+                dependencyButton.closest('[data-deps-alert]')?.remove();
                 experience.status('已更新当前账号的运行依赖，可继续运行。');
             } catch (error) {
                 if (current()) experience.status(error.message, 'error');

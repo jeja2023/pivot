@@ -9,6 +9,7 @@ const {
     deleteJob,
     dispatchPdfJobResult,
     getPdfToolCapabilities,
+    getPdfPlanSource,
     getJobDetail,
     getJobOutputsArchiveStream,
     getOutputDownload,
@@ -112,6 +113,13 @@ function createPdfToolsRouter({ authMiddleware, uploadLimiter, upload, logAction
         return res.json(detail);
     }));
 
+    router.get('/jobs/:id/sources/:fileId/preview', authMiddleware, asyncHandler(async (req, res) => {
+        const source = await getPdfPlanSource({ userId: req.user.id, jobId: req.params.id, fileId: req.params.fileId });
+        if (!source) return res.status(404).json({ error: '原始 PDF 不存在，请重新上传。' });
+        res.attachment('source.pdf');
+        return res.sendFile(source, { dotfiles: 'allow', headers: { 'Cache-Control': 'private, no-store' } });
+    }));
+
     router.get('/jobs/:id/preflight', authMiddleware, asyncHandler(async (req, res) => {
         const detail = await getJobDetail({ userId: req.user.id, jobId: req.params.id, sourceModule: 'pdf_tools' });
         if (!detail) return res.status(404).json({ error: 'PDF 工具任务不存在' });
@@ -121,6 +129,7 @@ function createPdfToolsRouter({ authMiddleware, uploadLimiter, upload, logAction
     router.post('/jobs/:id/retry', authMiddleware, asyncHandler(async (req, res) => {
         const detail = await retryJob({ userId: req.user.id, jobId: req.params.id, sourceModule: 'pdf_tools', password: req.body?.password, outputPassword: req.body?.outputPassword, ownerPassword: req.body?.ownerPassword });
         if (!detail) return res.status(404).json({ error: 'PDF 工具任务不存在' });
+        logAction?.(req, 'PDF 工具重试', `来源任务: ${req.params.id}，新任务: ${detail.job.id}`);
         return res.json({ success: true, ...detail });
     }));
 

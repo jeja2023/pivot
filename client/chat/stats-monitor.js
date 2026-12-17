@@ -78,6 +78,7 @@ function cancelOpsSummaryLoad() {
 
 const loadMonitorSummary = async function(options = {}) {
     if (!isAdminUser()) return;
+    void window.Pivot.moduleApi('settings.modelRequests', {})?.refresh?.();
     if (monitorSummaryLoadPromise && !options.force && !options.refresh) return monitorSummaryLoadPromise;
     monitorSummaryLoadController?.abort();
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -283,7 +284,7 @@ const loadMonitorSummary = async function(options = {}) {
         const concurrencyActive = Number(concurrency.active || 0);
         const concurrencyQueued = Number(concurrency.queued || 0);
         const concurrencyMaxQueue = Number(concurrency.maxQueue || 20);
-        const queueTimeoutSec = Math.round(Number(concurrency.queueTimeoutMs || 300000) / 1000);
+        const queueTimeoutSec = Math.round(Number(concurrency.queueTimeoutMs || 900000) / 1000);
         const gpuActiveStatus = gpu.status === 'error' ? '过载熔断' : (concurrencyActive >= concurrencyEffectiveMax && concurrencyEffectiveMax > 0 ? '峰值排队' : gpuProtectionStatus);
 
         const aiMeterWidth = concurrencyEffectiveMax > 0 ? Math.min(100, Math.round((concurrencyActive / concurrencyEffectiveMax) * 100)) : 0;
@@ -385,7 +386,7 @@ const loadMonitorSummary = async function(options = {}) {
                 </div>
                 <div>
                     <span>排队缓冲</span>
-                    <div class="monitor-meter-cell" title="超过 ${queueTimeoutSec} 秒自动解挂 · ${formatMetricNumber(concurrencyQueued)} / ${formatMetricNumber(concurrencyMaxQueue)} (${queueMeterWidth}%)">
+                    <div class="monitor-meter-cell" title="交互请求最多排队 ${queueTimeoutSec} 秒 · ${formatMetricNumber(concurrencyQueued)} / ${formatMetricNumber(concurrencyMaxQueue)} (${queueMeterWidth}%)">
                         <strong>${formatMetricNumber(concurrencyQueued)} / ${formatMetricNumber(concurrencyMaxQueue)} (${queueMeterWidth}%)</strong>
                         <div class="monitor-meter-track">
                             <div class="monitor-meter-fill ${queueStatusClass}" data-meter-rate="${queueMeterWidth}"></div>
@@ -410,7 +411,7 @@ const loadMonitorSummary = async function(options = {}) {
                 </div>
                 <div>
                     <span>超时保护</span>
-                    <strong title="排队超时自动释放：${formatMetricNumber(queueTimeoutSec)} 秒">${formatMetricNumber(queueTimeoutSec)}s 释放</strong>
+                    <strong title="交互请求排队总时限 ${formatMetricNumber(queueTimeoutSec)} 秒">交互 ${formatMetricNumber(queueTimeoutSec)} 秒</strong>
                 </div>
             </div>`,
             gpuRows
@@ -494,7 +495,10 @@ const loadMonitorSummary = async function(options = {}) {
                 const typeLabel = observabilityTypeLabels[item.type] || item.type || '-';
                 const severityLabel = observabilitySeverityLabels[item.severity] || item.severity || '-';
                 const title = item.message || item.source || '异常事件';
-                const source = item.source || item.details?.modelName || item.details?.route || item.details?.query || '';
+                const modelRequest = item.type === 'model' && String(item.source || '').startsWith('model_request_') && item.details?.requestId;
+                const source = modelRequest
+                    ? [item.details.purpose, '实例 ' + item.details.instance, '请求 ' + String(item.details.requestId).slice(0, 8)].join(' · ')
+                    : item.source || item.details?.modelName || item.details?.route || item.details?.query || '';
                 const timeFormatted = item.created_at ? formatDateToCN(item.created_at) : '-';
                 const severityClass = item.severity === 'critical' ? ' is-critical' : item.severity === 'info' ? ' is-info' : ' is-warning';
                 return `
@@ -576,6 +580,7 @@ function clearMonitorRefreshTimer() {
 }
 
 function cancelMonitorSummaryLoad() {
+    window.Pivot.moduleApi('settings.modelRequests', {})?.clear?.();
     const controller = monitorSummaryLoadController;
     controller?.abort();
     window.Pivot.moduleApi('settings.monitorDashboard')?.cancelQualityLoad?.();

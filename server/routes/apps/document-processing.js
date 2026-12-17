@@ -155,6 +155,7 @@ function createDocumentProcessingRouter({ authMiddleware, uploadLimiter, upload,
             pageId: req.params.id,
             revisedText: req.body?.revisedText ?? req.body?.text,
             reviewStatus: req.body?.reviewStatus || 'reviewed',
+            expectedRevision: req.body?.expectedRevision,
             lowConfidenceConfirmed: req.body?.lowConfidenceConfirmed === true
         });
         if (!detail) return res.status(404).json({ error: '页面不存在' });

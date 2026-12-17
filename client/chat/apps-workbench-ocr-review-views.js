@@ -26,7 +26,7 @@
     function create({ state, esc, activePage, blocksForPage, statusTone, api }) {
         function confidenceThreshold() {
             const value = Number(state.detail?.job?.config?.confidenceThreshold);
-            return Number.isFinite(value) && value > 0 ? value : 0.75;
+            return Number.isFinite(value) && value >= 0 ? value : 0.75;
         }
 
         function coverageSummary(job) {
@@ -43,14 +43,15 @@
         function renderPageList(pages = []) {
             if (!pages.length) return '<div class="doc-tool-empty-small">暂无页面</div>';
             return pages.map(page => {
-                const issueCount = Array.isArray(page.result?.issues) ? page.result.issues.length : 0;
-                const confidence = page.confidence === null || page.confidence === undefined ? '未知' : Math.round(page.confidence * 100) + '%';
-                return `<button class="ocr-page-pill ${String(activePage()?.id) === String(page.id) ? 'is-active' : ''} ${statusTone(page.ocrStatus)}" type="button" data-ocr-page-id="${esc(page.id)}"><span>第 ${page.pageNumber} 页</span><em>${issueCount ? `待核 ${issueCount}` : confidence}</em></button>`;
+                const failed = page.processingState === 'failed' || page.ocrStatus === 'failed';
+                const issueCount = page.ocrStatus === 'reviewed' ? 0 : Array.isArray(page.result?.issues) ? page.result.issues.length : 0;
+                const confidence = page.result?.engine === 'native' ? '原生文字' : page.confidence === null || page.confidence === undefined ? '未知' : Math.round(page.confidence * 100) + '%';
+                return `<button class="btn-secondary ocr-page-pill ${String(activePage()?.id) === String(page.id) ? 'is-active' : ''} ${statusTone(page.ocrStatus)}" type="button" data-ocr-page-id="${esc(page.id)}"><span>第 ${page.pageNumber} 页</span><em>${failed ? '识别失败' : page.ocrStatus === 'reviewed' ? '已复核' : issueCount ? `待核 ${issueCount}` : confidence}</em></button>`;
             }).join('');
         }
 
         function renderOverlayBlocks(page) {
-            if (!page) return '';
+            if (!page || page.alignmentStatus === 'unaligned') return '';
             const width = Number(page.width || 0) || 1;
             const height = Number(page.height || 0) || 1;
             const threshold = confidenceThreshold();
@@ -112,6 +113,7 @@
         }
 
         function renderBlocks(pageId) {
+            if (activePage()?.alignmentStatus === 'unaligned') return '<div class="doc-tool-empty-small">原文字块已失去对应关系，按本页修订正文导出。</div>';
             const blocks = blocksForPage(pageId);
             if (!blocks.length) return '<div class="doc-tool-empty-small">暂无文本块</div>';
             const threshold = confidenceThreshold();
@@ -168,6 +170,7 @@
                 '        <strong>分派复核人</strong>',
                 '        <span>仅显示同单位的可用用户（共 ' + candidates.length + ' 位）</span>',
                 '    </div>',
+                '    <p>单人分派需一人确认，多人分派需两人确认。更改正文后需重新确认。再次分派将替换原名单。</p>',
                 '    <div class="ocr-reviewer-list">' + candidateItems + '</div>',
                 '    <div class="ocr-review-actions">',
                 '        <button class="btn-primary" type="button" data-ocr-save-reviewers="' + esc(job.id) + '">确认分派</button>',
@@ -177,7 +180,73 @@
             ].join('');
         }
 
-        return { coverageSummary, renderBlocks, renderPageList, renderPagePreview, renderReviewerPanel, renderVlPreview };
+        function clearRegion() {
+            state.regionSelection = null;
+            state.regionCandidate = null;
+            state.regionDrag = null;
+        }
+
+        function updateDraft() {
+            const page = activePage();
+            const input = document.getElementById('ocr-review-text');
+            if (!page || !input || input.dataset.ocrReviewPage !== String(page.id)) return;
+            const previous = state.drafts[page.id];
+            const text = input.value;
+            const checked = document.getElementById('ocr-low-confidence-confirm')?.checked === true;
+            if (text === (page.text ?? '') && checked === Boolean(page.result?.humanVerified)) {
+                delete state.drafts[page.id];
+                return;
+            }
+            state.drafts[page.id] = {
+                text, lowConfidenceConfirmed: checked, jobId: state.activeJobId,
+                baseRevision: previous?.baseRevision ?? state.detail.job.contentRevision,
+                baseText: previous?.baseText ?? page.text
+            };
+        }
+
+        function draftNotice(page, draft, job) {
+            if (!draft || Number(draft.baseRevision) === Number(job.contentRevision)) return '';
+            return `<section class="ocr-issue-summary" role="alert">内容版本已更新，草稿保留在下方。请与最新正文核对。
+                <details><summary>查看最新正文</summary><pre>${esc(page.text)}</pre></details>
+                <button type="button" class="btn-secondary" data-ocr-rebase>已核对，保留我的草稿</button>
+                <button type="button" class="btn-secondary" data-ocr-discard>采用最新正文</button></section>`;
+        }
+
+        function dialogKeys(event, panel, close) {
+            if (!panel || panel.classList.contains('hidden')) return;
+            if (event.key === 'Escape') {
+                event.preventDefault();
+                event.stopPropagation();
+                close();
+                return;
+            }
+            if (event.key !== 'Tab') return;
+            const controls = Array.from(panel.querySelectorAll('button, input, textarea, select, summary, a[href], [tabindex]'))
+                .filter(el => !el.disabled && el.tabIndex >= 0 && el.getClientRects().length);
+            const first = controls[0], last = controls.at(-1);
+            if (!first) return;
+            if (!panel.contains(document.activeElement) || document.activeElement === (event.shiftKey ? first : last)) {
+                event.preventDefault();
+                (event.shiftKey ? last : first).focus();
+            }
+        }
+
+        function feedbackView(data) {
+            const item = data.comparison;
+            if (item) return `<section class="workspace-panel"><h4>反馈 ${esc(item.id)} · 修订 ${esc(item.contentRevision)}</h4>
+                <p>仅展示变更附近的文字，已遮盖常见号码和邮箱。</p>
+                <strong>原识别</strong><pre>${esc(item.before)}</pre><strong>修订后</strong><pre>${esc(item.after)}</pre>
+                ${item.incomplete ? '<p>内容被遮盖或差异过长，无法确认时请拒绝。</p>' : ''}
+                <button class="btn-primary" type="button" data-ocr-decision="approved" ${item.incomplete ? 'disabled' : ''}>通过</button>
+                <button class="btn-danger" type="button" data-ocr-decision="rejected">拒绝</button>
+                <button class="btn-secondary" type="button" data-ocr-feedback-list>返回列表</button></section>`;
+            const rows = (data.feedback || []).map(row => `<tr><td>${esc(row.id)}</td><td>${esc(row.jobId)}</td><td>${esc(row.contentRevision)}</td>
+                <td><button type="button" class="btn-secondary" data-ocr-compare="${esc(row.id)}">核对差异</button></td></tr>`).join('');
+            return `<div class="table-container"><table class="data-table compact-table"><thead><tr><th>反馈</th><th>任务</th><th>修订</th><th>操作</th></tr></thead>
+                <tbody>${rows || '<tr><td colspan="4">暂无待审核反馈</td></tr>'}</tbody></table></div>`;
+        }
+
+        return { clearRegion, updateDraft, draftNotice, dialogKeys, feedbackView, coverageSummary, renderBlocks, renderPageList, renderPagePreview, renderReviewerPanel, renderVlPreview };
     }
 
     pivotLegacy.PivotOcrReviewViews = { create };

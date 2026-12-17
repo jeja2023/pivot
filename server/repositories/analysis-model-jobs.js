@@ -12,7 +12,11 @@ function conflict() { throw biError('ANALYSIS_MODEL_REQUEST_CONFLICT', '同一�
 
 async function get(userId, id, client = { queryOne }) { return client.queryOne("SELECT * FROM analysis_query_jobs WHERE id=? AND user_id=? AND execution_kind IN ('model_check','model_query','model_trial','model_refresh','model_export','dataset_ingest','model_node_preview','model_node_dataset')", [id, userId]); }
 async function check(userId, modelId, id) { return queryOne('SELECT * FROM analysis_data_model_checks WHERE id=? AND user_id=? AND model_id=?', [id, userId, modelId]); }
-async function latestCheck(userId, modelId, revision) { return queryOne('SELECT * FROM analysis_data_model_checks WHERE user_id=? AND model_id=? AND draft_revision=? ORDER BY created_at DESC LIMIT 1', [userId, modelId, revision]); }
+async function latestCheck(userId, modelId, revision, semanticHash, rulesHash) {
+    return queryOne(`SELECT * FROM analysis_data_model_checks WHERE user_id=? AND model_id=? AND draft_revision=?
+        AND published_version IS NULL AND semantic_hash=? AND rules_hash=? ORDER BY created_at DESC,id DESC LIMIT 1`,
+    [userId, modelId, revision, semanticHash, rulesHash]);
+}
 async function listNodeJobs(userId, modelId) { return query("SELECT id,execution_kind,status,progress,last_error,created_at,query_ast_json->>'targetNodeId' AS target_node_id FROM analysis_query_jobs WHERE user_id=? AND model_id=? AND execution_kind IN ('model_node_preview','model_node_dataset') ORDER BY created_at DESC,id DESC LIMIT 20", [userId, modelId]); }
 
 async function admit({ userId, modelId, kind, expectedVersion, definition = null, semanticHash = null, rulesHash = null, publishedVersion = null, manifestId = null, checkId = null, requestKey, requestHash, query: ast = {}, authorize, resolveInput = null, bindingRevision = null, sourceRunId = null, resultFormat = 'ndjson', maxQueued = 16, maxUserQueued = 3 }) {

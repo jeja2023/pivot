@@ -1,3 +1,4 @@
+const { trackModelRequest } = require('./model-request-monitor');
 const { logger } = require('../logger');
 const {
     buildChatCompletionsUrl,
@@ -9,6 +10,8 @@ const {
 const { extractModelText } = require('./chat-route-helpers');
 const { countVisibleConversationMessages } = require('./chat-messages');
 const { forwardChatCompletion } = require('./model-forwarder');
+const { acquireModelCapacity } = require('./model-runtime');
+const { auxiliaryTimeoutMs } = require('./model-timeouts');
 const { buildThinkingControlPayload } = require('./models');
 const { stripThoughtContent } = require('../llm');
 const sessionsRepository = require('../repositories/sessions');
@@ -91,6 +94,12 @@ function shouldReplaceAutoTitle(currentTitle, userMsg) {
 async function generateTitle(sessionId, userId, userMsg, aiMsg, modelCfg, user = null, options = {}) {
     const fallbackTitle = buildFallbackTitle(userMsg, aiMsg);
     let newTitle = fallbackTitle;
+    const timeout = auxiliaryTimeoutMs();
+    const deadline = AbortSignal.timeout(timeout);
+    const monitored = trackModelRequest(modelCfg, { user: user || { id: userId }, source: 'chat_title', taskId: sessionId,
+        signal: options.signal ? AbortSignal.any([options.signal, deadline]) : deadline });
+    const { signal } = monitored;
+    let releaseCapacity;
 
     try {
         logger.info({ sessionId }, '正在生成会话标题');
@@ -106,6 +115,7 @@ async function generateTitle(sessionId, userId, userMsg, aiMsg, modelCfg, user =
                 ].join('\n')
             }
         ];
+        releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass });
         let rawTitleText = '';
         if (shouldUseResponsesApi(modelCfg.model_name, modelCfg)) {
             try {
@@ -122,8 +132,7 @@ async function generateTitle(sessionId, userId, userMsg, aiMsg, modelCfg, user =
                         store: false,
                         max_output_tokens: 32
                     },
-                    timeout: 12000,
-                    signal: options.signal || null
+                    signal
                 });
                 rawTitleText = extractModelText(responsesRes?.data);
             } catch (responsesErr) {
@@ -145,15 +154,14 @@ async function generateTitle(sessionId, userId, userMsg, aiMsg, modelCfg, user =
                     // 标题只留 32 tokens 的输出预算，思考模式会把它整段吃掉导致标题为空或变成思维碎片。
                     ...buildThinkingControlPayload(modelCfg)
                 },
-                timeout: 12000,
-                signal: options.signal || null
+                signal
             });
             rawTitleText = extractModelText(response?.data) || response?.data?.choices?.[0]?.message?.content;
         }
         newTitle = sanitizeGeneratedTitle(rawTitleText, fallbackTitle);
     } catch (e) {
-        logger.warn({ sessionId, err: e.message, fallbackTitle }, '会话标题生成失败，已使用本地兜底标题');
-    }
+        logger.warn({ sessionId, code: e.code, timeoutMs: timeout }, '会话标题生成失败，已使用本地兜底标题');
+    } finally { monitored.finish(); releaseCapacity?.(); }
 
     const session = await sessionsRepository.getSessionTitle(sessionId, userId);
     if (!session) return null;

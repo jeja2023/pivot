@@ -2,7 +2,184 @@
     const pivotLegacy = window.Pivot?.legacy;
     if (!pivotLegacy) return;
 
-    function create({ api, state, requestJson, toast, renderDetail, loadDetail, loadJobs, closeDetailPanel, submitUpload }) {
+    function create({ api, state, requestJson, toast, renderDetail, loadDetail, loadJobs, closeDetailPanel, renderEngines, draftForPage, vlMode: VL_MODE }) {
+        async function submitUpload(form, suppliedFiles = null, { ocrMode, watched = false } = {}) {
+            const inputFiles = Array.from(document.getElementById('ocr-file-input')?.files || []);
+            const files = suppliedFiles ? Array.from(suppliedFiles) : (inputFiles.length ? inputFiles : Array.from(state.handoffFiles || []));
+            if (!files.length) {
+                toast('请选择文件', 'warning');
+                return;
+            }
+            const data = watched ? new FormData() : new FormData(form);
+            data.delete('files');
+            files.forEach(file => data.append('files', file));
+            const mode = ocrMode || document.getElementById('ocr-mode-select')?.value || 'text';
+            data.set('ocrMode', mode);
+            data.set('language', document.getElementById('ocr-language-select')?.value || 'ch');
+            data.set('dpi', document.getElementById('ocr-dpi-input')?.value || '220');
+            data.set('maxRenderPages', document.getElementById('ocr-pages-input')?.value || '10');
+            data.set('maxOcrPages', document.getElementById('ocr-pages-input')?.value || '10');
+            data.set('pages', watched ? '' : document.getElementById('ocr-pages-range-input')?.value || '');
+            data.set('password', watched ? '' : document.getElementById('ocr-password-input')?.value || '');
+            const btn = watched ? null : document.getElementById('ocr-submit-btn');
+            const text = btn?.textContent || '';
+            if (btn) {
+                btn.disabled = true;
+                btn.textContent = '创建中';
+            }
+            try {
+                const preflight = await requestJson(`${api}/preflight`, { method: 'POST', body: data });
+                const entries = preflight.preflight?.files || [];
+                const rejected = Number(preflight.preflight?.rejected || 0);
+                const warnings = entries.flatMap(item => (item.warnings || []).map(w => item.originalName + '：' + w));
+                if (rejected) {
+                    const valid = files.filter((_file, index) => entries[index]?.supported);
+                    if (!valid.length) throw new Error(warnings.join('；') || '文件未通过预检。');
+                    data.delete('files');
+                    valid.forEach(file => data.append('files', file));
+                }
+                if ((warnings.length || rejected) && !window.confirm(warnings.join('\n') + '\n是否仅提交通过预检的文件？')) return;
+                const created = await requestJson(`${api}/jobs`, { method: 'POST', body: data });
+                if (created.failures?.length) toast(created.failures.map(f => f.name + '：' + f.message).join('；'), 'warning');
+                if (created.batch && !created.batch.acceptedFiles) throw new Error('没有文件成功入队，请核对提示后重试。');
+                const currentFiles = document.getElementById('ocr-file-input')?.files;
+                const selectionUnchanged = inputFiles.length === currentFiles?.length && inputFiles.every((file, index) => file === currentFiles[index]);
+                if (!watched && !suppliedFiles && selectionUnchanged) {
+                    form.reset();
+                    clearHandoff?.({ keepReturn: true });
+                    renderModes(VL_MODE);
+                    renderEngines();
+                    state.page = 1;
+                    state.status = '';
+                    state.scope = 'mine';
+                    document.getElementById('ocr-scope').value = 'mine';
+                    document.getElementById('ocr-status-filter').value = '';
+                }
+                const label = mode === VL_MODE ? '文档解析（VL）' : '文字识别';
+                toast(created.batch ? `已创建 ${created.batch.acceptedFiles} 个${label}任务` : `${label}任务已创建`, 'success');
+                await loadJobs({ keepActive: true });
+            } finally {
+                if (btn) {
+                    btn.disabled = false;
+                    btn.textContent = text;
+                }
+            }
+        }
+
+        function currentJobText() {
+            const pages = Array.isArray(state.detail?.pages) ? state.detail.pages : [];
+            return pages.map((page, index) => {
+                const text = String(page.text || '').trim();
+                if (!text) return '';
+                return ['[第 ' + Number(page.pageNumber || index + 1) + ' 页]', text].join('\n');
+            }).filter(Boolean).join('\n\n').trim();
+        }
+
+        function appendToChatInput(text) {
+            const input = document.getElementById('user-input') || document.querySelector('textarea[name="message"], textarea.chat-input');
+            if (!input) return false;
+            const prefix = input.value && !input.value.endsWith('\n') ? '\n\n' : '';
+            input.value = String(input.value || '') + prefix + text;
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+            input.focus();
+            return true;
+        }
+
+        async function copyText(text) {
+            try {
+                if (navigator.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(text);
+                    return true;
+                }
+            } catch (_error) {}
+            return false;
+        }
+
+        function appendToOfficialWritingMaterial(text) {
+            const textarea = typeof getOfficialWritingTextarea === 'function'
+                ? getOfficialWritingTextarea('source')
+                : document.getElementById('official-writing-source');
+            if (textarea) {
+                const prefix = textarea.value && !textarea.value.endsWith('\n') ? '\n\n' : '';
+                textarea.value = String(textarea.value || '') + prefix + text;
+                textarea.dispatchEvent(new Event('input', { bubbles: true }));
+                return true;
+            }
+            return false;
+        }
+
+        async function shareResult(target) {
+            if (!state.activeJobId) return;
+            const job = state.detail.job;
+            if (!['succeeded', 'partial_success'].includes(job.status)) throw new Error('请先完成本次复核。');
+            const partial = job.status === 'partial_success' || job.failedPageCount > 0;
+            if (partial && target !== 'knowledge') throw new Error('请先补齐失败页。');
+            if (partial && !window.confirm('当前存在缺失页，仅将已完成页面及缺页说明放入知识库，是否继续？')) return;
+            const text = currentJobText();
+            if (!text) {
+                toast('暂无可分发的 OCR 文本', 'warning');
+                return;
+            }
+            let contextText;
+            if (target === 'chat' || target === 'official-writing') {
+                const context = await requestJson(`${api}/jobs/${encodeURIComponent(job.id)}/context?expectedRevision=${job.contentRevision}`);
+                if (String(job.id) !== state.activeJobId || state.owner !== owner()) return;
+                contextText = String(context.context?.text || '');
+                if (!contextText) throw new Error('当前版本没有可分发的文字。');
+            }
+            if (target === 'chat') {
+                if (appendToChatInput(contextText)) { toast('已放入聊天输入框，已保留任务和页码来源', 'success'); void returnToChat?.(); }
+                else {
+                    const copied = await copyText(contextText);
+                    toast(copied ? '未找到聊天输入框，已复制带来源的文本' : '未找到聊天输入框，请手动复制文本', 'warning');
+                }
+                return;
+            }
+            if (target === 'official-writing') {
+                const direct = appendToOfficialWritingMaterial(contextText);
+                const copied = direct ? false : await copyText(contextText);
+                if (direct) toast('已写入公文材料', 'success');
+                else if (copied) toast('未打开公文材料，已复制文本', 'warning');
+                else toast('未打开公文材料，也无法自动复制，请手动复制文本', 'warning');
+                return;
+            }
+            const data = await requestJson(api + '/jobs/' + encodeURIComponent(state.activeJobId) + '/share', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ target, expectedRevision: job.contentRevision, confirmPartial: partial })
+            });
+            const share = data.share || {};
+            if (share.target === 'knowledge') toast('已分发到知识库', 'success');
+            else if (share.target === 'regulations') toast('已分发到法规库', 'success');
+            else toast('分发已完成', 'success');
+        }
+
+        async function saveReview(pageId) {
+            if (!pageId) return;
+            const draft = draftForPage(pageId);
+            const jobId = state.activeJobId;
+            if (draft && draft.baseRevision !== state.detail?.job?.contentRevision) throw new Error('请先核对并处理草稿冲突。');
+            const revisedText = document.getElementById('ocr-review-text')?.value || '';
+            const lowConfidenceConfirmed = document.getElementById('ocr-low-confidence-confirm')?.checked === true;
+            const result = await requestJson(`${api}/pages/${encodeURIComponent(pageId)}/review`, {
+                method: 'PUT',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ revisedText, lowConfidenceConfirmed, reviewStatus: 'reviewed', expectedRevision: draft?.baseRevision ?? state.detail?.job?.contentRevision })
+            }).catch(async error => {
+                if (error.status === 409 && state.activeJobId === jobId) await loadDetail(jobId, { silent: true, openPanel: false });
+                throw error;
+            });
+            if (draftForPage(pageId) === draft) delete state.drafts[String(pageId)];
+            if (jobId !== state.activeJobId) return;
+            for (const [id, other] of Object.entries(state.drafts)) {
+                if (other.jobId === jobId && other.baseRevision === result.job?.contentRevision - 1 &&
+                    result.pages?.some(p => String(p.id) === id && p.text === other.baseText)) other.baseRevision = result.job.contentRevision;
+            }
+            toast('复核已保存', 'success');
+            await loadDetail(jobId, { silent: true, openPanel: false });
+            await loadJobs();
+        }
+
         function renderModes(vlMode) {
             const selector = document.getElementById('ocr-mode-select');
             const hint = document.getElementById('ocr-mode-hint');
@@ -52,14 +229,18 @@
                 renderDetail();
                 return;
             }
-            const data = await requestJson(`${api}/jobs/${encodeURIComponent(jobId)}/reviewer-candidates`);
+            const [data, active] = await Promise.all([
+                requestJson(`${api}/jobs/${encodeURIComponent(jobId)}/reviewer-candidates`),
+                requestJson(`${api}/jobs/${encodeURIComponent(jobId)}/reviewers`)
+            ]);
+            if (String(state.activeJobId) !== String(jobId)) return;
             const candidates = Array.isArray(data.candidates) ? data.candidates : [];
             state.reviewCandidates = candidates;
             state.reviewPanelInfo = {
                 ownerUnit: data.ownerUnit || '',
                 reason: data.reason || (candidates.length ? '' : 'NO_COLLEAGUES')
             };
-            state.selectedReviewerIds = new Set();
+            state.selectedReviewerIds = new Set((active.assignments || []).map(item => String(item.reviewerUserId)));
             state.isReviewerPanelOpen = true;
             renderDetail();
             if (!candidates.length) {
@@ -91,8 +272,12 @@
         async function recognizeSelectedRegion(pageId) {
             const selection = state.regionSelection;
             if (!selection || String(selection.pageId) !== String(pageId)) return;
+            const revision = state.detail?.job?.contentRevision;
             const data = await requestJson(`${api}/pages/${encodeURIComponent(pageId)}/regions`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ region: { x: selection.x, y: selection.y, width: selection.width, height: selection.height } }) });
-            state.regionCandidate = data.candidate || null;
+            if (state.regionSelection !== selection || state.activePageId !== String(pageId) || revision !== state.detail?.job?.contentRevision) return;
+            const page = state.detail.pages.find(item => String(item.id) === String(pageId));
+            if (String(data.candidate?.pageId) !== String(pageId) || Number(data.candidate?.contentRevision) !== Number(page?.contentRevision)) return;
+            state.regionCandidate = data.candidate;
             toast('区域识别候选已生成，请人工核对后使用', 'success');
             renderDetail();
         }
@@ -119,12 +304,19 @@
             await submitUpload(form, [file]);
         }
 
+        const pendingFiles = new Map();
+        let watching = false;
+        let watchGeneration = 0;
+        const owner = () => String(pivotLegacy.currentUser?.id || '');
+
         async function authorizeWatchDirectory() {
             if (typeof window.pivotDesktop?.requestLocalAuthorization !== 'function') throw new Error('当前不是支持本机目录授权的桌面客户端。');
             await requireDesktopCapability('local_ocr_watch_dir', '监控目录授权');
             const result = await window.pivotDesktop.requestLocalAuthorization('local_ocr_watch_dir');
             if (result?.canceled) return false;
-            toast('已授权文字识别监控目录；新文件稳定写入后将自动创建任务', 'success');
+            pendingFiles.clear();
+            watchGeneration++;
+            toast('已授权。停留在文字识别时自动收件，切换应用期间的文件将在本次会话返回时处理。', 'success');
             return true;
         }
 
@@ -132,33 +324,63 @@
             if (typeof window.pivotDesktop?.revokeLocalAuthorization !== 'function') throw new Error('当前不是支持本机目录授权的桌面客户端。');
             await requireDesktopCapability('local_ocr_watch_dir', '监控目录监听');
             await window.pivotDesktop.revokeLocalAuthorization('local_ocr_watch_dir');
+            watchGeneration++;
+            pendingFiles.clear();
             toast('已停止文字识别目录监听', 'success');
         }
 
-        function bindWatchEvents() {
-            if (state.ocrWatchUnsubscribe || typeof window.pivotDesktop?.onOcrWatchFile !== 'function') return;
-            state.ocrWatchUnsubscribe = window.pivotDesktop.onOcrWatchFile(async payload => {
-                if (window.Pivot?.legacy?.getAppsSessionValue?.('pivot_apps_active_app') !== 'ocr') return;
-                try {
-                    const result = await window.pivotDesktop.executeLocalMcpTool({ toolName: 'ocr.watch.read', input: { fileName: payload?.fileName } });
-                    const file = result?.file;
-                    if (!file?.dataBase64) return;
-                    const bytes = Uint8Array.from(globalThis.atob(file.dataBase64), char => char.charCodeAt(0));
-                    const upload = new File([bytes], file.originalName, { type: file.mimeType || 'application/octet-stream' });
-                    const form = document.getElementById('ocr-upload-form');
-                    if (!form) return;
-                    await submitUpload(form, [upload], { ocrMode: 'text' });
-                    toast(`已从授权目录接收 ${file.originalName}`, 'success');
-                } catch (error) {
-                    if (error?.code !== 'OCR_WATCH_FILE_UNSTABLE') toast(error.message || '读取授权目录文件失败', 'warning');
+        async function flushWatchFiles() {
+            if (watching || !pendingFiles.size) return;
+            watching = true;
+            try {
+                while (pendingFiles.size && pivotLegacy.getAppsSessionValue?.('pivot_apps_active_app') === 'ocr') {
+                    const [name, entry] = pendingFiles.entries().next().value;
+                    if (entry.owner !== owner() || entry.generation !== watchGeneration) {
+                        pendingFiles.delete(name);
+                        continue;
+                    }
+                    try {
+                        const result = await window.pivotDesktop.executeLocalMcpTool({ toolName: 'ocr.watch.read', input: { fileName: name } });
+                        if (pendingFiles.get(name) !== entry || entry.owner !== owner()) continue;
+                        if (pivotLegacy.getAppsSessionValue?.('pivot_apps_active_app') !== 'ocr') break;
+                        const file = result?.file;
+                        if (!file?.dataBase64) throw new Error('未能读取授权文件，请重新选择。');
+                        const bytes = Uint8Array.from(globalThis.atob(file.dataBase64), char => char.charCodeAt(0));
+                        const upload = new File([bytes], file.originalName, { type: file.mimeType || 'application/octet-stream' });
+                        await submitUpload(document.getElementById('ocr-upload-form'), [upload], { ocrMode: 'text', watched: true });
+                    } catch (error) {
+                        if (error?.code === 'OCR_WATCH_FILE_UNSTABLE' && entry.retries++ < 3) {
+                            await new Promise(resolve => setTimeout(resolve, 1500));
+                            continue;
+                        }
+                        toast(name + '：' + (error.message || '读取授权目录文件失败'), 'warning');
+                    }
+                    if (pendingFiles.get(name) === entry) pendingFiles.delete(name);
                 }
+            } finally { watching = false; }
+        }
+
+        function bindWatchEvents() {
+            if (typeof window.pivotDesktop?.onOcrWatchFile !== 'function') return;
+            if (!state.ocrWatchUnsubscribe) state.ocrWatchUnsubscribe = window.pivotDesktop.onOcrWatchFile(payload => {
+                if (!payload?.fileName || !owner()) return;
+                pendingFiles.set(payload.fileName, { owner: owner(), retries: 0, generation: watchGeneration });
+                return flushWatchFiles();
             });
+            void flushWatchFiles();
         }
 
         async function retryJob(jobId) {
-            const failedPages = Number(state.detail?.job?.failedPageCount || state.detail?.job?.result?.coverage?.failedPageCount || 0);
-            await requestJson(`${api}/jobs/${encodeURIComponent(jobId)}/retry`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retryFailedPages: failedPages > 0 }) });
+            const job = state.detail?.job;
+            if (String(job?.id) !== String(jobId)) return;
+            const retryFailedPages = Number(job.failedPageCount || job.result?.coverage?.failedPageCount || 0) > 0;
+            const password = document.getElementById('ocr-retry-password')?.value || '';
+            if (job.config?.requiresPassword && !password) throw new Error('请重新输入 PDF 密码。');
+            const data = await requestJson(`${api}/jobs/${encodeURIComponent(jobId)}/retry`, {
+                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ retryFailedPages, password })
+            });
             toast('任务已重新排队', 'success');
+            if (String(state.activeJobId) === String(jobId)) await loadDetail(data.job?.id || jobId, { silent: true, openPanel: false });
             await loadJobs({ keepActive: true });
         }
 
@@ -200,7 +422,8 @@
 
         async function exportOutput(format) {
             if (!state.activeJobId) return;
-            const data = await requestJson(`${api}/jobs/${encodeURIComponent(state.activeJobId)}/outputs`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format }) });
+            const jobId = state.activeJobId;
+            const data = await requestJson(`${api}/jobs/${encodeURIComponent(jobId)}/outputs`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ format }) });
             const exportRequest = data.export;
             if (!exportRequest?.id) throw new Error('未能创建导出请求');
             toast(exportRequest.status === 'ready' ? '输出已就绪' : '正在固定当前修订并生成输出…', 'info');
@@ -213,8 +436,11 @@
             }
             if (current.status !== 'ready' || !current.outputId) throw new Error(current.errorMessage || '导出失败，请重试。');
             toast('输出已生成（内容版本已固定）', 'success');
-            await loadDetail(state.activeJobId, { silent: true });
-            await downloadOutput(current.outputId);
+            if (state.activeJobId !== jobId) return;
+            const detail = await loadDetail(jobId, { silent: true, openPanel: false });
+            const output = detail?.outputs?.find(item => String(item.id) === String(current.outputId));
+            if (output?.quality?.approximatePages?.length) toast('部分页面没有可靠坐标，PDF 文字按阅读顺序排布。', 'info');
+            if (state.activeJobId === jobId) await downloadOutput(current.outputId, output?.fileName);
         }
 
         function bindRegionPointerEvents(view) {
@@ -226,6 +452,7 @@
                 const preview = event.target.closest('[data-ocr-preview-page]');
                 if (!preview || event.button !== 0 || event.target.closest('.ocr-overlay-box')) return;
                 const start = previewPoint(event, preview);
+                state.regionCandidate = null;
                 state.regionDrag = { pageId: String(preview.dataset.ocrPreviewPage), start, preview };
                 state.regionSelection = { pageId: String(preview.dataset.ocrPreviewPage), x: start.x, y: start.y, width: 0, height: 0 };
                 preview.setPointerCapture?.(event.pointerId);
@@ -323,7 +550,7 @@
             return true;
         }
 
-        return { applyHandoff, authorizeWatchDirectory, bindRegionPointerEvents, bindWatchEvents, cancelJob, captureDesktopScreenshot, clearHandoff, deleteJob, downloadOutput, exportOutput, extractFields, openReviewers, recognizeSelectedRegion, renderModes, retryJob, returnToChat, revokeWatchDirectory, saveReviewers, submitFeedback };
+        return { submitUpload, saveReview, shareResult, applyHandoff, authorizeWatchDirectory, bindRegionPointerEvents, bindWatchEvents, cancelJob, captureDesktopScreenshot, clearHandoff, deleteJob, downloadOutput, exportOutput, extractFields, openReviewers, recognizeSelectedRegion, renderModes, retryJob, returnToChat, revokeWatchDirectory, saveReviewers, submitFeedback };
     }
 
     pivotLegacy.PivotOcrActions = { create };

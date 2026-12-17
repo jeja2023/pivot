@@ -58,6 +58,7 @@ function sanitizeRows(rows) {
     const columns = headers.map((header, index) => ({
         key: `c_${index + 1}`,
         name: header,
+        sourceKey: String(firstUseful[index] ?? '').trim().slice(0, 81),
         index
     }));
     const allDataRows = sourceRows.slice(headerIndex + 1)
@@ -619,7 +620,7 @@ async function listDatasetArtifacts(userId, datasetId, { limit = 30 } = {}) {
         SELECT id, type, title, content, file_path, metadata_json, created_at
         FROM analysis_artifacts
         WHERE user_id = ? AND dataset_id = ?
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, id DESC
         LIMIT ?
     `, [userId, datasetId, safeLimit]);
     return rows.map(row => {

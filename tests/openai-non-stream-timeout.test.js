@@ -8,9 +8,7 @@ const express = require('express');
 const axios = require('axios');
 const { createOpenAIRouter } = require('../server/routes/openai');
 const { createChatFixture, startFakeUpstream } = require('./security-chat/chat-route-harness');
-const { DEFAULT_FORWARD_TIMEOUT_MS } = require('../server/services/model-forwarder');
 const { aiSemaphore } = require('../server/services/concurrency');
-const { saveRuntimeConfigAsync } = require('../server/services/runtime-settings');
 const { getAppSettingRowAsync, setAppSettingAsync, deleteAppSettingAsync } = require('../server/services/app-settings');
 const { auditRequests, logAction } = require('../server/services/operation-audit');
 const { flushAllWrites } = require('../server/services/db-write-queue');
@@ -43,7 +41,7 @@ async function setup(t, handler) {
     });
     return {
         audits,
-        setTimeoutMs: value => saveRuntimeConfigAsync({ [key]: value }),
+        setTimeoutMs: value => setAppSettingAsync(key, value),
         post: (body, signal = AbortSignal.timeout(10000)) => fetch(
             'http://127.0.0.1:' + server.address().port + '/v1/' + (body.prompt ? 'completions' : 'chat/completions'),
             { method: 'POST', headers: { 'Content-Type': 'application/json' }, signal,
@@ -53,7 +51,7 @@ async function setup(t, handler) {
 
 const messages = [{ role: 'user', content: '测试长推理' }];
 
-test('两种补全接口在新请求读取非流式超时，外部参数不能覆盖，流式保留原时限', async t => {
+test('两种补全接口忽略旧超时和外部传入的计时参数，流式及非流式均无倒计时', async t => {
     const { post, setTimeoutMs } = await setup(t);
     const send = t.mock.method(axios, 'post');
     await setTimeoutMs(600000);
@@ -65,47 +63,65 @@ test('两种补全接口在新请求读取非流式超时，外部参数不能�
     const stream = await post({ messages, stream: true });
     assert.match(await stream.text(), /\[DONE\]/);
     assert.deepEqual(send.mock.calls.map(({ arguments: [, data, config] }) => [data.stream, config.timeout]),
-        [[false, 600000], [false, 360000], [true, DEFAULT_FORWARD_TIMEOUT_MS]]);
+        [[false, 0], [false, 0], [true, 0]]);
 });
 
-test('非流式未读完整 JSON 时按时中止上游并返回 504，审计区分调用方断开', async t => {
-    let closed = false;
-    const { post, setTimeoutMs, audits } = await setup(t, (_req, res) => {
+test('非流式等待完整 JSON，即使已超过旧站点保存的时限', async t => {
+    const { post, setTimeoutMs } = await setup(t, (_req, res) => {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.write('{"choices":[');
-        const timer = setInterval(() => res.write(' '), 100);
-        res.on('close', () => { clearInterval(timer); closed = true; });
+        setTimeout(() => res.end('{"message":{"content":"已完成"}}]}'), 1200);
     });
     await setTimeoutMs(1000);
     const response = await post({ messages });
-    assert.equal(response.status, 504);
-    const { error } = await response.json();
-    assert.equal(error.code, 'OPENAI_NON_STREAM_TIMEOUT');
-    assert.match(error.message, /1 秒/);
-    assert.equal(audits[0].reason, error.code);
-    await waitFor(() => closed);
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).choices[0].message.content, '已完成');
     assert.equal(aiSemaphore.getStatus().active, 0);
 });
 
-test('上游拒绝思考参数时重发共用原截止，等待响应头超时仍返回 504', async t => {
+test('兼容重发仍不设置倒计时，网关返回的 504 保留上游诊断', async t => {
     let calls = 0;
     const { post, setTimeoutMs } = await setup(t, (_req, res) => {
         calls++;
         if (calls === 1) {
             res.writeHead(422, { 'Content-Type': 'application/json' });
             res.end(JSON.stringify({ error: { message: 'unknown field chat_template_kwargs' } }));
+        } else {
+            res.writeHead(504, { 'Content-Type': 'application/json' });
+            res.end(JSON.stringify({ error: { message: '上游网关超时' } }));
         }
     });
     await setTimeoutMs(1000);
     const send = t.mock.method(axios, 'post');
     const response = await post({ messages, chat_template_kwargs: { enable_thinking: false } });
     assert.equal(response.status, 504);
-    assert.equal((await response.json()).error.code, 'OPENAI_NON_STREAM_TIMEOUT');
+    assert.equal((await response.json()).error.message, '上游网关超时');
     assert.equal(calls, 2);
     const [initial, retry] = send.mock.calls.map(call => call.arguments);
     assert.equal(retry[1].chat_template_kwargs, undefined);
     assert.equal(initial[2].signal, retry[2].signal);
-    assert.equal(initial[2].signal.aborted, true);
+    assert.equal(retry[2].timeout, 0);
+});
+
+test('流式生成在响应头之后长时间无数据也等待上游完成，旧空闲和总时限失效', { timeout: 15000 }, async t => {
+    for (const name of ['MODEL_STREAM_IDLE_TIMEOUT_MS', 'MODEL_STREAM_MAX_DURATION_MS']) {
+        const previous = process.env[name];
+        process.env[name] = '5000';
+        t.after(() => {
+            if (previous === undefined) delete process.env[name];
+            else process.env[name] = previous;
+        });
+    }
+    const { post } = await setup(t, (_req, res) => {
+        res.writeHead(200, { 'Content-Type': 'text/event-stream' });
+        res.flushHeaders();
+        setTimeout(() => res.end('data: {"choices":[{"delta":{"content":"完整回答"}}]}\n\ndata: [DONE]\n\n'), 6300);
+    });
+    const response = await post({ messages, stream: true });
+    const body = await response.text();
+    assert.match(body, /完整回答/);
+    assert.match(body, /\[DONE\]/);
+    assert.equal(aiSemaphore.getStatus().active, 0);
 });
 
 async function waitFor(check) {

@@ -2,28 +2,74 @@
 const officialWritingMaterialTasks = new Map();
 
 function addOfficialWritingMaterial(doc, name, content, provenance = {}) {
-    if (!doc?._loaded || doc._owner !== getOfficialWritingOwner() || officialWritingDeletedDocumentIds.has(doc.id)) return;
+    if (!doc?._loaded || doc._owner !== getOfficialWritingOwner() || !officialWritingLibrary.docs.includes(doc) || officialWritingDeletedDocumentIds.has(doc.id)) return;
     const body = String(content || '').trim();
     if (!body) throw new Error('文件未提取到可用文字，请检查扫描件或 OCR 配置');
     const id = provenance.id || `material-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    if ((doc.state.references || []).some(ref => ref.id === id)) return;
-    if ((doc.state.references || []).length >= 100) throw new Error('本篇材料来源已达上限，请移除不需要的依据后重试');
-    const block = `【材料：${name}】\n${body}`;
+    const existing = doc.state.references?.find(ref => ref.id === id);
+    if (existing && doc.state.source.includes(body)) return 'exists';
+    if (!existing && (doc.state.references || []).length >= 100) throw new Error('本篇材料来源已达上限，请移除不需要的依据后重试');
+    const block = `【${provenance.chunkId ? '知识库引用' : '材料'}：${name}】\n${body}`;
     const editorCard = document.getElementById('official-writing-material-editor-card');
     const editor = document.getElementById('official-writing-material-editor');
-    const editing = doc.id === officialWritingLibrary.activeId && editorCard && !editorCard.classList.contains('hidden');
+    const active = isOfficialWritingEditorBound() && doc === getActiveOfficialWritingDoc();
+    const editing = active && editorCard && !editorCard.classList.contains('hidden');
     const currentSource = editing ? editor?.value ?? doc.state.source : doc.state.source;
     const next = [currentSource, block].filter(Boolean).join('\n\n');
-    if (officialWritingDocument.bytes({ ...doc.state, source: next }) > 3 * 1024 * 1024) throw new Error('导入后正文与材料过大，请精简材料后再试');
-    if (doc.id === officialWritingLibrary.activeId) pushOfficialWritingUndoSnapshot();
+    const references = [...(doc.state.references || []).filter(ref => ref !== existing),
+        { id, source: name, content: body, addedAt: new Date().toISOString(), ...provenance }];
+    const candidate = sanitizeOfficialWritingState({ ...doc.state, source: next, references });
+    if (officialWritingDocument.bytes(candidate) > officialWritingDocument.MAX_STATE_BYTES) {
+        throw new Error('加入材料及来源后公文超过 4 MiB，未更改原稿，请精简材料后重试');
+    }
+    if (active) pushOfficialWritingUndoSnapshot();
     doc.state.source = next;
-    doc.state.references ||= [];
-    doc.state.references.push({ id, source: name, content: body, addedAt: new Date().toISOString(), ...provenance });
-    if (doc.id === officialWritingLibrary.activeId) { setOfficialWritingTextareaValue('source', next); syncOfficialWritingMaterialEditor(next, { force: true }); renderOfficialWritingWorkspace(); }
+    doc.state.references = candidate.references;
+    doc.state.versions = candidate.versions;
+    doc.state.autoSaves = candidate.autoSaves;
+    doc.state.materialVersions = candidate.materialVersions;
+    if (active) {
+        invalidateOfficialWritingComparison();
+        setOfficialWritingTextareaValue('source', next);
+        syncOfficialWritingMaterialEditor(next, { force: true });
+        renderOfficialWritingWorkspace();
+    }
     void scheduleOfficialWritingDocumentSave(doc, { immediate: true });
+    return 'added';
 }
 
-async function pollOfficialWritingMaterial(doc, entry) {
+function officialWritingJobMaterial(data, entry) {
+    const pages = data.pages || [];
+    const content = pages.map(page => ({ page: page.pageNumber, text: page.effectiveText || page.text || page.rawText || '' }))
+        .filter(item => item.text.trim());
+    if (!content.length) {
+        for (const block of data.blocks || []) if (block.text?.trim()) content.push({ page: block.pageNumber, text: block.text });
+    }
+    const page = [...new Set(content.map(item => Number(item.page)).filter(number => Number.isSafeInteger(number) && number > 0))].join('、');
+    const body = content.map(item => item.text).join('\n\n');
+    if (!body.trim()) throw new Error('未提取到可用文字，请核对原文件');
+    const included = new Set(content.map(part => part.page));
+    const missing = pages.filter(item => !included.has(item.pageNumber)).map(item => item.pageNumber).filter(Boolean);
+    const partial = data.job.status === 'partial_success';
+    const reviewNote = partial || data.job.status === 'needs_review' || missing.length
+        ? [(partial ? '仅部分页面解析成功' : '识别内容需复核'), missing.length ? '无文字页：' + missing.join('、') : '', '请对照原件核对缺页及识别文字'].filter(Boolean).join('。') : '';
+    return { body, provenance: { id: 'job-' + entry.id, documentId: 'document-job:' + entry.id, page, reviewNote } };
+}
+
+function renderOfficialWritingImportReviews(container, doc) {
+    if (!container || !doc) return;
+    for (const entry of doc.state.imports || []) {
+        if (entry.status !== 'awaiting_review') continue;
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'btn-secondary';
+        button.textContent = '复核后加入：' + entry.name;
+        button.addEventListener('click', () => { void pollOfficialWritingMaterial(doc, entry, true); });
+        container.appendChild(button);
+    }
+}
+
+async function pollOfficialWritingMaterial(doc, entry, review = false) {
     const key = `${doc.id}:${entry.id}`;
     if (officialWritingMaterialTasks.has(key)) return;
     const owner = getOfficialWritingOwner();
@@ -33,20 +79,35 @@ async function pollOfficialWritingMaterial(doc, entry) {
             if (owner !== getOfficialWritingOwner() || officialWritingDeletedDocumentIds.has(doc.id)) return;
             const response = await apiFetch(`${API_BASE}/apps/document-processing/jobs/${encodeURIComponent(entry.id)}`);
             const data = await response.json();
-            if (owner !== getOfficialWritingOwner()) return;
+            if (owner !== getOfficialWritingOwner() || !officialWritingLibrary.docs.includes(doc)
+                || !doc.state.imports?.includes(entry) || officialWritingDeletedDocumentIds.has(doc.id)) return;
             if (!response.ok) throw new Error(data.error || '读取材料解析结果失败');
             const status = data.job?.status;
-            entry.status = status;
+            if (!review) entry.status = status;
             if (['failed', 'cancelled'].includes(status)) throw new Error(data.job.errorMessage || '材料解析未完成，可在文字识别应用中检查任务');
             if (['succeeded', 'partial_success', 'needs_review'].includes(status)) {
-                const pages = data.pages || [];
-                const body = pages.map(page => page.effectiveText || page.text || page.rawText || '').filter(Boolean).join('\n\n')
-                    || (data.blocks || []).map(block => block.text || '').filter(Boolean).join('\n');
-                addOfficialWritingMaterial(doc, entry.name, body, { id: `job-${entry.id}`, documentId: `document-job:${entry.id}`, page: pages.length ? `1-${pages.length}` : '' });
-                entry.status = 'imported'; entry.error = status === 'succeeded' ? '' : '有页面需复核，请核对来源文件';
-                void scheduleOfficialWritingDocumentSave(doc, { immediate: true });
-                const level = status === 'succeeded' ? 'info' : 'warning';
-                showToast(`材料“${entry.name}”已加入${doc.title}`, level);
+                const { body, provenance } = officialWritingJobMaterial(data, entry);
+                if (provenance.reviewNote) {
+                    entry.status = 'awaiting_review';
+                    entry.error = provenance.reviewNote;
+                    if (!review || getActiveOfficialWritingDoc() !== doc || !isOfficialWritingEditorBound()) {
+                        showToast(entry.name + '需复核，尚未作为依据。请在材料来源中核对。', 'warning');
+                        return;
+                    }
+                    openOfficialWritingResultPreview('', body, provenance.reviewNote);
+                    setText('official-writing-result-title', '复核导入材料');
+                    setText('official-writing-result-original-title', entry.name);
+                    setText('official-writing-result-text-title', '来源说明');
+                    setText('official-writing-result-text', '提取到文字的页码：' + (provenance.page || '未知') + '\n' + provenance.reviewNote);
+                    officialWritingMaterialReview = { doc, entry, body, provenance };
+                    const apply = document.getElementById('official-writing-result-apply-btn');
+                    if (apply) { apply.disabled = false; apply.textContent = '已核对，加入本篇材料'; }
+                    return;
+                }
+                entry.status = 'imported'; entry.error = '';
+                try { addOfficialWritingMaterial(doc, entry.name, body, provenance); }
+                catch (error) { entry.status = 'failed'; throw error; }
+                showToast(`材料“${entry.name}”已加入${doc.title}`, 'info');
                 return;
             }
             if (doc.id === officialWritingLibrary.activeId) setText('official-writing-material-import-status', `正在解析 ${entry.name}，进度 ${Number(data.job.progress || 0)}%`);
@@ -59,12 +120,16 @@ async function pollOfficialWritingMaterial(doc, entry) {
     } finally {
         officialWritingMaterialTasks.delete(key);
         void scheduleOfficialWritingDocumentSave(doc, { immediate: true });
-        if (doc.id === officialWritingLibrary.activeId) setText('official-writing-material-import-status', entry.error || '材料已加入本篇');
+        if (doc === getActiveOfficialWritingDoc() && owner === getOfficialWritingOwner()) {
+            setText('official-writing-material-import-status', entry.error || '材料已加入本篇');
+            renderOfficialWritingImportReviews(document.getElementById('official-writing-material-import-status'), doc);
+            renderOfficialWritingReferences();
+        }
     }
 }
 
 function resumeOfficialWritingMaterialJobs(doc) {
-    for (const entry of doc.state.imports || []) if (!['imported', 'failed', 'cancelled'].includes(entry.status)) void pollOfficialWritingMaterial(doc, entry);
+    for (const entry of doc.state.imports || []) if (!['imported', 'failed', 'cancelled', 'awaiting_review'].includes(entry.status)) void pollOfficialWritingMaterial(doc, entry);
 }
 
 async function importOfficialWritingMaterialFiles(fileList) {
@@ -91,7 +156,11 @@ async function importOfficialWritingMaterialFiles(fileList) {
                 if (!response.ok) throw new Error(data.error || '材料上传失败');
                 if (owner !== getOfficialWritingOwner()) return;
                 const entry = { id: String(data.job.id), name: file.name, status: data.job.status || 'queued', error: '' };
-                doc.state.imports ||= []; doc.state.imports.unshift(entry); doc.state.imports = doc.state.imports.slice(0, 20);
+                const imports = [entry, ...(doc.state.imports || [])].slice(0, 20);
+                if (officialWritingDocument.bytes(sanitizeOfficialWritingState({ ...doc.state, imports })) > officialWritingDocument.MAX_STATE_BYTES) {
+                    throw new Error('公文容量不足，无法保存材料任务，请精简后重新上传');
+                }
+                doc.state.imports = imports;
                 void scheduleOfficialWritingDocumentSave(doc, { immediate: true });
                 void pollOfficialWritingMaterial(doc, entry);
             } else throw new Error('支持 TXT、Markdown、CSV、JSON、Word、PDF 和图片');
@@ -99,19 +168,22 @@ async function importOfficialWritingMaterialFiles(fileList) {
     }
 }
 
-function recordOfficialWritingRagReference(match) {
-    const content = String(match.text || '').trim();
-    const id = `rag-${match.documentId || match.document_id || ''}-${match.chunkId || match.chunk_id || ''}-${officialWritingDocument.digest(content)}`;
-    officialWritingState.references ||= [];
-    if (officialWritingState.references.some(ref => ref.id === id)) return true;
-    if (officialWritingState.references.length >= 100) { showToast('本篇材料来源已达上限，请先移除不需要的依据', 'warning'); return false; }
-    const citation = /^kb:(\d+):v(\d+):/.exec(String(match.citationKey || ''));
-    officialWritingState.references.push({ id, source: String(match.source || '知识库'), content, citationKey: String(match.citationKey || ''),
-        documentId: String(citation?.[1] || match.documentId || match.document_id || match.metadata?.documentId || ''),
-        chunkId: String(match.chunkId || match.chunk_id || match.id || ''), version: String(citation?.[2] || match.version || match.metadata?.version || ''),
-        page: String(match.pageNumber || match.page || match.metadata?.pageNumber || ''), addedAt: new Date().toISOString() });
-    saveOfficialWritingState();
-    return true;
+let officialWritingMaterialReview = null;
+function confirmOfficialWritingMaterial() {
+    const { doc, entry, body, provenance } = officialWritingMaterialReview;
+    if (getActiveOfficialWritingDoc() !== doc || !isOfficialWritingEditorBound() || !doc.state.imports?.includes(entry)) return closeOfficialWritingResultPreview();
+    try {
+        entry.status = 'imported'; entry.error = '';
+        addOfficialWritingMaterial(doc, entry.name, body, { ...provenance, reviewConfirmed: true });
+        void scheduleOfficialWritingDocumentSave(doc, { immediate: true });
+        setText('official-writing-material-import-status', '已核对并加入本篇');
+        closeOfficialWritingResultPreview();
+        renderOfficialWritingReferences();
+    } catch (error) {
+        entry.status = 'awaiting_review';
+        entry.error = provenance.reviewNote;
+        showToast(error.message, 'error');
+    }
 }
 
 let officialWritingReferenceChecks = new Map();
@@ -119,11 +191,14 @@ async function checkOfficialWritingReferenceSources({ previewId = '' } = {}) {
     const doc = getActiveOfficialWritingDoc();
     if (!doc?.state.references?.length) return;
     try {
-        if (!await flushOfficialWritingSaves()) throw new Error('请先完成公文保存再核对来源');
+        const snapshot = JSON.stringify(doc.state.references);
+        if (!await scheduleOfficialWritingDocumentSave(doc, { immediate: true })) throw new Error('请先完成公文保存再核对来源');
+        if (doc !== getActiveOfficialWritingDoc() || !isOfficialWritingEditorBound()) return;
         const response = await apiFetch(`${OFFICIAL_WRITING_DOCUMENTS_API}/${encodeURIComponent(doc.id)}/references/check`, { method: 'POST' });
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || '来源检查失败');
-        if (doc.id !== officialWritingLibrary.activeId) return;
+        if (doc !== getActiveOfficialWritingDoc() || doc._owner !== getOfficialWritingOwner() || !isOfficialWritingEditorBound()
+            || snapshot !== JSON.stringify(doc.state.references)) return;
         officialWritingReferenceChecks = new Map((data.checks || []).map(item => [item.id, item]));
         for (const ref of doc.state.references) {
             ref.sourceStatus = officialWritingReferenceChecks.get(ref.id)?.status || 'unknown';

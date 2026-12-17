@@ -36,6 +36,14 @@ test('两个真实浏览器会话断网编辑后收敛，只读与撤权生效�
         assert.ok(await a.getByRole('button', { name: '保存', exact: true }).isDisabled(), '协作状态未就绪时所有者也不能产生无法合并的编辑');
         releaseViewerModule();
         await a.waitForFunction(() => !document.querySelector('[data-mm-action="save"]').disabled);
+        await reader.locator('#mindmap-outline [data-mm-node="a"]').dblclick();
+        assert.equal(await reader.locator('.xmind-outline-input, .xmind-outline-edit-icon').count(), 0);
+        assert.ok(await reader.locator('#mindmap-node-text').isDisabled());
+        assert.ok(await reader.locator('#xmind-btn-bold').isDisabled());
+        await reader.locator('#xmind-export-btn').click();
+        await reader.locator('#mindmap-dialog').waitFor({ state: 'visible' });
+        assert.match(await reader.locator('#mindmap-dialog-body').textContent(), /个人副本/);
+        await reader.keyboard.press('Escape');
         async function edit(page, nodeId, text) {
             await page.locator(`[data-mm-node="${nodeId}"]`).click(); await page.waitForFunction(id => document.querySelector('#mindmap-selection').textContent.includes(id), nodeId === 'a' ? '甲' : '乙');
             await page.locator('#mindmap-node-text').fill(text); await page.getByRole('button', { name: '应用到节点', exact: true }).click(); await page.waitForFunction(text => document.querySelector('#mindmap-outline').textContent.includes(text), text);

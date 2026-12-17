@@ -38,9 +38,27 @@
         return Math.abs(value - rounded) <= Number.EPSILON * Math.max(1, Math.abs(value)) ? rounded : NaN;
     }
 
+    function renderMeta(container, entries) {
+        container.replaceChildren();
+        entries.forEach(([key, val, mono]) => {
+            if (!val) return;
+            const item = document.createElement('span');
+            item.className = 'runtime-meta-item';
+            const k = document.createElement('span');
+            k.className = 'runtime-meta-key';
+            k.textContent = key;
+            const v = document.createElement(mono ? 'code' : 'span');
+            v.className = 'runtime-meta-val';
+            v.textContent = val;
+            item.append(k, v);
+            container.append(item);
+        });
+    }
+
     function makeField(input, item, hint) {
         const row = byId('runtime-row-template').content.firstElementChild.cloneNode(true);
         input.replaceWith(row);
+        row.classList.toggle('is-boolean', input.type === 'checkbox');
         row.querySelector('.runtime-value').prepend(input);
         input.id ||= 'runtime-setting-' + item.key;
         const label = row.querySelector('label');
@@ -58,11 +76,13 @@
         summary.textContent = '默认 ' + format(item, item.defaultValue) + (input.type === 'checkbox' ? '' : ' · 范围 ' + range) + ' · 详情';
         const env = [item.env].flat().filter(Boolean).join(' / ');
         const source = item.source === 'settings' ? (item.updatedBy ? '管理员保存' : '系统已存配置') : (item.defaultEnv ? '环境变量' : '内置默认');
-        row.querySelector('.runtime-meta').textContent = [
-            '配置键 ' + item.key, '当前来源 ' + source, '环境变量 ' + env,
-            '默认来源 ' + (item.defaultEnv || '系统内置'), '内置值 ' + format(item, item.builtInDefault ?? item.defaultValue),
-            item.updatedAt && '更新时间 ' + item.updatedAt, item.updatedBy && '操作人 ID ' + item.updatedBy
-        ].filter(Boolean).join(' · ');
+        renderMeta(row.querySelector('.runtime-meta'), [
+            ['配置键', item.key, true],
+            ['当前来源', source, false],
+            ['环境变量', env, true],
+            ['内置值', format(item, item.builtInDefault ?? item.defaultValue), false],
+            ['更新时间', item.updatedAt || '', false]
+        ]);
         const field = {
             row, input, item, feedback, range,
             reset: row.querySelector('[data-action="reset"]'), undo: row.querySelector('[data-action="undo"]'),
@@ -135,26 +155,35 @@
             input.disabled = !canEdit || Boolean(busy);
             input.setAttribute('aria-invalid', String(field.invalid));
             row.classList.toggle('is-changed', field.changed);
-            row.querySelector('.runtime-value span').textContent = input.type === 'checkbox' ? format(item, value) : units[item.unit] || '';
+            const unitEl = row.querySelector('.runtime-value .runtime-unit');
+            const unitText = input.type === 'checkbox' ? format(item, value) : units[item.unit] || '';
+            unitEl.textContent = unitText;
+            unitEl.hidden = !unitText;
             reset.hidden = !canEdit;
             reset.disabled = Boolean(busy) || value === item.defaultValue;
             undo.hidden = !canEdit || !field.changed;
             undo.disabled = Boolean(busy);
             let message = field.changed ? format(item, item.value) + ' → ' + format(item, value) : '';
+            let tone = field.changed ? 'changed' : '';
             if (field.invalid) {
+                tone = 'error';
                 message = '请输入有效数值，范围 ' + field.range;
                 if (item.unit === 'bytes') message += '，换算后须为整数个字节';
                 if (item.unit === 'ms') message += '，最多三位小数';
             } else if (item.key === 'context_reserved_output_tokens' && values.model_context_window_tokens > 0 &&
                 value > Math.max(512, Math.floor(values.model_context_window_tokens * 0.75))) {
-                message += ' 按当前全局窗口计算，实际输出预留会被限制。';
+                tone = 'warning';
+                message += (message ? ' · ' : '') + '按当前全局窗口计算，实际输出预留会被限制。';
             } else if (item.key === 'rag_top_k_max' && value > values.rag_candidate_limit_max) {
-                message += ' 引用上限高于候选片段上限，请核对检索设置。';
+                tone = 'warning';
+                message += (message ? ' · ' : '') + '引用上限高于候选片段上限，请核对检索设置。';
             }
             feedback.hidden = !message;
+            feedback.dataset.tone = tone;
             feedback.textContent = message;
         }
         byId('runtime-count').textContent = String(count);
+        byId('runtime-changes')?.closest('.runtime-filter-chip')?.classList.toggle('has-changes', count > 0);
         const discard = byId('runtime-discard');
         discard.hidden = !count || !canEdit;
         discard.disabled = Boolean(busy);
@@ -164,7 +193,9 @@
         save.textContent = busy === 'save' ? '保存中…' : count ? '保存更改（' + count + '）' : '保存更改';
         byId('runtime-settings-page-refresh').disabled = Boolean(busy);
         const progress = busy === 'save' ? '保存中…' : busy === 'refresh' ? '刷新中…' : '';
-        root.querySelector('[data-runtime-status]').textContent = progress || (errors ? errors + ' 项输入有误，请按提示修正' :
+        const statusEl = root.querySelector('[data-runtime-status]');
+        statusEl.dataset.state = progress ? 'busy' : errors ? 'error' : count ? 'dirty' : canEdit ? 'ready' : 'readonly';
+        statusEl.textContent = progress || (errors ? errors + ' 项输入有误，请按提示修正' :
             count ? '将保存全部分类中已修改的 ' + count + ' 项' :
             [canEdit ? '保存后应用于全站' : '只读 · 仅系统最高管理员可修改', lastSaved].filter(Boolean).join(' · '));
         filter();
@@ -250,12 +281,27 @@
         const results = new Option('筛选结果', '');
         results.disabled = true;
         dropdown.replaceChildren(results);
+        let independentDividerAdded = false;
         groups = [...root.querySelectorAll('.runtime-group')].map((section, index) => {
             const title = section.querySelector('h4').textContent;
+            const isIndependent = section.classList.contains('runtime-independent');
+            if (isIndependent && !independentDividerAdded) {
+                independentDividerAdded = true;
+                const divider = document.createElement('span');
+                divider.className = 'runtime-nav-divider';
+                divider.setAttribute('aria-hidden', 'true');
+                divider.textContent = '独立操作';
+                nav.append(divider);
+            }
             const button = document.createElement('button');
             button.type = 'button';
-            button.className = 'btn-secondary';
-            button.append(title, document.createElement('span'));
+            button.className = isIndependent ? 'btn-secondary is-independent' : 'btn-secondary';
+            const labelSpan = document.createElement('span');
+            labelSpan.className = 'runtime-nav-label';
+            labelSpan.textContent = title;
+            const badgeSpan = document.createElement('span');
+            badgeSpan.className = 'runtime-nav-badge';
+            button.append(labelSpan, badgeSpan);
             button.addEventListener('click', () => select(index));
             nav.append(button);
             dropdown.add(new Option(title, String(index)));

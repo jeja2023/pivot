@@ -9,12 +9,12 @@ const vm = require('node:vm');
 function harness() {
     let api; const opens = []; const transactions = []; const timers = new Map(); let sequence = 0;
     const db = { closed: false, close() { this.closed = true; }, transaction() {
-        const transaction = { objectStore: () => ({ get: () => ({ result: { document: { tree: '草稿' } } }) }) };
+        const transaction = { objectStore: () => ({ getAll: () => ({ result: [{ key: 'https://pivot.test:1:one', document: { tree: '草稿' }, savedAt: Date.now() }] }) }) };
         transactions.push(transaction); return transaction;
     } };
     vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../client/chat/mindmaps/drafts.js'), 'utf8'), {
         location: { origin: 'https://pivot.test' }, setTimeout: callback => { timers.set(++sequence, callback); return sequence; }, clearTimeout: id => timers.delete(id),
-        window: { indexedDB: { open() { const request = { result: db }; opens.push(request); return request; } }, Pivot: { exposeModule: (_name, value) => { api = value; } } }
+        window: { crypto: globalThis.crypto, indexedDB: { open() { const request = { result: db }; opens.push(request); return request; } }, Pivot: { exposeModule: (_name, value) => { api = value; } } }
     });
     return { api, opens, transactions, timers, db };
 }

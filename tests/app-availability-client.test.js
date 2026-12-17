@@ -122,7 +122,8 @@ test('应用卡片不再显示冗余的可用标签，分类按卡片数量设�
     assert.match(html, /class="apps-category" data-app-count="1" aria-label="文档处理"/);
 
     const gridCss = fs.readFileSync(path.join(__dirname, '../client/chat/styles/workspaces/apps/apps-grid.css'), 'utf8');
-    assert.match(gridCss, /\.apps-catalog\s*\{[^}]*grid-template-columns:\s*repeat\(4,\s*minmax\(0,\s*1fr\)\)[^}]*grid-auto-flow:\s*dense;/);
-    assert.match(gridCss, /\.apps-category\s*>\s*h3::before\s*\{/);
+    assert.match(gridCss, /\.apps-hub-layout\s*\{[^}]*grid-template-columns:\s*216px\s+minmax\(0,\s*1fr\);/);
+    assert.match(gridCss, /\.apps-grid\s*\{[^}]*grid-template-columns:\s*repeat\(3,\s*minmax\(0,\s*1fr\)\);/);
+    assert.match(gridCss, /\.apps-category\s*>\s*h3::before/);
     assert.match(gridCss, /\.app-card-switch-label\s*\{[^}]*clip:\s*rect\(0,\s*0,\s*0,\s*0\);/);
 });

@@ -273,7 +273,8 @@
                             issuingBody: filters.issuingBody || '',
                             jurisdiction: filters.jurisdiction || '',
                             status: filters.status || '',
-                            effectiveAt: state.effectiveAt || ''
+                            includeArchived: !!filters.includeArchived,
+                            effectiveAt: (state.aiScope === 'document' ? state.effectiveAt : filters.effectiveAt) || ''
                         };
                         const turn = { question, answer: '', sources: [], grounding: null, diagnostics: null, documentId: documentId || null, streaming: true };
                         const turnIndex = state.aiTurns.push(turn) - 1;
@@ -294,12 +295,13 @@
                         try {
                             if (!useStream) {
                                 const data = await fetchJson(`${API}/ai`, {
-                                    method: 'POST',
+                                    method: 'POST', signal: controller.signal,
                                     headers: { 'Content-Type': 'application/json' },
                                     body: JSON.stringify(requestPayload)
                                 });
                                 full = data.content || data.answer || '';
                                 sources = Array.isArray(data.sources) ? data.sources : [];
+                                turn.answerId = data.answerId;
                                 turn.grounding = data.grounding || null;
                                 turn.diagnostics = data.diagnostics || null;
                             } else {
@@ -326,6 +328,7 @@
                                             return;
                                         }
                                         if (data?.type === 'apps.completion') {
+                                            turn.answerId = data.answerId;
                                             turn.grounding = data.grounding || turn.grounding;
                                             return;
                                         }
@@ -370,7 +373,8 @@
                                 turn.answer = stoppedAnswer.trim() || '已停止生成，尚未返回内容。';
                                 if (!state.aiStopSilently) toast('已停止生成回答', 'info');
                             } else {
-                                state.aiTurns.splice(turnIndex, 1);
+                                if (state.aiTurns[turnIndex] === turn) state.aiTurns.splice(turnIndex, 1);
+                                if (questionInput && !questionInput.value) questionInput.value = question;
                                 toast(error.message || 'AI 回答失败', 'error');
                             }
                         } finally {

@@ -617,11 +617,13 @@ function runAgentEvalJudges(evalRunId) {
             const profiles = await loadAgentJudgeProfiles({ force: true });
             if (profiles.length < 2) throw new Error('组织发布门禁至少需要两个已启用的独立裁判 Profile，请先完成配置');
             const response = await apiFetch(`${API_BASE}/agents/evaluations/runs/${encodeURIComponent(evalRunId)}/judges`, {
-                method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profileIds: profiles.map(profile => profile.id) })
+                method: 'POST', modelCheck: true, headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ profileIds: profiles.map(profile => profile.id) })
             });
             const data = await response.json().catch(() => ({}));
             if (!response.ok) throw new Error(data.error || '独立裁判运行失败');
-            await loadAgentEvalJudgeEvidence(evalRunId);
+            if (activeAgentEvalRunId !== evalRunId) return;
+            if (Array.isArray(data.data)) renderAgentEvalJudgeEvidence(data.data);
+            else await loadAgentEvalJudgeEvidence(evalRunId);
             showToast('独立裁判已完成；如有分歧将要求人工复核', 'success');
         } catch (error) {
             showToast(error.message || '独立裁判运行失败', 'error');

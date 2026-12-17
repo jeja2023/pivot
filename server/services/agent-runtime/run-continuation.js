@@ -48,7 +48,7 @@ async function continueRunFromCheckpoint({ run, runId, user, taskBudget = null, 
     const prior = autoContinuationState(run, getRunMetadata);
     const count = Math.max(Number.parseInt(prior.count, 10) || 0, 0);
     const elapsedMs = Math.max(Date.now() - runStartedAtMs(run), 0);
-    if (count >= AGENT_MAX_AUTO_CONTINUATIONS || elapsedMs >= AGENT_MAX_TOTAL_RUNTIME_MS) return false;
+    if (count >= AGENT_MAX_AUTO_CONTINUATIONS || (Number(run.timeout_ms) !== 0 && elapsedMs >= AGENT_MAX_TOTAL_RUNTIME_MS)) return false;
     const currentStatus = await getRunStatus(runId);
     if (TERMINAL_STATUSES.has(currentStatus)) return false;
     // 工具尚未提交时不能立刻续跑：底层进程可能仍在收尾，直接再次执行会制造

@@ -51,7 +51,7 @@ function serializeOutput(row) {
         fileName: row.file_name,
         mimeType: row.mime_type,
         fileSize: Number(row.file_size || 0),
-        status: row.status,
+        status: row.status === 'staged' ? 'ready' : row.status,
         pageCount: Number(row.page_count || 0),
         sha256: row.sha256 || '',
         quality: safeParseJson(row.quality_json, {}),
@@ -69,7 +69,8 @@ async function sha256Output(filePath) {
 }
 
 async function registerOutput({ userId, fileId, jobId, outputType, filePath, fileName, mimeType, status = 'ready', pageCount = 0, quality = {}, expiresAt = null, versionKey = '' }) {
-    const stat = await fs.promises.stat(filePath).catch(() => ({ size: 0 }));
+    const stat = await fs.promises.stat(filePath);
+    if (!stat.size) throw new Error('生成文件为空，请检查源文件后重试。');
     const sha256 = stat.size ? await sha256Output(filePath) : '';
     const configuredRetention = Number.parseInt(getAppSettingValue('document_processing_output_retention_days'), 10);
     const retentionDays = Math.min(Math.max(configuredRetention || Number.parseInt(process.env.DOCUMENT_PROCESSING_OUTPUT_RETENTION_DAYS || '30', 10) || 30, 1), 365);
@@ -77,7 +78,9 @@ async function registerOutput({ userId, fileId, jobId, outputType, filePath, fil
     return await queryOne(`
         INSERT INTO document_outputs (
             user_id, file_id, job_id, output_type, file_path, file_name, mime_type, file_size, status, page_count, sha256, quality_json, version_key, expires_at, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, CASE WHEN EXISTS (
+            SELECT 1 FROM document_jobs WHERE id = ? AND source_module = 'pdf_tools'
+        ) THEN 'staged' ELSE ? END, ?, ?, ?, ?, ?, ?)
         RETURNING *
     `, [
         userId,
@@ -88,6 +91,7 @@ async function registerOutput({ userId, fileId, jobId, outputType, filePath, fil
         fileName,
         mimeType,
         stat.size,
+        jobId,
         status,
         Number(pageCount || 0),
         sha256,
@@ -117,6 +121,12 @@ async function writeOutputFile({ userId, fileId, jobId, originalName, outputType
         quality,
         versionKey
     });
+}
+
+function pageBody(page) {
+    const body = String(page.text || '').trim();
+    if (body) return body;
+    return (page.processing_state || page.processingState) === 'failed' ? '本页识别失败。' : '本页无可用文字。';
 }
 
 function pagesToText(pages = []) {
@@ -160,8 +170,11 @@ function safeSpreadsheetValue(value) {
 }
 
 function tableToRows(table = {}) {
-    const rowCount = Math.min(Math.max(Number(table.rowCount || 0), 0), 10000);
-    const columnCount = Math.min(Math.max(Number(table.columnCount || 0), 0), 200);
+    const rowCount = Number(table.rowCount || 0);
+    const columnCount = Number(table.columnCount || 0);
+    if (!Number.isSafeInteger(rowCount) || !Number.isSafeInteger(columnCount) || rowCount > 10000 || columnCount > 200) {
+        throw new Error('表格超过 10000 行或 200 列，请拆分后重新导出。');
+    }
     if (!rowCount || !columnCount) return [];
     const rows = Array.from({ length: rowCount }, () => Array(columnCount).fill(''));
     (Array.isArray(table.cells) ? table.cells : []).forEach(cell => {
@@ -177,22 +190,35 @@ function buildXlsx({ pages = [] }) {
     const workbook = XLSX.utils.book_new();
     const usedNames = new Set();
     let sheetIndex = 0;
+    const plain = [];
     pages.forEach((page, pageIndex) => {
         const result = safeParseJson(page?.result_json, page?.result || {});
-        const tables = Array.isArray(result?.tables) ? result.tables : [];
+        const revised = (page.alignment_status || page.alignmentStatus) === 'unaligned';
+        const tables = !revised && Array.isArray(result?.tables) ? result.tables : [];
+        if (!tables.length) {
+            const pageNumber = Number(page.page_number || page.pageNumber || pageIndex + 1);
+            const chunks = pageBody(page).match(/[\s\S]{1,16000}/gu) || [];
+            for (const body of chunks) plain.push([pageNumber, safeSpreadsheetValue(body), revised ? '已修订或未对齐，按正文导出' : '']);
+        }
         tables.forEach((table, tableIndex) => {
+            if (sheetIndex >= 50) throw new Error('表格超过 50 个，请分批导出。');
             const rows = tableToRows(table);
-            if (!rows.length || sheetIndex >= 50) return;
+            if (!rows.length) throw new Error('表格缺少行列信息，请核对后导出。');
             let name = `第${Number(page.page_number || page.pageNumber || pageIndex + 1)}页表${tableIndex + 1}`.slice(0, 31);
             let suffix = 2;
             while (usedNames.has(name)) name = `${name.slice(0, 28)}-${suffix++}`;
             usedNames.add(name);
-            XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), name);
+            const sheet = XLSX.utils.aoa_to_sheet(rows);
+            sheet['!merges'] = (table.cells || []).filter(cell => cell.rowSpan > 1 || cell.columnSpan > 1).map(cell => ({
+                s: { r: cell.rowIndex, c: cell.columnIndex },
+                e: { r: cell.rowIndex + (cell.rowSpan || 1) - 1, c: cell.columnIndex + (cell.columnSpan || 1) - 1 }
+            }));
+            XLSX.utils.book_append_sheet(workbook, sheet, name);
             sheetIndex += 1;
         });
     });
-    if (!sheetIndex) {
-        const rows = [['页码', '识别文本'], ...pages.map((page, index) => [Number(page.page_number || page.pageNumber || index + 1), safeSpreadsheetValue(page.text || '')])];
+    if (plain.length || !sheetIndex) {
+        const rows = [['页码', '识别文本', '说明'], ...plain];
         XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), '识别文本');
     }
     return XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' });
@@ -214,6 +240,8 @@ function buildJson({ file, job, pages = [], blocks = [] }) {
             id: job.id,
             jobType: job.job_type || job.jobType || '',
             status: job.status || '',
+            omittedPages: safeParseJson(job.omitted_pages_json, job.omittedPages || []),
+            failedPages: pages.filter(p => p.processing_state === 'failed').map(p => p.page_number),
             contentRevision: Math.max(Number(job.content_revision || job.contentRevision || 1), 1)
         },
         pages: pages.map(page => ({
@@ -233,7 +261,7 @@ function buildJson({ file, job, pages = [], blocks = [] }) {
             pageId: block.page_id || block.pageId,
             pageNumber: Number(block.page_number || block.pageNumber || 1),
             sortOrder: Number(block.sort_order || block.sortOrder || 0),
-            text: block.effective_text || block.effectiveText || block.text || '',
+            text: (block.alignment_status || block.alignmentStatus) === 'unaligned' ? '' : block.effective_text || block.effectiveText || block.text || '',
             rawText: block.raw_text || block.rawText || block.text || '',
             bbox: parseBlockBbox(block),
             confidence: block.confidence ?? null,
@@ -313,6 +341,7 @@ function groupBlocksByPage(blocks = []) {
 function renderOverlayBlocks({ page, blocks }) {
     const width = Number(page.width || 0) || 1;
     const height = Number(page.height || 0) || 1;
+    if ((page.alignment_status || page.alignmentStatus) === 'unaligned') return '';
     return blocks.map(block => {
         const rect = bboxToRect(parseBlockBbox(block));
         if (!rect) return '';
@@ -344,9 +373,9 @@ async function renderHtmlPage({ page, blocks }) {
         : '<div class="page-placeholder">\u6682\u65e0\u9875\u9762\u56fe\u50cf</div>';
     return [
         '<section class="page-section">',
-        '<h2>? ' + pageNumber + ' ?</h2>',
+        '<h2>第 ' + pageNumber + ' 页</h2>',
         visual,
-        '<pre>' + escapeHtml(page.text || '') + '</pre>',
+        '<pre>' + escapeHtml(pageBody(page)) + '</pre>',
         '</section>'
     ].join('\n');
 }
@@ -484,7 +513,7 @@ async function buildDocx({ file, pages = [], text = '' }) {
         if (index > 0) blocks.push({ type: 'page_break' });
         const pageNumber = Number(page.page_number || page.pageNumber || index + 1);
         blocks.push({ type: 'heading', level: 2, text: `第 ${pageNumber} 页` });
-        String(page.text || '')
+        pageBody(page)
             .split(/\r?\n/)
             .forEach(paragraph => blocks.push({ type: 'paragraph', runs: [{ text: paragraph }] }));
     });
@@ -499,12 +528,18 @@ async function buildDocx({ file, pages = [], text = '' }) {
 }
 
 async function createTextOutputs({ userId, file, job, text = '', pages = [], blocks = [], formats = [OUTPUT_TYPES.TEXT, OUTPUT_TYPES.MARKDOWN, OUTPUT_TYPES.JSON] }) {
-    const finalText = String(text || pagesToText(pages) || '').trim();
+    const omitted = safeParseJson(job.omitted_pages_json, job.omittedPages || []);
+    const failures = pages.filter(page => page.processing_state === 'failed').map(page => page.page_number);
+    const incomplete = omitted.length || failures.length || pages.some(p => !String(p.text || '').trim());
+    const finalText = incomplete ? [
+        omitted.length ? '未选页：' + omitted.join('、') : '',
+        ...pages.map(p => '[第 ' + (p.page_number || p.pageNumber) + ' 页]\n' + pageBody(p))
+    ].filter(Boolean).join('\n\n') : String(text || pagesToText(pages) || '').trim();
     const contentRevision = Math.max(Number(job?.content_revision || job?.contentRevision || 1), 1);
     const outputMeta = {
         pageCount: pages.length,
-        quality: { contentRevision, alignment: pages.some(page => (page.alignment_status || page.alignmentStatus) === 'unaligned') ? 'partial' : 'aligned' },
-        versionKey: `ocr-r${contentRevision}`
+        quality: { contentRevision, omittedPages: omitted, failedPages: failures, alignment: pages.some(page => (page.alignment_status || page.alignmentStatus) === 'unaligned') ? 'partial' : 'aligned' },
+        versionKey: job.exportKey || `ocr-r${contentRevision}`
     };
     const outputs = [];
     for (const format of formats) {

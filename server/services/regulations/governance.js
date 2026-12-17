@@ -1,3 +1,4 @@
+const { governanceChecks } = require('./catalog');
 const { query, queryOne, execute, transaction } = require('../../db/client');
 const { getBeijingTimestamp } = require('../../time');
 const { normalizeRegulationField, normalizeRegulationId, normalizeRegulationReviewStatus } = require('./shared');
@@ -150,7 +151,6 @@ async function listRegulationQualitySummary() {
             SELECT COUNT(*) AS total,
                    COUNT(*) FILTER (WHERE COALESCE(legal_level, '') = '' OR COALESCE(official_source_url, '') = '' OR COALESCE(metadata_review_status, 'unreviewed') <> 'approved') AS metadata_needs_review,
                    COUNT(*) FILTER (WHERE COALESCE(legal_level, '') = '') AS missing_legal_level,
-                   COUNT(*) FILTER (WHERE COALESCE(official_source_url, '') = '') AS missing_official_source_url,
                    COUNT(*) FILTER (WHERE COALESCE(metadata_review_status, 'unreviewed') <> 'approved') AS metadata_review_not_approved,
                    COUNT(*) FILTER (WHERE maintainer_user_id IS NULL) AS missing_maintainer
             FROM regulation_documents WHERE deleted_at IS NULL AND status <> 'archived'
@@ -159,6 +159,10 @@ async function listRegulationQualitySummary() {
             SELECT COUNT(*) AS total,
                    COUNT(*) FILTER (WHERE v.id IS NULL OR v.effect_status = 'unverified' OR COALESCE(v.review_status, 'pending') <> 'approved') AS governance_needs_review,
                    COUNT(*) FILTER (WHERE v.id IS NULL OR COALESCE(v.index_status, '') <> 'vector_ready') AS indexing_incomplete,
+                   COUNT(*) FILTER (WHERE ${governanceChecks.expired}) AS expired,
+                   COUNT(*) FILTER (WHERE ${governanceChecks.source}) AS missing_source,
+                   COUNT(*) FILTER (WHERE ${governanceChecks.conflict}) AS overlap,
+                   COUNT(*) FILTER (WHERE ${governanceChecks.unreliable}) AS unreliable,
                    COUNT(*) FILTER (WHERE v.id IS NULL OR COALESCE(v.parse_status, '') <> 'ready') AS parsing_incomplete
             FROM regulation_documents d
             LEFT JOIN regulation_versions v ON v.id = d.current_version_id
@@ -197,12 +201,14 @@ async function listRegulationQualitySummary() {
             total: Number(documents?.total || 0),
             metadataNeedsReview: Number(documents?.metadata_needs_review || 0),
             missingLegalLevel: Number(documents?.missing_legal_level || 0),
-            missingOfficialSourceUrl: Number(documents?.missing_official_source_url || 0),
+            missingOfficialSourceUrl: Number(versions?.missing_source || 0),
             metadataReviewNotApproved: Number(documents?.metadata_review_not_approved || 0),
             missingMaintainer: Number(documents?.missing_maintainer || 0)
         },
         versions: {
             total: Number(versions?.total || 0),
+            expired: Number(versions?.expired || 0),
+            conflict: Number(versions?.overlap || 0),
             governanceNeedsReview: Number(versions?.governance_needs_review || 0),
             indexingIncomplete: Number(versions?.indexing_incomplete || 0),
             parsingIncomplete: Number(versions?.parsing_incomplete || 0)
@@ -213,6 +219,7 @@ async function listRegulationQualitySummary() {
         },
         locations: {
             total: Number(locations?.total || 0),
+            unreliable: Number(versions?.unreliable || 0),
             articlesWithoutLocation: Number(locations?.articles_without_location || 0)
         },
         obligations: {

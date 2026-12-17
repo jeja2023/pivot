@@ -1,4 +1,4 @@
-const { query, queryOne, execute } = require('../db/client');
+const { query, queryOne, transaction } = require('../db/client');
 const model = require('../../client/common/official-writing-document');
 const library = require('../repositories/official-writing-library');
 
@@ -55,6 +55,18 @@ function parseState(value) {
 
 function toPublicDocument(row) {
     if (!row) return null;
+    const source = row.state === undefined ? null : parseState(row.state);
+    const state = source && model.normalize(source);
+    // 早期对话工具单独保存标题，正文从主送机关或首段开始。
+    if (state && String(row.client_id).startsWith('chatdoc_') && !Object.hasOwn(source.meta || {}, 'documentTitle')) {
+        state.meta.documentTitle = row.title;
+    }
+    const summary = state ? model.summary(state) : { ...row.summary };
+    // 旧摘要只有正文校验，详情或下一次保存会重新计算完整审校状态。
+    if (!state && summary.reviewed && !summary.reviewInputVersion) {
+        summary.reviewed = false;
+        if (summary.status === '已审校') summary.status = '已起草';
+    }
     return {
         id: String(row.client_id),
         title: String(row.title || '未命名公文'),
@@ -63,8 +75,8 @@ function toPublicDocument(row) {
         createdAt: row.created_at,
         version: Number(row.version || 1),
         artifactId: row.artifact_id ? String(row.artifact_id) : '',
-        summary: row.summary && typeof row.summary === 'object' ? row.summary : model.summary(parseState(row.state)),
-        ...(row.state === undefined ? {} : { state: { ...model.normalize(parseState(row.state)), artifactId: row.artifact_id ? String(row.artifact_id) : '' } })
+        summary,
+        ...(row.state === undefined ? {} : { state: { ...state, artifactId: row.artifact_id ? String(row.artifact_id) : '' } })
     };
 }
 
@@ -77,6 +89,10 @@ async function listOfficialWritingDocuments(user) {
         ORDER BY updated_at DESC, id DESC
     `, [user.id]);
     return rows.map(toPublicDocument);
+}
+
+function currentDocumentVersion(userId, clientId, db = { queryOne }) {
+    return db.queryOne('SELECT version FROM official_writing_documents WHERE user_id = ? AND client_id = ? AND deleted_at IS NULL', [userId, clientId]);
 }
 
 async function saveOfficialWritingDocument(user, clientIdInput, body = {}) {
@@ -120,7 +136,7 @@ async function saveOfficialWritingDocument(user, clientIdInput, body = {}) {
         RETURNING client_id, title, manual_title, state, summary, artifact_id, version, created_at, updated_at, (xmax = 0) AS is_created
     `, [user.id, clientId, title, manualTitle, state, JSON.stringify(model.summary(JSON.parse(state))), hasClientVersion ? 1 : 0, clientVersion]);
     if (!row) {
-        const existing = await queryOne('SELECT version FROM official_writing_documents WHERE user_id = ? AND client_id = ? AND deleted_at IS NULL', [user.id, clientId]);
+        const existing = await currentDocumentVersion(user.id, clientId);
         if (existing) throw documentError('公文已在其他窗口更新。请保留本页内容并复制正文，再刷新查看最新版本。', 409, 'OFFICIAL_WRITING_DOCUMENT_CONFLICT');
         throw documentError('公文不存在或已删除。', 404, 'OFFICIAL_WRITING_DOCUMENT_NOT_FOUND');
     }
@@ -163,24 +179,31 @@ async function ensureOfficialWritingExportArtifact(user, input, body = {}) {
     return result;
 }
 
-async function deleteOfficialWritingDocument(user, clientIdInput) {
+async function deleteOfficialWritingDocument(user, clientIdInput, version) {
     if (!user?.id) throw documentError('未授权访问。', 401, 'AUTH_REQUIRED');
     const clientId = normalizeClientId(clientIdInput);
-    const deleted = await queryOne(`
-        UPDATE official_writing_documents
-        SET deleted_at = NOW(), updated_at = NOW()
-        WHERE user_id = ? AND client_id = ? AND deleted_at IS NULL
-        RETURNING artifact_id
-    `, [user.id, clientId]);
-    if (!deleted) return false;
-    if (deleted.artifact_id) {
-        await execute(`
-            UPDATE agent_artifacts
-            SET status = 'deleted', updated_at = NOW()
-            WHERE id = ? AND user_id = ? AND type = 'official_writing' AND run_id IS NULL
-        `, [deleted.artifact_id, user.id]);
-    }
-    return true;
+    if (!Number.isSafeInteger(version) || version < 1) throw documentError('请刷新公文列表，核对最新版本后再删除。', 409, 'OFFICIAL_WRITING_VERSION_REQUIRED');
+    return transaction(async trx => {
+        const deleted = await trx.queryOne(`
+            UPDATE official_writing_documents
+            SET deleted_at = NOW(), updated_at = NOW()
+            WHERE user_id = ? AND client_id = ? AND deleted_at IS NULL AND version = ?
+            RETURNING artifact_id
+        `, [user.id, clientId, version]);
+        if (!deleted) {
+            const existing = await currentDocumentVersion(user.id, clientId, trx);
+            if (existing) throw documentError('公文已更新，请刷新列表并核对最新内容后再删除。', 409, 'OFFICIAL_WRITING_DOCUMENT_CONFLICT');
+            return false;
+        }
+        if (deleted.artifact_id) {
+            await trx.execute(`
+                UPDATE agent_artifacts
+                SET status = 'deleted', updated_at = NOW()
+                WHERE id = ? AND user_id = ? AND type = 'official_writing' AND run_id IS NULL
+            `, [deleted.artifact_id, user.id]);
+        }
+        return true;
+    });
 }
 
 module.exports = {

@@ -29,7 +29,9 @@ test('自动化执行操作具备幂等键、忙碌锁和网络错误恢复', ()
 
     assert.match(actions, /const agentRunActionLocks = new Set/);
     assert.match(actions, /'Idempotency-Key': createAgentIdempotencyKey\(\)/);
-    assert.match(runners, /'Idempotency-Key': \(typeof createAgentIdempotencyKey === 'function'/);
+    assert.match(runners, /typeof createAgentIdempotencyKey === 'function'/);
+    assert.match(runners, /'Idempotency-Key': submission\.key/);
+    assert.match(runners, /pendingWorkflowSubmissions\.get\(identity\)/);
     assert.match(runners, /const agentWorkflowRunLocks = new Set/);
     assert.match(runners, /setAgentWorkflowRunBusy\(source, true\)/);
     assert.match(actions, /showToast\(error\.message \|\| fallbackMessage, 'error'\)/);

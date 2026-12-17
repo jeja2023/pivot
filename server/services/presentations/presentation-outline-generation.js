@@ -3,8 +3,6 @@
 const { outlinePageCount, buildOutlineMessages, filterOutlineSourceRefs, parsePresentationProposal } = require('./presentation-ai');
 const { prepareGenerationMaterials, materialNotice, confirmedRoster, requireCompleteModelReply } = require('./presentation-generation-coverage');
 
-const OUTLINE_MODEL_TIMEOUT_MS = 300_000;
-
 function outlineOutputTokens(body) {
     return body.guidedOutline === true ? 6500 : Math.min(8000, Math.max(3200, outlinePageCount(body) * 300));
 }
@@ -25,7 +23,7 @@ async function generateOutline(body, model, call, checkpoint = {}) {
     const build = materials => buildOutlineMessages({ ...body, materials });
     const prepared = await prepareGenerationMaterials(body.materials, model, build, maxTokens, call, body.topic, checkpoint);
     await checkpoint.generating?.();
-    let result = await call(build(prepared.materials), { timeoutMs: OUTLINE_MODEL_TIMEOUT_MS });
+    let result = await call(build(prepared.materials), {});
     const parseModelOutline = () => filterOutlineSourceRefs(parsePresentationProposal(requireCompleteModelReply(result).content, {
         title: body.topic, templateId: body.templateId, template: body.template, aspectRatio: body.aspectRatio, language: body.language
     }), body.materials);
@@ -39,8 +37,7 @@ async function generateOutline(body, model, call, checkpoint = {}) {
             ? [...build(prepared.materials), { role: 'user', content: '上一份大纲输出达到长度上限被截断。请精简每页要点表述并确保返回完整闭合的 JSON 对象。' }]
             : buildAiJsonRepairMessages(result.content), {
             sourceSuffix: truncated ? '_truncate_retry' : '_json_repair',
-            maxTokens: Math.min(8192, maxTokens + 1500),
-            timeoutMs: OUTLINE_MODEL_TIMEOUT_MS
+            maxTokens: Math.min(8192, maxTokens + 1500)
         });
         outline = parseModelOutline();
     }

@@ -262,11 +262,14 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
                 getTaskTransactionForUser,
                 recordTaskTransactionVerification
             } = require('./agent-task-transactions');
-            let taskTransaction = await getTaskTransactionForUser(transactionId, transactionUser, executor);
-            signal?.throwIfAborted();
-            if (taskTransaction && ['executing', 'verifying'].includes(taskTransaction.status)) {
-                taskTransaction = await recordTaskTransactionVerification(transactionId, transactionUser, report, executor);
-            }
+            // 显式预算截止和正常收尾可能同时到达。锁内复核状态，避免旧读数重复推进同一事务。
+            const advance = async trx => {
+                const current = await getTaskTransactionForUser(transactionId, transactionUser, trx, { forUpdate: true });
+                signal?.throwIfAborted();
+                if (!current || !['executing', 'verifying'].includes(current.status)) return current;
+                return recordTaskTransactionVerification(transactionId, transactionUser, report, trx);
+            };
+            let taskTransaction = executor ? await advance(executor) : await transaction(advance);
             if (taskTransaction?.status === 'awaiting_commit') {
                 const hasPendingEffect = taskTransaction.effects.some(effect => (
                     effect.commitMode !== 'preview' && effect.status !== 'committed'

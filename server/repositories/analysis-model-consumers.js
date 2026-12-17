@@ -90,8 +90,31 @@ async function successfulRun(trx, job) {
     }
 }
 
+async function beginRefresh({ runId, scheduleId, dashboardId, userId, nextRunAt }) {
+    return transaction(async trx => {
+        if (scheduleId) {
+            const claimed = await trx.execute(`UPDATE analysis_refresh_schedules SET last_status='running',last_error='',last_run_at=clock_timestamp(),
+                next_run_at=?,updated_at=NOW() WHERE id=? AND dashboard_id=? AND user_id=? AND status='active'`, [nextRunAt, scheduleId, dashboardId, userId]);
+            if (!claimed) throw biError('ANALYSIS_MODEL_SCHEDULE_CHANGED', '刷新计划已暂停或变化，请重新检查。', 409);
+        }
+        await trx.execute(`INSERT INTO analysis_refresh_runs (id,schedule_id,dashboard_id,user_id,status,created_at,updated_at,started_at)
+            VALUES (?,?,?,?,'running',NOW(),NOW(),COALESCE((SELECT last_run_at FROM analysis_refresh_schedules WHERE id=?),clock_timestamp()))`,
+        [runId, scheduleId, dashboardId, userId, scheduleId]);
+    });
+}
+
+async function finishSchedule(trx, runId, status) {
+    if (status === 'running') return;
+    // 运行与计划使用数据库中的同一个开始时间，迟到的旧轮次不能覆盖新轮次或重复计数。
+    await trx.execute(`UPDATE analysis_refresh_schedules s SET last_status=?,last_error=?,
+        failure_count=CASE WHEN ? THEN 0 ELSE s.failure_count+1 END,updated_at=NOW()
+        FROM analysis_refresh_runs r WHERE r.id=? AND r.schedule_id=s.id AND s.user_id=r.user_id
+        AND s.dashboard_id=r.dashboard_id AND s.last_run_at=r.started_at AND s.last_status='running'`,
+    [status, status === 'succeeded' ? '' : '部分或全部项目刷新失败，请查看仪表盘结果。', status === 'succeeded', runId]);
+}
+
 async function settleRefreshRuns(trx, job) {
-    const runs = await trx.query(`SELECT * FROM analysis_refresh_runs WHERE user_id=? AND status='running' AND EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(result_json->'items','[]'::jsonb)) item WHERE item->>'runId'=?) FOR UPDATE SKIP LOCKED`, [job.user_id, job.id]);
+    const runs = await trx.query(`SELECT * FROM analysis_refresh_runs WHERE user_id=? AND status='running' AND EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(result_json->'items','[]'::jsonb)) item WHERE item->>'runId'=?) ORDER BY id FOR UPDATE`, [job.user_id, job.id]);
     for (const run of runs) {
         const snapshot = run.result_json;
         const items = [];
@@ -108,8 +131,9 @@ async function settleRefreshRuns(trx, job) {
         const completed = { ...snapshot, items, status };
         await trx.execute('UPDATE analysis_refresh_runs SET status=?,result_json=?::jsonb,completed_at=NOW(),updated_at=NOW() WHERE id=?', [status, JSON.stringify(completed), run.id]);
         await trx.execute("UPDATE analysis_dashboards SET last_snapshot_json=?::jsonb,updated_at=NOW() WHERE id=? AND last_snapshot_json->>'runId'=?", [JSON.stringify(completed), run.dashboard_id, run.id]);
+        if (run.schedule_id) await finishSchedule(trx, run.id, status);
         await audit(trx, { userId: job.user_id, modelId: job.model_id, runId: job.id, action: 'model_dashboard_refresh_completed', outcome: status, details: { refreshId: run.id, dashboardId: run.dashboard_id } });
     }
 }
 
-module.exports = { dependencies, view, saveView, removeView, dashboard, item, saveItem, recordItemRun, successfulRun, settleRefreshRuns };
+module.exports = { dependencies, view, saveView, removeView, dashboard, item, saveItem, recordItemRun, successfulRun, settleRefreshRuns, beginRefresh, finishSchedule };

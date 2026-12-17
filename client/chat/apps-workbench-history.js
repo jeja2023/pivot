@@ -17,7 +17,8 @@ function pushOfficialWritingUndoSnapshot({ typing = false, target = '' } = {}) {
     }
     const snapshot = officialWritingTextSnapshot();
     const previous = officialWritingUndoStack[officialWritingUndoStack.length - 1];
-    if (!previous || previous.source !== snapshot.source || previous.draft !== snapshot.draft) officialWritingUndoStack.push(snapshot);
+    if (!previous || previous.source !== snapshot.source || previous.draft !== snapshot.draft
+        || JSON.stringify(previous.references) !== JSON.stringify(snapshot.references)) officialWritingUndoStack.push(snapshot);
     if (officialWritingUndoStack.length > OFFICIAL_WRITING_HISTORY_LIMIT) officialWritingUndoStack.shift();
     while (officialWritingUndoStack.length > 1 && officialWritingDocument.bytes(officialWritingUndoStack) > 4 * 1024 * 1024) officialWritingUndoStack.shift();
     officialWritingRedoStack.length = 0;
@@ -57,14 +58,17 @@ function applyOfficialWritingHistory(direction) {
 function recordOfficialWritingAutoSave({ force = false, state = officialWritingState } = {}) {
     const draft = String(state.draft || '');
     const source = String(state.source || '');
-    if (!draft.trim() && !(force && source.trim())) return true;
+    if (!force && (!draft.trim() || (state.clearedHistoryDigest && state.clearedHistoryDigest === officialWritingDocument.digest(JSON.stringify([draft, source]))))) return true;
     const last = state.autoSaves?.[0];
-    if (last?.draft === draft && (!force || resolveOfficialWritingVersionSource(last, state) === source)) return true;
+    const references = officialWritingDocument.referenceSnapshot(state);
+    if (last?.draft === draft && resolveOfficialWritingVersionSource(last, state) === source
+        && JSON.stringify(last.references) === JSON.stringify(references)) return true;
     if (!force && last && Date.now() - Date.parse(last.createdAt) < 30000) return;
     const entry = { id: `autosave-${Date.now()}-${Math.random().toString(16).slice(2)}`, name: `${getOfficialWritingDocType()}自动草稿`,
-        draft, source, createdAt: new Date().toISOString() };
+        draft, source, references, createdAt: new Date().toISOString() };
     const compact = officialWritingDocument.normalize({ ...state, autoSaves: [entry, ...(state.autoSaves || [])] });
     if (force && !compact.autoSaves.some(version => version.id === entry.id)) return false;
+    delete state.clearedHistoryDigest;
     state.autoSaves = compact.autoSaves;
     state.versions = compact.versions;
     state.materialVersions = compact.materialVersions;
@@ -76,11 +80,16 @@ function resolveOfficialWritingVersionSource(version, state = officialWritingSta
 }
 
 async function clearOfficialWritingHistory() {
-    if (!await window.Pivot.legacy.showConfirm?.('清理历史版本', '保留当前正文和材料，清理全部手动版本与自动草稿？')) return;
-    officialWritingState.versions = [];
-    officialWritingState.autoSaves = [];
-    officialWritingState.materialVersions = {};
-    saveOfficialWritingState({ immediate: true, saveReason: 'clear_history' });
-    renderOfficialWritingVersions();
+    const doc = getActiveOfficialWritingDoc();
+    if (!doc || !await window.Pivot.legacy.showConfirm?.('清理历史版本', '保留当前正文和材料，清理全部手动版本与自动草稿？')) return;
+    if (doc !== getActiveOfficialWritingDoc() || !isOfficialWritingEditorBound()) return;
+    const cleared = { ...doc.state, versions: [], autoSaves: [], materialVersions: {},
+        clearedHistoryDigest: officialWritingDocument.digest(JSON.stringify([doc.state.draft, doc.state.source])) };
+    const saved = await scheduleOfficialWritingDocumentSave(doc, { immediate: true, saveReason: 'clear_history', restoredState: cleared });
+    if (doc !== getActiveOfficialWritingDoc()) return;
+    if (!saved) return showToast('清理未确认，历史记录已保留，请核对后重试', 'warning');
+    officialWritingState = doc.state;
+    invalidateOfficialWritingComparison();
+    renderOfficialWritingWorkspace();
     showToast('历史版本已清理，当前正文与材料已保留');
 }

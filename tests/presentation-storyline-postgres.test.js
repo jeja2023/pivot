@@ -24,6 +24,19 @@ async function create(f, overrides = {}) {
 function response(f) { return { content: JSON.stringify({ summary: '明确下一步安排', slideOrder: f.document.content.slides.map(slide => slide.id), updates: [{ slideId: f.document.content.slides[0].id, reason: '从泛泛说明改为具体行动', intent: { purpose: '形成下一步行动', takeaway: '先核对材料再推进', stage: 'action', relation: 'sequence', bridgeToNext: '结束汇报', durationSeconds: 30 }, textEdits: [{ elementId: 'title', text: '明确下一步安排' }] }] }), usage: { total_tokens: 9 } }; }
 async function propose(f) { const task = await create(f); await tasks.run(f.user, f.document.id, task.id, { callModel: async () => response(f) }); return tasks.get(f.user, f.document.id, task.id); }
 
+test('故事线活跃任务按当前租约续期，失去租约的执行者不能延长等待', options, async () => {
+    const f = await fixture(), task = await create(f);
+    const lease = crypto.randomUUID();
+    await repository.claim(f.user, task.id, lease);
+    const before = await store.getForUser(task.id, f.user);
+    assert.equal(await repository.renew(f.user, task.id, 'old'), null);
+    assert.ok(await repository.renew(f.user, task.id, lease));
+    const active = await store.getForUser(task.id, f.user);
+    assert.ok(Date.parse(active.expiresAt) > Date.parse(before.expiresAt));
+    await repository.discard(f.user, task.id);
+    assert.equal(await repository.renew(f.user, task.id, lease), null);
+});
+
 test('取消后立即重建时，恢复查询总是返回新任务而非同秒的旧任务', options, async () => {
     const f = await fixture(), first = await create(f);
     await repository.discard(f.user, first.id);

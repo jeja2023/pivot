@@ -2,6 +2,7 @@
 // ===== 多文档库管理 =====
 
 function hydrateOfficialWritingForm() {
+    officialWritingFormDocument = getActiveOfficialWritingDoc();
     const type = document.getElementById('official-writing-type');
     const standard = document.getElementById('official-writing-standard');
     const materialSource = document.getElementById('official-writing-material-source');
@@ -33,7 +34,7 @@ function updateOfficialWritingModeControls() {
 
 // 发文要素表单（版头 + 版记）字段 id 与 state.meta 键的映射。
 const OFFICIAL_WRITING_META_FIELD_IDS = {
-    titleBreaks: 'official-writing-meta-title-breaks',
+    documentTitle: 'official-writing-meta-document-title', titleBreaks: 'official-writing-meta-title-breaks',
     secrecy: 'official-writing-meta-secrecy',
     urgency: 'official-writing-meta-urgency',
     issuer: 'official-writing-meta-issuer',
@@ -64,6 +65,7 @@ function syncOfficialWritingMetaFromInputs() {
 }
 
 function syncOfficialWritingStateFromInputs(options = {}) {
+    if (!isOfficialWritingEditorBound()) return;
     // 同步即包含整库持久化，使任何待执行的去抖任务变为冗余，清掉以免重复触发。
     if (officialWritingAnalysisDebounceTimer) {
         clearTimeout(officialWritingAnalysisDebounceTimer);
@@ -75,6 +77,7 @@ function syncOfficialWritingStateFromInputs(options = {}) {
     officialWritingState.materialSource = getOfficialWritingMaterialSource();
     officialWritingState.requirements = getOfficialWritingRequirements();
     officialWritingState.source = getOfficialWritingText('official-writing-source');
+    if (!officialWritingState.source.trim()) officialWritingState.references = [];
     officialWritingState.draft = getOfficialWritingText('official-writing-draft');
     syncOfficialWritingMetaFromInputs();
     updateOfficialWritingModeControls();
@@ -177,8 +180,8 @@ function computeOfficialWritingComplianceRisks() {
         risks.push({ id: 'empty-draft', level: '提示', title: '正文稿为空', detail: '请先起草或粘贴正文稿，再进行审校和导出。', start: 0, end: 0, suggestion: '可先套用结构化模板或点击 AI 起草。' });
         return risks;
     }
-    const firstLine = draft.split(/\r?\n/).find(line => line.trim()) || '';
-    const firstLineStart = draft.indexOf(firstLine);
+    const firstLine = officialWritingState.meta?.documentTitle || draft.split(/\r?\n/).find(line => line.trim()) || '';
+    const firstLineStart = Math.max(0, draft.indexOf(firstLine));
     if (!/关于.+的/.test(firstLine) && firstLine.length < 8) {
         risks.push({ id: 'weak-title', level: '中', title: '标题信息偏弱', detail: '标题建议明确事项和文种，例如“关于……的通知/请示/报告”。', start: firstLineStart, end: firstLineStart + firstLine.length, suggestion: `建议改为“关于【事项】的${getOfficialWritingDocType()}”。` });
     }
@@ -429,6 +432,9 @@ function renderOfficialWritingMaterials() {
     const preview = document.getElementById('official-writing-material-preview');
     if (preview) preview.textContent = compactTextPreview(sourceText, 120) || '暂无材料';
     syncOfficialWritingMaterialEditor(sourceText);
+    const status = document.getElementById('official-writing-material-import-status');
+    status?.querySelectorAll('button').forEach(button => button.remove());
+    renderOfficialWritingImportReviews(status, getActiveOfficialWritingDoc());
     const materialCards = document.getElementById('official-writing-material-card-list');
     if (materialCards) {
         PivotSafeHtml.setHtml(materialCards, segments.map(segment => `

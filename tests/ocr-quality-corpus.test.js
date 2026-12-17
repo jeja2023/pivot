@@ -25,7 +25,7 @@ const OCR_GOLDEN_CASES = Object.freeze(CATEGORY_SPECS.flatMap(([category, docume
     }
 }))));
 
-test('OCR 黄金夹具覆盖 60 份脱敏材料和不少于 200 个计划页面', () => {
+test('OCR 黄金集计划包含 60 个样本定义和不少于 200 个计划页面', () => {
     assert.equal(OCR_GOLDEN_CASES.length, 60);
     assert.ok(OCR_GOLDEN_CASES.reduce((sum, item) => sum + item.pages, 0) >= 200);
     assert.equal(new Set(OCR_GOLDEN_CASES.map(item => item.category)).size, 12);
@@ -43,6 +43,15 @@ test('OCR 质量评估计算字符错误率 关键字段和阅读顺序', () => 
     const summary = summarizeGoldenResults([result]);
     assert.equal(summary.passed, 1);
     assert.equal(summary.averageCer, 0);
+});
+
+test('零值、单块缺失或重复阅读位置不能误判为通过', () => {
+    const expected = { text: 'x', fields: { n: 0 }, readingOrder: ['only'] };
+    const actual = { ...expected, fields: { n: '0' } };
+    assert.equal(evaluateGoldenCase({ expected, actual }).pass, true);
+    for (const patch of [{ fields: {} }, { fields: { n: '' } }, { readingOrder: [] }, { readingOrder: ['only', 'only'] }]) {
+        assert.equal(evaluateGoldenCase({ expected, actual: { ...actual, ...patch } }).pass, false);
+    }
 });
 
 module.exports = { OCR_GOLDEN_CASES };

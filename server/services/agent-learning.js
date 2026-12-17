@@ -1,3 +1,4 @@
+const { auxiliaryTimeoutMs } = require('./model-timeouts');
 const crypto = require('crypto');
 const { query, queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
@@ -123,7 +124,7 @@ async function enqueueAgentLearningJob(user, sourceRunId, triggerType = 'success
         requestedVariables: options.variables || {},
         evaluationRunId: String(options.evaluationRunId || options.evaluation_run_id || '').trim().slice(0, 128)
     };
-    await execute(`INSERT INTO agent_learning_jobs (id, user_id, tenant_id, source_run_id, trigger_type, status, attempts, max_attempts, next_run_at, model_id, budget_snapshot, result_summary, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?)`, [id, userId, user.tenant_id || run.tenant_id || null, runId, trigger, MAX_JOB_ATTEMPTS, now, modelId, JSON.stringify({ maxTokens: 3000, timeoutMs: 120000 }), JSON.stringify(resultSummary), now, now]);
+    await execute(`INSERT INTO agent_learning_jobs (id, user_id, tenant_id, source_run_id, trigger_type, status, attempts, max_attempts, next_run_at, model_id, budget_snapshot, result_summary, created_at, updated_at) VALUES (?, ?, ?, ?, ?, 'queued', 0, ?, ?, ?, ?, ?, ?, ?)`, [id, userId, user.tenant_id || run.tenant_id || null, runId, trigger, MAX_JOB_ATTEMPTS, now, modelId, JSON.stringify({ maxTokens: 3000, timeoutMs: auxiliaryTimeoutMs() }), JSON.stringify(resultSummary), now, now]);
     return { scheduled: true, deduped: false, job: serializeLearningJob(await queryOne('SELECT * FROM agent_learning_jobs WHERE id = ?', [id])) };
 }
 
@@ -190,7 +191,7 @@ function buildDeterministicCandidate(calls, run, requestedKind = '') {
     const tools = [...new Set(eligible.map(call => call.tool_name))].slice(0, 8);
     const capabilities = [...new Set(tools.flatMap(tool => resolveRegisteredToolCapabilities(tool)))].slice(0, 20);
     const title = String(run.title || run.goal || '').trim().slice(0, 80) || `个人经验：${tools[0] || '任务整理'}`;
-    const summary = `从一次成功执行路径提取：${tools.join(' → ') || '无可复用只读工具'}。`;
+    const summary = tools.length ? `从一次成功执行路径提取：${tools.join(' → ')}。` : '';
     const instructions = [
         '适用于：与来源任务同类、且输入条件完整的任务。',
         `推荐步骤：${tools.join(' → ')}`,
@@ -225,7 +226,7 @@ function buildDeterministicCandidate(calls, run, requestedKind = '') {
     };
 }
 
-async function reflectCandidate(run, calls, requestedKind, user, modelCfg, corrections = []) {
+async function reflectCandidate(run, calls, requestedKind, user, modelCfg, corrections = [], timeoutMs = auxiliaryTimeoutMs()) {
     const fallback = buildDeterministicCandidate(calls, run, requestedKind);
     if (!modelCfg) return fallback;
     const evidence = calls.slice(0, 20).map(call => ({ tool: call.tool_name, status: call.status, idempotent: Boolean(call.idempotent), safeForLearning: isSafeLearningCall(call), risk: Number(call.risk_level || 0) }));
@@ -234,7 +235,7 @@ async function reflectCandidate(run, calls, requestedKind, user, modelCfg, corre
         { role: 'user', content: JSON.stringify({ goal: String(run.goal || '').slice(0, 1000), title: String(run.title || '').slice(0, 200), requestedKind, evidence, corrections: corrections.slice(0, 3).map(item => String(item).slice(0, 1000)), fallback: { title: fallback.title, tools: fallback.tools, capabilities: fallback.capabilities, instructions: fallback.instructions } }) }
     ];
     try {
-        const output = await callModelText(modelCfg, messages, { user, maxTokens: 2200, responseFormat: { type: 'json_object' } });
+        const output = await callModelText(modelCfg, messages, { user, monitorSource: 'agent_learning', taskId: run.id, timeoutMs, signal: AbortSignal.timeout(timeoutMs), maxTokens: 2200, responseFormat: { type: 'json_object' } });
         const parsed = parseJsonObject(output);
         if (!parsed || !['skill', 'workflow', 'memory'].includes(String(parsed.kind || ''))) return fallback;
         if (String(parsed.kind) === 'workflow' && requestedKind !== 'workflow') return fallback;
@@ -305,7 +306,9 @@ async function processAgentLearningJob(row, options = {}) {
     const feedbackRows = await query(`SELECT correction, modified_answer FROM agent_feedback WHERE user_id = ? AND run_id = ? AND source = 'user' ORDER BY updated_at DESC LIMIT 3`, [row.user_id, run.id]);
     const corrections = feedbackRows.flatMap(item => [item.correction, item.modified_answer])
         .map(item => String(item || '').trim()).filter(item => item && !hasSensitiveContent(item));
-    const candidate = stored.candidate || await reflectCandidate(run, calls, requestedKind, user, modelCfg, corrections);
+    const savedLimit = Number(parseJson(row.budget_snapshot, {}).timeoutMs);
+    const timeoutMs = Number.isSafeInteger(savedLimit) && savedLimit >= 1000 && savedLimit <= 600000 ? savedLimit : auxiliaryTimeoutMs();
+    const candidate = stored.candidate || await reflectCandidate(run, calls, requestedKind, user, modelCfg, corrections, timeoutMs);
     if (row.trigger_type !== 'explicit' && !(await getAgentLearningSettings(row.user_id)).autoLearning) return setJobResult(row.id, { status: 'completed', resultSummary: { skipped: true, reason: 'learning_disabled_during_reflection' } });
     if (hasSensitiveContent(`${candidate.title || ''}\n${candidate.summary || ''}`) || candidate.kind !== 'memory' && !isSafeLearningInstruction(candidate.instructions)) {
         return setJobResult(row.id, { status: 'completed', resultSummary: { skipped: true, reason: 'unsafe_instruction' } });
@@ -454,14 +457,41 @@ async function maybeArchiveStalePersonalExperiences() {
 async function learnAgentRun(user, runId, options = {}) {
     const scheduled = await enqueueAgentLearningJob(user, runId, 'explicit', options);
     if (!scheduled.scheduled || scheduled.deduped || options.runNow === false) return scheduled;
-    const queued = await queryOne('SELECT * FROM agent_learning_jobs WHERE id = ?', [scheduled.job.id]);
+    if (!options.background) return processManualLearning(scheduled, options);
+    setImmediate(() => processManualLearning(scheduled, options).catch(error => {
+        require('../logger').logger.warn({ jobId: scheduled.job.id, code: error.code }, '后台学习暂未完成，请核对任务状态');
+    }));
+    return scheduled;
+}
+
+function readLearningJob(id, userId) {
+    return queryOne('SELECT * FROM agent_learning_jobs WHERE id = ? AND user_id = ?', [id, userId]);
+}
+
+async function processManualLearning(scheduled, options) {
+    const queued = await readLearningJob(scheduled.job.id, scheduled.job.userId);
     if (queued) {
         const now = getBeijingTimestamp();
         const claimed = await execute("UPDATE agent_learning_jobs SET status = 'analyzing', attempts = attempts + 1, locked_at = ?, locked_by = ?, updated_at = ? WHERE id = ? AND status = 'queued'", [now, `manual:${process.pid}`, now, queued.id]);
-        if (Number(claimed || 0) > 0) await processAgentLearningJob(await queryOne('SELECT * FROM agent_learning_jobs WHERE id = ?', [queued.id]), { kind: options.kind });
+        if (Number(claimed || 0) > 0) {
+            const claimedJob = await readLearningJob(queued.id, scheduled.job.userId);
+            try { await processAgentLearningJob(claimedJob, { kind: options.kind }); }
+            catch (error) {
+                if (!options.background) throw error;
+                await setJobResult(queued.id, { status: 'failed', errorCode: error.code || 'LEARNING_FAILED', errorMessage: '学习处理失败，请查看任务记录。' });
+            }
+        }
     }
-    const job = await queryOne('SELECT * FROM agent_learning_jobs WHERE id = ?', [scheduled.job.id]);
+    const job = await readLearningJob(scheduled.job.id, scheduled.job.userId);
     return { scheduled: true, job: serializeLearningJob(job) };
+}
+
+async function getLearningJobForUser(user, id) {
+    const row = await readLearningJob(id, user.id);
+    if (!row) return null;
+    const { status, resultSummary } = serializeLearningJob(row);
+    const { workflowId, proposalId, autoActivated, excludedTools, skipped } = resultSummary;
+    return { id, status, resultSummary: { workflowId, proposalId, autoActivated, excludedTools, skipped } };
 }
 
 async function listAgentLearningJobs(user, options = {}) {
@@ -525,6 +555,7 @@ module.exports = {
     learnAgentRun,
     isSafeLearningInstruction,
     listAgentLearningJobs,
+    getLearningJobForUser,
     normalizeSettings,
     archiveStalePersonalExperiences,
     maybeArchiveStalePersonalExperiences,

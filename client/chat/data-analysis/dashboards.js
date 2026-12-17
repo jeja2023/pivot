@@ -10,7 +10,7 @@
     let listSequence = 0;
     const viewTypeLabel = value => ({ chart: '图表', pivot: '透视', query: '查询' }[String(value || '')] || '未知类型');
     const scheduleFrequencyLabel = value => ({ interval: '按间隔', cron: '按计划表达式', manual: '手动' }[String(value || '')] || '未知频率');
-    const scheduleStatusLabel = value => ({ succeeded: '成功', partial_success: '部分完成', failed: '失败', never: '尚未运行' }[String(value || '')] || '等待执行');
+    const scheduleStatusLabel = value => ({ succeeded: '成功', partial_success: '部分完成', running: '执行中', failed: '失败', never: '尚未运行' }[String(value || '')] || '等待执行');
     const aggregationLabel = value => ({ sum: '求和', count: '计数', avg: '平均', min: '最小', max: '最大' }[String(value || '')] || '计数');
 
     function activeDashboard() {
@@ -18,7 +18,8 @@
     }
 
     function selectedDataset() {
-        return activeDataset() || state.datasets?.[0] || null;
+        const select = byId('data-analysis-alert-dataset');
+        return select ? state.datasets?.find(item => item.id === select.value) : activeDataset();
     }
 
     function renderDashboardList() {
@@ -77,9 +78,10 @@
     function renderDashboardSnapshot() {
         const box = byId('data-analysis-dashboard-snapshot');
         if (!box) return;
-        const snapshot = activeDashboard()?.lastSnapshot;
+        const dashboard = activeDashboard();
+        const snapshot = dashboard?.lastSnapshot;
         if (!snapshot?.items?.length) { PivotSafeHtml.setHtml(box, ''); return; }
-        PivotSafeHtml.setHtml(box, `<div class="data-analysis-dashboard-snapshot-head">最近刷新：${esc(snapshot.refreshedAt || '—')}</div>${snapshot.items.map(item => `<div class="data-analysis-dashboard-snapshot-row"><strong>${esc(item.title || item.itemId)}</strong><span class="${item.status === 'succeeded' ? 'is-success' : 'is-error'}">${item.status === 'succeeded' ? '本次运行成功' : esc(item.message || item.error || ({ queued: '排队中', running: '执行中', retry_wait: '等待重试', not_run: '尚未运行' })[item.status] || '刷新失败')}</span>${item.sourceType === 'model' && item.result ? `<button class="btn-secondary" type="button" data-analysis-model-item-result="${esc(item.itemId)}">查看精确结果</button>` : ''}${item.previousRunId ? `<button class="btn-secondary" type="button" data-analysis-model-item-history="${esc(item.previousRunId)}">查看上次结果（历史）</button>` : ''}</div>`).join('')}`);
+        PivotSafeHtml.setHtml(box, `<div class="data-analysis-dashboard-snapshot-head">最近刷新：${esc(snapshot.refreshedAt || '—')}</div>${snapshot.items.map(item => app.modeling?.personalSnapshot?.(dashboard, item) || item).map(item => `<div class="data-analysis-dashboard-snapshot-row"><strong>${esc(item.title || item.itemId)}</strong><span class="${item.status === 'succeeded' ? 'is-success' : 'is-error'}">${item.status === 'succeeded' ? '本次运行成功' : esc(item.message || item.error || ({ queued: '排队中', running: '执行中', retry_wait: '等待重试', not_run: '尚未运行' })[item.status] || '刷新失败')}</span>${item.sourceType === 'model' && (item.result || item.canView) ? `<button class="btn-secondary" type="button" data-analysis-model-item-result="${esc(item.itemId)}">查看精确结果</button>` : ''}${item.previousRunId ? `<button class="btn-secondary" type="button" data-analysis-model-item-history="${esc(item.previousRunId)}">查看上次结果（历史）</button>` : ''}</div>`).join('')}`);
     }
 
     function renderSchedulesAndAlerts() {
@@ -102,7 +104,7 @@
                     <span>${esc(aggregationLabel(alert.metricConfig?.aggregation))} ${esc(alert.operator)} ${esc(alert.threshold)}</span>
                 </div>
                 <span class="data-analysis-status-tag">
-                    最近值: ${alert.lastValue === null ? '—' : esc(alert.lastValue)}
+                    最近值 ${alert.lastValue === null ? '—' : esc(alert.lastValue)}${alert.lastTriggeredAt ? ` · 最近触发 ${esc(alert.lastTriggeredAt)}` : ''}
                 </span>
             </div>`;
         if (scheduleBox) PivotSafeHtml.setHtml(scheduleBox, (state.refreshSchedules || []).length ? state.refreshSchedules.map(renderSchedule).join('') : '<div class="data-analysis-empty">暂无刷新计划。点击“添加计划”创建。</div>');
@@ -112,6 +114,14 @@
     function renderAlertFields() {
         const select = byId('data-analysis-alert-field');
         if (!select) return;
+        const source = byId('data-analysis-alert-dataset');
+        if (source) {
+            const selected = source.value;
+            const candidates = state.datasets || [];
+            PivotSafeHtml.setHtml(source, '<option value="">请选择告警数据集</option>' + candidates.map(item =>
+                `<option value="${esc(item.id)}">${esc(item.name)}</option>`).join(''));
+            source.value = candidates.some(item => item.id === selected) ? selected : '';
+        }
         const dataset = selectedDataset();
         const fields = dataset?.columns || [];
         PivotSafeHtml.setHtml(select, [`<option value="">记录数（无需字段）</option>`, ...fields.map(field => `<option value="${esc(field.key)}">${esc(field.name)}</option>`)].join(''));
@@ -141,7 +151,7 @@
             state.activeDashboardId = id;
             state.activeDashboard = dashboardData.dashboard || null;
             state.refreshSchedules = schedules.schedules || [];
-            state.alerts = alerts.alerts || [];
+            state.alerts = (alerts.alerts || []).filter(alert => !alert.dashboardId || alert.dashboardId === id);
             renderDashboards();
         } catch (error) {
             if (sequence === dashboardSequence && !silent) toast(error?.message || '加载仪表盘失败', 'error');
@@ -299,8 +309,13 @@
         if (!dashboard) throw new Error('请先选择仪表盘。');
         const data = await fetchJson(`${API}/dashboards/${encodeURIComponent(dashboard.id)}/refresh`, { method: 'POST' });
         await loadDashboard(dashboard.id, { silent: true });
-        const failed = (data.snapshot?.items || []).filter(item => item.status !== 'succeeded').length;
-        toast(failed ? `仪表盘已刷新，${failed} 个项目失败，请查看快照。` : '仪表盘已完成刷新。', failed ? 'warning' : 'success');
+        const items = data.snapshot?.items || [];
+        const failed = items.filter(item => item.status === 'failed').length;
+        const cancelled = items.filter(item => item.status === 'cancelled').length;
+        const pending = items.filter(item => ['running', 'queued', 'retry_wait', 'cancelling'].includes(item.status)).length;
+        const messages = [pending && `${pending} 项排队或执行中`, failed && `${failed} 项失败`, cancelled && `${cancelled} 项已取消`].filter(Boolean);
+        if (data.alerts?.length) messages.push(`${data.alerts.length} 条告警已触发`);
+        toast(messages.length ? `仪表盘刷新已受理，${messages.join('，')}。` : '仪表盘已完成刷新。', failed || cancelled ? 'warning' : 'success');
     }
 
     async function deleteDashboardItem(itemId) {
@@ -332,7 +347,8 @@
     async function saveAlert() {
         const dataset = selectedDataset();
         if (!dataset) throw new Error('请先选择数据集。');
-        const threshold = Number(byId('data-analysis-alert-threshold')?.value);
+        if (!activeDashboard()) throw new Error('请先选择要关联的仪表盘。');
+        const threshold = Number(byId('data-analysis-alert-threshold')?.value.trim() || NaN);
         if (!Number.isFinite(threshold)) throw new Error('请输入有效的告警阈值。');
         const data = await fetchJson(`${API}/alerts`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -354,6 +370,7 @@
         if (!root || root.dataset.dashboardEventsBound === 'true') return;
         root.dataset.dashboardEventsBound = 'true';
 
+        byId('data-analysis-alert-dataset')?.addEventListener('change', renderAlertFields);
         const sharedCheckbox = byId('data-analysis-dashboard-shared');
         const sharedDetails = byId('data-analysis-dashboard-shared-details');
         if (sharedCheckbox && sharedDetails) {

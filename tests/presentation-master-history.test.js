@@ -225,28 +225,31 @@ test('供应商拒绝上下文时只在归档确实缩小请求后重试，超�
     }
 });
 
-test('PPT 完整制作的非流式请求使用平台完整请求时限，并按实际时限报告超时', async t => {
+test('PPT 自主制稿不设单轮倒计时，保留上游网关超时诊断', async t => {
     const axios = require('axios');
     const { runModelTurn } = require('../server/services/presentations/master/model-turn');
-    const { AGENT_MODEL_REQUEST_TIMEOUT_MS } = require('../server/services/agent-model');
     const current = referenceCheckpoint(0, 0);
-    const hooks = { signal: new AbortController().signal, ensureCurrent: async () => {}, checkpoint: async () => {} };
-    const post = t.mock.method(axios, 'post', async (_url, _body, config) => {
-        throw Object.assign(new Error(`timeout of ${config.timeout}ms exceeded`), { code: 'ECONNABORTED' });
+    const controller = new AbortController();
+    const hooks = { signal: controller.signal, ensureCurrent: async () => {}, checkpoint: async () => {} };
+    const post = t.mock.method(axios, 'post', async () => {
+        throw Object.assign(new Error('网关超时'), { response: { status: 504 } });
     });
     const model = { model_name: 'ppt-timeout-fixture', url: 'http://127.0.0.1:1/v1', context_window_tokens: 256000, max_tokens: 12000 };
 
-    const timeoutSeconds = Math.ceil(AGENT_MODEL_REQUEST_TIMEOUT_MS / 1000);
     await assert.rejects(runModelTurn({ id: 1 }, 'fixture', current, model, hooks, {
         messagesForModel: async () => current.messages
-    }), { code: 'PPT_MASTER_MODEL_TIMEOUT', message: new RegExp(`${timeoutSeconds} 秒`) });
-    assert.equal(post.mock.callCount(), 1);
+    }), { code: 'PPT_MASTER_MODEL_TIMEOUT', message: /504/ });
+    assert.equal(post.mock.callCount(), 3);
+    assert.ok(post.mock.calls.every(call => call.arguments[2].timeout === 0));
     const [, body, config] = post.mock.calls[0].arguments;
     assert.equal(body.stream, false);
-    assert.equal(config.signal, hooks.signal);
-    assert.equal(config.timeout, AGENT_MODEL_REQUEST_TIMEOUT_MS);
-    assert.equal(current.modelRequest.timeoutSeconds, timeoutSeconds);
-    assert.equal(usageDiagnosticsView(current)[0].modelFailureKind, 'local_timeout');
+    assert.equal(config.signal.aborted, false);
+    assert.equal(hooks.signal.aborted, false);
+    controller.abort(new Error('停止完整制作'));
+    assert.ok(post.mock.calls.every(call => call.arguments[2].signal.reason === controller.signal.reason));
+    assert.equal(config.timeout, 0);
+    assert.equal(current.modelRequest.timeoutSeconds, undefined);
+    assert.equal(usageDiagnosticsView(current)[0].modelFailureKind, 'upstream_timeout');
 });
 
 test('超时和熔断保留续跑标记，256K 检查点整理后可以继续写入', async () => {
@@ -255,11 +258,12 @@ test('超时和熔断保留续跑标记，256K 检查点整理后可以继续写
     const hooks = { ensureCurrent: async () => {}, checkpoint: async () => {} };
     const requests = [], operations = [];
     const deps = {
+        retryTransient: true,
         resolveModel: async () => ({ context_window_tokens: 256000, max_tokens: 12000 }),
         callModel: async (_model, messages) => {
             requests.push(estimateMessagesTokens(messages));
             if (requests.length === 1) throw Object.assign(new Error('模型响应超时。'), { code: 'ECONNABORTED' });
-            if (requests.length === 2) throw Object.assign(new Error('模型端点暂时熔断。'), { code: 'AI_ENDPOINT_CIRCUIT_OPEN' });
+            if (requests.length === 2) throw Object.assign(new Error('模型端点暂时熔断。'), { code: 'AI_ENDPOINT_CIRCUIT_OPEN', statusCode: 503 });
             if (requests.length === 3) return { actions: [{ action: 'write', path: 'project/spec_lock.md', text: '方案正文' }] };
             return { complete: { path: 'project/exports/final.pptx' } };
         },
@@ -270,6 +274,8 @@ test('超时和熔断保留续跑标记，256K 检查点整理后可以继续写
     assert.equal(current.steps, 7);
     await assert.rejects(drive({ id: 1 }, 'fixture', current, hooks, deps), { code: 'AI_ENDPOINT_CIRCUIT_OPEN' });
     assert.equal(current.focusModelHistory, true);
+    assert.equal(requests.length, 2);
+    assert.equal(usageDiagnosticsView(current).at(-1).errorCode, 'AI_ENDPOINT_CIRCUIT_OPEN');
     await drive({ id: 1 }, 'fixture', current, hooks, deps);
     assert.equal(current.focusModelHistory, undefined);
     assert.ok(requests[1] < requests[0]);

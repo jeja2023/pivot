@@ -54,8 +54,23 @@ test('已保存的法规版本重建定位时仍使用持久化的真实页跨�
         assert.equal(created.version.extraction_coverage_json.complete, true);
         assert.equal(created.version.extraction_coverage_json.sourcePageCount, 2);
         await mutations.rebuildRegulationArticleLocations({ documentId, versionId: created.version.id });
-        const rows = await query('SELECT page_start,page_end FROM regulation_articles WHERE version_id=?', [created.version.id]);
+        const rows = await query('SELECT id,page_start,page_end FROM regulation_articles WHERE version_id=?', [created.version.id]);
         assert.ok(rows.some(row => Number(row.page_end) === 2));
+        const { createRegulationBatchServer } = require('./helpers/regulations-server');
+        const server = await createRegulationBatchServer();
+        try {
+            const locations = await (await server.read(`articles/${rows[0].id}/locations`)).json();
+            assert.equal(locations.source.isPdf, true);
+            const path = `documents/${documentId}/versions/${created.version.id}/source-preview`;
+            assert.equal(locations.source.previewUrl, '/api/apps/regulations/' + path);
+            const response = await server.read(path);
+            assert.equal(response.status, 200);
+            assert.match(response.headers.get('content-type'), /application\/pdf/);
+            const source = await PDFDocument.load(await response.arrayBuffer());
+            assert.equal(source.getPageCount(), 2);
+        } finally {
+            await server.close();
+        }
     } finally {
         if (documentId) await execute('DELETE FROM regulation_documents WHERE id=?', [documentId]);
         await fs.rm(directory, { recursive: true, force: true });

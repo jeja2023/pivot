@@ -12,7 +12,7 @@ const { invalidFlow } = require('./flow-functions');
 
 async function executeFlow(connection, payload) {
     const started = performance.now(), query = payload.query;
-    const graph = normalizeFlowGraph(query.flowGraph, { definitionNodeIds: new Set(query.definitionNodes.map(node => node.id)), strict: payload.kind === 'node_dataset' });
+    const graph = normalizeFlowGraph(query.flowGraph, { definitionNodeIds: new Set(query.definitionNodes.map(node => node.id)) });
     const plan = resolveExecutionPlan(query.targetNodeId, query.definitionNodes, graph);
     const outputPath = path.join(payload.outputRoot, 'dataset.parquet');
     const datasetTables = new Map();

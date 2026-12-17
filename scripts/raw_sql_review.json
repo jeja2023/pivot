@@ -6,6 +6,33 @@
   "verification": "npm run test:all",
   "entries": [
     {
+      "file": "server/repositories/document-mutations.js",
+      "count": 9,
+      "rationale": "复核与执行器共用作业锁。页级提交沿用持锁连接开启与回滚事务，按作业、所有者、执行代次校验后替换本页文字块，复核计数与分派状态均使用绑定参数。",
+      "verification": "tests/ocr-consistency.test.js 覆盖并发保存、分派、失败页补录与反馈差异。",
+      "reviewedAt": "2026-12-17"
+    },
+    {
+      "file": "server/services/document-processing/page-review.js",
+      "count": 11,
+      "rationale": "页面、任务和当前分派关系在同一事务内校验，按版本写入复核、正文与块对齐状态，按原计划重算覆盖，不拼接用户输入。",
+      "verification": "tests/ocr-consistency.test.js 覆盖并发保存、分派、失败页补录与反馈差异。",
+      "reviewedAt": "2026-12-17"
+    },
+    {
+      "file": "server/services/document-processing/feedback.js",
+      "count": 5,
+      "rationale": "仅系统管理员经受控路由查询已授权且待审核的单条反馈，绑定编号并仅返回经过遮盖的差异摘要。",
+      "verification": "tests/ocr-consistency.test.js 覆盖并发保存、分派、失败页补录与反馈差异。",
+      "reviewedAt": "2026-12-17"
+    },
+    {
+      "file": "server/repositories/pdf-jobs.js",
+      "count": 16,
+      "rationale": "PDF 版本只复用同一账号父作业的输入。按文件编号顺序锁定引用，最后一个版本删除后再释放原件。输出以作业编号、执行轮次、状态及本轮成功清单原子发布。参数均使用绑定，表名固定。",
+      "verification": "tests/pdf-tools-reliability.test.js 覆盖多文件版本删除、分发后部分重试、取消与发布、跨作业来源和输出回读。"
+    },
+    {
       "file": "server/repositories/audit-records.js",
       "count": 9,
       "rationale": "统一审计与分批导出仅拼接固定投影、固定字段及白名单数据源，筛选和审计内容均参数化。跨业务记录仅对系统管理员开放，诊断正文不参与投影。",
@@ -555,9 +582,9 @@
     },
     {
       "file": "server/services/agent-releases.js",
-      "count": 46,
-      "rationale": "技能发布与投影按所有者和名称加事务锁，状态更新及投影刷新原子完成；查询参数化，调用方保留原有权限判定。工作流发布查询保持既有边界。",
-      "verification": "node scripts/run_node_tests.js tests/agent-skill-release-consistency.test.js tests/agent-skill-discovery-integration.test.js tests/project-audit-skills.test.js"
+      "count": 41,
+      "rationale": "技能发布与投影按所有者和名称加事务锁，状态更新及投影刷新原子完成；查询参数化，调用方保留原有权限判定。工作流发布及回退在事务内按工作流标识锁定主记录，参数化更新仅作用于同一工作流的发布事件，历史批次不能覆盖当前指针。",
+      "verification": "node scripts/run_node_tests.js tests/agent-skill-release-consistency.test.js tests/agent-skill-discovery-integration.test.js tests/project-audit-skills.test.js tests/workflow-lifecycle-regressions.test.js"
     },
     {
       "file": "server/services/agent-skill-access.js",
@@ -617,18 +644,24 @@
     },
     {
       "file": "server/services/agent-runtime/run-lifecycle.js",
-      "count": 5,
-      "rationale": "运行状态和租约生命周期使用条件更新，已由运行恢复与取消回归覆盖。"
+      "count": 6,
+      "rationale": "运行状态和租约生命周期使用条件更新。删除已归属的运行时先锁定该用户记忆门禁，按运行来源引用撤回派生记忆并共用删除事务。",
+      "verification": "tests/long-term-memory-consistency.test.js、tests/long-term-memory-vector-write.test.js 与记忆来源及任务回归。",
+      "reviewedAt": "2026-12-16"
     },
     {
       "file": "server/services/long-term-memory/index.js",
-      "count": 32,
-      "rationale": "长期记忆来源、状态和导出查询受用户 scope、来源复核和事务门禁约束。"
+      "count": 31,
+      "rationale": "用户级事务锁下核对候选、同一事实修订与来源证据。抑制匹配同时考虑旧版指纹和消息数组参数，待确认版本引用现有事实。",
+      "verification": "tests/long-term-memory-consistency.test.js、tests/long-term-memory-vector-write.test.js 与记忆来源及任务回归。",
+      "reviewedAt": "2026-12-16"
     },
     {
       "file": "server/services/long-term-memory/memory-source-fingerprints.js",
-      "count": 13,
-      "rationale": "来源 HMAC、复核和撤销必须在同一事务更新证据与记忆状态。"
+      "count": 15,
+      "rationale": "来源变更、复核及恢复在同一用户事务中处理。任务来源以参数化运行标识和用户标识复查，恢复时检查相同范围的新版本。",
+      "verification": "tests/long-term-memory-consistency.test.js、tests/long-term-memory-vector-write.test.js 与记忆来源及任务回归。",
+      "reviewedAt": "2026-12-16"
     },
     {
       "file": "server/services/long-term-memory/memory-sources.js",
@@ -672,14 +705,14 @@
     },
     {
       "file": "server/repositories/mindmaps.js",
-      "count": 33,
-      "rationale": "导图与共享、模板、个人组织信息集中于数据访问层；所有读取按本人或有效授权隔离，编辑权限与共享撤销在产物行锁内复核，CRDT 合并经规范校验后与版本及协作状态同事务提交；参数全部绑定，动态筛选仅拼固定 SQL。",
+      "count": 35,
+      "rationale": "文档更新先锁定原稿再查询协作状态，分页前按去重的资金来源复核权限并绑定可见标识数组。所有读取按本人或有效授权隔离，编辑权限与共享撤销在产物行锁内复核，CRDT 合并经规范校验后与版本及协作状态同事务提交；参数全部绑定，动态筛选仅拼固定 SQL。",
       "verification": "tests/mindmap-workbench.test.js、tests/mindmap-product.test.js、tests/mindmap-browser.test.js 验证数据库权限、并发、协作收敛及撤销；tests/e2e/mindmaps.spec.js 验证真实应用链。"
     },
     {
       "file": "server/repositories/mindmap-product.js",
-      "count": 24,
-      "rationale": "导图与共享、模板、个人组织信息集中于数据访问层；所有读取按本人或有效授权隔离，编辑权限与共享撤销在产物行锁内复核，CRDT 合并经规范校验后与版本及协作状态同事务提交；参数全部绑定，动态筛选仅拼固定 SQL。",
+      "count": 25,
+      "rationale": "个人模板写入按账号串行，按绑定的账号和模板标识更新最近同名记录，保留历史重名数据。所有读取按本人或有效授权隔离，编辑权限与共享撤销在产物行锁内复核，CRDT 合并经规范校验后与版本及协作状态同事务提交；参数全部绑定，动态筛选仅拼固定 SQL。",
       "verification": "tests/mindmap-workbench.test.js、tests/mindmap-product.test.js、tests/mindmap-browser.test.js 验证数据库权限、并发、协作收敛及撤销；tests/e2e/mindmaps.spec.js 验证真实应用链。"
     },
     {
@@ -720,9 +753,9 @@
     },
     {
       "file": "server/services/data-analysis/governance.js",
-      "count": 50,
-      "rationale": "对已通过可见性检查的数据集分批绑定参数查询字段敏感性，保持共享字段过滤规则。",
-      "verification": "tests/data-analysis-list-visibility.test.js 与 tests/data-analysis.test.js 覆盖权限、统计和共享字段过滤。"
+      "count": 51,
+      "rationale": "对可见数据集分批绑定参数查询字段敏感性。刷新登记移入消费者仓库，在提交组件关联后按本次生成的运行编号读取最新状态。告警规则按看板所有者、看板编号和启用状态读取，更新时复查上次触发时间。",
+      "verification": "tests/data-analysis-list-visibility.test.js、tests/data-analysis.test.js 和 tests/bi-modeling-pipeline.test.js 覆盖权限、统计、共享字段过滤与刷新状态。"
     },
     {
       "file": "server/repositories/settings-updates.js",
@@ -774,16 +807,22 @@
       "count": 11
     },
     {
+      "file": "server/repositories/analysis-semantic-jobs.js",
+      "count": 12,
+      "rationale": "语义任务和批次在同一事务中依序锁定，按账号限定重试和取消。执行写入绑定当前代次和尝试次数，动态排除列表仅生成参数占位符，进度按未完成行的并集计算。",
+      "verification": "tests/data-analysis-correctness.test.js 验证跨批行覆盖、重试保留成功批次、取消及旧代次回写隔离。"
+    },
+    {
       "file": "server/repositories/analysis-query-jobs.js",
-      "rationale": "旧单数据集 SQL 保留原行为和授权版本，纳入统一持久预算与服务端发布控制；取消区分用户/系统原因，不提前把运行资源标为结束。SQL 文本作为任务值绑定，动态目录片段仍来自布尔分支。",
-      "verification": "data-analysis-reliability、bi-modeling-budget 与 release-controls 验证 SQL 接纳暂停、领取协议、系统取消和相同队列预算。",
-      "count": 7
+      "rationale": "旧单数据集 SQL 保留原行为和授权版本，纳入统一持久预算与服务端发布控制；取消区分用户/系统原因，不提前把运行资源标为结束。SQL 文本作为任务值绑定，动态目录片段仍来自布尔分支。导出依据当前任务的账号、数据集及固定文件路径读取原执行字段范围。",
+      "verification": "data-analysis-reliability、bi-modeling-budget 与 release-controls 验证 SQL 接纳暂停、领取协议、系统取消和相同队列预算。data-analysis-correctness 覆盖后台导出和来源变更。",
+      "count": 8
     },
     {
       "file": "server/repositories/analysis-assets.js",
-      "count": 1,
-      "rationale": "资产目录 SQL 预筛选和统一可见性继续生效，返回前按当前主体及资产批量核对独立确认，恢复旧客户端也不能读取历史共享配置。",
-      "verification": "security-journal 恢复默认关闭，pipeline 和 data-analysis 资产消费与共享；authorization 当前撤权和响应复核。"
+      "count": 2,
+      "rationale": "历史清洗结果按已授权输出标识和所有者核对唯一清洗记录的输入输出行数。资产目录 SQL 预筛选和统一可见性继续生效，返回前按当前主体及资产批量核对独立确认，恢复旧客户端也不能读取历史共享配置。",
+      "verification": "security-journal 恢复默认关闭，pipeline 和 data-analysis 资产消费与共享。authorization 当前撤权和响应复核。data-analysis-correctness 校验旧清洗行数及截断限制。"
     },
     {
       "file": "server/repositories/analysis-production-models.js",
@@ -823,14 +862,14 @@
     },
     {
       "file": "server/repositories/analysis-model-sharing.js",
-      "count": 9,
-      "rationale": "复用现有单位和个人共享范围；业务复核绑定所有者、另一位有实际来源权限的复核者、语义及规则与范围摘要，不赋予模型修改权。复核和共享变更连同审计在事务落库。",
+      "count": 10,
+      "rationale": "复核和共享变更连同审计在事务落库。按当前所有者、本次检查、模型、语义、规则、范围和业务联系人绑定参数查询已批准的证据，发布事务仍需复查复核者当前权限。",
       "verification": "tests/bi-modeling-pipeline.test.js 验证缺来源权限不能复核、不能自审、确认项完整、证据不可改写及解除共享立即拒绝。"
     },
     {
       "file": "server/repositories/analysis-model-consumers.js",
-      "count": 24,
-      "rationale": "对象和固定消费者共用行锁及不可变引用；完整性扫描有持久游标、诊断记录和调度互斥，保留策略不删除当前绑定、活动任务、固定报告或备份；所有参数绑定，目录只由受控 CAS 构造。",
+      "count": 27,
+      "rationale": "对象和固定消费者共用行锁及不可变引用。通过用户、看板和计划绑定参数原子登记刷新和开始时间，按运行编号及相同开始时间结算，防止重复计数或旧任务覆盖新结果。",
       "verification": "bi-modeling-integrity 与 bi-modeling-objects 在真实隔离 PostgreSQL 验证读取/GC 竞态、损坏隔离、固定结果保留、游标和活动临时目录保护；pipeline 回归消费者接线。"
     },
     {
@@ -1048,10 +1087,10 @@
     },
     {
       "file": "server/services/agent-triggers.js",
-      "count": 29,
-      "rationale": "文件监听游标仅在相同触发器领取令牌和活动状态下提交，保持每轮扫描与派发预算；数据库触发查询共用精确水位线比较，已有任务去重和租约边界保留。",
-      "verification": "batch-2：自动化触发和文件游标回归通过；新增语句只更新固定字段并使用绑定参数。",
-      "reviewedAt": "2026-11-10"
+      "count": 31,
+      "rationale": "轮询前核对有效领取。数据源变更时清除原领取令牌，接纳事务用触发器、账号、状态和租约限制水位写入，使用参数化查询。文件监听保留原游标和去重边界。",
+      "verification": "node scripts/run_node_tests.js tests/automation-triggers.test.js tests/workflow-lifecycle-regressions.test.js tests/workflow-trigger-events.test.js",
+      "reviewedAt": "2026-12-16"
     },
     {
       "file": "server/services/artifact-source-access.js",
@@ -1059,6 +1098,18 @@
       "rationale": "通用产物访问按原产物所有者读取当前未删除账号，业务来源和任务知识权限继续复用现有校验，公开入口不能借所有权泄漏受治理内容。只有参数化主体 ID 的读取。",
       "verification": "batch-3：来源撤权、匿名分享拒绝、旧链接读取、HTTP 权限状态回归通过。",
       "reviewedAt": "2026-11-10"
+    },
+    {
+      "file": "server/services/regulations/ai-audit.js",
+      "count": 7,
+      "rationale": "问答报告按当前用户和回答编号绑定参数读取已保存的引用、回答与核验记录。只读取报告所需字段，不返回原始上下文或文件路径。",
+      "verification": "tests/regulations-accuracy.test.js 覆盖问答报告引用编号、原文和按用户读取快照。"
+    },
+    {
+      "file": "server/services/regulations/catalog.js",
+      "count": 23,
+      "rationale": "已核对文档可见性和版本归属后，条文序号查询绑定文档、版本、条文三个参数。目录和查找使用固定查询并限制每批条数，治理队列从固定条件表选择，不拼接请求文本。",
+      "verification": "tests/regulations-accuracy.test.js 覆盖跨页定位、章节和查找、按时间筛选、治理列表与精确末页。"
     },
     {
       "file": "server/services/regulations/mutations.js",
@@ -1102,17 +1153,17 @@
     },
     {
       "file": "server/repositories/transcription-jobs.js",
-      "count": 29,
-      "rationale": "转写接纳限额和上传请求去重绑定所有者。后台提交使用租约、状态和有效账号作写入条件，复核与导出读取先限定任务所有者。",
-      "verification": "tests/transcription-workbench.test.js 使用隔离 PostgreSQL、真实 FFmpeg 与请求接口验证。",
-      "reviewedAt": "2026-12-09"
+      "count": 33,
+      "rationale": "上传与重试共享账号锁和接纳限额。延后领取与结果提交均限定有效租约和账号。分页与任务在同一快照按所有者查询，回收仅处理已删除记录并跳过本轮失败项。",
+      "verification": "tests/transcription-reliability.test.js 和 tests/transcription-workbench.test.js 在隔离 PostgreSQL 验证并发接纳、租约、取消、分段恢复、复核筛选与分批回收。",
+      "reviewedAt": "2026-12-17"
     },
     {
       "file": "server/repositories/transcription-terms.js",
-      "count": 12,
-      "rationale": "修订和词条同一事务提交并校验预期版本，个人词条按账号与语言隔离，共享词条经系统管理员审核后按项目名称匹配。",
-      "verification": "tests/transcription-workbench.test.js 验证修订冲突、审核权限与后续任务词表作用域。",
-      "reviewedAt": "2026-12-09"
+      "count": 15,
+      "rationale": "修订和词条同事务写入，锁定同键词条后只对净新增名额计数。项目和账号限定后全量消歧，热词与原文匹配分开限量。分页筛选值使用参数绑定，共享管理由服务层校验角色。",
+      "verification": "tests/transcription-reliability.test.js 和 tests/transcription-workbench.test.js 验证词表满额更新、跨限额冲突、共享分页、修订版本和角色范围。",
+      "reviewedAt": "2026-12-17"
     },
     {
       "file": "server/services/agent-runtime/index.js",
@@ -1335,6 +1386,48 @@
       "rationale": "按北京时间限定最多两个等长的 90 天周期。日期、个人账号均绑定参数，只有超级管理员可读全平台，汇总后按模型名称合并并限制返回数量。",
       "verification": "tests/usage-overview.test.js 验证个人范围、时区边界、跨日去重与两种用量来源，tests/e2e/smoke.spec.js 验证页面筛选。",
       "reviewedAt": "2026-12-12"
+    },
+    {
+      "file": "server/services/agent-data.js",
+      "count": 12,
+      "rationale": "擦除使用同一账号的门禁事务，保留递增修订号，按 user_id 参数清理任务内的记忆快照、策略和结果周期，不删除任务历史。",
+      "verification": "tests/long-term-memory-consistency.test.js、tests/long-term-memory-vector-write.test.js 与记忆来源及任务回归。",
+      "reviewedAt": "2026-12-16"
+    },
+    {
+      "file": "server/services/long-term-memory/memory-jobs.js",
+      "count": 12,
+      "rationale": "队列按执行槽逐条锁定，用户手动处理限本人，后台续租、提交及终态写入均核对数据库中的当前租约。",
+      "verification": "tests/long-term-memory-consistency.test.js、tests/long-term-memory-vector-write.test.js 与记忆来源及任务回归。",
+      "reviewedAt": "2026-12-16"
+    },
+    {
+      "file": "server/services/long-term-memory/memory-maintenance.js",
+      "count": 10,
+      "rationale": "维护按替代生效时间停用旧版，补算按账号开关筛选并在写回时核对正文、用户和活跃状态。",
+      "verification": "tests/long-term-memory-consistency.test.js、tests/long-term-memory-vector-write.test.js 与记忆来源及任务回归。",
+      "reviewedAt": "2026-12-16"
+    },
+    {
+      "file": "server/services/long-term-memory/memory-retrieval-query.js",
+      "count": 7,
+      "rationale": "召回及发出前复查只接受当前账号、有效范围、有效时间和无未复核证据的记录。范围分支使用固定片段，候选标识绑定为数组。",
+      "verification": "tests/long-term-memory-consistency.test.js、tests/long-term-memory-vector-write.test.js 与记忆来源及任务回归。",
+      "reviewedAt": "2026-12-16"
+    },
+    {
+      "file": "server/services/long-term-memory/memory-versions.js",
+      "count": 10,
+      "rationale": "对已锁定的当前用户逐版本复查，事实匹配绑定类型、范围和事实键，替代、撤销、确认与启停条件写入使用同一事务。",
+      "verification": "tests/long-term-memory-consistency.test.js、tests/long-term-memory-vector-write.test.js 与记忆来源及任务回归。",
+      "reviewedAt": "2026-12-16"
+    },
+    {
+      "file": "server/services/memory-governance.js",
+      "count": 6,
+      "rationale": "修改策略时锁定本人门禁，配置和顺序版本同事务写入，字段列表与策略使用参数化 JSON。",
+      "verification": "tests/long-term-memory-consistency.test.js、tests/long-term-memory-vector-write.test.js 与记忆来源及任务回归。",
+      "reviewedAt": "2026-12-16"
     }
   ]
 }

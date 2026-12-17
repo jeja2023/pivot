@@ -12,6 +12,7 @@ const {
 const { normalizeEngine } = require('./ocr');
 const { getOcrVlServiceUrl } = require('./ocr/vl');
 const { parseJson } = require('./files');
+const { numberIn, pageExpression, regions, normalizePagePlan } = require('./pdf/parameters');
 
 function settingInt(key, fallback, min, max) {
     const value = Number.parseInt(getAppSettingValue(key), 10);
@@ -46,7 +47,7 @@ async function updateDocumentProcessingSettings({ patch = {}, userId = null } = 
         vlServiceUrl: value => normalizeOcrServiceUrl(value),
         maxRenderPages: value => Math.min(Math.max(Number.parseInt(value, 10) || DEFAULT_DOCUMENT_PROCESSING_CONFIG.maxRenderPages, 1), 100),
         maxOcrPages: value => Math.min(Math.max(Number.parseInt(value, 10) || DEFAULT_DOCUMENT_PROCESSING_CONFIG.maxOcrPages, 1), 100),
-        confidenceThreshold: value => Math.min(Math.max(Number.parseFloat(value) || DEFAULT_DOCUMENT_PROCESSING_CONFIG.confidenceThreshold, 0), 1),
+        confidenceThreshold: value => Math.min(Math.max(Number.isFinite(Number.parseFloat(value)) ? Number.parseFloat(value) : DEFAULT_DOCUMENT_PROCESSING_CONFIG.confidenceThreshold, 0), 1),
         ocrTimeoutMs: value => Math.min(Math.max(Number.parseInt(value, 10) || DEFAULT_DOCUMENT_PROCESSING_CONFIG.ocrTimeoutMs, 5000), 600000),
         maxConcurrentJobs: value => Math.min(Math.max(Number.parseInt(value, 10) || DEFAULT_DOCUMENT_PROCESSING_CONFIG.maxConcurrentJobs, 1), 8),
         outputRetentionDays: value => Math.min(Math.max(Number.parseInt(value, 10) || DEFAULT_DOCUMENT_PROCESSING_CONFIG.outputRetentionDays, 1), 365)
@@ -116,30 +117,9 @@ function normalizeConfig(config = {}) {
         const source = Array.isArray(value) ? value : (typeof value === 'string' && value.length <= 200_000 ? parseJson(value, []) : []);
         return Array.isArray(source) ? source.slice(0, limit) : [];
     };
-    const redactRegions = asArray(safe.redactRegions, 100).map(region => ({
-        page: Math.max(1, Math.min(Number.parseInt(region?.page, 10) || 1, 300)),
-        x: Math.max(0, Math.min(Number(region?.x || 0), 1)),
-        y: Math.max(0, Math.min(Number(region?.y || 0), 1)),
-        width: Math.max(0, Math.min(Number(region?.width || 0), 1)),
-        height: Math.max(0, Math.min(Number(region?.height || 0), 1)),
-        label: String(region?.label || '').slice(0, 80)
-    })).filter(region => region.width > 0 && region.height > 0);
-    const annotations = asArray(safe.annotations, 100).map(annotation => ({
-        page: Math.max(1, Math.min(Number.parseInt(annotation?.page, 10) || 1, 300)),
-        type: ['highlight', 'note'].includes(String(annotation?.type || '').toLowerCase()) ? String(annotation.type).toLowerCase() : 'highlight',
-        x: Math.max(0, Math.min(Number(annotation?.x || 0), 1)),
-        y: Math.max(0, Math.min(Number(annotation?.y || 0), 1)),
-        width: Math.max(0, Math.min(Number(annotation?.width || 0), 1)),
-        height: Math.max(0, Math.min(Number(annotation?.height || 0), 1)),
-        content: String(annotation?.content || '').slice(0, 2000)
-    })).filter(annotation => annotation.width > 0 && annotation.height > 0);
-    const pagePlan = asArray(safe.pagePlan, 400).map(item => ({
-        sourcePage: Math.max(0, Math.min(Number.parseInt(item?.sourcePage, 10) || 0, 300)),
-        rotation: [0, 90, 180, 270].includes(Number(item?.rotation)) ? Number(item.rotation) : 0,
-        blank: Boolean(item?.blank),
-        width: Math.min(Math.max(Number(item?.width || 0), 0), 2000),
-        height: Math.min(Math.max(Number(item?.height || 0), 0), 2000)
-    })).filter(item => item.blank || item.sourcePage > 0);
+    const redactRegions = regions(safe.redactRegions);
+    const annotations = regions(safe.annotations, true);
+    const pagePlan = normalizePagePlan(safe.pagePlan);
     const outputPermissions = asObject(safe.outputPermissions, {});
     return {
         configVersion: 3,
@@ -154,9 +134,10 @@ function normalizeConfig(config = {}) {
         operation: String(safe.operation || safe.pdfOperation || '').slice(0, 40),
         mode: String(safe.mode || '').toLowerCase() === 'batch' ? 'batch' : 'single',
         requiresPassword: Boolean(String(safe.password || '').trim() || safe.requiresPassword),
-        pages: String(safe.pages || safe.pageRanges || '').slice(0, 500),
-        pageRanges: String(safe.pageRanges || safe.pages || '').slice(0, 500),
-        pageOrder: String(safe.pageOrder || '').slice(0, 500),
+        pages: pageExpression(safe.pages ?? safe.pageRanges),
+        ocrFallback: [true, 'true', '1', 1].includes(safe.ocrFallback),
+        pageRanges: pageExpression(safe.pages ?? safe.pageRanges),
+        pageOrder: pageExpression(safe.pageOrder),
         rotateDegrees: Number.parseInt(safe.rotateDegrees, 10) || 90,
         maxToolPages: Math.min(Math.max(Number.parseInt(safe.maxToolPages, 10) || 100, 1), 300),
         watermarkText: String(safe.watermarkText || '').slice(0, 120),
@@ -172,12 +153,12 @@ function normalizeConfig(config = {}) {
         pageNumberFontSize: Math.min(Math.max(Number(safe.pageNumberFontSize || 10), 6), 36),
         pageNumberMargin: Math.min(Math.max(Number(safe.pageNumberMargin || 28), 0), 300),
         skipCover: safe.skipCover === true || String(safe.skipCover || '').toLowerCase() === 'true',
-        cropLeft: Math.min(Math.max(Number(safe.cropLeft || 0), 0), 10000),
-        cropRight: Math.min(Math.max(Number(safe.cropRight || 0), 0), 10000),
-        cropTop: Math.min(Math.max(Number(safe.cropTop || 0), 0), 10000),
-        cropBottom: Math.min(Math.max(Number(safe.cropBottom || 0), 0), 10000),
-        blankPageAfter: Math.min(Math.max(Number.parseInt(safe.blankPageAfter, 10) || 0, 0), 300),
-        blankPageCount: Math.min(Math.max(Number.parseInt(safe.blankPageCount, 10) || 1, 1), 20),
+        cropLeft: numberIn(safe.cropLeft ?? 0, '裁切左边距', 0, 10000),
+        cropRight: numberIn(safe.cropRight ?? 0, '裁切右边距', 0, 10000),
+        cropTop: numberIn(safe.cropTop ?? 0, '裁切上边距', 0, 10000),
+        cropBottom: numberIn(safe.cropBottom ?? 0, '裁切下边距', 0, 10000),
+        blankPageAfter: numberIn(safe.blankPageAfter ?? 0, '空白页插入位置', 0, 300, true),
+        blankPageCount: numberIn(safe.blankPageCount ?? 1, '空白页数量', 1, 20, true),
         pageSize,
         imageFit: String(safe.imageFit || '').toLowerCase() === 'cover' ? 'cover' : 'contain',
         imageDpi: Math.min(Math.max(Number.parseInt(safe.imageDpi, 10) || 220, 72), 600),
@@ -277,15 +258,16 @@ function serializePage(row) {
 }
 
 function serializeBlock(row) {
+    const text = row.alignment_status === 'unaligned' ? '' : row.effective_text || row.text || '';
     return {
         id: row.id,
         pageId: row.page_id,
         pageNumber: Number(row.page_number || 1),
         sortOrder: Number(row.sort_order || 0),
         blockType: row.block_type || 'line',
-        text: row.effective_text || row.text || '',
+        text,
         rawText: row.raw_text || row.text || '',
-        effectiveText: row.effective_text || row.text || '',
+        effectiveText: text,
         stableKey: row.stable_key || '',
         bbox: parseJson(row.bbox_json, []),
         confidence: row.confidence === null || row.confidence === undefined ? null : Number(row.confidence),

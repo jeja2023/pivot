@@ -61,6 +61,7 @@
         state.summary = null; state.chart = null; state.query = null; state.queryPage = 1; state.pivot = null; state.artifacts = [];
         app.stopAsyncQueryPolling?.();
         state.asyncQueryJobs = [];
+        state.visualQuery = app.createVisualQuery();
         const current = app.captureRequest('detail');
         render();
         if (!id) {
@@ -79,15 +80,6 @@
             state.cleaningRunName = '';
             state.semanticJobs = [];
             state.semanticJob = null;
-            state.visualQuery = {
-                logicalOperator: 'AND',
-                filters: [
-                    { field: '', operator: 'eq', value: '' }
-                ],
-                sortField: '',
-                sortOrder: 'ASC',
-                limit: 100
-            };
             render();
             return true;
         }
@@ -98,13 +90,8 @@
         if (data.dataset?.id !== id) throw new Error('数据集详情不可用，请刷新列表后重试。');
         const index = state.datasets.findIndex(item => item.id === id);
         if (index >= 0) state.datasets[index] = data.dataset;
+        // 详情返回时同一选择周期内可能已有查询和图表结果，只更新元数据。
         state.activeId = id;
-        state.summary = null;
-        state.chart = null;
-        state.query = null;
-        state.queryPage = 1;
-        state.pivot = null;
-        state.artifacts = [];
         state.cleaningQuality = null;
         state.cleaningRules = [];
         state.cleaningPreview = null;
@@ -112,15 +99,6 @@
         state.cleaningDatasetId = id;
         state.cleaningRunName = '';
         state.semanticDatasetId = id;
-        state.visualQuery = {
-            logicalOperator: 'AND',
-            filters: [
-                { field: '', operator: 'eq', value: '' }
-            ],
-            sortField: '',
-            sortOrder: 'ASC',
-            limit: 100
-        };
         render();
         await loadSummary(id);
         if (!current()) return false;
@@ -218,11 +196,13 @@
         if (!view) return;
         const requestedDatasetId = String(options?.datasetId || '').trim();
         const explicitTab = String(options?.tab || options?.view || '').trim();
-        if (!explicitTab && state.modelingHostApp === 'data-modeling') {
-            app.persistActiveTab?.(state.lastAnalysisTab || 'overview');
-        }
         state.modelingHostApp = 'data-analysis';
         let requestedTab = normalizeTab(explicitTab || getStoredActiveTab());
+        // 从应用中心打开「数据分析」且未显式要求进入建模时，不得沿用残留的 modeling，避免误入数据建模应用。
+        if (!explicitTab && requestedTab === 'modeling') {
+            requestedTab = state.lastAnalysisTab && state.lastAnalysisTab !== 'modeling' ? state.lastAnalysisTab : 'overview';
+            app.persistActiveTab?.(requestedTab);
+        }
         const availability = window.Pivot.moduleApi?.('apps.availability');
         if (requestedTab === 'modeling' && availability?.isEnabled && !availability.isEnabled('data-modeling')) requestedTab = 'overview';
         availability?.syncRelatedEntrances?.();
@@ -257,7 +237,8 @@
         }
         if (requestedTab === 'dashboards') await app.loadDashboards?.({ keepActive: true, silent: true });
         if (requestedTab === 'query') await app.loadAsyncQueryJobs?.({ silent: true });
-        const selectedTab = app.getStoredActiveTab?.() || requestedTab;
+        let selectedTab = app.getStoredActiveTab?.() || requestedTab;
+        if (!explicitTab && selectedTab === 'modeling') selectedTab = requestedTab;
         if (typeof app.activateTab === 'function') app.activateTab(selectedTab);
         if (selectedTab === 'cleaning') {
             await app.loadCleaningWorkspace?.(state.cleaningDatasetId || state.activeId, { resetPreview: true });

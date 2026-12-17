@@ -1,11 +1,14 @@
 'use strict';
 
 const { OCR_MODES } = require('./constants');
+const { extractPdfTextByPage } = require('../../document-text');
+const { planPdfOcr } = require('./pdf-ocr-batches');
+const { readBitmap, writePageBuffer } = require('./renderers');
 const { logger } = require('../../logger');
 
 function createOcrJobProcessor(deps) {
     const {
-        createTextOutputs, getBlocks, getJobRow, getPages, getPdfPageMetrics,
+        commitRecognizedPage, createTextOutputs, getBlocks, getJobRow, getPages, getPdfPageMetrics,
         imageFileToPage, insertOcrBlocks, insertPage, isCancelled, isImageExtension, isPdfExtension,
         JOB_STATUSES, JOB_TYPES, parsePageSelection, pagesToText, recognizePage, renderPdfPagesToFiles,
         resolveStoredDocumentPath, sanitizeErrorMessage, touchProgress,
@@ -32,7 +35,9 @@ function createOcrJobProcessor(deps) {
         if (isImageExtension(file.file_ext)) {
             const existing = await getPages(job.id);
             if (existing.length) return existing;
-            const page = await imageFileToPage({ filePath, relativePath: file.file_path, pageNumber: 1 });
+            const page = file.file_ext === '.bmp'
+                ? await writePageBuffer({ userId, jobId: job.id, pageNumber: 1, buffer: await readBitmap(filePath, true) })
+                : await imageFileToPage({ filePath, relativePath: file.file_path, pageNumber: 1 });
             const row = await insertPage({ userId, fileId: file.id, jobId: job.id, ...page, pixelWidth: page.width, pixelHeight: page.height, pdfWidth: Number(page.width || 0) * 72 / Math.max(Number(config.dpi || 220), 72), pdfHeight: Number(page.height || 0) * 72 / Math.max(Number(config.dpi || 220), 72), ocrStatus: job.job_type === JOB_TYPES.OCR ? 'processing' : 'pending' });
             await updateDocumentFileMetadata({ fileId: file.id, userId, pageCount: 1, metadata: { image: { width: page.width, height: page.height } } });
             await updateJobCoverage(job.id, { sourcePageCount: 1, plannedPages: [1] });
@@ -44,7 +49,7 @@ function createOcrJobProcessor(deps) {
         const existingPages = await getPages(job.id);
         const existingByNumber = new Map(existingPages.map(page => [Number(page.page_number), page]));
         const missingPageNumbers = selectedPageNumbers.filter(pageNumber => !existingByNumber.has(pageNumber));
-        const rendered = missingPageNumbers.length ? await renderPdfPagesToFiles({ filePath, userId, jobId: job.id, options: { password: config.password, pageNumbers: missingPageNumbers, maxPages: missingPageNumbers.length, desiredWidth: Math.round(config.dpi * 6.4) } }) : [];
+        const rendered = missingPageNumbers.length ? await renderPdfPagesToFiles({ filePath, userId, jobId: job.id, options: { beforePage: async () => { if (await isCancelled(job.id)) throw new Error('任务已取消'); }, password: config.password, pageNumbers: missingPageNumbers, maxPages: missingPageNumbers.length, desiredWidth: Math.round(config.dpi * 6.4) } }) : [];
         const rows = selectedPageNumbers.filter(pageNumber => existingByNumber.has(pageNumber)).map(pageNumber => existingByNumber.get(pageNumber));
         for (const page of rendered) {
             const metric = metrics.find(item => item.pageNumber === page.pageNumber) || {};
@@ -56,7 +61,7 @@ function createOcrJobProcessor(deps) {
         return rows;
     }
 
-    async function recognizePages({ job, file, pages, config }) {
+    async function recognizePages({ job, file, pages, config, nativeText = new Map() }) {
         const recognizedPages = [];
         const allBlocks = [];
         const failedPages = [];
@@ -68,21 +73,27 @@ function createOcrJobProcessor(deps) {
             try {
                 const imagePath = resolveStoredDocumentPath(page.image_path);
                 if (!imagePath) throw new Error(`第 ${page.page_number} 页预览图不存在，无法进行 OCR。`);
-                const result = await recognizePage(imagePath, { language: config.language, engine: config.engine, ocrMode: config.ocrMode, dpi: config.dpi, timeoutMs: config.timeoutMs, confidenceThreshold: config.confidenceThreshold });
+                const text = nativeText.get(Number(page.page_number));
+                const result = text ? { text, blocks: [], confidence: null, engine: 'native', language: config.language } : await recognizePage(imagePath, { language: config.language, engine: config.engine, ocrMode: config.ocrMode, dpi: config.dpi, timeoutMs: config.timeoutMs, confidenceThreshold: config.confidenceThreshold });
+                if (await isCancelled(job.id)) throw new Error('任务已取消');
                 const issues = analyzeOcrIssues(result, config.confidenceThreshold);
-                const pageNeedsReview = issues.length > 0 || result.confidence === null || result.confidence < config.confidenceThreshold;
+                const pageNeedsReview = issues.length > 0 || (!text && (result.confidence === null || result.confidence < config.confidenceThreshold));
                 needsReview = needsReview || pageNeedsReview;
                 const pageResult = {
                     engine: result.engine, language: result.language,
-                    confidenceSource: result.confidence === null ? 'unknown' : 'engine',
+                    confidenceSource: text ? 'native' : result.confidence === null ? 'unknown' : 'engine',
                     blockCount: result.blocks.length, tables: result.tables || [], quality: result.quality, model: result.model, issues,
                     ...(result.ocrMode ? { ocrMode: result.ocrMode, markdown: result.markdown } : {})
                 };
-                const updatedPage = await updatePageText({ pageId: page.id, text: result.text, rawText: result.text, ocrStatus: pageNeedsReview ? JOB_STATUSES.NEEDS_REVIEW : JOB_STATUSES.SUCCEEDED, processingState: JOB_STATUSES.SUCCEEDED, confidence: result.confidence, result: pageResult, contentRevision: 1, alignmentStatus: 'aligned' });
-                await insertOcrBlocks({ userId: job.user_id, fileId: file.id, jobId: job.id, pageId: page.id, pageNumber: page.page_number, blocks: result.blocks });
+                const updatedPage = await commitRecognizedPage(job, page, async () => {
+                    const row = await updatePageText({ pageId: page.id, text: result.text, rawText: result.text, ocrStatus: pageNeedsReview ? JOB_STATUSES.NEEDS_REVIEW : JOB_STATUSES.SUCCEEDED, processingState: JOB_STATUSES.SUCCEEDED, confidence: result.confidence, result: pageResult, contentRevision: Number(job.content_revision || 1), alignmentStatus: 'aligned' });
+                    await insertOcrBlocks({ userId: job.user_id, fileId: file.id, jobId: job.id, pageId: page.id, pageNumber: page.page_number, blocks: result.blocks, revision: Number(job.content_revision || 1) });
+                    return row;
+                });
                 recognizedPages.push(updatedPage);
                 allBlocks.push(...result.blocks);
             } catch (error) {
+                if (await isCancelled(job.id)) throw error;
                 failedPages.push(Number(page.page_number));
                 const errorMessage = sanitizeErrorMessage(error);
                 if (!firstFailureMessage && errorMessage) firstFailureMessage = errorMessage;
@@ -94,7 +105,7 @@ function createOcrJobProcessor(deps) {
                     ...(error.httpStatus ? { httpStatus: error.httpStatus } : {}),
                     errorMessage
                 }, 'OCR 页面识别失败');
-                await updatePageText({ pageId: page.id, text: '', rawText: '', ocrStatus: JOB_STATUSES.FAILED, processingState: JOB_STATUSES.FAILED, confidence: null, result: { errorCode: error.code || 'OCR_PAGE_FAILED', errorMessage }, contentRevision: 1, alignmentStatus: 'unaligned' });
+                await commitRecognizedPage(job, page, () => updatePageText({ pageId: page.id, text: '', rawText: '', ocrStatus: JOB_STATUSES.FAILED, processingState: JOB_STATUSES.FAILED, confidence: null, result: { errorCode: error.code || 'OCR_PAGE_FAILED', errorMessage }, contentRevision: Number(job.content_revision || 1), alignmentStatus: 'unaligned' }));
             }
             await touchProgress(job.id, 35 + Math.floor(((index + 1) / Math.max(pages.length, 1)) * 50), { processedPages: recognizedPages.length, failedPages: failedPages.length }, Number(job.execution_epoch));
         }
@@ -113,7 +124,16 @@ function createOcrJobProcessor(deps) {
 
     async function processImageOcr({ job, file, filePath, config }) {
         const pages = await preparePagesForJob({ job, file, filePath, config });
-        const recognized = await recognizePages({ job, file, pages, config });
+        const pending = pages.filter(page => page.processing_state !== JOB_STATUSES.SUCCEEDED);
+        const nativeText = new Map();
+        if (pending.length && isPdfExtension(file.file_ext) && config.ocrMode !== OCR_MODES.VL) {
+            const extracted = await extractPdfTextByPage(filePath, {
+                password: config.password, pageNumbers: pending.map(page => Number(page.page_number))
+            });
+            const plan = planPdfOcr(extracted, {}, config.maxOcrPages);
+            for (const page of plan.pages) if (page.source === 'native') nativeText.set(page.pageNumber, page.text);
+        }
+        const recognized = await recognizePages({ job, file, pages: pending, config, nativeText });
         if (!recognized.coverage.processedPageCount) {
             const firstErr = String(recognized.firstFailureMessage || '').trim();
             const errorMessage = firstErr ? `所有页面解析失败：${firstErr.slice(0, 180)}` : '所有页面解析失败，请查看页面错误后重试。';
@@ -122,9 +142,11 @@ function createOcrJobProcessor(deps) {
         const finalPages = await getPages(job.id);
         const blocks = await getBlocks(job.id);
         const currentJob = await getJobRow(job.id);
-        const outputs = await createTextOutputs({ userId: job.user_id, file, job: currentJob, pages: finalPages, blocks });
         const needsReview = finalPages.some(page => page.ocr_status === JOB_STATUSES.NEEDS_REVIEW);
-        return { status: recognized.failedPages.length ? JOB_STATUSES.PARTIAL_SUCCESS : (needsReview ? JOB_STATUSES.NEEDS_REVIEW : JOB_STATUSES.SUCCEEDED), progress: 100, result: { textLength: pagesToText(finalPages).length, outputs, lowConfidence: needsReview, failedPages: recognized.failedPages, coverage: recognized.coverage, truncated: false } };
+        const status = !recognized.coverage.coverageComplete ? JOB_STATUSES.PARTIAL_SUCCESS : (needsReview ? JOB_STATUSES.NEEDS_REVIEW : JOB_STATUSES.SUCCEEDED);
+        if (await isCancelled(job.id)) throw new Error('任务已取消');
+        const outputs = await createTextOutputs({ userId: job.user_id, file: { ...file, page_count: recognized.coverage.sourcePageCount }, job: { ...currentJob, status }, pages: finalPages, blocks });
+        return { status, progress: 100, result: { textLength: pagesToText(finalPages).length, outputs, lowConfidence: needsReview, failedPages: recognized.failedPages, coverage: recognized.coverage, truncated: false } };
     }
 
     return { preparePagesForJob, recognizePages, processImageOcr };

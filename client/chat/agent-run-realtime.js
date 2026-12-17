@@ -87,6 +87,7 @@ async function refreshWatchedDetail(payload) {
         const run = data.run;
         const nodes = currentRunDetailData?.dagNodes || [];
         const changed = run.status !== watch.run.status || run.updated_at !== watch.run.updated_at
+            || run.modelQueueMessage !== watch.run.modelQueueMessage
             || run.event_seq !== watch.run.event_seq || (data.detailLevel === 'progress' && (
                 run.step_count !== (currentRunDetailData?.steps || []).length
                 || run.started_nodes !== nodes.filter(node => node.status !== 'pending').length

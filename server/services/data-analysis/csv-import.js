@@ -59,6 +59,7 @@ async function copyCsvToParquet(csvPath, parquetPath) {
         const columns = fieldKeys.slice(0, MAX_UPLOAD_COLUMNS).map((fieldKey, index) => ({
             key: `c_${index + 1}`,
             name: normalizeHeader(firstRow[fieldKey], index, seen),
+            sourceKey: String(firstRow[fieldKey] ?? '').trim().slice(0, 81),
             index
         }));
         const sourceRowCount = Number((await connection.runAndReadAll(

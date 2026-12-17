@@ -84,6 +84,45 @@ test('真实 PostgreSQL 团队授权、离线协作合并、撤权与会话重�
     } finally { if (created) await execute('DELETE FROM agent_artifacts WHERE id=?', [created.id]); for (const account of [owner, editor, viewer]) await execute('DELETE FROM users WHERE id=?', [account.id]); }
 });
 
+test('不同账号从同一快照并发保存时，原稿、最新快照和协作状态都保留两个分支', async () => {
+    const owner = await user(); const editor = await user();
+    const created = await documents.save(owner, { tree: tree(), requestKey: key() });
+    try {
+        await product.setSharing(owner, created.id, { enabled: true, expectedVersionId: created.versionId, expectedRevision: 1, members: [{ userId: editor.id, role: 'editor' }] });
+        const base = await documents.get(owner, created.id);
+        const changes = [owner, editor].map((actor, index) => {
+            const peer = client(base); const document = crdt.read(peer.doc);
+            document.tree.children[index].text += '已编辑';
+            crdt.write(peer.doc, document);
+            const collaborationUpdate = peer.update(); peer.doc.destroy();
+            return () => documents.save(actor, { artifactId: created.id, expectedVersionId: base.versionId, requestKey: key(), document, collaborationEpoch: base.collaborationEpoch, collaborationUpdate });
+        });
+        let pending;
+        await require('../server/db/client').transaction(async db => {
+            await db.queryOne('SELECT id FROM agent_artifacts WHERE id=? FOR UPDATE', [created.id]);
+            pending = Promise.allSettled(changes.map(change => change()));
+            const deadline = Date.now() + 10000;
+            while (Date.now() < deadline) {
+                await db.queryOne('SELECT pg_stat_clear_snapshot()');
+                const waits = await db.queryOne("SELECT COUNT(*) AS n FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE '%agent_artifacts%FOR UPDATE%'");
+                if (Number(waits.n) >= 2) return;
+                await new Promise(resolve => setTimeout(resolve, 25));
+            }
+            assert.fail('两个保存请求未同时到达原稿锁');
+        });
+        for (const result of await pending) assert.equal(result.status, 'fulfilled', result.reason?.message);
+        const latest = await documents.get(owner, created.id);
+        assert.equal(latest.version, 3);
+        assert.deepEqual(latest.document.tree.children.map(node => node.text), ['甲分支已编辑', '乙分支已编辑']);
+        assert.deepEqual((await documents.snapshot(owner, created.id, latest.versionId)).document, latest.document);
+        const peer = client(latest);
+        try { assert.deepEqual(crdt.read(peer.doc), latest.document); } finally { peer.doc.destroy(); }
+    } finally {
+        await execute('DELETE FROM agent_artifacts WHERE id=?', [created.id]);
+        for (const account of [owner, editor]) await execute('DELETE FROM users WHERE id=?', [account.id]);
+    }
+});
+
 test('收藏、标签和模板按账号隔离，内容快照不受个人整理影响', async () => {
     const owner = await user(); const other = await user(); let created; let template;
     try {
@@ -97,6 +136,12 @@ test('收藏、标签和模板按账号隔离，内容快照不受个人整理�
         assert.ok((await product.templates(owner)).some(item => item.id === template.id)); assert.equal((await product.templates(other)).length, 0);
         await assert.rejects(product.template(other, template.id), error => error.status === 404);
         assert.deepEqual((await product.template(owner, template.id)).tree, created.document.tree);
+        const replacement = await documents.save(owner, { tree: { id: 'root', text: '模板新内容' }, requestKey: key() });
+        try {
+            assert.equal((await product.saveTemplate(owner, { name: '测试个人模板', artifactId: replacement.id })).id, template.id);
+            assert.equal((await product.templates(owner)).length, 1);
+            assert.equal((await product.template(owner, template.id)).tree.text, '模板新内容');
+        } finally { await execute('DELETE FROM agent_artifacts WHERE id=?', [replacement.id]); }
         await product.removeTemplate(owner, template.id); template = null;
         await documents.remove(owner, created.id, created.versionId);
         assert.equal((await documents.list(owner, { scope: 'trash' })).rows[0].id, created.id);

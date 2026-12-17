@@ -123,3 +123,19 @@ test('来源信息 HTTP 接口复用真实会话，参数、旧版本、越权�
         await execute('UPDATE users SET token_version=token_version+1 WHERE id=?', [user.id]); assert.equal((await request()).status, 401);
     } finally { await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }); await cleanupUser(reader); }
 }));
+
+test('发布清单最早水位决定过期，目录、详情和新查询一致', { timeout: 90000 }, () => fixture(async ({ user, model, fact }) => {
+    const { dataIsStale } = require('../server/services/data-analysis/bi/source-metadata');
+    const now = Date.now();
+    const times = [{ updatedAt: new Date(now).toISOString() }, { updatedAt: new Date(now - 1000).toISOString() }];
+    assert.equal(dataIsStale(times, 1, now), false);
+    assert.equal(dataIsStale(times, 1, now + 1), true);
+    await update(user, fact.id, { dataUpdatedAt: new Date(now - 86400000 * 2).toISOString() });
+    const jobs = require('../server/services/data-analysis/bi/jobs');
+    const report = await require('../scripts/test_support/bi_modeling').checked(user, model);
+    await jobs.publishModel({ user, modelId: model.id, body: { expectedVersion: model.version, checkId: report.id, requestKey: crypto.randomUUID() } });
+    const page = await require('../server/services/data-analysis/bi/catalog').page(user, { availability: 'stale' });
+    assert.ok(page.models.some(row => row.id === model.id));
+    assert.equal((await require('../server/services/data-analysis/bi/models').getProductionModel(user, model.id)).model.availability, 'stale');
+    await assert.rejects(jobs.createModelQuery({ user, modelId: model.id, body: { metrics: ['amount'], publishedVersion: 1, requestKey: crypto.randomUUID() } }), { code: 'ANALYSIS_MODEL_DATA_STALE' });
+}));

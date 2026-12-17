@@ -26,7 +26,7 @@ async function propose(user, body = {}, deps = {}) {
         { role: 'user', content: JSON.stringify({ request: prompt, current: sanitized, tools: allowed.map(tool => ({ name: tool.name || tool.fullName, title: tool.title, input: tool.input_schema, output: tool.output_schema })) }) }
     ];
     const fitted = fitMessagesToContextBudget(messages, model, { maxOutputTokens: 6000 }).messages;
-    const text = await (deps.call || callModelText)(model, fitted, { user, usageRef, maxTokens: 6000, temperature: 0.1 });
+    const text = await (deps.call || callModelText)(model, fitted, { user, signal: deps.signal, usageRef, maxTokens: 6000, temperature: 0.1 });
     await (deps.record || recordAgentModelUsage)(user, model, fitted, text, 'workflow_authoring', '', { usage: usageRef.usage });
     let candidate;
     try { candidate = JSON.parse(text.trim().replace(/^```(?:json)?\s*/i, '').replace(/\s*```$/, '')); }

@@ -15,6 +15,7 @@ const { redactTraceValue } = require('./agent-traces');
 const TRIGGER_TYPES = new Set(['webhook', 'file', 'database']);
 const TRIGGER_STATUSES = new Set(['active', 'paused']);
 const MAX_TRIGGERS_PER_USER = 50;
+const databaseSourceFields = ['connectionId', 'query', 'watermarkField'];
 // 入站请求体上限，避免异常大 payload 进入运行参数
 const MAX_WEBHOOK_PAYLOAD_BYTES = 256 * 1024;
 // 单轮轮询最多为一个触发器创建的任务数，防止历史文件一次性灌满队列
@@ -242,13 +243,18 @@ async function updateWorkflowTrigger(triggerId, user, body = {}) {
     const current = await queryOne('SELECT * FROM agent_workflow_triggers WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [triggerId, user.id]);
     if (!current) return null;
     const data = normalizeTriggerPayload({ ...body, triggerType: current.trigger_type });
+    const previous = normalizeTriggerConfig(current.trigger_type, parseJson(current.config_json, {}));
+    const reset = current.trigger_type === 'database' && [...databaseSourceFields, 'initialWatermark']
+        .some(field => previous[field] !== data.config[field]);
     await assertTriggerWorkflowAccess(data.workflowId, user, { active: data.status === 'active' });
     const now = getBeijingTimestamp();
     await execute(`
         UPDATE agent_workflow_triggers
-        SET workflow_id = ?, name = ?, status = ?, config_json = ?, last_error = NULL, updated_at = ?
-        WHERE id = ?
-    `, [data.workflowId, data.name, data.status, JSON.stringify(data.config), now, current.id]);
+        SET workflow_id = ?, name = ?, status = ?, config_json = ?, last_error = NULL, updated_at = ?,
+            watermark = CASE WHEN ? THEN ? ELSE watermark END, claim_token = NULL, claim_expires_at = NULL
+        WHERE id = ? AND user_id = ? AND deleted_at IS NULL
+    `, [data.workflowId, data.name, data.status, JSON.stringify(data.config), now,
+        reset, data.config.initialWatermark || '', current.id, user.id]);
     const updated = await queryOne('SELECT * FROM agent_workflow_triggers WHERE id = ?', [current.id]);
     return formatTrigger(updated);
 }
@@ -392,6 +398,14 @@ async function createTriggerRun(trigger, user, { inputs, goal, dedupeKey, event 
         const run = await createRun({
             user, goal: effectiveGoal, title: trigger.name, runMode: 'dag', workflowId: trigger.workflow_id,
             workflowVersion: 'published', dagInputs, dedupeKey,
+            ...(trigger.claim_token && event.eventType === 'database' ? {
+                commitTriggerOccurrence: async trx => {
+                    const updated = await trx.execute(`UPDATE agent_workflow_triggers SET watermark = ?, updated_at = ?
+                        WHERE id = ? AND user_id = ? AND status = 'active' AND deleted_at IS NULL AND claim_token = ?
+                          AND claim_expires_at > clock_timestamp()`, [event.watermarkAfter, getBeijingTimestamp(), trigger.id, user.id, trigger.claim_token]);
+                    if (!updated) throw Object.assign(invalid('触发器已变更，本次轮询已停止。', 409), { code: 'TRIGGER_CHANGED' });
+                }
+            } : {}),
             metadata: { source: 'trigger', workflowExpectedVersionId: resolved.version_id, triggerId: trigger.id, triggerName: trigger.name, triggerType: trigger.trigger_type, triggerEventId: eventId }
         });
         if (run.deduplicated) {
@@ -603,12 +617,25 @@ async function pollDatabaseTrigger(trigger, executeTool) {
         : Array.isArray(result?.rows)
             ? result.rows
             : Array.isArray(result) ? result : [];
+    // 查询工具已截断时，最大值不能证明更小水位或同水位的记录都已读完。
+    if ([result, structured].some(part => part && (part.truncated || part.limitApplied || part.hasMore || part.__partial || part.complete === false))) {
+        await recordTriggerError(trigger.id, '增量查询未完整返回，已保留原水位。请调整查询范围或行数上限后重试。');
+        return [];
+    }
     if (!rows.length) return [];
 
     const watermarkField = config.watermarkField || 'updated_at';
-    const nextWatermark = selectNextWatermark(rows.map(row => row?.[watermarkField]), watermark);
+    const values = rows.map(row => row?.[watermarkField]);
+    const nextWatermark = selectNextWatermark(values, watermark);
+    if (values.some(value => value == null || !String(value).trim()) ||
+        (watermark && selectNextWatermark([watermark, nextWatermark]) === watermark)) {
+        await recordTriggerError(trigger.id, '增量查询缺少有效水位或水位未前进，请检查水位字段和查询条件。');
+        return [];
+    }
+    const source = inputDigest(databaseSourceFields.map(field => config[field]));
+    if (!await queryOne("SELECT id FROM agent_workflow_triggers WHERE id = ? AND claim_token = ? AND status = 'active' AND deleted_at IS NULL", [trigger.id, trigger.claim_token])) return [];
 
-    const dedupeKey = `trigger:${trigger.id}:${crypto.createHash('sha256').update(`${nextWatermark}:${rows.length}`).digest('hex').slice(0, 32)}`;
+    const dedupeKey = `trigger:${trigger.id}:${crypto.createHash('sha256').update(`${source}:${watermark}:${nextWatermark}:${rows.length}`).digest('hex').slice(0, 32)}`;
     try {
         const run = await createTriggerRun(trigger, user, {
             inputs: { [config.inputName || 'rows']: rows, rowCount: rows.length, watermark: nextWatermark },
@@ -616,7 +643,7 @@ async function pollDatabaseTrigger(trigger, executeTool) {
             dedupeKey,
             event: { eventType: 'database', watermarkBefore: watermark, watermarkAfter: nextWatermark, sourceMeta: { rowCount: rows.length, watermarkField } }
         });
-        // 水位线推进放在任务创建之后，任务创建失败时下轮会重新读取同一批数据
+        // 兼容未提供事务接纳回调的旧调度器和重复接纳，仍校验本次领取标识。
         await execute(`
             UPDATE agent_workflow_triggers
             SET watermark = ?, updated_at = ?
@@ -624,6 +651,7 @@ async function pollDatabaseTrigger(trigger, executeTool) {
         `, [nextWatermark, getBeijingTimestamp(), trigger.id, trigger.claim_token || null]);
         return [run];
     } catch (err) {
+        if (err.code === 'TRIGGER_CHANGED') return [];
         await recordTriggerError(trigger.id, err.message);
         logger.error({ err: err.message, triggerId: trigger.id }, '数据变更触发工作流失败');
         return [];

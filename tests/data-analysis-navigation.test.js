@@ -260,3 +260,58 @@ test('数据建模注册为应用中心独立并列应用，且激活时自动�
     assert.equal(panel.classList.contains('is-modeling-immersive'), true);
     assert.equal(titles.at(-1)?.title, '数据建模');
 });
+
+test('打开数据建模不污染数据分析页签，从应用中心打开数据分析不误入数据建模', async () => {
+    const sessionStorage = createSessionStorage();
+    sessionStorage.setItem('pivot_data_analysis_active_tab', 'modeling');
+    const activated = [];
+    const viewEl = createElement('data-analysis-view');
+    const window = {
+        sessionStorage,
+        Pivot: {
+            legacy: { setAppsSessionValue(k, v) { sessionStorage.setItem(k, v); } },
+            moduleApi(name) {
+                if (name === 'apps.availability') {
+                    return {
+                        ensureEnabled: async () => {},
+                        isEnabled: () => true,
+                        syncRelatedEntrances() {}
+                    };
+                }
+                return {};
+            }
+        }
+    };
+    const context = {
+        window,
+        document: {
+            getElementById: () => null,
+            querySelector: () => null,
+            querySelectorAll: () => []
+        },
+        apiFetch: async () => ({ ok: true, status: 200, json: async () => ({ datasets: [] }) }),
+        API_BASE: '/api',
+        String, Number, Set, URLSearchParams, Promise
+    };
+    vm.runInNewContext(read('client/chat/data-analysis/context.js'), context, { filename: 'client/chat/data-analysis/context.js' });
+    vm.runInNewContext(read('client/chat/data-analysis/core.js'), context, { filename: 'client/chat/data-analysis/core.js' });
+    const app = context.window.Pivot.legacy.PivotDataAnalysis;
+    app.ensureView = () => viewEl;
+    ['renderHeader', 'renderOverview', 'renderControls', 'renderSummary', 'renderQuery', 'renderQueryFields', 'renderPivot', 'renderPivotControls', 'renderChart', 'renderCompare', 'renderHistory'].forEach(fn => {
+        app[fn] = () => {};
+    });
+    app.activateTab = tab => { activated.push(tab); };
+
+    // 即使 sessionStorage 残留 modeling，应用中心打开数据分析必须回退到数据分析页签而非数据建模。
+    await app.showDataAnalysisApp();
+    assert.ok(activated.length > 0);
+    assert.ok(activated.every(tab => tab === 'overview'), `预期全部激活 overview，实际：${activated.join(', ')}`);
+    assert.equal(sessionStorage.getItem('pivot_data_analysis_active_tab'), 'overview');
+
+    // 验证切换到 modeling 不会污染已保存的数据分析页签。
+    const { app: navApp, sessionStorage: navStorage } = createNavigationHarness();
+    navApp.activateTab('chart');
+    assert.equal(navStorage.getItem('pivot_data_analysis_active_tab'), 'chart');
+    navApp.activateTab('modeling');
+    assert.equal(navStorage.getItem('pivot_data_analysis_active_tab'), 'chart');
+});

@@ -71,7 +71,7 @@
         if (job.status !== 'succeeded') throw new Error('查询尚未完成。');
         if (job.resultUnavailable) throw new Error(job.resultUnavailableReason || '来源数据或权限已变化，请重新运行查询。');
         if (job.datasetId !== state.activeId) return;
-        state.query = { columns: job.columns || [], rows: job.previewRows || [], rowCount: (job.previewRows || []).length, totalRowCount: job.rowCount, truncated: Boolean(job.truncated) || Number(job.rowCount) > (job.previewRows || []).length };
+        state.query = { jobId: job.id, jobTruncated: Boolean(job.truncated), columns: job.columns || [], rows: job.previewRows || [], rowCount: (job.previewRows || []).length, totalRowCount: job.rowCount, truncated: Boolean(job.truncated) || Number(job.rowCount) > (job.previewRows || []).length };
         state.queryPage = 1;
         app.renderQuery?.();
         toast('已载入后台查询结果预览；完整结果作为受控产物保留。', 'success');

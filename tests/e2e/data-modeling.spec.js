@@ -45,6 +45,15 @@ test('数据建模工作区通过真实表单完成草稿编辑、冲突保留�
     await form.locator('[name="modeling_name"]').fill('地区');
     await form.locator('[name="modeling_fieldKey"]').selectOption('c_4');
     await form.locator('[type="submit"]').click();
+    const edit = page.locator('[data-modeling-action="dimension"][data-modeling-id]');
+    await edit.click();
+    await form.locator('[name="modeling_fieldKey"]').selectOption('c_1');
+    await form.locator('[type="submit"]').click();
+    expect(await page.evaluate(() => window.Pivot.legacy.PivotDataAnalysis.modeling.state.draft.dimensions[0].memberKeyFields)).toEqual(['c_1']);
+    await edit.click();
+    await form.locator('[name="modeling_fieldKey"]').selectOption('c_4');
+    await form.locator('[type="submit"]').click();
+    expect(await page.evaluate(() => window.Pivot.legacy.PivotDataAnalysis.modeling.state.draft.dimensions[0].memberKeyFields)).toEqual(['c_4']);
     await page.locator('[data-modeling-action="metric"]').click();
     await form.locator('[name="modeling_name"]').fill('实付金额');
     await form.locator('[name="modeling_description"]').fill('订单明细实付金额合计，固定人民币。');

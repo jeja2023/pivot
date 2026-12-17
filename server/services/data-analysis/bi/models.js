@@ -45,11 +45,12 @@ async function getProductionModel(user, modelId, { write = false } = {}) {
             const changed = members.some(member => String(visible.sources[member.nodeId]?.dataset.source_version) !== member.sourceRevision);
             model.dataBinding = binding && { manifestId: binding.manifest_id, revision: Number(binding.revision), checkId: binding.check_id, dataState: binding.data_state, lastRefreshError: binding.last_refresh_error };
             model.dataTimes = members.map(member => ({ nodeId: member.nodeId, ...member.watermark }));
-            model.availability = binding?.data_state === 'source_unavailable' ? 'source_unavailable' : binding?.data_state === 'refresh_failed' ? 'refresh_failed' : binding?.data_state === 'pending' || changed ? 'pending' : 'available';
+            model.availability = binding?.data_state === 'source_unavailable' ? 'source_unavailable' : require('./source-metadata').dataIsStale(model.dataTimes, model.publishedDefinition?.maxStaleness) ? 'stale' : binding?.data_state === 'refresh_failed' ? 'refresh_failed' : binding?.data_state === 'pending' || changed ? 'pending' : 'available';
+            if (model.availability === 'stale') model.message = '发布版数据已超期，请检查来源并刷新后再分析。';
             if (binding?.data_state === 'source_unavailable') model.message = '来源完整性异常，已停止新分析；请联系维护者恢复或重新检查来源。';
         }
         if (model.isOwner) {
-            const latest = await require('../../../repositories/analysis-model-jobs').latestCheck(user.id, modelId, Number(row.version));
+            const latest = await require('../../../repositories/analysis-model-jobs').latestCheck(user.id, modelId, Number(row.version), row.semantic_hash, require('./canonical').canonicalHash(require('./policy').BI_POLICY));
             if (latest) {
                 try { model.latestCheck = await require('./jobs').getModelCheck(user, modelId, latest.id); }
                 catch (error) { if (!error.code?.startsWith('ANALYSIS_')) throw error; }
@@ -78,7 +79,7 @@ async function getProductionModel(user, modelId, { write = false } = {}) {
 async function createProductionModel({ user, body }) {
     const dataset = await getDatasetForUser(user, name(body.factDatasetId, 120, '事实数据集'));
     const initial = body.definition || { nodes: [{ id: 'fact', datasetId: dataset.id, role: 'fact', name: dataset.name, grainKeys: [] }], metrics: [] };
-    const normalized = normalizeModelDefinition(initial, { complete: false });
+    const normalized = normalizeModelDefinition(initial, { complete: false, writing: true });
     if (normalized.definition.nodes.filter(node => node.role === 'fact').length !== 1 || normalized.definition.nodes.find(node => node.role === 'fact').datasetId !== dataset.id) throw biError('ANALYSIS_MODEL_INPUT_INVALID', '新模型需要选择唯一的事实数据集。');
     await repository.create({ id: analysisId('model'), userId: user.id, name: name(body.name, 120, '模型名称'), description: body.description || '', businessOwner: body.businessOwner ? name(body.businessOwner, 120, '业务负责人') : '', maintenanceContact: body.maintenanceContact ? name(body.maintenanceContact, 240, '维护联系人') : '', ...normalized,
         authorize: trx => authorization.authorize(trx, { userId: user.id, definition: normalized.definition, required: allRequired(normalized.definition) }) }).then(row => { normalized.id = row.id; });
@@ -87,7 +88,7 @@ async function createProductionModel({ user, body }) {
 
 async function saveProductionDraft({ user, modelId, body }) {
     await modelForUser(user, modelId, { write: true });
-    const normalized = normalizeModelDefinition(body.definition, { complete: false });
+    const normalized = normalizeModelDefinition(body.definition, { complete: false, writing: true });
     for (const metric of normalized.definition.metrics) metric.maintainerId = Number(user.id);
     const final = normalizeModelDefinition(normalized.definition, { complete: false });
     const canvasLayout = require('./canvas-layout').normalizeCanvasLayout(body.canvasLayout, final.definition);

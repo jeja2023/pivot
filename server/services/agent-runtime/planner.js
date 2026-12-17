@@ -247,7 +247,7 @@ async function synthesizeFinalAnswer(modelCfg, goal, observations, user = null, 
     const fitted = { messages: attachPromptManifest(fitAgentMessages(messages, modelCfg, { maxOutputTokens }), manifestForSections(sections)) };
     require('../agent-skill-contract').assertSkillContextPreserved(options, fitted.messages);
     if (user && runId) {
-        try { await recordPromptInvocation({ runId, user, source: 'agent_summary', manifest: fitted.messages.promptManifest }); } catch (_) {}
+        try { await recordPromptInvocation({ runId, user, taskId: runId, source: 'agent_summary', manifest: fitted.messages.promptManifest }); } catch (_) {}
     }
     const usageRef = {};
     // 最终答案是面向用户的完整回复，不能沿用规划一步的 1200 兜底预算，否则综合

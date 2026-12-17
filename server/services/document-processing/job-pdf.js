@@ -29,7 +29,8 @@ function createPdfJobProcessor(deps) {
         const files = [];
         for (const id of sourceIds) {
             const source = await getDocumentFileForUser(id, job.user_id);
-            if (source) files.push(source);
+            if (!source) throw new Error('部分源文件缺失，请重新上传全部输入文件。');
+            files.push(source);
         }
         if (!files.length) throw new Error('PDF 工具任务的源文件不存在，请重新上传。');
         const operation = requirePdfOperation(config.operation);
@@ -55,7 +56,7 @@ function createPdfJobProcessor(deps) {
             return {
                 status: recognized.needsReview ? JOB_STATUSES.NEEDS_REVIEW : JOB_STATUSES.SUCCEEDED,
                 progress: 100,
-                result: { operation, outputs: [output], processedFiles: 1, processedPages: finalPages.length, lowConfidence: recognized.needsReview,
+                result: { operation, outputs: [output], processedFiles: 1, processedPages: finalPages.length, requestedPages: pages.length, lowConfidence: recognized.needsReview,
                     truncated: recognized.truncated, coverage: recognized.coverage }
             };
         }
@@ -67,35 +68,37 @@ function createPdfJobProcessor(deps) {
             isCancelled: () => isCancelled(job.id),
             onProgress: async (progress, patch = {}) => {
                 const adjusted = total > 1 ? Math.floor((index / total) * 80 + (progress / 100) * (80 / total) + 10) : progress;
-                await touchProgress(job.id, adjusted, patch);
+                await touchProgress(job.id, adjusted, patch, Number(job.execution_epoch));
             }
         });
         let result;
         if (config.mode === 'batch' && input.meta.inputMode === 'single-or-batch' && input.files.length > 1) {
-            const aggregate = { outputs: [], processedFiles: 0, processedPages: 0, requestedPages: 0, items: [], failedFiles: 0 };
+            const aggregate = { operation, outputs: [], processedFiles: 0, processedPages: 0, requestedPages: 0, items: [], failedFiles: 0 };
             await resetJobItems(job.id);
             for (let index = 0; index < input.files.length; index += 1) {
                 const source = input.files[index];
                 try {
                     const item = await runOne(source, index, input.files.length);
+                    const incomplete = Boolean(item.ocrFailures?.length);
+                    const status = incomplete ? JOB_STATUSES.PARTIAL_SUCCESS : JOB_STATUSES.SUCCEEDED;
+                    const result = {
+                        originalName: source.original_name,
+                        outputIds: (item.outputs || []).map(output => output.id),
+                        processedPages: item.processedPages, requestedPages: item.requestedPages,
+                        emptyTextPages: item.emptyTextPages, ocrPages: item.ocrPages, ocrFailures: item.ocrFailures
+                    };
+                    await recordJobItem({ job, file: source, itemOrder: index, status, result });
                     aggregate.outputs.push(...(item.outputs || []));
-                    aggregate.processedFiles += 1;
+                    aggregate.processedFiles++;
+                    if (incomplete) aggregate.partialFiles = (aggregate.partialFiles || 0) + 1;
                     aggregate.processedPages += Number(item.processedPages || 0);
                     aggregate.requestedPages += Number(item.requestedPages || 0);
-                    aggregate.items.push({
-                        fileId: source.id,
-                        originalName: source.original_name,
-                        status: 'succeeded',
-                        outputs: item.outputs || [],
-                        ...(Array.isArray(item.emptyTextPages) && item.emptyTextPages.length ? { emptyTextPages: item.emptyTextPages } : {}),
-                        ...(Array.isArray(item.ocrPages) && item.ocrPages.length ? { ocrPages: item.ocrPages } : {})
-                    });
-                    await recordJobItem({ job, file: source, itemOrder: index, status: JOB_STATUSES.SUCCEEDED, result: { outputIds: (item.outputs || []).map(output => output.id).filter(Boolean), processedPages: Number(item.processedPages || 0), requestedPages: Number(item.requestedPages || 0) } });
+                    aggregate.items.push({ fileId: source.id, status, ...result });
                 } catch (error) {
                     if (await isCancelled(job.id)) throw error;
                     aggregate.failedFiles += 1;
                     aggregate.items.push({ fileId: source.id, originalName: source.original_name, status: 'failed', errorCode: error.code || 'PROCESSING_FAILED', errorMessage: sanitizeErrorMessage(error) });
-                    await recordJobItem({ job, file: source, itemOrder: index, status: JOB_STATUSES.FAILED, progress: 0, errorCode: error.code || 'PROCESSING_FAILED', errorMessage: sanitizeErrorMessage(error) });
+                    await recordJobItem({ job, file: source, itemOrder: index, status: JOB_STATUSES.FAILED, progress: 0, result: { originalName: source.original_name }, errorCode: error.code || 'PROCESSING_FAILED', errorMessage: sanitizeErrorMessage(error) });
                 }
             }
             if (!aggregate.processedFiles) {
@@ -106,15 +109,18 @@ function createPdfJobProcessor(deps) {
             }
             result = aggregate;
         } else if ([PDF_TOOL_OPERATIONS.MERGE, PDF_TOOL_OPERATIONS.IMAGES_TO_PDF, PDF_TOOL_OPERATIONS.COMPARE].includes(operation)) {
-            result = await processPdfToolOperation({ job, file: input.files[0], files: input.files, config, isCancelled: () => isCancelled(job.id), onProgress: (progress, patch = {}) => touchProgress(job.id, progress, patch) });
+            result = await processPdfToolOperation({ job, file: input.files[0], files: input.files, config, isCancelled: () => isCancelled(job.id), onProgress: (progress, patch = {}) => touchProgress(job.id, progress, patch, Number(job.execution_epoch)) });
         } else {
             result = await runOne(input.files[0]);
         }
         return {
-            status: result.failedFiles ? JOB_STATUSES.PARTIAL_SUCCESS : JOB_STATUSES.SUCCEEDED,
+            status: result.failedFiles || result.partialFiles || result.ocrFailures?.length ? JOB_STATUSES.PARTIAL_SUCCESS : JOB_STATUSES.SUCCEEDED,
             progress: 100,
             result: {
-                operation: result.operation,
+                operation,
+                qualityStatus: result.qualityStatus,
+                ocrFailures: result.ocrFailures,
+                partialFiles: result.partialFiles || 0,
                 outputs: result.outputs || [],
                 processedFiles: result.processedFiles || 0,
                 processedPages: result.processedPages || 0,

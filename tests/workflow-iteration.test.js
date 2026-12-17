@@ -232,4 +232,43 @@ test('逐项恢复仅复用输入摘要未变化的已完成项', async () => {
     const changed = await executeWorkflowIteration({ input: { ...base, items: [{ name: '甲' }, { name: '新乙' }] }, ...common });
     assert.equal(changed.items[0].reused, true);
     assert.equal(changed.items[1].reused, undefined);
+    assert.equal(changed.items[1].value, '新乙');
+});
+
+test('默认发布版在整个批次内固定，恢复时核对历史版本并取回预览的完整结果', async () => {
+    const deps = makeDeps();
+    let current = 1;
+    const versions = [];
+    deps.resolveAgentWorkflowVersion = async (id, _user, requested, options) => {
+        assert.equal(options.publishedOnly, true);
+        const version = requested === 'published' ? current : Number(requested);
+        versions.push(version);
+        return { workflow: { id, name: '批次' }, version, version_id: version * 10,
+            dagSpec: { nodes: [{ id: 'out', tool: 'workflow.output', input: { name: 'result', value: '版本' + version } }] } };
+    };
+    let calls = 0;
+    deps.executeToolByName = async (_name, input) => {
+        current = 2;
+        calls++;
+        return { name: 'result', value: input.value.repeat(22000) };
+    };
+    const opts = {
+        input: { items: ['甲', '乙'], workflowId: 10, concurrency: 1 },
+        run: { id: 'batch-page', goal: '逐项恢复', tool_timeout_ms: 30000 }, user: { id: 1 }, modelCfg: null,
+        toolList: [{ name: 'workflow.output' }], deadline: Date.now() + 30000, deps
+    };
+    const first = await executeWorkflowIteration(opts);
+    assert.deepEqual(first.items.map(item => item.version), [1, 1]);
+    for (const item of deps.iterationItems.values()) {
+        assert.ok(JSON.stringify(item.result_json).length > 120000);
+        item.result_json = { __partial: true, text: '仅预览' };
+        item.workflow_version = 1;
+    }
+    const recovered = await executeWorkflowIteration(opts);
+    assert.equal(recovered.version, 1);
+    assert.deepEqual(recovered.items.map(item => item.value), first.items.map(item => item.value));
+    assert.equal(calls, 2);
+    assert.deepEqual(versions, [1, 1]);
+    deps.iterationItems.values().next().value.workflowVersionId = 20;
+    await assert.rejects(executeWorkflowIteration(opts), /版本不一致/);
 });

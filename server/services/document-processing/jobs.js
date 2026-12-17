@@ -1,5 +1,7 @@
 const crypto = require('crypto');
-const { query, queryOne, execute } = require('../../db/client');
+const { query, queryOne, execute, transaction } = require('../../db/client');
+const pdfJobs = require('../../repositories/pdf-jobs');
+const { insertPdfRecord, newPdfVersion } = require('./pdf/versions');
 const { withDocumentJobLock } = require('../../repositories/document-job-lock');
 const { extractDocumentText, truncateExtractedText } = require('../../document-text');
 const { logger } = require('../../logger');
@@ -45,7 +47,7 @@ const { createOcrOperations } = require('./ocr-operations');
 const { createOcrJobProcessor } = require('./ocr-job-processor');
 const { createDocumentJobDetails } = require('./job-details');
 const { buildOcrChatContext } = require('./chat-context');
-const { canAccessDocumentJob, markReviewInProgress } = require('./review-assignments');
+const { canAccessDocumentJob } = require('./review-assignments');
 const { createOcrRegionService } = require('./regions');
 const { createOcrFeedbackService } = require('./feedback');
 const queue = new Map();
@@ -85,16 +87,18 @@ async function setJobStatus(jobId, status, patch = {}) {
             locked_at = CASE WHEN ? THEN ? WHEN ? THEN NULL ELSE locked_at END,
             lease_until = CASE WHEN ? THEN ? WHEN ? THEN NULL ELSE lease_until END,
             lease_owner = CASE WHEN ? THEN ? WHEN ? THEN '' ELSE lease_owner END,
-            review_state = CASE WHEN ? THEN 'pending' ELSE review_state END
-        WHERE id = ? AND (status <> ? OR ? = ?) AND execution_epoch = COALESCE(?, execution_epoch)
+            review_state = CASE WHEN ? THEN 'pending'
+                WHEN ? AND source_module = 'ocr_app' AND review_state = 'pending' THEN 'reviewed'
+                ELSE review_state END
+        WHERE id = ? AND (status <> ? OR ? = ?) AND (? <> 'cancelled' OR status IN ('queued', 'processing')) AND execution_epoch = COALESCE(?, execution_epoch)
             AND (?::bigint IS NULL OR status = ?)
     `, [
         status, progress, errorMessage, safeJson(result), now, completedAt, cancelledAt,
         refreshLease, now, terminal,
         refreshLease, leaseUntil, terminal,
         refreshLease, WORKER_ID, terminal,
-        status === JOB_STATUSES.NEEDS_REVIEW,
-        jobId, JOB_STATUSES.CANCELLED, status, JOB_STATUSES.CANCELLED, expectedEpoch, expectedEpoch, JOB_STATUSES.PROCESSING
+        status === JOB_STATUSES.NEEDS_REVIEW, status === JOB_STATUSES.SUCCEEDED,
+        jobId, JOB_STATUSES.CANCELLED, status, JOB_STATUSES.CANCELLED, status, expectedEpoch, expectedEpoch, JOB_STATUSES.PROCESSING
     ]);
     await updateOcrBatchForJob(jobId).catch(() => {});
     return await getJobRow(jobId);
@@ -161,7 +165,7 @@ async function updatePageText({ pageId, text, rawText = null, ocrStatus, process
     ]);
 }
 
-async function insertOcrBlocks({ userId, fileId, jobId, pageId, pageNumber, blocks = [] }) {
+async function insertOcrBlocks({ userId, fileId, jobId, pageId, pageNumber, blocks = [], revision = 1 }) {
     if (!blocks || !blocks.length) return;
     const now = getBeijingTimestamp();
     // OCR 一页可包含数百文本块；按批写入避免逐条数据库往返和事务放大。
@@ -178,7 +182,7 @@ async function insertOcrBlocks({ userId, fileId, jobId, pageId, pageNumber, bloc
             block.blockType || 'line', String(block.text || '').trim(), String(block.text || '').trim(), String(block.text || '').trim(),
             `${pageId}:${Number(block.sortOrder ?? (offset + index))}:${crypto.createHash('sha256').update(String(block.text || '')).digest('hex').slice(0, 16)}`,
             safeJson(block.bbox || []), block.confidence === null || block.confidence === undefined ? null : Number(block.confidence),
-            block.confidence === null || block.confidence === undefined ? 'unknown' : 'engine', 'aligned', 1,
+            block.confidence === null || block.confidence === undefined ? 'unknown' : 'engine', 'aligned', revision,
             block.language || '', block.engine || '', now, now
         ]));
     }
@@ -236,7 +240,7 @@ async function getBlocks(jobId) {
 }
 
 async function getOutputs(jobId) {
-    return await query('SELECT * FROM document_outputs WHERE job_id = ? AND status = ? ORDER BY created_at DESC, id DESC', [jobId, 'ready']);
+    return await query('SELECT * FROM document_outputs WHERE job_id = ? AND status = ? AND (expires_at IS NULL OR expires_at > NOW()) ORDER BY created_at DESC, id DESC', [jobId, 'ready']);
 }
 
 async function getJobItems(jobId) {
@@ -309,7 +313,8 @@ async function cleanupJobSourceFiles(job, userId) {
     const now = getBeijingTimestamp();
     const fileIds = getJobSourceFileIds(job);
     for (const fileId of fileIds) {
-        const row = await queryOne('SELECT id, file_path FROM document_files WHERE id = ? AND user_id = ?', [fileId, userId]);
+        const row = await queryOne(`SELECT id, file_path FROM document_files WHERE id = ? AND user_id = ?
+            AND NOT EXISTS (SELECT 1 FROM document_jobs WHERE file_id = ? AND id <> ?)`, [fileId, userId, fileId, job.id || 0]);
         if (!row) continue;
         await safeUnlinkManaged(row.file_path);
         await execute(`
@@ -389,10 +394,10 @@ async function recoverDocumentProcessingJobs({ limit = JOB_RECOVERY_BATCH, signa
     return { requeued, failed, enqueued: pending.length, exportsRecovered: exports.recovered };
 }
 
-async function createJobRecord({ userId, fileId, jobType, sourceModule, config, parentJobId = null, chatBinding }) {
+async function createJobRecord({ userId, fileId, jobType, sourceModule, config, parentJobId = null, chatBinding, db = { queryOne } }) {
     const now = getBeijingTimestamp();
     const normalizedConfig = normalizeConfig(config);
-    const row = await queryOne(`
+    const row = await db.queryOne(`
         INSERT INTO document_jobs (
             user_id, file_id, job_type, status, progress, config_json, result_json, attempts, max_attempts, source_module, config_version, parent_job_id, attempt_token, created_at, updated_at, chat_run_id, idempotency_key
         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
@@ -405,8 +410,11 @@ async function createJobFromUpload({ user, file, jobType = JOB_TYPES.AUTO, sourc
     const registeredFile = await registerUploadedFile({ user, file, sourceModule, sourceRef, metadata: { createdBy: sourceModule } });
     let job;
     try {
-        job = await createJobRecord({ userId: user.id, fileId: registeredFile.id, jobType, sourceModule, config, chatBinding });
-        if (String(config.password || '').trim()) await storeJobPassword({ userId: user.id, jobId: job.id, password: config.password });
+        job = await transaction(async db => {
+            const row = await createJobRecord({ userId: user.id, fileId: registeredFile.id, jobType, sourceModule, config, chatBinding, db });
+            if (String(config.password || '').trim()) await storeJobSecret({ userId: user.id, jobId: row.id, value: config.password, db });
+            return row;
+        });
     } catch (error) {
         await cleanupJobSourceFiles({ file_id: registeredFile.id, config_json: '{}' }, user.id).catch(() => {});
         throw error;
@@ -449,9 +457,27 @@ const { getJobDetail, extractOcrFields, getJobPageSlice, getPageRevisions } = cr
     serializePage: require('./settings').serializePage
 });
 
-async function getOcrChatContext({ userId, jobId }) {
-    const detail = await getJobDetail({ userId, jobId, sourceModule: 'ocr_app' });
-    return detail ? buildOcrChatContext(detail) : null;
+async function getPdfPlanSource({ userId, jobId, fileId }) {
+    const job = await getJobRow(jobId, userId);
+    if (!job || job.source_module !== 'pdf_tools' || !getJobSourceFileIds(job).includes(Number(fileId))) return null;
+    const source = await getDocumentFileForUser(fileId, userId);
+    if (!source || !isPdfExtension(source.file_ext)) return null;
+    return getDocumentFilePathAsync(source);
+}
+
+async function getOcrChatContext({ userId, jobId, expectedRevision }) {
+    const snapshot = await withDocumentJobLock(Number(jobId), async () => {
+        const detail = await getJobDetail({ userId, jobId, sourceModule: 'ocr_app' });
+        if (!detail) return { context: null };
+        if (detail.job.status !== 'succeeded' || detail.job.reviewState === 'pending'
+            || (expectedRevision != null && Number(expectedRevision) !== detail.job.contentRevision)
+            || detail.pages.some(p => !p.text.trim() || p.processingState === 'failed' || p.ocrStatus === 'needs_review')) {
+            throw Object.assign(new Error('内容已变化或尚未完成，请刷新并逐页核对。'), { status: 409 });
+        }
+        return { context: buildOcrChatContext(detail) };
+    });
+    if (!snapshot) throw Object.assign(new Error('任务正在更新，请稍后重试。'), { status: 409 });
+    return snapshot.context;
 }
 
 const ocrRegions = createOcrRegionService({ canAccessDocumentJob, recognizePage });
@@ -488,20 +514,10 @@ async function createPdfToolJobFromUploads({ user, files = [], operation, source
     const firstFile = registeredFiles[0];
     let job;
     try {
-        job = await createJobRecord({
-            userId: user.id,
-            fileId: firstFile.id,
-            jobType: JOB_TYPES.PDF_TOOL,
-            sourceModule: 'pdf_tools', chatBinding,
-            config: {
-                ...config,
-                operation,
-                sourceFileIds: registeredFiles.map(item => item.id)
-            }
-        });
-        if (String(config.password || '').trim()) await storeJobPassword({ userId: user.id, jobId: job.id, password: config.password });
-        if (String(config.outputPassword || '').trim()) await storeJobSecret({ userId: user.id, jobId: job.id, purpose: 'output_password', value: config.outputPassword });
-        if (String(config.ownerPassword || '').trim()) await storeJobSecret({ userId: user.id, jobId: job.id, purpose: 'owner_password', value: config.ownerPassword });
+        job = await transaction(db => insertPdfRecord(db, {
+            userId: user.id, fileId: firstFile.id, chatBinding,
+            config: { ...config, operation: operation || config.operation, sourceFileIds: registeredFiles.map(item => item.id) }
+        }, createJobRecord));
     } catch (error) {
         await cleanupJobSourceFiles({
             file_id: firstFile.id,
@@ -513,10 +529,14 @@ async function createPdfToolJobFromUploads({ user, files = [], operation, source
     return queueOnly ? { job: serializeJob(job) } : await getJobDetail({ userId: user.id, jobId: job.id });
 }
 
-async function listJobs({ userId, page = 1, limit = 15, status = '', jobType = '', sourceModule = '' }) {
+async function listJobs({ userId, assigned = false, page = 1, limit = 15, status = '', jobType = '', sourceModule = '' }) {
     const safePage = Math.max(Number.parseInt(page, 10) || 1, 1);
     const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 15, 1), 100);
-    const filters = ['j.user_id = ?'];
+    const reviewInbox = assigned && sourceModule === 'ocr_app';
+    const filters = [reviewInbox ? `EXISTS (SELECT 1 FROM document_review_assignments a
+        JOIN users reviewer ON reviewer.id = a.reviewer_user_id AND reviewer.deleted_at IS NULL AND reviewer.status = 'active'
+        JOIN users owner ON owner.id = j.user_id AND owner.unit = reviewer.unit AND TRIM(owner.unit) <> ''
+        WHERE a.job_id = j.id AND a.reviewer_user_id = ? AND a.status IN ('assigned','in_review'))` : 'j.user_id = ?'];
     const params = [userId];
     const normalizedStatus = normalizeJobStatus(status);
     if (normalizedStatus) {
@@ -546,6 +566,7 @@ async function listJobs({ userId, page = 1, limit = 15, status = '', jobType = '
     return {
         data: rows.map(row => ({
             ...serializeJob(row),
+            isOwner: !reviewInbox,
             file: {
                 originalName: row.original_name,
                 fileType: row.file_type,
@@ -574,7 +595,8 @@ async function processTextExtraction({ job, file, filePath, config }) {
             ocrStatus: 'text_extracted',
             confidence: 1
         });
-        const outputs = await createTextOutputs({ userId: job.user_id, file, job, text: normalizedText, pages: [page], blocks: [] });
+        if (job.job_type === JOB_TYPES.OCR) await updateJobCoverage(job.id, { sourcePageCount: 1, plannedPages: [1], processedPages: [1] });
+        const outputs = await createTextOutputs({ userId: job.user_id, file, job: { ...job, status: JOB_STATUSES.SUCCEEDED }, text: normalizedText, pages: [page], blocks: [] });
         return {
             status: JOB_STATUSES.SUCCEEDED,
             progress: 100,
@@ -610,6 +632,7 @@ async function processTextExtraction({ job, file, filePath, config }) {
 }
 
 const ocrProcessor = createOcrJobProcessor({
+    commitRecognizedPage: require('../../repositories/document-mutations').commitRecognizedPage,
     createTextOutputs,
     getBlocks,
     getJobRow,
@@ -673,30 +696,30 @@ async function processJob(jobId) {
         if (claimed !== 1) return await getJobRow(jobId);
         const job = await getJobRow(jobId);
         if (!job) return null;
-        const rawConfig = parseJson(job.config_json, {});
-        // 兼容旧任务的明文密码：首次实际执行时立即迁移到短期加密密钥表，
-        // 然后回写不含密码的公开配置，避免继续经详情接口泄露。
-        const legacyPassword = String(rawConfig.password || '');
-        if (legacyPassword) {
-            await storeJobPassword({ userId: job.user_id, jobId: job.id, password: legacyPassword });
-            delete rawConfig.password;
-            rawConfig.requiresPassword = true;
-            await execute('UPDATE document_jobs SET config_json = ?, config_version = ?, updated_at = ? WHERE id = ?', [safeJson(normalizeConfig(rawConfig)), 2, getBeijingTimestamp(), job.id]);
-        }
-        const config = {
-            ...normalizeConfig(rawConfig),
-            password: await getJobPassword({ userId: job.user_id, jobId: job.id }),
-            outputPassword: await getJobSecret({ userId: job.user_id, jobId: job.id, purpose: 'output_password' }),
-            ownerPassword: await getJobSecret({ userId: job.user_id, jobId: job.id, purpose: 'owner_password' })
-        };
-        if (config.requiresPassword && !config.password) {
-            return await setJobStatus(jobId, JOB_STATUSES.FAILED, { progress: 0, errorMessage: '文件密码已过期或未提供，请在再次处理时重新输入密码。', result: { errorCode: 'PDF_PASSWORD_REQUIRED' } });
-        }
-
         try {
+            const rawConfig = parseJson(job.config_json, {});
+            // 兼容旧任务的明文密码：首次实际执行时立即迁移到短期加密密钥表，
+            // 然后回写不含密码的公开配置，避免继续经详情接口泄露。
+            const legacyPassword = String(rawConfig.password || '');
+            if (legacyPassword) {
+                await storeJobPassword({ userId: job.user_id, jobId: job.id, password: legacyPassword });
+                delete rawConfig.password;
+                rawConfig.requiresPassword = true;
+                await execute('UPDATE document_jobs SET config_json = ?, config_version = ?, updated_at = ? WHERE id = ?', [safeJson(normalizeConfig(rawConfig)), 2, getBeijingTimestamp(), job.id]);
+            }
+            const config = {
+                ...normalizeConfig(rawConfig),
+                password: await getJobPassword({ userId: job.user_id, jobId: job.id }),
+                outputPassword: await getJobSecret({ userId: job.user_id, jobId: job.id, purpose: 'output_password' }),
+                ownerPassword: await getJobSecret({ userId: job.user_id, jobId: job.id, purpose: 'owner_password' })
+            };
+            if (config.requiresPassword && !config.password) {
+                return await setJobStatus(jobId, JOB_STATUSES.FAILED, { progress: 0, errorMessage: '文件密码已过期或未提供，请在再次处理时重新输入密码。', result: { errorCode: 'PDF_PASSWORD_REQUIRED' } });
+            }
+
             if (await isCancelled(jobId)) return await getJobRow(jobId);
-            const retryingFailedPages = parseJson(job.result_json, {}).retryFailedPages === true;
-            if (!retryingFailedPages) await cleanupJobArtifacts(jobId);
+            const checkpointed = job.source_module === 'ocr_app' && (isPdfExtension(file.file_ext) || isImageExtension(file.file_ext));
+            if (!checkpointed) await cleanupJobArtifacts(jobId);
             await touchProgress(jobId, 12, { fileType: file.file_type }, Number(job.execution_epoch));
             let outcome;
             if (job.job_type === JOB_TYPES.PDF_TOOL) {
@@ -718,24 +741,48 @@ async function processJob(jobId) {
                 outcome = { status: JOB_STATUSES.NEEDS_REVIEW, progress: 100, result: { message: '该文件类型暂不支持自动文本抽取。' } };
             }
             if (await isCancelled(jobId)) {
-                await cleanupJobArtifacts(jobId);
+                if (job.source_module !== 'ocr_app') await cleanupJobArtifacts(jobId);
                 return await getJobRow(jobId);
             }
+            if (job.source_module === 'pdf_tools') return await pdfJobs.publishPdfJob(job, outcome, getBeijingTimestamp());
             return await setJobStatus(jobId, outcome.status, { progress: outcome.progress, result: outcome.result, errorMessage: outcome.errorMessage || '', executionEpoch: Number(job.execution_epoch) });
         } catch (error) {
             if (await isCancelled(jobId)) {
-                await cleanupJobArtifacts(jobId);
+                if (job.source_module !== 'ocr_app') await cleanupJobArtifacts(jobId);
                 return await getJobRow(jobId);
             }
             const message = sanitizeErrorMessage(error);
             return await setJobStatus(jobId, JOB_STATUSES.FAILED, { progress: 0, errorMessage: message, result: { failedAt: getBeijingTimestamp() }, executionEpoch: Number(job.execution_epoch) });
         } finally {
             await removeJobSecrets({ userId: job.user_id, jobId: job.id }).catch(() => {});
+            if (job.source_module === 'pdf_tools') {
+                const discarded = await pdfJobs.discardUnpublished(job.id);
+                await Promise.all(discarded.map(item => safeUnlinkManaged(item.file_path)));
+            }
         }
     });
 }
 
-async function retryJob({ userId, jobId, sourceModule = '', password = '', outputPassword = '', ownerPassword = '', retryFailedPages = false }) {
+async function retryJob(options) {
+    const { jobId, userId, sourceModule } = options;
+    const id = Number(jobId);
+    const current = await getJobRow(id, userId);
+    if (!current || (sourceModule && current.source_module !== sourceModule)) return null;
+    if (current.source_module === 'pdf_tools') {
+        if (![JOB_STATUSES.CANCELLED, JOB_STATUSES.FAILED, JOB_STATUSES.PARTIAL_SUCCESS, JOB_STATUSES.NEEDS_REVIEW].includes(current.status)) {
+            throw Object.assign(new Error('当前状态不能重试，请等待处理结束或使用再次处理。'), { status: 409 });
+        }
+        return reprocessJob({ ...options, retryPdf: true });
+    }
+    const result = await withDocumentJobLock(id, async () => ({ detail: await retryLocked(options) }));
+    if (!result) throw Object.assign(new Error('任务尚未停止，请稍后重试。'), { status: 409 });
+    if (!result.detail) return null;
+    const nextId = result.detail.job.id;
+    enqueueJob(nextId);
+    return getJobDetail({ userId, jobId: nextId, sourceModule });
+}
+
+async function retryLocked({ userId, jobId, sourceModule = '', password = '', outputPassword = '', ownerPassword = '', retryFailedPages = false }) {
     const job = await getJobRow(jobId, userId);
     if (!job) return null;
     if (sourceModule && job.source_module !== sourceModule) return null;
@@ -750,50 +797,56 @@ async function retryJob({ userId, jobId, sourceModule = '', password = '', outpu
         error.status = 409;
         throw error;
     }
+    const config = parseJson(job.config_json, {});
+    if (job.source_module === 'ocr_app' && config.requiresPassword && !password) {
+        throw Object.assign(new Error('请重新输入 PDF 密码后重试。'), { status: 400, code: 'PDF_PASSWORD_REQUIRED' });
+    }
+    const pages = job.source_module === 'ocr_app' ? await getPages(job.id) : [];
+    const incomplete = pages.filter(p => !['succeeded', 'text_extracted'].includes(p.processing_state));
+    if (pages.length && !incomplete.length && pages.length >= Number(job.planned_page_count || 0)) {
+        if (retryFailedPages) throw Object.assign(new Error('当前任务没有可重试的失败页面。'), { status: 409 });
+        return reprocessJob({ userId, jobId, sourceModule, password, deferQueue: true });
+    }
     if (String(password || '').trim()) await storeJobPassword({ userId, jobId: job.id, password });
     if (String(outputPassword || '').trim()) await storeJobSecret({ userId, jobId: job.id, purpose: 'output_password', value: outputPassword });
     if (String(ownerPassword || '').trim()) await storeJobSecret({ userId, jobId: job.id, purpose: 'owner_password', value: ownerPassword });
-    if (retryFailedPages && sourceModule === 'ocr_app') {
-        const failedRows = await query(`
-            SELECT * FROM document_pages WHERE job_id = ? AND user_id = ? AND processing_state = ? ORDER BY page_number ASC
-        `, [job.id, userId, JOB_STATUSES.FAILED]);
-        if (!failedRows.length) {
-            const error = new Error('当前任务没有可重试的失败页面。');
-            error.status = 409;
-            throw error;
+    if (pages.length) {
+        // 历史补跑任务可能把原计划改成了失败页列表，从仍保留的页面恢复。
+        const previous = parseJson(job.result_json, {});
+        const checkpointComplete = Number(job.planned_page_count || 0) > 0;
+        const original = previous.coverage?.plannedPages || [];
+        const planned = [...new Set([...original, ...pages.map(p => Number(p.page_number))])].sort((a, b) => a - b);
+        if (config.pages && checkpointComplete && planned.length >= Number(job.planned_page_count) && previous.retryFailedPages) {
+            config.pages = config.pageRanges = planned.join(',');
         }
-        await execute(`
-            UPDATE document_pages SET ocr_status = ?, processing_state = ?, updated_at = ?
-            WHERE job_id = ? AND user_id = ? AND processing_state = ?
-        `, ['pending', 'pending', getBeijingTimestamp(), job.id, userId, JOB_STATUSES.FAILED]);
-        const config = parseJson(job.config_json, {});
-        const retryPages = failedRows.map(row => Number(row.page_number)).join(',');
-        config.pages = retryPages;
-        config.pageRanges = retryPages;
-        await execute(`
-            UPDATE document_jobs
-            SET status = ?, progress = 0, error_message = '', cancelled_at = NULL, completed_at = NULL, content_revision = content_revision + 1,
-                attempt_token = ?, config_json = ?, result_json = ?, updated_at = ?
-            WHERE id = ? AND user_id = ?
-        `, [JOB_STATUSES.QUEUED, crypto.randomUUID(), safeJson(normalizeConfig(config)), safeJson({ ...parseJson(job.result_json, {}), retryFailedPages: true, retriedPages: failedRows.map(row => Number(row.page_number)) }), getBeijingTimestamp(), job.id, userId]);
-        enqueueJob(job.id);
-        return await getJobDetail({ userId, jobId: job.id });
+        await execute(`UPDATE document_jobs SET status = ?, progress = 0, error_message = '', cancelled_at = NULL, completed_at = NULL,
+            content_revision = content_revision + 1, attempt_token = ?, config_json = ?, result_json = ?, updated_at = ?
+            WHERE id = ? AND user_id = ?`, [JOB_STATUSES.QUEUED, crypto.randomUUID(), safeJson(config),
+            safeJson({ coverage: previous.coverage, retryFailedPages: true, retriedPages: incomplete.map(p => Number(p.page_number)) }),
+            getBeijingTimestamp(), job.id, userId]);
+        return { job };
     }
     await execute(`UPDATE document_jobs
         SET status = ?, progress = 0, error_message = '', result_json = '{}', cancelled_at = NULL, completed_at = NULL, attempt_token = ?, updated_at = ?,
             content_revision = CASE WHEN job_type = 'ocr' THEN content_revision + 1 ELSE content_revision END
         WHERE id = ? AND user_id = ?
     `, [JOB_STATUSES.QUEUED, crypto.randomUUID(), getBeijingTimestamp(), job.id, userId]);
-    enqueueJob(job.id);
-    return await getJobDetail({ userId, jobId: job.id });
+    return { job };
 }
 
-async function reprocessJob({ userId, jobId, sourceModule = '', password = '', outputPassword = '', ownerPassword = '', configPatch = {} }) {
+async function reprocessJob({ retryPdf = false, deferQueue = false, userId, jobId, sourceModule = '', password = '', outputPassword = '', ownerPassword = '', configPatch = {} }) {
     const job = await getJobRow(jobId, userId);
     if (!job || (sourceModule && job.source_module !== sourceModule)) return null;
     const previousConfig = parseJson(job.config_json, {});
     const patch = configPatch && typeof configPatch === 'object' && !Array.isArray(configPatch) ? configPatch : {};
     const config = { ...previousConfig, ...patch, sourceFileIds: previousConfig.sourceFileIds || [] };
+    if (job.source_module === 'pdf_tools') {
+        const next = await newPdfVersion({ job, config, patch, retryPdf, password, outputPassword, ownerPassword },
+            { getJobSourceFileIds, getJobItems, createJobRecord });
+        if (!next) return null;
+        enqueueJob(next.id);
+        return getJobDetail({ userId, jobId: next.id, sourceModule: 'pdf_tools' });
+    }
     const successor = await createJobRecord({
         userId,
         fileId: job.file_id,
@@ -805,7 +858,7 @@ async function reprocessJob({ userId, jobId, sourceModule = '', password = '', o
     if (String(password || '').trim()) await storeJobPassword({ userId, jobId: successor.id, password });
     if (String(outputPassword || '').trim()) await storeJobSecret({ userId, jobId: successor.id, purpose: 'output_password', value: outputPassword });
     if (String(ownerPassword || '').trim()) await storeJobSecret({ userId, jobId: successor.id, purpose: 'owner_password', value: ownerPassword });
-    enqueueJob(successor.id);
+    if (!deferQueue) enqueueJob(successor.id);
     return await getJobDetail({ userId, jobId: successor.id });
 }
 
@@ -817,11 +870,26 @@ async function cancelJob({ userId, jobId, sourceModule = '' }) {
         return await getJobDetail({ userId, jobId: job.id });
     }
     removeQueuedJob(job.id);
-    await setJobStatus(job.id, JOB_STATUSES.CANCELLED, { progress: job.progress || 0, result: { message: '用户已取消任务。' } });
+    await setJobStatus(job.id, JOB_STATUSES.CANCELLED, { progress: job.progress || 0, result: { ...parseJson(job.result_json, {}), message: '用户已取消任务。' } });
     return await getJobDetail({ userId, jobId: job.id });
 }
 
-async function deleteJob({ userId, jobId, sourceModule = '' }) {
+async function deleteJob(options) {
+    const job = await getJobRow(options.jobId, options.userId);
+    if (!job || (options.sourceModule && options.sourceModule !== job.source_module)) return null;
+    if (job.source_module === 'pdf_tools') {
+        const paths = await pdfJobs.deletePdfVersion(job.user_id, job.id, getJobSourceFileIds(job), getJobSourceFileIds, getBeijingTimestamp());
+        if (!paths) return null;
+        removeQueuedJob(job.id);
+        await Promise.all(paths.map(filename => safeUnlinkManaged(filename)));
+        return serializeJob(job);
+    }
+    const result = await withDocumentJobLock(Number(options.jobId), async () => ({ deleted: await deleteLocked(options) }));
+    if (!result) throw Object.assign(new Error('任务正在执行，请先取消或等待处理完成后再删除。'), { status: 409 });
+    return result.deleted;
+}
+
+async function deleteLocked({ userId, jobId, sourceModule = '' }) {
     const job = await getJobRow(jobId, userId);
     if (!job) return null;
     if (sourceModule && job.source_module !== sourceModule) return null;
@@ -837,11 +905,19 @@ async function deleteJob({ userId, jobId, sourceModule = '' }) {
         error.code = 'ARTIFACT_REFERENCED';
         throw error;
     }
+    const active = await queryOne(`SELECT id FROM document_exports WHERE job_id = ? AND status IN ('queued','processing')
+        UNION ALL SELECT id FROM document_distributions WHERE job_id = ? AND status = 'processing' LIMIT 1`, [job.id, job.id]);
+    if (active) throw Object.assign(new Error('正在导出或分发，请完成后再删除。'), { status: 409 });
     const deleted = serializeJob(job);
     removeQueuedJob(job.id);
     if (![JOB_STATUSES.SUCCEEDED, JOB_STATUSES.PARTIAL_SUCCESS, JOB_STATUSES.FAILED, JOB_STATUSES.NEEDS_REVIEW, JOB_STATUSES.CANCELLED].includes(job.status)) {
         await setJobStatus(job.id, JOB_STATUSES.CANCELLED, { progress: job.progress || 0, result: { message: '任务已删除。' } });
     }
+    await execute('DELETE FROM document_exports WHERE job_id = ?', [job.id]);
+    await execute('DELETE FROM document_ocr_region_candidates WHERE job_id = ?', [job.id]);
+    await execute('DELETE FROM document_review_assignments WHERE job_id = ?', [job.id]);
+    await execute('DELETE FROM document_distributions WHERE job_id = ?', [job.id]);
+    await execute('DELETE FROM document_batch_items WHERE job_id = ?', [job.id]);
     await cleanupJobArtifacts(job.id);
     await removeJobSecrets({ userId, jobId: job.id }).catch(() => {});
     await execute('DELETE FROM document_artifact_refs WHERE output_id IN (SELECT id FROM document_outputs WHERE job_id = ?)', [job.id]);
@@ -850,98 +926,7 @@ async function deleteJob({ userId, jobId, sourceModule = '' }) {
     return deleted;
 }
 
-async function savePageReview({ userId, pageId, revisedText, reviewStatus = 'reviewed', lowConfidenceConfirmed = false, expectedRevision = null, sourceModule = '' }) {
-    const page = await queryOne(`
-        SELECT p.*, j.status AS job_status, j.source_module, j.content_revision AS job_content_revision,
-            j.coverage_complete, j.result_json AS job_result_json
-        FROM document_pages p
-        JOIN document_jobs j ON j.id = p.job_id AND j.user_id = p.user_id
-        WHERE p.id = ? ${sourceModule ? 'AND j.source_module = ?' : ''}
-    `, sourceModule ? [Number.parseInt(pageId, 10), sourceModule] : [Number.parseInt(pageId, 10)]);
-    if (!page) return null;
-    const access = await canAccessDocumentJob({ userId, jobId: page.job_id, sourceModule });
-    if (!access) return null;
-    await markReviewInProgress({ userId, jobId: page.job_id });
-    const currentRevision = Math.max(Number(page.job_content_revision || 1), 1);
-    const expected = Number.parseInt(expectedRevision, 10);
-    if (Number.isSafeInteger(expected) && expected !== currentRevision) {
-        const error = new Error('识别结果已被其他操作更新，请刷新后核对修改再保存。');
-        error.status = 409;
-        error.code = 'REVIEW_REVISION_CONFLICT';
-        throw error;
-    }
-    const nextRevision = currentRevision + 1;
-    const originalText = page.raw_text || page.text || '';
-    const effectiveText = String(revisedText || '').slice(0, 1000000);
-    const alignmentStatus = effectiveText === originalText ? 'aligned' : 'unaligned';
-    const now = getBeijingTimestamp();
-    const existing = await queryOne('SELECT * FROM document_reviews WHERE page_id = ? AND user_id = ? ORDER BY id DESC LIMIT 1', [page.id, userId]);
-    if (existing) {
-        await execute(`
-            UPDATE document_reviews
-            SET review_status = ?, revised_text = ?, low_confidence_confirmed = ?, reviewed_at = ?, updated_at = ?
-            WHERE id = ? AND user_id = ?
-        `, [reviewStatus, effectiveText, lowConfidenceConfirmed ? 1 : 0, now, now, existing.id, userId]);
-    } else {
-        await execute(`
-            INSERT INTO document_reviews (
-                user_id, file_id, job_id, page_id, review_status, original_text, revised_text, low_confidence_confirmed, reviewed_at, created_at, updated_at
-            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-        `, [userId, page.file_id, page.job_id, page.id, reviewStatus, originalText, effectiveText, lowConfidenceConfirmed ? 1 : 0, now, now, now]);
-    }
-    await updatePageText({
-        pageId: page.id,
-        text: effectiveText,
-        ocrStatus: reviewStatus,
-        processingState: JOB_STATUSES.SUCCEEDED,
-        confidence: page.confidence,
-        result: { ...parseJson(page.result_json, {}), reviewed: true, humanVerified: Boolean(lowConfidenceConfirmed) },
-        contentRevision: nextRevision,
-        alignmentStatus
-    });
-    await execute(`
-        INSERT INTO document_page_revisions (
-            user_id, file_id, job_id, page_id, revision, base_revision, source_kind, raw_text, effective_text,
-            alignment_status, review_status, low_confidence_confirmed, created_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [userId, page.file_id, page.job_id, page.id, nextRevision, currentRevision, 'review', originalText, effectiveText, alignmentStatus, reviewStatus, lowConfidenceConfirmed ? 1 : 0, now]);
-    if (alignmentStatus === 'unaligned') {
-        await execute(`
-            UPDATE document_ocr_blocks
-            SET effective_text = '', alignment_status = ?, result_revision = ?, updated_at = ?
-            WHERE page_id = ? AND user_id = ?
-        `, ['unaligned', nextRevision, now, page.id, page.user_id]);
-    } else {
-        await execute(`
-            UPDATE document_ocr_blocks
-            SET effective_text = raw_text, alignment_status = ?, result_revision = ?, updated_at = ?
-            WHERE page_id = ? AND user_id = ?
-        `, ['aligned', nextRevision, now, page.id, page.user_id]);
-    }
-    const reviewPending = await queryOne(`
-        SELECT COUNT(*) AS count
-        FROM document_pages
-        WHERE job_id = ? AND (ocr_status IN (?, ?, ?) OR processing_state IN (?, ?, ?))
-    `, [page.job_id, JOB_STATUSES.NEEDS_REVIEW, JOB_STATUSES.FAILED, 'pending', 'pending', JOB_STATUSES.PROCESSING, JOB_STATUSES.FAILED]);
-    const unresolvedCount = Number(reviewPending?.count || 0);
-    const assignmentCount = await queryOne(`
-        SELECT COUNT(*) AS count FROM document_review_assignments
-        WHERE job_id = ? AND status IN ('assigned', 'in_review', 'approved')
-    `, [page.job_id]);
-    const requiresAssignedReview = Number(assignmentCount?.count || 0) > 0;
-    const nextReviewState = unresolvedCount === 0 && !requiresAssignedReview ? 'reviewed' : 'pending';
-    const result = { ...parseJson(page.job_result_json, {}), reviewed: unresolvedCount === 0, contentRevision: nextRevision };
-    await execute(`
-        UPDATE document_jobs
-        SET content_revision = ?, review_state = ?, result_json = ?, updated_at = ?
-        WHERE id = ? AND user_id = ?
-    `, [nextRevision, nextReviewState, safeJson(result), now, page.job_id, page.user_id]);
-    const job = await getJobRow(page.job_id);
-    if (job && job.status === JOB_STATUSES.NEEDS_REVIEW && unresolvedCount === 0 && !requiresAssignedReview && Boolean(job.coverage_complete)) {
-        await setJobStatus(job.id, JOB_STATUSES.SUCCEEDED, { progress: 100, result });
-    }
-    return await getJobDetail({ userId, jobId: page.job_id });
-}
+const savePageReview = require('./page-review').createPageReview({ getJobDetail, createCoverage, updateOcrBatchForJob });
 
 function getQueueStatus() {
     return {
@@ -964,6 +949,7 @@ module.exports = {
     createOcrRegionCandidate: ocrRegions.createRegionCandidate,
     submitOcrFeedback: ocrFeedback.submitFeedback,
     listOcrFeedback: ocrFeedback.listFeedback,
+    getOcrFeedbackComparison: ocrFeedback.feedbackComparison,
     reviewOcrFeedback: ocrFeedback.reviewFeedback,
     extractOcrFields,
     shareJobResult: distribution.shareJobResult,
@@ -978,6 +964,7 @@ module.exports = {
     getJobPageSlice,
     getPageRevisions,
     getOcrChatContext,
+    getPdfPlanSource,
     getJobOutputsArchive,
     getJobOutputsArchiveStream,
     getOutputDownload,

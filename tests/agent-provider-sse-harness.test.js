@@ -7,7 +7,6 @@ const { createModelItemEnvelope } = require('../server/services/agent-provider-e
 const { createStreamingSnapshotSampler, tryRunAgentStreaming } = require('../server/services/agent-streaming-runtime');
 const { createAgentStepContext } = require('../server/services/agent-step-context');
 const { TaskBudget } = require('../server/services/agent-budget');
-const NETWORK_TIMEOUT_DRILL_MS = 2_000;
 
 test('流式规划完整保留技能尾部要求，不绕过指引使用另一执行路径', async () => {
     const run = { id: 'skill-tail-stream', user_id: 7, goal: '执行当前技能', max_steps: 2 };
@@ -547,52 +546,23 @@ test('mock SSE harness propagates provider disconnect and cancellation', async (
     }
 });
 
-test('Agent 流建立后长期无新数据会按无进展策略中止', async () => {
-    let connectionClosed = false;
+test('智能体流式推理允许长时间等待首响应和帧间停顿，结束后正常结算', { timeout: 10000 }, async () => {
     const server = http.createServer((req, res) => {
         req.resume();
-        req.on('end', () => {
-            res.writeHead(200, { 'content-type': 'text/event-stream', connection: 'keep-alive' });
-            res.flushHeaders();
-            res.once('close', () => { connectionClosed = true; });
+        setTimeout(() => {
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            res.write('data: {"choices":[{"delta":{"content":"开始"}}]}\n\n');
+            setTimeout(() => res.end('data: {"choices":[{"delta":{"content":"结束"},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'), 1200);
+        }, 1200);
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    const modelCfg = { id: 9, name: 'mock-idle', model_name: 'mock-idle', url: 'http://127.0.0.1:' + server.address().port, api_key: '' };
+    try {
+        const result = await callModelStreamingWithTools(modelCfg, [{ role: 'user', content: '测试' }], [], {
+            firstResponseTimeoutMs: 1000, streamIdleTimeoutMs: 1000, signal: AbortSignal.timeout(8000)
         });
-    });
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const port = server.address().port;
-    const modelCfg = { id: 9, name: 'mock-idle', model_name: 'mock-idle', url: `http://127.0.0.1:${port}`, api_key: '' };
-    try {
-        await assert.rejects(
-            () => callModelStreamingWithTools(modelCfg, [{ role: 'user', content: 'idle' }], [], {
-                firstResponseTimeoutMs: NETWORK_TIMEOUT_DRILL_MS,
-                streamIdleTimeoutMs: NETWORK_TIMEOUT_DRILL_MS
-            }),
-            error => error?.code === 'AGENT_MODEL_STREAM_IDLE'
-        );
-        await new Promise(resolve => setTimeout(resolve, 100));
-        assert.equal(connectionClosed, true);
-    } finally {
-        await closeServer(server);
-    }
-});
-
-test('Agent 模型在首响应时限内未开始响应会给出可诊断错误码', async () => {
-    const server = http.createServer(req => {
-        req.resume();
-    });
-    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const port = server.address().port;
-    const modelCfg = { id: 10, name: 'mock-first-response', model_name: 'mock-first-response', url: `http://127.0.0.1:${port}`, api_key: '' };
-    try {
-        await assert.rejects(
-            () => callModelStreamingWithTools(modelCfg, [{ role: 'user', content: 'first-response' }], [], {
-                firstResponseTimeoutMs: NETWORK_TIMEOUT_DRILL_MS,
-                streamIdleTimeoutMs: NETWORK_TIMEOUT_DRILL_MS
-            }),
-            error => error?.code === 'AGENT_MODEL_FIRST_RESPONSE_TIMEOUT' && error.agentModelTiming?.firstByteAt === null
-        );
-    } finally {
-        await closeServer(server);
-    }
+        assert.equal(result.content, '开始结束');
+    } finally { await closeServer(server); }
 });
 
 test('mock SSE harness covers approval pause and recoverable tool failure', async () => {

@@ -12,6 +12,7 @@ const routes = {
     '/api/admin/settings': ['修改系统设置', '系统设置'],
     '/api/admin/settings/memory': ['修改长期记忆相似度阈值', '长期记忆'],
     '/api/settings': ['读取设置', '系统设置'],
+    '/api/stats/model-requests': ['查阅模型请求', '系统监控'],
     '/api/stats/monitor-summary': ['查阅系统监控', '系统监控'],
     '/api/stats/ops-summary': ['查阅数据概览', '数据概览'],
     '/api/stats/usage': ['查阅用量统计', '用量审计'],
@@ -82,6 +83,7 @@ const appReads = {
     'data-analysis/async-queries/:jobId/export-content': '导出分析查询结果',
     'ocr/jobs/:id/fields': '提取文字识别字段',
     'pdf-tools/jobs/:id/preflight': '查看 PDF 预检结果',
+    'pdf-tools/jobs/:id/sources/:fileId/preview': '预览 PDF 编排原件',
     'transcription/jobs/:id/segments/:ordinal/revisions': '查看转写修订记录'
 };
 

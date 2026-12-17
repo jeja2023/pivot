@@ -45,10 +45,10 @@ function isOfficialWritingFooterLabelLine(line) {
     return /^(附件|抄送|联系人|联系电话|邮编|地址|电话|传真)[:：]/.test(String(line || '').trim());
 }
 
-function isOfficialWritingSignatureLine(line, index = 0, lines = []) {
+function isOfficialWritingSignatureLine(line, index = 0, lines = [], indexes) {
     const text = String(line || '').trim();
     if (/^(【发文单位】|【日期】|【成文日期】)$/.test(text) || isOfficialWritingDateLine(text)) return true;
-    const nonEmptyIndexes = lines
+    const nonEmptyIndexes = indexes || lines
         .map((item, itemIndex) => String(item || '').trim() ? itemIndex : -1)
         .filter(itemIndex => itemIndex >= 0);
     const tailIndexes = nonEmptyIndexes.slice(-2);
@@ -80,11 +80,12 @@ function isOfficialWritingIndentedItem(line) {
     return /^[（(][一二三四五六七八九十0-9]+[）)]/.test(String(line || '').trim());
 }
 
-function classifyOfficialWritingLine(line, index, lines) {
+function classifyOfficialWritingLine(line, index, lines, indexes) {
     const text = String(line || '').trim();
     if (!text) return { type: 'blank', text: '' };
-    if (index === lines.findIndex(value => String(value || '').trim())) return { type: 'title', text };
-    if (isOfficialWritingSignatureLine(text, index, lines)) return { type: 'signature', text };
+    const first = indexes ? indexes[0] : lines.findIndex(value => String(value || '').trim());
+    if (index === first) return { type: text.length <= officialWritingFormat.MAX_TITLE_LENGTH ? 'title' : 'paragraph', text };
+    if (isOfficialWritingSignatureLine(text, index, lines, indexes)) return { type: 'signature', text };
     const level = officialWritingFormat.headingLevel(text);
     if (level) return { type: 'heading' + level, text };
     if (/^附件[：:]/.test(text)) return { type: 'attachment-note', text };
@@ -114,17 +115,24 @@ function renderOfficialWritingSurface(target = 'draft', { force = false } = {}) 
     let paragraphIndex = 0;
     let cursor = 0;
     let previousContentType = '';
+    const indexes = lines.map((line, index) => line.trim() ? index : -1).filter(index => index >= 0);
+    let nextContent = 0;
     lines.forEach((line, index) => {
         const rawLine = String(line || '');
         const lineStart = cursor;
         const lineEnd = cursor + rawLine.length;
-        const kind = classifyOfficialWritingLine(line, index, lines);
+        const kind = classifyOfficialWritingLine(line, index, lines, indexes);
+        if (indexes[nextContent] === index) nextContent++;
+        if (kind.type === 'title' && target === 'draft' && officialWritingState.meta?.documentTitle
+            && kind.text !== officialWritingState.meta.documentTitle) {
+            kind.type = isOfficialWritingRecipientLine(kind.text) ? 'recipient' : 'paragraph';
+        }
         cursor = lineEnd + (index < lines.length - 1 ? 1 : 0);
         if (kind.type === 'blank') {
             const gap = document.createElement('div');
             gap.className = 'official-writing-surface-blank';
-            const nextIndex = lines.findIndex((value, position) => position > index && String(value || '').trim());
-            const nextType = nextIndex === -1 ? '' : classifyOfficialWritingLine(lines[nextIndex], nextIndex, lines).type;
+            const nextIndex = indexes[nextContent];
+            const nextType = nextIndex == null ? '' : classifyOfficialWritingLine(lines[nextIndex], nextIndex, lines, indexes).type;
             if (previousContentType === 'title' || nextType === 'attachment-note' || nextType === 'signature') gap.classList.add('official-writing-surface-format-gap');
             gap.dataset.textStart = String(lineStart);
             gap.dataset.textEnd = String(lineEnd);
@@ -202,6 +210,7 @@ function handleOfficialWritingSurfaceInput(event) {
     syncOfficialWritingSurfaceToTextarea(target);
     if (event.isComposing || event.currentTarget?.dataset?.composing === '1') return;
     officialWritingState[target] = getOfficialWritingRawEditor(target)?.value || '';
+    if (getActiveOfficialWritingDoc()?._compareInput) invalidateOfficialWritingComparison();
     scheduleOfficialWritingAnalysis();
     updateOfficialWritingUndoRedoButtons();
     renderOfficialWritingSaveStatus();
@@ -229,10 +238,10 @@ function handleOfficialWritingSurfaceKeydown(event) {
     if ((event.ctrlKey || event.metaKey) && ['z', 'y'].includes(event.key.toLowerCase())) {
         event.preventDefault();
         applyOfficialWritingHistory(event.key.toLowerCase() === 'y' || event.shiftKey ? 'redo' : 'undo');
-    } else if (event.key === 'Tab' || event.key === 'Enter') {
+    } else if (event.key === 'Enter') {
         event.preventDefault();
         pushOfficialWritingUndoSnapshot();
-        insertOfficialWritingSurfaceText(event.currentTarget, event.key === 'Tab' ? '    ' : '\n');
+        insertOfficialWritingSurfaceText(event.currentTarget, '\n');
     }
 }
 

@@ -35,6 +35,10 @@ class ConcurrencySemaphore {
     }
 
     async acquire(options = {}) {
+        // 后台队列只由任务生命周期控制；辅助调用复用已在业务入口启动的总计时。
+        const remaining = options.deadline != null ? options.deadline - Date.now() : Infinity;
+        const queueLimit = options.waitForSignal && options.signal ? Infinity : this.queueTimeoutMs;
+        const queueTimeoutMs = Math.min(queueLimit, remaining, options.timeoutMs > 0 ? options.timeoutMs : Infinity);
         const onQueued = typeof options.onQueued === 'function' ? options.onQueued : null;
         const signal = options.signal || null;
         const abortError = () => {
@@ -44,6 +48,7 @@ class ConcurrencySemaphore {
             return error;
         };
         if (signal?.aborted) throw abortError();
+        if (queueTimeoutMs <= 0) throw new ConcurrencyLimitError('模型排队时间已用完，请稍后重试。', 'AI_QUEUE_TIMEOUT');
 
         if (this.rejectingNewRequests) {
             throw new ConcurrencyLimitError(
@@ -69,6 +74,7 @@ class ConcurrencySemaphore {
                 resolve,
                 reject,
                 createdAt: Date.now(),
+                expiresAt: Date.now() + queueTimeoutMs,
                 timer: null,
                 onAbort: null,
                 signal
@@ -86,15 +92,14 @@ class ConcurrencySemaphore {
             };
             signal?.addEventListener?.('abort', item.onAbort, { once: true });
 
-            item.timer = setTimeout(() => {
-                const index = this.queue.indexOf(item);
-                if (index >= 0) this.queue.splice(index, 1);
-                signal?.removeEventListener?.('abort', item.onAbort);
+            item.expire = () => {
+                removeQueuedItem();
                 reject(new ConcurrencyLimitError(
-                    `模型服务排队超时，请稍后重试。超时时间 ${Math.round(this.queueTimeoutMs / 1000)} 秒`,
+                    `模型服务排队超时，请稍后重试。等待上限 ${Math.ceil(queueTimeoutMs / 1000)} 秒。`,
                     'AI_QUEUE_TIMEOUT'
                 ));
-            }, this.queueTimeoutMs);
+            };
+            if (Number.isFinite(queueTimeoutMs)) item.timer = setTimeout(item.expire, queueTimeoutMs);
 
             this.queue.push(item);
             const queueInfo = {
@@ -104,7 +109,7 @@ class ConcurrencySemaphore {
                 active: this.currentConcurrent,
                 max: this.maxConcurrent,
                 maxQueue: this.maxQueueSize,
-                queueTimeoutMs: this.queueTimeoutMs
+                queueTimeoutMs: Number.isFinite(queueTimeoutMs) ? queueTimeoutMs : null
             };
             if (onQueued) {
                 try {
@@ -143,6 +148,8 @@ class ConcurrencySemaphore {
     drainQueue() {
         while (!this.rejectingNewRequests && this.currentConcurrent < this.maxConcurrent && this.queue.length > 0) {
             const item = this.queue.shift();
+            // 事件循环繁忙时释放回调可能先于超时回调执行，过期等待者不能重新进入推理。
+            if (Date.now() >= item.expiresAt) { item.expire(); continue; }
             clearTimeout(item.timer);
             item.signal?.removeEventListener?.('abort', item.onAbort);
             this.currentConcurrent += 1;

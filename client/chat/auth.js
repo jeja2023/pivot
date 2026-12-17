@@ -60,6 +60,7 @@ async function loadAuthConfig() {
 
 // 显式定义界面显示控制逻辑
 window.Pivot.legacy.showAuth = () => {
+    window.Pivot.moduleApi('apps.transcription')?.suspend?.();
     window.Pivot.ArtifactViewer?.close?.();
     window.Pivot.moduleApi('workspaces.personal')?.reset?.();
     window.Pivot.moduleApi('chat.generations')?.clear?.();
@@ -234,7 +235,10 @@ document.getElementById('auth-submit')?.addEventListener('click', async (e) => {
     }
 });
 
-window.Pivot.legacy.logout = async () => {
+window.Pivot.legacy.logout = async ({ forced = false } = {}) => {
+    const writingSaved = await window.Pivot?.moduleApi?.('apps.officialWriting')?.flush?.();
+    if (!forced && writingSaved === false && !await window.Pivot.legacy.showConfirm?.('公文尚未保存',
+        '部分公文保存失败或存在冲突。取消退出可返回公文列表重试、另存或备份。确认放弃未保存的修改并退出？')) return;
     if (await window.Pivot.moduleApi('apps.presentations')?.logout?.() === false) return;
     window.Pivot.api?.clearProactiveTokenRefresh?.();
     window.Pivot.legacy.stopAnnouncements?.();
@@ -251,7 +255,6 @@ window.Pivot.legacy.logout = async () => {
     window.Pivot.moduleApi('chat.autoRoute')?.resetAccountCache?.();
     window.Pivot.moduleApi('chat.generations').clear?.();
     await window.Pivot.moduleApi('chat.sendRecovery')?.remove?.({ ownerId: String(window.Pivot.legacy.currentUser?.id) });
-    await window.Pivot?.moduleApi?.('apps.officialWriting')?.flush?.();
     window.Pivot?.moduleApi?.('apps.officialWriting')?.reset?.();
     await window.Pivot.moduleApi('apps.mindmaps').logout?.();
     if (window.Pivot.legacy.closeAgentRealtime) window.Pivot.legacy.closeAgentRealtime();
@@ -634,7 +637,7 @@ window.Pivot.legacy.updatePassword = async function() {
         document.getElementById('pw-new').value = '';
         document.getElementById('pw-confirm').value = '';
         showToast('密码修改成功，请重新登录');
-        setTimeout(() => window.Pivot.legacy.logout(), 1500);
+        setTimeout(() => window.Pivot.legacy.logout({ forced: true }), 1500);
     } catch (e) {
         showToast(e.message, 'error');
     } finally {

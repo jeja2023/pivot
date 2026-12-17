@@ -504,12 +504,15 @@ test('工作中轮询保留用量展开与停止操作，短暂失败后自动�
                 json: {
                     task: {
                         id: 'fixture-task', status: 'working', request: { presentationId: '', tokenBudget: 1000000 },
+                        progress: calls < 3 ? { modelQueueMessage: '第 7 页正在排队，已等待 16 分 4 秒。有空闲名额后自动继续。' } : { message: '正在精排第 7 页。' },
                         usageDiagnostics: [{ call: 1, step: 1, inputTokens: 10, outputTokens: 2, cumulativeTokens: 12 }]
                     }
                 }
             });
         });
         await page.locator('#presentation-master-start').click();
+        await expect(panel).toContainText('模型排队中');
+        await expect(panel).toContainText('已等待 16 分 4 秒');
         await panel.getByRole('button', { name: /查看每轮模型用量/ }).click();
         const usageDialog = page.getByRole('dialog', { name: '每轮模型用量明细' });
         await expect(usageDialog).toBeVisible();
@@ -519,6 +522,8 @@ test('工作中轮询保留用量展开与停止操作，短暂失败后自动�
         await expect(usageDialog).toBeVisible();
         await usageDialog.getByRole('button', { name: '关闭', exact: true }).click();
         await expect(usageDialog).toBeHidden();
+        await expect(panel).toContainText('正在精排第 7 页');
+        await expect(panel).not.toContainText('模型排队中');
         await expect(panel.getByRole('button', { name: '停止制作' })).toBeVisible();
         await page.getByRole('dialog', { name: '完整制作过程' }).getByRole('button', { name: '关闭', exact: true }).click();
     } finally { await context.close(); }
@@ -552,6 +557,42 @@ test('自主精排不依赖大纲编号展示精排、保底、重试及分批�
         await expect(dialog).toContainText('分批清单的起始页、批次大小或总页数不符');
         await expect(dialog).toContainText('规划全稿配色');
         await expect(dialog).toContainText('AI 精排第 1 页');
+    } finally { await context.close(); }
+});
+
+test('精排明细区分推理超时、排队与熔断，同页熔断提示汇总并保留各轮记录', async () => {
+    const context = await fixture();
+    try {
+        const page = await pageFor(context);
+        const blocked = { code: 'AI_ENDPOINT_CIRCUIT_OPEN', message: '模型端点已触发熔断保护。' };
+        const task = { id: 'fixture-task', status: 'failed', pageStrategy: 'precision', request: { tokenBudget: 0 },
+            outlinePages: [{ page: 8, title: '后续计划', status: 'pending', attempts: 1, failures: [
+                blocked, { code: 'PPT_MASTER_MODEL_TIMEOUT', message: '模型精排请求超时。' }, blocked
+            ] }],
+            usageDiagnostics: [
+                { call: 1, step: 1, outcome: 'model_failed', precisionPage: 8, errorCode: 'PPT_MASTER_MODEL_TIMEOUT',
+                    modelFailureKind: 'local_timeout', timeoutMs: 150000, providerMs: 150020 },
+                { call: 2, step: 2, outcome: 'model_failed', precisionPage: 8, errorCode: 'AI_QUEUE_TIMEOUT', queueMs: 68000 },
+                { call: 3, step: 3, outcome: 'model_failed', precisionPage: 8, errorCode: blocked.code, queueMs: 1 },
+                { call: 4, step: 4, outcome: 'model_failed', precisionPage: 8, errorCode: blocked.code, queueMs: 0 }
+            ] };
+        await page.route('**/master/tasks/fixture-task', route => route.fulfill({ json: { task } }));
+        await page.locator('#presentation-master-start').click();
+        const panel = page.locator('#presentation-master-status');
+        const row = panel.locator('[data-outline-review-page="8"]');
+        await expect(row).toBeVisible();
+        await row.locator('summary').first().click();
+        await expect(row.getByText(/本页有 2 次请求未发起推理/)).toHaveCount(1);
+        await expect(row.getByText('模型精排请求超时。')).toBeVisible();
+        await panel.getByRole('button', { name: '查看每轮模型用量（共 4 轮）' }).click();
+        const dialog = page.getByRole('dialog', { name: '每轮模型用量明细' });
+        for (const viewport of [{ width: 1366, height: 768 }, { width: 390, height: 844 }]) {
+            await page.setViewportSize(viewport);
+            await expect(dialog).toContainText('达到 Pivot 的等待时限（150 秒）');
+            await expect(dialog).toContainText('模型请求排队超时');
+            await expect(dialog.getByText(/熔断保护期，本次未发起推理/)).toHaveCount(2);
+            assert(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+        }
     } finally { await context.close(); }
 });
 

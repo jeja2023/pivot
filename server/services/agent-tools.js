@@ -255,8 +255,7 @@ function getBuiltInToolDefinitions(user) {
                 prompt: { type: 'string', minLength: 1, maxLength: 2400, description: '图片生成提示词。' },
                 size: { type: 'string', maxLength: 32, default: '1024x1024' },
                 style: { type: 'string', maxLength: 120 },
-                alt: { type: 'string', maxLength: 160, description: '图片无障碍说明。' },
-                timeoutMs: { type: 'integer', minimum: 1000, maximum: 120000, default: 30000 }
+                alt: { type: 'string', maxLength: 160, description: '图片无障碍说明。' }
             }, ['prompt'])
         },
         {
@@ -270,8 +269,7 @@ function getBuiltInToolDefinitions(user) {
                 voice: { type: 'string', maxLength: 120 },
                 format: { type: 'string', enum: ['mp3', 'wav', 'ogg'], default: 'mp3' },
                 speed: { type: 'number', minimum: 0.5, maximum: 2, default: 1 },
-                title: { type: 'string', maxLength: 120 },
-                timeoutMs: { type: 'integer', minimum: 1000, maximum: 120000, default: 30000 }
+                title: { type: 'string', maxLength: 120 }
             }, ['text'])
         },
         {
@@ -767,7 +765,7 @@ async function executeAgentLlmNode(input = {}, user, context = {}) {
             (options.responseFormat ? require('./context-budget').estimateContentTokens(JSON.stringify(options.responseFormat)) : 0);
         const admission = await budget?.reserveModelRequest?.(inputTokens, options.maxTokens, options.signal);
         try {
-            const answer = await callModelText(modelCfg, fit, { ...options, user, source, maxTokens: admission?.maxTokens ?? options.maxTokens });
+            const answer = await callModelText(modelCfg, fit, { ...options, user, source, taskId: context.run?.id || context.runId, maxTokens: admission?.maxTokens ?? options.maxTokens });
             await recordAgentModelUsage(user, modelCfg, fit, answer, source, context.run?.id || context.runId || '', { usageRef: options.usageRef, budget });
             if (context.node?.optionalCommentary && (options.usageRef?.truncated || !String(answer ?? '').trim())) {
                 throw Object.assign(new Error('简评为空或超过输出上限，请调整模型后重试。'), { code: 'AGENT_COMMENT_INCOMPLETE' });

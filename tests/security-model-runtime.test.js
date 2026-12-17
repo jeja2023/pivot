@@ -342,6 +342,21 @@ test('取消、短时限和本地排队拒绝不累计为端点失败', async ()
     const release = await runtime.acquireModelSlot(model); release();
 });
 
+test('只排除与调用方时限匹配的本地超时，连接超时、网关故障和端点超时仍计数', () => {
+    const { runtime } = loadModelRuntimeHarness();
+    const model = { id: 1, url: 'https://deadline.example/v1' };
+    const limit = { callerTimeoutMs: 150000 };
+    const local = { code: 'ECONNABORTED', message: 'timeout of 150000ms exceeded' };
+    for (let i = 0; i < 3; i++) runtime.recordModelFailure(model, local, limit);
+    assert.equal(runtime.getModelEndpointRuntimeStatus([model])[0].errorCount, 0);
+    runtime.recordModelFailure(model, { ...local, syscall: 'connect', code: 'ETIMEDOUT' }, limit);
+    runtime.recordModelFailure(model, { ...local, response: { status: 504 } }, limit);
+    runtime.recordModelFailure(model, { ...local, message: 'timeout of 600000ms exceeded' }, limit);
+    const [status] = runtime.getModelEndpointRuntimeStatus([model]);
+    assert.equal(status.errorCount, 3);
+    assert.equal(status.circuitOpenMs, 60000);
+});
+
 test('真实故障仍触发熔断，熔断拒绝不会续期或覆盖根因，成功后恢复', async () => {
     const { runtime, advanceTime } = loadModelRuntimeHarness();
     const model = { id: 1, name: '故障测试', url: 'https://failure.example/v1' };

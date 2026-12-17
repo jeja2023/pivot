@@ -251,7 +251,13 @@ async function updateRunCas(runId, expectedStatuses = [], fields = {}, options =
     if (lease) parameters.push(String(lease.owner || ''), String(lease.epoch || '0'));
     const staleWhere = options.staleBefore ? ' AND (last_heartbeat_at IS NULL OR last_heartbeat_at < ?)' : '';
     if (options.staleBefore) parameters.push(options.staleBefore);
-    const changes = await execute(`UPDATE agent_runs SET ${set} WHERE id = ? AND status IN (${placeholders})${approvalWhere}${leaseWhere}${staleWhere}`, parameters);
+    const sql = `UPDATE agent_runs SET ${set} WHERE id = ? AND status IN (${placeholders})${approvalWhere}${leaseWhere}${staleWhere}`;
+    // 审批或延时请求和运行必须一起提交。提交之后再发布状态事件和触发终态处理。
+    const changes = options.onTransition ? await require('../../db/client').transaction(async trx => {
+        const count = await trx.execute(sql, parameters);
+        if (count) await options.onTransition(trx);
+        return count;
+    }) : await execute(sql, parameters);
     if (changes) {
         await publishAgentRunEvent(runId, 'updated');
         if (fields.status) {

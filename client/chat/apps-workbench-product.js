@@ -35,10 +35,12 @@ function bindOfficialWritingProductEvents(panel) {
     });
     document.getElementById('official-writing-backup-input')?.addEventListener('change', event => { void importOfficialWritingBackup(event.target.files?.[0]); event.target.value = ''; });
     click('official-writing-reference-check-btn', () => { void checkOfficialWritingReferenceSources(); });
+    for (const side of ['base', 'target']) document.getElementById('official-writing-' + side + '-version')?.addEventListener('change', invalidateOfficialWritingComparison);
     click('official-writing-clear-history-btn', () => { void clearOfficialWritingHistory(); });
     click('official-writing-result-close-btn', closeOfficialWritingResultPreview);
     click('official-writing-result-stop-btn', cancelOfficialWritingAiTask);
     click('official-writing-result-apply-btn', () => {
+        if (officialWritingMaterialReview) return confirmOfficialWritingMaterial();
         if (officialWritingVersionPreview) return confirmOfficialWritingVersionRestore();
         const suggestion = officialWritingState.suggestions.find(item => item.id === officialWritingPreviewId);
         if (!suggestion) return;
@@ -57,6 +59,11 @@ function bindOfficialWritingProductEvents(panel) {
         officialWritingUiState.librarySort = document.getElementById('official-writing-library-sort')?.value || 'updated';
         void loadOfficialWritingState();
     };
+    click('official-writing-refresh-docs-btn', () => {
+        clearTimeout(officialWritingFilterTimer);
+        if (officialWritingUiState.libraryQuery !== (document.getElementById('official-writing-library-query')?.value || '')) filter();
+        else void loadOfficialWritingState();
+    });
     document.getElementById('official-writing-library-query')?.addEventListener('input', () => { clearTimeout(officialWritingFilterTimer); officialWritingFilterTimer = setTimeout(filter, 300); });
     for (const id of ['official-writing-library-type', 'official-writing-library-sort']) document.getElementById(id)?.addEventListener('change', filter);
     for (const target of ['source', 'draft']) {

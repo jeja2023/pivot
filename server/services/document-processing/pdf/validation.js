@@ -45,8 +45,8 @@ const OPERATION_ALIASES = Object.freeze({
 });
 
 const PDF_OPERATION_META = Object.freeze({
-    [PDF_TOOL_OPERATIONS.MERGE]: { label: '合并 PDF', inputMode: 'combine', accept: 'pdf' },
-    [PDF_TOOL_OPERATIONS.IMAGES_TO_PDF]: { label: '图片转 PDF', inputMode: 'combine', accept: 'image' },
+    [PDF_TOOL_OPERATIONS.MERGE]: { label: '合并 PDF', inputMode: 'combine', minFiles: 2, accept: 'pdf' },
+    [PDF_TOOL_OPERATIONS.IMAGES_TO_PDF]: { label: '图片转 PDF', inputMode: 'combine', minFiles: 1, accept: 'image' },
     [PDF_TOOL_OPERATIONS.SPLIT]: { label: '拆分页面', inputMode: 'single-or-batch', accept: 'pdf', supportsPages: true },
     [PDF_TOOL_OPERATIONS.ROTATE]: { label: '旋转页面', inputMode: 'single-or-batch', accept: 'pdf', supportsPages: true },
     [PDF_TOOL_OPERATIONS.DELETE_PAGES]: { label: '删除页面', inputMode: 'single-or-batch', accept: 'pdf', supportsPages: true },
@@ -162,7 +162,7 @@ function assertPdfInputFiles({ operation, files = [], mode = '' } = {}) {
     const list = Array.isArray(files) ? files.filter(Boolean) : [];
     if (!list.length) throw operationError('请至少上传一个文件。', 'INPUT_REQUIRED');
     const isBatch = String(mode || '').toLowerCase() === 'batch';
-    if (meta.inputMode === 'combine' && list.length < 2) {
+    if (meta.inputMode === 'combine' && list.length < meta.minFiles) {
         throw operationError(`${meta.label}至少需要两个文件。`, 'UNSUPPORTED_INPUT_COUNT');
     }
     if (meta.inputMode === 'single' && list.length !== 1) {

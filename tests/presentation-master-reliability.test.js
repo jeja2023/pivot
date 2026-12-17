@@ -201,18 +201,39 @@ test('标题的业务断言须匹配同页已核实原文，普通年份与页�
     await assert.rejects(normalizeStage(stage, state, async () => ''), error => error.citationIssues?.[0]?.text === page.values[0].text);
 });
 
-test('预检返回有界等待的专用诊断并释放请求，超时不登记为协议不兼容', async t => {
+test('PPT 共享预检最后一位等待者取消时才停止推理并释放名额', { timeout: 5000 }, async t => {
+    const model = { id: 7783, model_name: 'preflight-cancel', url: 'http://127.0.0.1:1/v1', context_window_tokens: 256000, max_tokens: 8192 };
+    let notify;
+    const started = new Promise(resolve => { notify = resolve; });
+    const post = t.mock.method(require('axios'), 'post', (_url, _body, config) => new Promise((_, reject) => {
+        notify(config);
+        config.signal.addEventListener('abort', () => reject(config.signal.reason), { once: true });
+    }));
+    const first = new AbortController(), second = new AbortController();
+    const probe = controller => checkModel(user, { modelId: '7783', operation: 'generate' }, { loadModel: async () => model, signal: controller.signal });
+    const one = probe(first), two = probe(second);
+    const config = await started;
+    first.abort();
+    await assert.rejects(one, { name: 'AbortError' });
+    assert.equal(config.signal.aborted, false);
+    second.abort();
+    await assert.rejects(two, { name: 'AbortError' });
+    assert.equal(config.signal.aborted, true);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(post.mock.callCount(), 1);
+    assert.equal(require('../server/services/model-runtime').getModelEndpointRuntimeStatus([model])[0].concurrency.active, 0);
+});
+
+test('预检不设本地倒计时，连接超时不登记为协议不兼容', async t => {
     const axios = require('axios');
     const model = { id: 7781, model_name: 'preflight-timeout', url: 'http://127.0.0.1:1/v1', context_window_tokens: 256000, max_tokens: 8192 };
-    const post = t.mock.method(axios, 'post', async (_url, _body, config) => {
-        throw Object.assign(new Error(`timeout of ${config.timeout}ms exceeded`), { code: 'ECONNABORTED' });
+    const post = t.mock.method(axios, 'post', async () => {
+        throw Object.assign(new Error('连接超时'), { code: 'ETIMEDOUT', syscall: 'connect' });
     });
     await assert.rejects(checkModel(user, { modelId: '7781', operation: 'generate' }, { loadModel: async () => model }),
         { code: 'PPT_MASTER_MODEL_PREFLIGHT_TIMEOUT', status: 504 });
     assert.equal(post.mock.callCount(), 1);
-    const { readTypedEnv } = require('../server/config/env-registry');
-    assert.equal(post.mock.calls[0].arguments[2].timeout, Math.min(readTypedEnv('PIVOT_PPT_MASTER_MODEL_PREFLIGHT_TIMEOUT_MS'),
-        require('../server/services/agent-model').AGENT_MODEL_REQUEST_TIMEOUT_MS));
+    assert.equal(post.mock.calls[0].arguments[2].timeout, 0);
 });
 
 test('视觉预检接受完整围栏 JSON 与等义颜色，仍拒绝错误颜色', async t => {

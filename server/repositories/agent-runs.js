@@ -142,6 +142,13 @@ async function listRuns(userId, options = {}) {
     }
     if (runType === 'workflow') {
         where.push("r.run_mode = 'dag' AND r.schedule_id IS NULL");
+        if (options.workflowId) {
+            where.push("COALESCE(NULLIF(r.metadata->>'workflowId', ''), r.metadata->>'workflowEditorId') = ?");
+            params.push(String(options.workflowId));
+        } else if (options.workflowDraftKey) {
+            where.push("r.metadata->>'workflowDraftKey' = ?");
+            params.push(String(options.workflowDraftKey));
+        }
     } else if (runType === 'free') {
         where.push("r.run_mode != 'dag' AND r.schedule_id IS NULL");
     } else if (runType === 'scheduled') {

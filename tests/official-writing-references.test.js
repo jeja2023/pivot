@@ -28,3 +28,22 @@ test('文档无权访问时，不进行分块读取', async () => {
         readChunks: async () => { assert.fail('未获授权不能读取资料'); }
     }), error => error.status === 404);
 });
+
+test('按专题库读取完整片段，复核版本、实际页码及不可用状态', async () => {
+    const { readOfficialWritingReference } = require('../server/services/official-writing-references');
+    const input = { chunkId: 8, collectionId: '3', citationKey: 'kb:1:v2:c8' };
+    const content = '依据'.repeat(510) + '例外条件';
+    const read = async (ids, actor, scope) => {
+        assert.deepEqual([ids, actor.id, scope], [[8], 4, { collectionId: 3 }]);
+        return [{ chunk_id: 8, collection_id: 3, document_id: 1, version_id: 2, citation_key: input.citationKey, content,
+            char_start: 350, char_end: 1374, extraction_coverage_json: JSON.stringify({ pageSpans: [
+                { page: 2, start: 0, end: 300 }, { page: 3, start: 301, end: 600 }, { page: 5, start: 601, end: 1500 }
+            ] }) }];
+    };
+    const result = await readOfficialWritingReference({ id: 4 }, input, read);
+    assert.equal(result.text, content);
+    assert.equal(result.page, '3、5');
+    await assert.rejects(readOfficialWritingReference({ id: 4 }, { ...input, citationKey: '过期' }, read), { status: 409 });
+    await assert.rejects(readOfficialWritingReference({ id: 4 }, input, async () => []), { status: 404 });
+    await assert.rejects(readOfficialWritingReference({ id: 4 }, { chunkId: -5 }, read), { status: 400 });
+});

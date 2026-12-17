@@ -46,6 +46,35 @@ async function getAsyncQueryJob(user, jobId) {
     return readable(user, row);
 }
 
+async function downloadQueryCsv(user, jobId, deliver) {
+    const job = await repository.get(user.id, jobId);
+    if (!job || job.execution_kind !== 'dataset_sql') throw error('后台查询不存在或无权访问。', 404);
+    if (job.status !== 'succeeded' || !job.result_file_path) throw error('后台结果尚未就绪，请稍后重试。', 409);
+    const fields = jsonParse(await repository.resultMetadata(job), {}).fieldKeys;
+    const check = async () => {
+        const dataset = await getDatasetForUser(user, job.dataset_id);
+        if (!job.source_version || Number(dataset.source_version || 1) !== Number(job.source_version)) {
+            throw error('来源版本已变化，请重新查询后下载。', 409, 'ANALYSIS_SOURCE_CHANGED');
+        }
+        const current = await require('./governance').getAccessibleDatasetColumns(user, dataset);
+        const visible = new Set(current.map(column => column.key));
+        const required = Array.isArray(fields) ? fields : jsonParse(dataset.columns_json, []).map(column => column.key);
+        if (!required.length || !required.every(key => visible.has(key))) throw error('来源字段权限已变化，请重新查询。', 403);
+    };
+    await check();
+    const path = require('node:path');
+    const source = require('./shared').fromProjectRelative(job.result_file_path);
+    const folder = resolveInside(exportRoot, String(user.id));
+    const expired = () => error('查询结果文件已过期，请重新运行查询。', 410);
+    if (path.dirname(source) !== folder || !path.basename(source).startsWith(`${job.id}-`) || path.extname(source) !== '.parquet') throw expired();
+    const stat = await fs.lstat(source).catch(() => null);
+    if (!stat?.isFile()) throw expired();
+    return require('./export').withQueryCsv(user.id, source, async file => {
+        await check();
+        return deliver(file, job.result_truncated ? '查询结果（已限行）.csv' : '查询结果.csv');
+    });
+}
+
 async function listAsyncQueryJobs(user, { datasetId = '', limit = 30 } = {}) {
     if (datasetId) await getDatasetForUser(user, datasetId);
     const rows = await repository.list(user.id, datasetId, Math.min(Math.max(Number.parseInt(limit, 10) || 30, 1), 100));
@@ -117,7 +146,7 @@ async function executeClaimedJob(job) {
         const current = await getDatasetForUser(owner, dataset.id);
         if (Number(current.source_version || 1) !== sourceVersion) throw error('来源数据或字段权限已变化，请重新创建查询。', 409, 'ANALYSIS_SOURCE_CHANGED');
         committed = await repository.finish(job, { ...result, previewRows, filePath: toProjectRelative(outputPath) }, {
-            id: analysisId('art'), title: job.sql_text.slice(0, 120), metadata: { jobId: job.id, sourceVersion, requestedLimit: Number(job.requested_limit), rowCount: result.rowCount, truncated: result.truncated }
+            id: analysisId('art'), title: job.sql_text.slice(0, 120), metadata: { jobId: job.id, fieldKeys: allowedColumns.map(column => column.key), sourceVersion, requestedLimit: Number(job.requested_limit), rowCount: result.rowCount, truncated: result.truncated }
         });
     } finally { if (!committed) await fs.unlink(outputPath).catch(() => {}); }
 }
@@ -169,4 +198,4 @@ function startAsyncQueryRunner({ intervalMs = readTypedEnv('DATA_ANALYSIS_ASYNC_
     return instance;
 }
 
-module.exports = { createAsyncQueryJob, getAsyncQueryJob, listAsyncQueryJobs, cancelAsyncQueryJob, processAsyncQueryJobs, startAsyncQueryRunner };
+module.exports = { downloadQueryCsv, createAsyncQueryJob, getAsyncQueryJob, listAsyncQueryJobs, cancelAsyncQueryJob, processAsyncQueryJobs, startAsyncQueryRunner };

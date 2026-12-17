@@ -1030,6 +1030,8 @@
 .pdf-page-card {
     display: flex;
     flex-direction: column;
+    align-items: stretch;
+    justify-content: flex-start;
     padding: 6px;
     border: 1px solid rgba(226, 232, 240, 0.8);
     border-radius: 8px;
@@ -1139,6 +1141,7 @@
     background: var(--surface);
 }
 
+.pdf-page-plan-card canvas,
 .pdf-page-plan-card img,
 .pdf-page-plan-blank {
     display: grid;
@@ -1195,7 +1198,12 @@
     max-height: min(90vh, 960px);
 }
 
-.pdf-output-preview-header {
+.workspace-modal-header.pdf-output-preview-header {
+    height: auto;
+    min-height: 0;
+    max-height: none;
+    flex: 0 0 auto;
+    max-width: 100%;
     flex-wrap: wrap;
     gap: 10px 14px;
 }
@@ -1216,7 +1224,8 @@
     align-items: center;
     flex-wrap: wrap;
     gap: 8px;
-    flex-shrink: 0;
+    flex: 0 1 auto;
+    max-width: 100%;
 }
 
 .pdf-output-preview-pager {
@@ -1244,7 +1253,7 @@
     flex-direction: column;
     align-items: center;
     justify-content: flex-start;
-    min-height: 320px;
+    min-height: 0;
     padding: 16px;
     overflow: auto;
     background: var(--bg-side, var(--bg-secondary));
@@ -1332,7 +1341,63 @@
     color: var(--danger, #b91c1c);
 }
 
+.pdf-input-order {
+    margin: 0;
+    padding-inline-start: 20px;
+    min-width: 0;
+}
+
+.pdf-input-order li {
+    margin-block: 4px;
+    overflow-wrap: anywhere;
+}
+
+.pdf-input-order button {
+    margin-inline-start: 4px;
+}
+
+.pdf-page-plan-card[draggable],
+.pdf-input-order li[draggable] {
+    cursor: grab;
+}
+
+.pdf-page-plan-card canvas {
+    max-width: 100%;
+    object-fit: contain;
+}
+
+.pdf-plan-source,
+.pdf-batch-page-note,
+.pdf-output-summary {
+    overflow-wrap: anywhere;
+    color: var(--text-muted);
+}
+
+.pdf-plan-source {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+}
+
+.pdf-plan-source select {
+    flex: 1 1 160px;
+    min-width: 0;
+}
+
+.pdf-output-meta {
+    flex-wrap: wrap;
+}
+
 @media (max-width: 768px) {
+    .pdf-output-preview-toolbar {
+        flex: 1 1 100%;
+    }
+
+    .pdf-output-preview-pager {
+        flex-basis: 100%;
+    }
+
     .workspace-modal.pdf-detail-dialog {
         width: calc(100vw - 16px) !important;
         max-height: 92vh !important;

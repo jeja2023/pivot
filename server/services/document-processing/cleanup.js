@@ -21,7 +21,8 @@ async function cleanupExpiredDocumentProcessingFiles(options = {}) {
     let removedFiles = 0;
     for (const row of rows) {
         if (await safeUnlinkManaged(row.file_path)) removedFiles += 1;
-        await execute('UPDATE document_outputs SET status = ? WHERE id = ?', ['expired', row.id]);
+        await execute(`WITH expired AS (UPDATE document_outputs SET status = 'expired' WHERE id = ? RETURNING id)
+            UPDATE document_exports SET status = 'expired', output_id = NULL WHERE output_id IN (SELECT id FROM expired)`, [row.id]);
     }
     if (rows.length > 0) {
         logger.info({ outputs: rows.length, removedFiles, retentionDays }, '文档处理过期输出已清理');

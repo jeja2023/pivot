@@ -25,13 +25,10 @@ function normalizeChartPalette(value) {
 
 function normalizeChartSort(input, chartType) {
     const defaultSortBy = chartType === 'line' || chartType === 'area' ? 'label' : 'value';
-    const sortBy = ['label', 'value'].includes(String(input.sortBy || '').toLowerCase())
-        ? String(input.sortBy).toLowerCase()
-        : defaultSortBy;
-    const defaultSortOrder = sortBy === 'label' ? 'asc' : 'desc';
-    const sortOrder = ['asc', 'desc'].includes(String(input.sortOrder || '').toLowerCase())
-        ? String(input.sortOrder).toLowerCase()
-        : defaultSortOrder;
+    const [requested, legacyOrder] = String(input.sortBy || '').toLowerCase().split('_');
+    const sortBy = ['label', 'value'].includes(requested) ? requested : defaultSortBy;
+    const order = String(input.sortOrder || legacyOrder || '').toLowerCase();
+    const sortOrder = ['asc', 'desc'].includes(order) ? order : sortBy === 'label' ? 'asc' : 'desc';
     return { sortBy, sortOrder };
 }
 
@@ -134,9 +131,38 @@ async function recordAdvancedChart({ actor, row, chart, metadata }) {
     await require('./chart-snapshot').recordChartSnapshot({ actor, row, chart, metadata });
 }
 
-async function buildAdvancedChart({ actor, row, datasetId, input, chartType, xCol, yCol, y2Col, groupCol, aggregation, limit, colorPalette, colors, sortBy, sortOrder }) {
+// 排名前先按完整分类聚合。筛选分类和系列后再取交叉值，避免其他分类挤掉小额单元格。
+function categorySql({ parquetPath, xCol, groupCol, valueExpr, sortBy, sortOrder, limit, seriesLimit }) {
+    const label = column => `COALESCE(NULLIF(CAST(${sqlIdent(column.key)} AS VARCHAR), ''), '(empty)')`;
+    const order = `${sortBy === 'label' ? 'label' : 'value'} ${sortOrder.toUpperCase()} NULLS LAST, label ASC`;
+    const source = `read_parquet(${sqlLiteral(parquetPath)})`;
+    if (!groupCol) return `SELECT ${label(xCol)} AS label, ${valueExpr} AS value
+        FROM ${source} GROUP BY label ORDER BY ${order} LIMIT ${limit}`;
+    return `WITH ranked AS (
+            SELECT ${label(xCol)} AS label, ${valueExpr} AS value
+            FROM ${source} GROUP BY label
+        ), categories AS (
+            SELECT label, ROW_NUMBER() OVER (ORDER BY ${order}) AS position
+            FROM ranked ORDER BY position LIMIT ${limit}
+        ), selected AS (
+            SELECT data.*, categories.label, categories.position, ${label(groupCol)} AS group_label
+            FROM ${source} data JOIN categories ON ${label(xCol)} = categories.label
+        ), series AS (
+            SELECT group_label, COUNT(*) OVER () AS group_count, ${valueExpr} AS score
+            FROM selected GROUP BY group_label
+            ORDER BY score DESC NULLS LAST, group_label LIMIT ${seriesLimit}
+        ), cells AS (
+            SELECT label, group_label, ${valueExpr} AS value FROM selected
+            JOIN series USING (group_label) GROUP BY label, group_label
+        )
+        SELECT categories.label, series.group_label, series.group_count, cells.value
+        FROM categories CROSS JOIN series LEFT JOIN cells USING (label, group_label)
+        ORDER BY categories.position, series.score DESC NULLS LAST, series.group_label`;
+}
+
+async function buildChartResult({ actor, row, datasetId, input, chartType, xCol, yCol, y2Col, groupCol, aggregation, limit, colorPalette, colors, sortBy, sortOrder }) {
     const { parquetPath } = getDatasetPaths(row);
-    const title = String(input.title || `${xCol.name}${chartType === 'scatter' ? `与${yCol?.name || ''}` : `${aggregation === 'count' ? '数量' : yCol?.name || ''}分析`}`).slice(0, 120);
+    const title = String(input.title || `${xCol.name}${groupCol ? `按${groupCol.name}` : ''}${chartType === 'scatter' ? `与${yCol?.name || ''}` : `${aggregation === 'count' ? '数量' : yCol?.name || ''}分析`}`).slice(0, 120);
     const metadata = { chartType, xField: xCol.key, yField: yCol?.key || '', y2Field: y2Col?.key || '', groupField: groupCol?.key || '', aggregation, limit, sortBy, sortOrder, colorPalette };
     if (chartType === 'scatter') {
         const rows = await withAnalysisSlot(() => duckReadAll(`
@@ -170,8 +196,6 @@ async function buildAdvancedChart({ actor, row, datasetId, input, chartType, xCo
         return { chart, rows: entries };
     }
     const valueExpr = aggregation === 'count' ? 'COUNT(*)' : `${aggregation.toUpperCase()}(${numericValueSql(sqlIdent(yCol.key))})`;
-    const groupExpression = groupCol ? `, COALESCE(NULLIF(CAST(${sqlIdent(groupCol.key)} AS VARCHAR), ''), '(empty)') AS group_label` : '';
-    const groupBy = groupCol ? 'GROUP BY label, group_label' : 'GROUP BY label';
     if (chartType === 'dual_axis') {
         const secondExpr = `${aggregation.toUpperCase()}(${numericValueSql(sqlIdent(y2Col.key))})`;
         const rows = await withAnalysisSlot(() => duckReadAll(`
@@ -185,24 +209,28 @@ async function buildAdvancedChart({ actor, row, datasetId, input, chartType, xCo
         await recordAdvancedChart({ actor, row, chart, metadata });
         return { chart, rows };
     }
-    const rows = await withAnalysisSlot(() => duckReadAll(`
-        SELECT COALESCE(NULLIF(CAST(${sqlIdent(xCol.key)} AS VARCHAR), ''), '(empty)') AS label${groupExpression}, ${valueExpr} AS value
-        FROM read_parquet(${sqlLiteral(parquetPath)}) ${groupBy}
-        ORDER BY ${sortBy === 'label' ? 'label' : 'value'} ${sortOrder.toUpperCase()} LIMIT ${limit * (groupCol ? 20 : 1)}
-    `), { userId: actor.id });
+    const seriesLimit = chartType === 'heatmap' ? 30 : 12;
+    const sql = categorySql({ parquetPath, xCol, groupCol, valueExpr, sortBy, sortOrder, limit, seriesLimit });
+    const rows = await withAnalysisSlot(() => duckReadAll(sql), { userId: actor.id });
+    const source = { datasetId, rows: row.row_count };
+    if (groupCol) {
+        source.totalSeries = Number(rows[0]?.group_count || 0);
+        source.seriesLimit = seriesLimit;
+        source.seriesTruncated = source.totalSeries > seriesLimit;
+    }
     const labels = Array.from(new Set(rows.map(item => String(item.label)))).slice(0, limit);
     if (chartType === 'heatmap') {
         const rowLabels = Array.from(new Set(rows.map(item => String(item.group_label)))).slice(0, 30);
         const values = rows.filter(item => labels.includes(String(item.label)) && rowLabels.includes(String(item.group_label))).map(item => [labels.indexOf(String(item.label)), rowLabels.indexOf(String(item.group_label)), Number(item.value) || 0]);
         const series = [{ name: yCol?.name || '数量', rowLabels, data: values }];
-        const chart = { type: 'pivot_chart', version: 1, renderer: 'echarts', chartType, title, xAxis: { field: xCol.key, label: xCol.name }, yAxis: { field: yCol?.key || '__count__', label: yCol?.name || '数量', aggregation }, groupBy: { field: groupCol.key, label: groupCol.name }, labels, series, design: { limit, sortBy, sortOrder, colorPalette }, source: { datasetId, rows: row.row_count } };
+        const chart = { type: 'pivot_chart', version: 1, renderer: 'echarts', chartType, title, xAxis: { field: xCol.key, label: xCol.name }, yAxis: { field: yCol?.key || '__count__', label: yCol?.name || '数量', aggregation }, groupBy: { field: groupCol.key, label: groupCol.name }, labels, series, design: { limit, sortBy, sortOrder, colorPalette }, source };
         chart.echartsOption = buildChartOption({ chartType, title, labels, series, xName: xCol.name, yName: yCol?.name || '数量', secondaryYName: groupCol.name, colors });
         await recordAdvancedChart({ actor, row, chart, metadata });
         return { chart, rows };
     }
-    const groups = groupCol && chartType === 'stacked_bar' ? Array.from(new Set(rows.map(item => String(item.group_label)))).slice(0, 12) : ['value'];
+    const groups = groupCol ? Array.from(new Set(rows.map(item => String(item.group_label)))).slice(0, 12) : ['value'];
     const series = groups.map(group => ({ name: groupCol ? group : (aggregation === 'count' ? '数量' : yCol?.name || '数值'), data: labels.map(label => Number(rows.find(item => String(item.label) === label && (!groupCol || String(item.group_label) === group))?.value) || 0) }));
-    const chart = { type: 'pivot_chart', version: 1, renderer: 'echarts', chartType, title, xAxis: { field: xCol.key, label: xCol.name }, yAxis: { field: yCol?.key || '__count__', label: aggregation === 'count' ? '数量' : yCol?.name || '数值', aggregation }, groupBy: groupCol ? { field: groupCol.key, label: groupCol.name } : null, labels, series, design: { limit, sortBy, sortOrder, colorPalette }, source: { datasetId, rows: row.row_count } };
+    const chart = { type: 'pivot_chart', version: 1, renderer: 'echarts', chartType, title, xAxis: { field: xCol.key, label: xCol.name }, yAxis: { field: yCol?.key || '__count__', label: aggregation === 'count' ? '数量' : yCol?.name || '数值', aggregation }, groupBy: groupCol ? { field: groupCol.key, label: groupCol.name } : null, labels, series, design: { limit, sortBy, sortOrder, colorPalette }, source };
     chart.echartsOption = buildChartOption({ chartType, title, labels, series, xName: xCol.name, yName: chart.yAxis.label, colors });
     await recordAdvancedChart({ actor, row, chart, metadata });
     return { chart, rows };
@@ -240,71 +268,16 @@ async function buildChart(userId, datasetId, input = {}) {
         err.status = 400;
         throw err;
     }
-    if (chartType === 'dual_axis' && !y2Col) {
-        const err = new Error('双轴图需要选择辅助指标字段。');
+    if (chartType === 'dual_axis' && (!yCol || !y2Col || aggregation === 'count')) {
+        const err = new Error('双轴图需要选择主、辅助数值字段及数值聚合方式，不支持计数。');
         err.status = 400;
         throw err;
     }
-    const limit = Math.min(Math.max(Number(input.limit) || 30, 1), 80);
+    const limit = Math.min(Math.max(Math.trunc(Number(input.limit) || 30), 1), 80);
     const colorPalette = normalizeChartPalette(input.colorPalette || input.palette);
     const colors = CHART_PALETTES[colorPalette] || CHART_COLORS;
     const { sortBy, sortOrder } = normalizeChartSort(input, chartType);
-    const { parquetPath } = getDatasetPaths(row);
-    if (['scatter', 'stacked_bar', 'funnel', 'heatmap', 'boxplot', 'dual_axis'].includes(chartType)) {
-        return await buildAdvancedChart({ actor, row, datasetId, input, chartType, xCol, yCol, y2Col, groupCol, aggregation, limit, colorPalette, colors, sortBy, sortOrder });
-    }
-    const valueExpr = aggregation === 'count'
-        ? 'COUNT(*)'
-        : `${aggregation.toUpperCase()}(${numericValueSql(sqlIdent(yCol.key))})`;
-    const groupSelect = groupCol ? `, COALESCE(NULLIF(${sqlIdent(groupCol.key)}, ''), '(empty)') AS group_label` : '';
-    const groupBy = groupCol ? 'GROUP BY label, group_label' : 'GROUP BY label';
-    const orderBy = `ORDER BY ${sortBy === 'label' ? 'label' : 'value'} ${sortOrder.toUpperCase()}`;
-    const sql = `
-        SELECT COALESCE(NULLIF(${sqlIdent(xCol.key)}, ''), '(empty)') AS label${groupSelect}, ${valueExpr} AS value
-        FROM read_parquet(${sqlLiteral(parquetPath)})
-        ${groupBy}
-        ${orderBy}
-        LIMIT ${limit * (groupCol ? 20 : 1)}
-    `;
-    const rows = await withAnalysisSlot(() => duckReadAll(sql), { userId: Number(userId?.id || userId) });
-    const labels = Array.from(new Set(rows.map(item => String(item.label)))).slice(0, limit);
-    const groups = groupCol ? Array.from(new Set(rows.map(item => String(item.group_label)))).slice(0, 12) : ['value'];
-    const series = groups.map(group => ({
-        name: groupCol ? group : (aggregation === 'count' ? '数量' : yCol?.name || '数值'),
-        data: labels.map(label => {
-            const item = rows.find(record => String(record.label) === label && (!groupCol || String(record.group_label) === group));
-            return Number(item?.value) || 0;
-        })
-    }));
-    const title = String(input.title || `${xCol.name}${groupCol ? `按${groupCol.name}` : ''}${aggregation === 'count' ? '数量' : yCol ? yCol.name : ''}分析`).slice(0, 120);
-    const chart = {
-        type: 'pivot_chart',
-        version: 1,
-        renderer: 'echarts',
-        chartType,
-        title,
-        xAxis: { field: xCol.key, label: xCol.name },
-        yAxis: { field: yCol?.key || '__count__', label: aggregation === 'count' ? '数量' : yCol?.name || '数值', aggregation },
-        groupBy: groupCol ? { field: groupCol.key, label: groupCol.name } : null,
-        labels,
-        series,
-        design: { limit, sortBy, sortOrder, colorPalette },
-        source: { datasetId, rows: row.row_count }
-    };
-    chart.echartsOption = buildChartOption({
-        chartType,
-        title,
-        labels,
-        series,
-        xName: xCol.name,
-        yName: chart.yAxis.label,
-        colors
-    });
-    await require('./chart-snapshot').recordChartSnapshot({
-        actor, row, chart,
-        metadata: { chartType, xField: xCol.key, yField: yCol?.key || '', aggregation, limit, sortBy, sortOrder, colorPalette }
-    });
-    return { chart, rows };
+    return buildChartResult({ actor, row, datasetId, input, chartType, xCol, yCol, y2Col, groupCol, aggregation, limit, colorPalette, colors, sortBy, sortOrder });
 }
 
 async function runSummary(userId, datasetId) {

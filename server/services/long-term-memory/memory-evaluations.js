@@ -38,6 +38,7 @@ function evaluateMemoryRetrievalCase(rawCase, retrieved = []) {
         return slice.length ? slice.filter(id => expected.has(id)).length / slice.length : null;
     };
     const noMemoryCorrect = evaluationCase.expectsNoMemory ? actual.length === 0 : null;
+    const forbiddenOnly = !evaluationCase.expectsNoMemory && expectedCount === 0 && forbidden.size > 0;
     return {
         id: evaluationCase.id,
         category: evaluationCase.category,
@@ -52,11 +53,11 @@ function evaluateMemoryRetrievalCase(rawCase, retrieved = []) {
         precisionAt3: precisionAt(3),
         precisionAt8: precisionAt(8),
         mrr: expectedCount ? (firstRank === -1 ? 0 : 1 / (firstRank + 1)) : null,
-        irrelevantRate: actual.length ? irrelevant.length / actual.length : 0,
+        irrelevantRate: forbiddenOnly ? null : actual.length ? irrelevant.length / actual.length : 0,
         noMemoryCorrect,
         passed: evaluationCase.expectsNoMemory
             ? noMemoryCorrect === true && forbiddenHits.length === 0
-            : matched.length > 0 && forbiddenHits.length === 0
+            : (forbiddenOnly || matched.length > 0) && forbiddenHits.length === 0
     };
 }
 
@@ -73,10 +74,13 @@ function percentile(values = [], percentileValue = 0.5) {
 }
 
 function summarizeMemoryEvaluation(results = []) {
-    const records = Array.isArray(results) ? results : [];
-    const noMemory = records.filter(result => result.noMemoryCorrect !== null);
+    const all = Array.isArray(results) ? results : [];
+    const records = all.filter(result => !result.error);
+    const noMemory = records.filter(result => typeof result.noMemoryCorrect === 'boolean');
     return {
-        cases: records.length,
+        cases: all.length,
+        evaluated: records.length,
+        errors: all.length - records.length,
         passed: records.filter(result => result.passed).length,
         failed: records.filter(result => !result.passed).length,
         passRate: records.length ? Number((records.filter(result => result.passed).length / records.length).toFixed(4)) : null,
@@ -86,7 +90,7 @@ function summarizeMemoryEvaluation(results = []) {
         precisionAt8: average(records.map(result => result.precisionAt8)),
         mrr: average(records.map(result => result.mrr)),
         irrelevantRate: average(records.map(result => result.irrelevantRate)),
-        forbiddenHitRate: records.length ? Number((records.filter(result => result.forbiddenHits.length > 0).length / records.length).toFixed(4)) : null,
+        forbiddenHitRate: records.length ? Number((records.filter(result => result.forbiddenHits?.length > 0).length / records.length).toFixed(4)) : null,
         noMemoryAccuracy: noMemory.length ? Number((noMemory.filter(result => result.noMemoryCorrect).length / noMemory.length).toFixed(4)) : null,
         retrievalLatencyMs: {
             p50: percentile(records.map(result => result.retrievalLatencyMs)),

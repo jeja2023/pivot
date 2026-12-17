@@ -302,7 +302,7 @@ async function openAgentWorkflowVersions() {
         titleEl.textContent = workflow.name ? `工作流历史版本 · ${workflow.name}` : '工作流历史版本';
     }
     const releasesData = await releasesRes.json().catch(() => ({}));
-    const releaseByVersion = new Map((releasesRes.ok ? releasesData.data || [] : []).map(item => [Number(item.version), item]));
+    const releaseByVersion = new Map([...(releasesRes.ok ? releasesData.data || [] : [])].reverse().map(item => [Number(item.version), item]));
     PivotSafeHtml.setHtml(body, versions.length
         ? versions.map(item => agentWorkflowVersionMarkup(item, workflow, releaseByVersion.get(Number(item.version)))).join('')
         : '<div class="empty-state agent-empty-state">暂无版本</div>');

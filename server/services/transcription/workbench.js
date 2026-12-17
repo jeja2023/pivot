@@ -55,10 +55,9 @@ function publicJob(row, { preview = false } = {}) {
 function publicSegment(row, words = []) {
     const matching = row.state === 'ready' && row.revision === 0
         ? words.filter(term => row.original_text.includes(term.wrong)) : [];
-    const alternatives = matching.filter(term => !matching.some(other => other.wrong === term.wrong && other.correct !== term.correct));
     return { ordinal: row.ordinal, startMs: row.start_ms, endMs: row.end_ms, state: row.state,
         originalText: row.original_text, text: row.text, reviewNeeded: row.review_needed, error: row.error_message, revision: row.revision,
-        suggestions: [...new Map(alternatives.map(term => [term.wrong, term])).values()].slice(0, 4).map(term => ({
+        suggestions: matching.slice(0, 4).map(term => ({
             wrong: term.wrong, correct: term.correct, project: term.project, shared: term.status === 'shared',
             sourceJobId: term.source_job_id || null, sourceOrdinal: term.source_job_id ? term.source_ordinal : null
         })) };
@@ -76,7 +75,8 @@ async function capabilities(user) {
     const languages = ['zh-CN', 'yue-HK', 'auto'].filter(language => supported.includes(language.toLowerCase()));
     return { available: engine.available && !engine.thirdPartyForwarding && languages.length > 0,
         reason: engine.reason || (!languages.length ? '当前语音服务未启用中文识别，请联系管理员。' : ''),
-        provider: engine.provider, canReview: isSuperAdmin(user), languages,
+        provider: engine.provider, supportsHotwords: engine.supportsHotwords === true, canReview: isSuperAdmin(user), languages,
+        starting: engine.readiness === 'starting' || engine.retryable === true,
         limits: { maxBytes: media.MAX_BYTES, maxSeconds: media.MAX_SECONDS } };
 }
 
@@ -131,13 +131,14 @@ async function detail(user, id) {
 }
 
 async function segmentPage(user, id, query) {
-    const job = await getJob(user, id);
     const page = paging(query);
-    const [result, vocabulary] = await Promise.all([
-        jobs.segmentPage(user.id, id, { ...page, review: query.review === 'true' }),
-        terms.applicable(user.id, job.language, job.project)
-    ]);
-    return { segments: result.rows.map(row => publicSegment(row, vocabulary)), page: page.page, limit: page.limit, total: result.total };
+    const result = await jobs.segmentPage(user.id, assertId(id), { ...page, review: query.review === 'true' });
+    if (!result) throw problem('任务不存在或无权访问。', 404, 'TRANSCRIPTION_NOT_FOUND');
+    const { job, rows } = result;
+    const vocabulary = await terms.applicable(user.id, job.language, job.project,
+        rows.filter(row => row.state === 'ready' && !row.revision).map(row => row.original_text));
+    return { job: publicJob(job, { preview: true }), segments: rows.map(row => publicSegment(row, vocabulary)),
+        page: page.page, limit: page.limit, total: result.total };
 }
 
 function learn(current, nextText, request) {
@@ -182,6 +183,7 @@ async function history(user, id, ordinal) {
 async function action(user, id, name) {
     await getJob(user, id);
     const changed = await jobs[name](user.id, id);
+    if (changed?.full) throw problem('已有 5 个活动转写任务，请等待任务结束或取消后重试。', 429, 'TRANSCRIPTION_CAPACITY');
     if (!changed) throw problem('任务状态已变化，请刷新后重试。', 409, 'TRANSCRIPTION_STATUS_CONFLICT');
 }
 
@@ -211,16 +213,24 @@ async function exported(user, id, format) {
     const suffix = omitted ? '-部分结果' : '';
     const body = format === 'txt' ? rows.map(row => row.text).join('\n\n')
         : (format === 'vtt' ? 'WEBVTT\n\n' : '') + rows.map((row, index) => {
-            const content = row.text.replace(/[\s\u2028\u2029]+/gu, ' ').replaceAll('-->', '→');
+            const line = row.text.replace(/[\s\u2028\u2029]+/gu, ' ');
+            const content = format === 'vtt'
+                ? line.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
+                : line.replaceAll('-->', '→');
             const range = `${timecode(row.start_ms, format === 'srt')} --> ${timecode(row.end_ms, format === 'srt')}`;
             return `${index + 1}\n${range}\n${content}`;
         }).join('\n\n') + '\n';
     return { name: `${job.filename.replace(/\.[^.]+$/, '')}${suffix}.${format}`, body };
 }
 
-async function dictionary(user, reviewStatus) {
+async function dictionary(user, reviewStatus, query = {}) {
     if (reviewStatus && !isSuperAdmin(user)) throw problem('仅系统管理员可以管理共享词条。', 403, 'TRANSCRIPTION_TERM_FORBIDDEN');
-    return terms.list(user.id, reviewStatus);
+    const page = paging(query);
+    const language = textField(query.language, '词条语言', 12, { optional: true });
+    if (language && !['zh-CN', 'auto', 'yue-HK'].includes(language)) throw problem('词条语言无效。');
+    // 兼容旧工作台一次加载全部个人词条的调用。
+    if (query.page == null && query.limit == null) page.limit = 250;
+    return { ...await terms.list(user.id, reviewStatus, { ...page, language }), page: page.page, limit: page.limit };
 }
 
 async function dictionaryAction(user, id, actionName) {

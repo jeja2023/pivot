@@ -527,7 +527,8 @@ function setStoredAppsActiveApp(appId) {
     setAppsSessionValue(APPS_ACTIVE_APP_STORAGE_KEY, appId);
 }
 
-function showAppsHome() {
+function showAppsHome({ force = false } = {}) {
+    if (!force && window.Pivot.moduleApi('apps.transcription')?.leave?.() === false) return false;
     transcriptionOpenEpoch++;
     if (typeof cancelOfficialWritingAiTask === 'function') cancelOfficialWritingAiTask();
     if (officialWritingLibrary.activeId) syncOfficialWritingStateFromInputs({ immediate: true });
@@ -686,6 +687,7 @@ async function showMindmapsAppFromRegistry(options = {}) {
 }
 
 function openRegisteredApp(appId) {
+    if (window.Pivot.moduleApi('apps.transcription')?.leave?.() === false) return;
     const openEpoch = ++transcriptionOpenEpoch;
     if (appId !== 'official-writing') void window.Pivot.moduleApi('apps.officialWriting')?.suspend?.();
     if (appId !== 'transcription') {

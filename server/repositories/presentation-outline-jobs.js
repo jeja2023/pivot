@@ -44,7 +44,7 @@ function createRepository(TOOL) {
 
     function checkpoint(user, tenantId, id, lease, patch) {
         return queryOne(`UPDATE tool_tasks SET result_json=result_json||?::jsonb
-            ||jsonb_build_object('_leaseUntil',extract(epoch from NOW())+90),updated_at=NOW()
+            ||jsonb_build_object('_leaseUntil',extract(epoch from NOW())+90),updated_at=NOW(),expires_at=GREATEST(expires_at,NOW()+INTERVAL '1 hour')
             WHERE id=? AND ${identity}${working}${alive} RETURNING id`,
         [JSON.stringify(patch), id, ...scope(user, tenantId), lease]);
     }

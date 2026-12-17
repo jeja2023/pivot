@@ -308,6 +308,32 @@ function refreshScheduleInputs() {
         String(config.workflowId || config.workflow_id || '') === id ? config.followDatasetInput : '');
 }
 
+let scheduleWorkflowOptions = [];
+async function completeScheduleWorkflowOptions(config, workflowId) {
+    const owner = window.Pivot.legacy.currentUser?.id;
+    const current = () => config === activeAgentScheduleEditorConfig && owner === window.Pivot.legacy.currentUser?.id;
+    try {
+        const items = await window.Pivot.moduleApi('agent.workflowTriggerConfig').publishedOptions(async page => {
+            const response = await apiFetch(`${API_BASE}/agents/workflows?view=published&page=${page}`, { cache: 'no-store' });
+            if (!response.ok) throw new Error('加载已发布工作流失败，请重新打开计划。');
+            return response.json();
+        });
+        if (!current()) return;
+        scheduleWorkflowOptions = items;
+        const select = document.getElementById('agent-schedule-editor-workflow');
+        const previous = select.value;
+        replaceAgentScheduleOptions(select, items.map(workflow => ({ value: workflow.id,
+            label: `${workflow.name} · 已发布版本 ${workflow.published_version}` })), '选择已发布工作流');
+        select.value = previous || String(workflowId || '');
+        if (previous !== select.value) {
+            setAgentScheduleWorkflowVersions();
+            await refreshScheduleInputs();
+        }
+    } catch (error) {
+        if (current()) setAgentScheduleEditorStatus(error.message, 'error');
+    }
+}
+
 function openAgentScheduleEditor(scheduleId = '', options = {}) {
     const schedule = agentSchedulesCache.find(item => String(item.id) === String(scheduleId)) || null;
     const draft = options.draft && typeof options.draft === 'object' ? { ...options.draft } : {};
@@ -331,9 +357,14 @@ function openAgentScheduleEditor(scheduleId = '', options = {}) {
         })),
         '选择模型'
     );
+    scheduleWorkflowOptions = agentWorkflowsCache.filter(workflow => Number(workflow.published_version || 0) > 0);
+    if (workflowListState.query || workflowListState.total > workflowListState.limit ||
+        (workflowId && !scheduleWorkflowOptions.some(item => String(item.id) === String(workflowId)))) {
+        void completeScheduleWorkflowOptions(activeAgentScheduleEditorConfig, workflowId);
+    }
     replaceAgentScheduleOptions(
         document.getElementById('agent-schedule-editor-workflow'),
-        agentWorkflowsCache.filter(workflow => Number(workflow.published_version || 0) > 0)
+        scheduleWorkflowOptions
             .map(workflow => ({ value: workflow.id, label: `${workflow.name || '未命名工作流'} · 已发布版本 ${workflow.published_version}` })),
         '选择已发布工作流'
     );
@@ -368,7 +399,7 @@ function openAgentScheduleEditor(scheduleId = '', options = {}) {
 function agentScheduleEditorPayload() {
     const source = document.getElementById('agent-schedule-editor-source')?.value || 'free';
     const workflowId = document.getElementById('agent-schedule-editor-workflow')?.value || '';
-    const workflow = agentWorkflowsCache.find(item => String(item.id) === String(workflowId));
+    const workflow = scheduleWorkflowOptions.find(item => String(item.id) === String(workflowId));
     const base = { ...activeAgentScheduleEditorConfig };
     const workflowChanged = source === 'workflow' && String(base.workflowId || base.workflow_id || '') !== String(workflowId);
     const fromAutonomousTask = source === 'workflow' && !base.workflowId && !base.workflow_id;

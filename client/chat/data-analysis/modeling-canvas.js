@@ -315,7 +315,7 @@
             </div>
             <div class="modeling-canvas-zoom-group">
                 <button class="btn-secondary${state.previewOpen ? ' is-selected' : ''}" type="button" data-modeling-action="toggle-preview" title="打开或关闭底部节点实时数据运行预览">数据预览</button>
-                ${state.nodeJobs?.length ? '<button class="btn-secondary" type="button" data-modeling-action="show-node-jobs">节点任务</button>' : ''}
+                <button id="modeling-node-jobs-button" class="btn-secondary${state.nodeJobs?.length ? '' : ' hidden'}" type="button" data-modeling-action="show-node-jobs">节点任务</button>
                 <button class="btn-secondary" type="button" data-canvas-action="zoom-out" aria-label="缩小画布" title="缩小画布">缩小</button>
                 <button id="modeling-canvas-zoom" class="btn-secondary modeling-zoom-btn" type="button" data-canvas-action="zoom-reset" title="点击重置为 100% 缩放">${Math.round(zoom * 100)}%</button>
                 <button class="btn-secondary" type="button" data-canvas-action="zoom-in" aria-label="放大画布" title="放大画布">放大</button>

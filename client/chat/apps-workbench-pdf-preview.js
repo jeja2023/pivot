@@ -1,13 +1,13 @@
 (function () {
     'use strict';
 
-    async function load(blob, signal) {
+    async function load(blob, signal, password = '') {
         const revision = typeof APP_VERSION === 'string' ? encodeURIComponent(APP_VERSION) : 'dev';
         const pdfjs = await import('/common/vendor/pdfjs/pdf.mjs?v=' + revision);
         pdfjs.GlobalWorkerOptions.workerSrc = '/common/vendor/pdfjs/pdf.worker.mjs?v=' + revision;
         const data = new Uint8Array(await blob.arrayBuffer());
         signal?.throwIfAborted();
-        const task = pdfjs.getDocument({ data, isEvalSupported: false, useSystemFonts: true });
+        const task = pdfjs.getDocument({ data, ...(password ? { password } : {}), isEvalSupported: false, useSystemFonts: true });
         const destroy = () => { void task.destroy().catch(() => {}); };
         signal?.addEventListener('abort', destroy, { once: true });
         try {
@@ -19,15 +19,16 @@
         }
     }
 
-    async function renderPage(pdf, number, width, label, signal) {
+    async function renderPage(pdf, number, width, label, signal, rotation = 0) {
         const page = await pdf.getPage(number);
         let render;
         const cancel = () => render.cancel();
         try {
             signal?.throwIfAborted();
-            const base = page.getViewport({ scale: 1 });
-            const scale = Math.min(1.7, Math.max(0.5, width / base.width), 4096 / Math.max(base.width, base.height));
-            const viewport = page.getViewport({ scale });
+            const displayRotation = (page.rotate + rotation) % 360;
+            const base = page.getViewport({ scale: 1, rotation: displayRotation });
+            const scale = Math.min(1.7, Math.max(0.02, width / base.width), 4096 / Math.max(base.width, base.height));
+            const viewport = page.getViewport({ scale, rotation: displayRotation });
             const canvas = document.createElement('canvas');
             canvas.width = Math.ceil(viewport.width);
             canvas.height = Math.ceil(viewport.height);
@@ -41,6 +42,26 @@
             signal?.removeEventListener('abort', cancel);
             page.cleanup();
         }
+    }
+
+    // 编排只加载一次原件，按可见范围串行渲染缩略图，关闭或重排时终止旧画面。
+    function observeThumbnails(list, pdf, signal) {
+        let queue = Promise.resolve();
+        const observer = new globalThis.IntersectionObserver(entries => {
+            for (const entry of entries) {
+                if (!entry.isIntersecting) continue;
+                const node = entry.target;
+                observer.unobserve(node);
+                queue = queue.then(async () => {
+                    if (signal.aborted || !node.isConnected) return;
+                    const number = Number(node.dataset.sourcePage);
+                    const canvas = await renderPage(pdf, number, 180, '源页 ' + number, signal, Number(node.dataset.rotation));
+                    if (!signal.aborted && node.isConnected) node.replaceWith(canvas);
+                }).catch(() => { if (!signal.aborted) node.textContent = '本页预览失败，请检查原件。'; });
+            }
+        }, { rootMargin: '180px' });
+        list.querySelectorAll('[data-source-page]').forEach(node => observer.observe(node));
+        signal.addEventListener('abort', () => observer.disconnect(), { once: true });
     }
 
     const PREVIEW_TEXT_LIMIT = 300000;
@@ -188,7 +209,7 @@
 
         async function renderPdfPage(pageNumber) {
             if (!state.pdfDoc) return;
-            const seq = state.seq;
+            const seq = ++state.seq;
             const signal = state.abort?.signal;
             const stage = el('pdf-output-preview-stage');
             if (!stage) return;
@@ -420,6 +441,7 @@
     window.Pivot.exposeModule('apps.pdfPreview', {
         load,
         renderPage,
+        observeThumbnails,
         detectOutputPreviewKind,
         createOutputPreviewer
     });

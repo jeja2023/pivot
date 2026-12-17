@@ -66,6 +66,7 @@ test('公文写作服务端 API 对文档读写删除均以当前 user_id 作为
 test('公文写作文档服务不会接受或查询其他用户的文档归属', async () => {
     const calls = [];
     await withOfficialWritingDbClient({
+        transaction: async fn => fn(require('../server/db/client')),
         query: async (sql, params) => {
             calls.push({ type: 'query', sql, params });
             return [{ client_id: 'doc-one', title: '我的公文', manual_title: 0, state: '{"draft":"私有内容"}', version: 1, created_at: '2026-09-05', updated_at: '2026-09-05' }];
@@ -83,11 +84,11 @@ test('公文写作文档服务不会接受或查询其他用户的文档归属',
         const listed = await service.listOfficialWritingDocuments(owner);
         assert.equal(listed[0].state.draft, '私有内容');
         await service.saveOfficialWritingDocument(owner, 'doc-one', { title: '我的公文', state: { draft: '更新内容' } });
-        assert.equal(await service.deleteOfficialWritingDocument(owner, 'doc-one'), true);
+        assert.equal(await service.deleteOfficialWritingDocument(owner, 'doc-one', 2), true);
     });
     assert.deepEqual(calls[0].params, [17]);
     assert.equal(calls[1].params[0], 17);
-    assert.deepEqual(calls[2].params, [17, 'doc-one']);
+    assert.deepEqual(calls[2].params, [17, 'doc-one', 2]);
     assert.ok(calls.every(call => !call.params.includes(18)));
 });
 

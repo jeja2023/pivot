@@ -1,4 +1,4 @@
-/* global window, Response -- 浏览器测试执行上下文 */
+/* global window, document, Response -- 浏览器测试执行上下文 */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -110,6 +110,199 @@ test('OCR 工作区展示排队状态、处理范围、未知置信度和全部�
     } finally {
         await browser.close();
     }
+});
+
+test('第一批任务尚未返回时，新选择的下一批文件不会被清空', { timeout: 60000 }, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await createOcrPage(browser);
+        await page.evaluate(() => {
+            const request = window.apiFetch;
+            window.apiFetch = (url, options) => {
+                if (!url.endsWith('/jobs') || options.method !== 'POST') return request(url, options);
+                return new Promise(resolve => { window.finishCreate = () => resolve(request(url, options)); });
+            };
+        });
+        const input = page.locator('#ocr-file-input');
+        const file = { name: 'first.png', mimeType: 'image/png', buffer: Buffer.from('png') };
+        await input.setInputFiles(file);
+        await page.locator('#ocr-submit-btn').click();
+        await page.waitForFunction(() => Boolean(window.finishCreate));
+        await input.setInputFiles({ ...file, name: 'next.png' });
+        await page.evaluate(() => window.finishCreate());
+        await expect(page.locator('#ocr-submit-btn')).toBeEnabled();
+        assert.equal(await input.evaluate(element => element.files[0]?.name), 'next.png');
+    } finally { await browser.close(); }
+});
+
+test('仅系统管理员展示纠错审核入口，可查看授权差异并完成审核', { timeout: 60000 }, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await createOcrPage(browser);
+        const open = page.locator('.ocr-toolbar-actions [data-ocr-feedback-list]');
+        await expect(open).toBeHidden();
+        await page.evaluate(async () => {
+            window.isSuperAdminUser = () => true;
+            const previous = window.apiFetch;
+            window.apiFetch = async (url, options = {}) => {
+                if (url.endsWith('/admin/feedback')) return new Response(JSON.stringify({
+                    feedback: window.decision ? [] : [{ id: 71, jobId: 101, contentRevision: 3 }]
+                }));
+                if (url.endsWith('/admin/feedback/71')) {
+                    if (options.method === 'PUT') window.decision = JSON.parse(options.body).status;
+                    return new Response(JSON.stringify({ comparison: { id: 71, before: '修订前', after: '核实后' } }));
+                }
+                return previous(url, options);
+            };
+            await window.Pivot.legacy.showOcrApp();
+        });
+        await open.click();
+        await page.locator('[data-ocr-compare]').click();
+        await expect(page.locator('#ocr-detail')).toContainText('核实后');
+        await page.locator('[data-ocr-decision="approved"]').click();
+        await expect(page.locator('#ocr-detail')).toContainText('暂无待审核反馈');
+        assert.equal(await page.evaluate(() => window.decision), 'approved');
+        await page.keyboard.press('Escape');
+        await expect(open).toBeFocused();
+    } finally { await browser.close(); }
+});
+
+test('处理中不能保存，错误页重试密码仅通过本次请求传递', { timeout: 60000 }, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const data = fixtureDetail();
+        data.job.status = 'processing';
+        data.job.isOwner = true;
+        const page = await createOcrPage(browser, { detail: data });
+        await page.locator('[data-ocr-job-open]').click();
+        await expect(page.locator('[data-ocr-page-save]')).toBeDisabled();
+        await expect(page.locator('[data-ocr-share]')).toHaveCount(0);
+        await page.evaluate(async () => {
+            Object.assign(window.ocrFixtureDetail.job, { status: 'failed', failedPageCount: 1, config: { requiresPassword: true } });
+            await window.Pivot.legacy.PivotOcr.loadDetail(101);
+        });
+        await page.locator('#ocr-retry-password').fill('本次输入');
+        await page.locator('[data-ocr-job-retry]').click();
+        await expect.poll(() => page.evaluate(() => window.ocrCalls.some(([url, , opts]) =>
+            url.endsWith('/retry') && JSON.parse(opts.body).password === '本次输入' && JSON.parse(opts.body).retryFailedPages))).toBe(true);
+        await expect(page.locator('#ocr-retry-password')).toHaveValue('');
+    } finally { await browser.close(); }
+});
+
+test('连续上传使用有效页数上限，混选只提交合格文件，普通用户可刷新服务状态', { timeout: 60000 }, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await createOcrPage(browser);
+        page.on('dialog', dialog => dialog.accept());
+        await page.evaluate(async () => {
+            const original = window.apiFetch;
+            window.sent = [];
+            window.apiFetch = (url, opts) => {
+                if (url.endsWith('/capabilities')) return Promise.resolve(new Response(JSON.stringify({
+                    capabilities: { limits: { maxRenderPages: 5, maxOcrPages: 8 }, engine: { available: false } }
+                })));
+                if (url.endsWith('/preflight') && opts.body.getAll('files').length === 2) return Promise.resolve(new Response(JSON.stringify({
+                    preflight: { rejected: 1, files: [{ supported: true }, { originalName: 'broken.bmp', supported: false, warnings: ['无法解码'] }] }
+                })));
+                if (url.endsWith('/jobs') && opts.method === 'POST') window.sent.push(opts.body.getAll('files').map(file => file.name));
+                return original(url, opts);
+            };
+        });
+        await page.locator('#ocr-refresh-btn').click();
+        await expect(page.locator('#ocr-service-alert')).toBeVisible();
+        const first = { name: 'scan.png', mimeType: 'image/png', buffer: Buffer.from('png') };
+        await page.locator('#ocr-file-input').setInputFiles([first, { ...first, name: 'broken.bmp' }]);
+        await page.locator('#ocr-submit-btn').click();
+        await expect(page.locator('#ocr-submit-btn')).toBeEnabled();
+        await expect(page.locator('#ocr-pages-input')).toHaveValue('5');
+        await page.locator('#ocr-file-input').setInputFiles(first);
+        await page.locator('#ocr-submit-btn').click();
+        await expect.poll(() => page.evaluate(() => window.sent)).toEqual([['scan.png'], ['scan.png']]);
+    } finally { await browser.close(); }
+});
+
+test('手动切页不制造草稿，冲突必须核对，列表移出保留文字与勾选，弹窗可键盘退出', { timeout: 60000 }, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await createOcrPage(browser);
+        await page.locator('[data-ocr-job-open]').click();
+        await expect(page.locator('[data-ocr-close-detail]')).toBeFocused();
+        await page.locator('[data-ocr-page-id="12"]').click();
+        await page.locator('[data-ocr-page-id="11"]').click();
+        assert.deepEqual(await page.evaluate(() => window.Pivot.legacy.PivotOcr.state.drafts), {});
+        await page.keyboard.press('Escape');
+        await expect(page.locator('#ocr-detail-panel')).toBeHidden();
+        await expect(page.locator('[data-ocr-job-open]')).toBeFocused();
+        await page.locator('[data-ocr-job-open]').click();
+        await page.locator('#ocr-review-text').fill('旧草稿');
+        await page.locator('#ocr-low-confidence-confirm').check();
+        await page.evaluate(async () => {
+            window.ocrFixtureDetail.job.contentRevision = 4;
+            window.ocrFixtureDetail.pages[0].text = '他人修订';
+            const original = window.apiFetch;
+            window.apiFetch = (url, opts) => url.includes('/jobs?') ? Promise.resolve(new Response('{"data":[],"total":0}')) : original(url, opts);
+            await window.Pivot.legacy.PivotOcr.loadJobs();
+        });
+        await expect(page.locator('#ocr-review-text')).toHaveValue('旧草稿');
+        await expect(page.locator('#ocr-low-confidence-confirm')).toBeChecked();
+        await expect(page.locator('[data-ocr-rebase]')).toBeVisible();
+        await page.locator('[data-ocr-page-save]').click();
+        assert.equal(await page.evaluate(() => window.ocrCalls.some(row => row[1] === 'PUT')), false);
+        await page.locator('[data-ocr-rebase]').click();
+        await page.locator('[data-ocr-page-save]').click();
+        await expect.poll(() => page.evaluate(() => JSON.parse(window.ocrCalls.find(row => row[1] === 'PUT')[2].body).expectedRevision)).toBe(4);
+    } finally { await browser.close(); }
+});
+
+test('失败页显示错误，切换清空区域，受派用户确认后退出并刷新收件箱', { timeout: 60000 }, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const detail = fixtureDetail();
+        detail.job.isOwner = false;
+        detail.pages[1].result = { errorMessage: '本页未识别' };
+        const page = await createOcrPage(browser, { detail });
+        await page.locator('#ocr-scope').selectOption('assigned');
+        await page.locator('[data-ocr-job-open]').click();
+        await page.evaluate(() => {
+            const state = window.Pivot.legacy.PivotOcr.state;
+            state.regionCandidate = { text: '旧页内容', pageId: 11, contentRevision: 1 };
+        });
+        await page.locator('[data-ocr-page-id="12"]').click();
+        assert.equal(await page.evaluate(() => window.Pivot.legacy.PivotOcr.state.regionCandidate), null);
+        await expect(page.locator('#ocr-detail')).toContainText('本页未识别');
+        await expect(page.locator('[data-ocr-job-retry]')).toHaveCount(0);
+        await page.locator('[data-ocr-complete-review]').click();
+        await expect(page.locator('#ocr-detail-panel')).toBeHidden();
+        assert.equal(await page.evaluate(() => window.ocrCalls.at(-1)[0].includes('scope=assigned')), true);
+    } finally { await browser.close(); }
+});
+
+test('同一账号切回文字识别后补收目录事件，同名事件合并，撤销后不再上传', { timeout: 60000 }, async () => {
+    const browser = await chromium.launch({ headless: true });
+    try {
+        const page = await createOcrPage(browser, { desktopSupportedTypes: ['local_ocr_watch_dir'] });
+        await page.evaluate(async () => {
+            window.Pivot.legacy.currentUser = { id: 1 };
+            window.pivotDesktop.onOcrWatchFile = fn => { window.watch = fn; return () => {}; };
+            window.pivotDesktop.executeLocalMcpTool = async () => ({ file: { dataBase64: 'eA==', originalName: 'scan.png', mimeType: 'image/png' } });
+            await window.Pivot.legacy.showOcrApp();
+            window.activeOcrApp = 'pdf-tools';
+            await window.watch({ fileName: 'scan.png' });
+            await window.watch({ fileName: 'scan.png' });
+        });
+        const count = () => page.evaluate(() => window.ocrCalls.filter(([url, method]) => url.endsWith('/jobs') && method === 'POST').length);
+        assert.equal(await count(), 0);
+        await page.evaluate(() => window.Pivot.legacy.showOcrApp());
+        await expect.poll(count).toBe(1);
+        await page.evaluate(async () => {
+            window.activeOcrApp = 'pdf-tools';
+            await window.watch({ fileName: 'new.png' });
+            document.getElementById('ocr-revoke-watch-btn').click();
+        });
+        await expect.poll(() => page.evaluate(() => window.ocrToasts.at(-1).message)).toContain('已停止');
+        await page.evaluate(() => window.Pivot.legacy.showOcrApp());
+        assert.equal(await count(), 1);
+    } finally { await browser.close(); }
 });
 
 test('VL 模式随上传提交，详情按页安全展示 Markdown 和失败原因', { timeout: 60000 }, async () => {

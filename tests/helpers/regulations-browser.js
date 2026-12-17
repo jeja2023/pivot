@@ -69,6 +69,11 @@ async function createPage(browser, { width = 1280, batchMode = false, includeAdv
         ns.regulationConfirm = async () => window.testConfirmationPromise || window.testConfirmed;
         ns.loadFacets = async () => { window.testFacetsRefreshed = true; };
         ns.fetchJson = async (url, options = {}) => {
+            if (window.regulationFixture) {
+                const result = await window.regulationFixture(url, options);
+                if (result !== undefined) return result;
+            }
+            if (url.includes('/reader?')) return { entries: [], hasMore: false };
             if (url.endsWith('/ai')) {
                 window.testAiRequest = JSON.parse(options.body);
                 return { content: '测试回答', sources: [] };
@@ -400,7 +405,7 @@ async function createPage(browser, { width = 1280, batchMode = false, includeAdv
             return { data: documents.slice(offset, offset + limit), total: documents.length, limit };
         };
     });
-    const modules = ['render-base', 'render-batch', 'render-shell', 'render-documents', 'render-results', 'actions-core', 'actions-batch', 'actions-batch-edit', 'actions-bookmarks'];
+    const modules = ['render-base', 'render-batch', 'render-shell', 'render-documents', 'render-results', 'actions-core', 'reader', 'actions-batch', 'actions-batch-edit', 'actions-bookmarks'];
     if (includeAdvanced) modules.push('actions-import', 'actions-governance', 'actions-advanced');
     modules.push('events');
     for (const file of modules) {

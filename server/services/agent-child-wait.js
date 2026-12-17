@@ -11,7 +11,7 @@ function deadlineFor(run, budget, now) {
     const usage = typeof run.usage_stats === 'string' ? JSON.parse(run.usage_stats) : run.usage_stats;
     const runtimeSeconds = budget?.limits?.max_runtime_seconds ?? usage?.limits?.max_runtime_seconds;
     const runtimeMs = runtimeSeconds == null ? Infinity : Math.max(0, Number(runtimeSeconds) * 1000);
-    return (Number.isFinite(start) ? start : now) + Math.min(Math.max(1000, Number(run.timeout_ms) || 600000), runtimeMs);
+    return (Number.isFinite(start) ? start : now) + Math.min(Number(run.timeout_ms) === 0 ? Infinity : Math.max(1000, Number(run.timeout_ms) || 600000), runtimeMs);
 }
 
 async function clearWaiting(run, deps) {

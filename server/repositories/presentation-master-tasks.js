@@ -9,10 +9,8 @@ async function scope(user) {
     return [tenant.tenantId, !tenant.enterpriseAccess];
 }
 const json = value => value && typeof value === 'object' ? value : JSON.parse(value || '{}');
-// 单次连续执行最多八小时。人工确认或续跑开始新的执行段。
-const activeRunDeadline = "COALESCE((result_json->>'_runDeadline')::numeric,extract(epoch from NOW()+INTERVAL '8 hours'))";
-const extendActiveExpiry = `LEAST(CASE WHEN expires_at < NOW()+INTERVAL '30 minutes' THEN NOW()+INTERVAL '1 hour'
-    ELSE expires_at END, to_timestamp(${activeRunDeadline}::double precision))`;
+// 只有当前租约的持有者可以续期。停止心跳后仍按最后一次有效期回收。
+const extendActiveExpiry = "GREATEST(expires_at, NOW()+INTERVAL '1 hour')";
 
 async function read(user, id) {
     const row = await queryOne(`SELECT *, updated_at::text AS review_revision FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=? AND ${tenantScope}`, [id, user.id, TOOL, ...await scope(user)]);
@@ -131,14 +129,13 @@ async function updateProgressRetention(executor, objectId) {
 }
 async function claim(user, id, leaseId) {
     return queryOne(`UPDATE tool_tasks SET result_json=COALESCE(result_json,'{}'::jsonb)||jsonb_build_object(
-        '_lease',?::text, '_leaseUntil', extract(epoch from NOW())+180,
-        '_runDeadline', ${activeRunDeadline}),updated_at=NOW()
+        '_lease',?::text, '_leaseUntil', extract(epoch from NOW())+180),updated_at=NOW()
         WHERE id=? AND user_id=? AND tool_name=? AND ${tenantScope} AND status='working' AND expires_at>NOW()
           AND (COALESCE((result_json->>'_leaseUntil')::numeric,0)<extract(epoch from NOW()) OR result_json->>'_lease'=?) RETURNING id`, [leaseId, id, user.id, TOOL, ...await scope(user), leaseId]);
 }
 async function save(user, id, leaseId, state, progress) {
-    return queryOne(`UPDATE tool_tasks SET result_json=COALESCE(result_json,'{}'::jsonb)||?::jsonb||jsonb_build_object(
-        '_leaseUntil', extract(epoch from NOW())+180, '_runDeadline', ${activeRunDeadline}),
+    return queryOne(`UPDATE tool_tasks SET result_json=(COALESCE(result_json,'{}'::jsonb)-'_runDeadline')||?::jsonb||jsonb_build_object(
+        '_leaseUntil', extract(epoch from NOW())+180),
         expires_at=${extendActiveExpiry},updated_at=NOW()
         WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND expires_at>NOW() AND result_json->>'_lease'=?
           AND (result_json->>'_leaseUntil')::numeric>extract(epoch from NOW()) RETURNING id`,
@@ -146,7 +143,7 @@ async function save(user, id, leaseId, state, progress) {
 }
 async function renew(user, id, leaseId) {
     return queryOne(`UPDATE tool_tasks SET result_json=COALESCE(result_json,'{}'::jsonb)||jsonb_build_object(
-        '_leaseUntil',extract(epoch from NOW())+180, '_runDeadline', ${activeRunDeadline}),
+        '_leaseUntil',extract(epoch from NOW())+180),
         expires_at=${extendActiveExpiry},updated_at=NOW()
         WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND expires_at>NOW() AND result_json->>'_lease'=?
           AND (result_json->>'_leaseUntil')::numeric>extract(epoch from NOW()) RETURNING id`, [id, user.id, TOOL, leaseId]);

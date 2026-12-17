@@ -17,6 +17,12 @@ async function get(userId, id) {
     return queryOne('SELECT * FROM analysis_query_jobs WHERE id = ? AND user_id = ?', [id, userId]);
 }
 
+async function resultMetadata(row) {
+    const artifact = await queryOne(`SELECT metadata_json FROM analysis_artifacts
+        WHERE user_id=? AND dataset_id=? AND type='async_query' AND file_path=?`, [row.user_id, row.dataset_id, row.result_file_path]);
+    return artifact?.metadata_json;
+}
+
 async function list(userId, datasetId, limit) {
     return query(`SELECT * FROM analysis_query_jobs WHERE user_id = ? AND execution_kind = 'dataset_sql' ${datasetId ? 'AND dataset_id = ?' : ''} ORDER BY created_at DESC, id DESC LIMIT ?`, datasetId ? [userId, datasetId, limit] : [userId, limit]);
 }
@@ -59,4 +65,4 @@ async function fail(job, { retry, message, backoffMs }) {
         WHERE id=? AND status IN ('running','cancelling') AND attempts=? AND execution_epoch=? AND lease_owner=?`, [retry, message, backoffMs, retry, job.id, job.attempts, job.execution_epoch, job.lease_owner]);
 }
 
-module.exports = { create, get, list, cancel, claim, renew, finish, fail };
+module.exports = { resultMetadata, create, get, list, cancel, claim, renew, finish, fail };

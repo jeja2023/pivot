@@ -1338,3 +1338,27 @@ body.dark-mode #tab-content-monitor .monitor-failure-action-cell,
         flex-wrap: wrap;
     }
 }
+
+/* 活跃模型请求在双栏中占一整行，窄屏下按任务分块。 */
+#monitor-requests {
+    grid-column: 1 / -1;
+    container-type: inline-size;
+}
+#monitor-requests .model-request-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1.45fr) minmax(0, 1.3fr) minmax(0, 1fr) auto;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 0;
+    border-top: 1px solid var(--border);
+    font-size: 0.84rem;
+    overflow-wrap: anywhere;
+}
+#monitor-requests .model-request-row div { display: grid; gap: 4px; min-width: 0; }
+#monitor-requests .model-request-row span { font-size: 0.78rem; color: var(--text-muted); }
+#monitor-requests .request-warning { color: var(--warning); }
+#monitor-requests .request-critical { color: var(--danger); }
+@container (max-width: 730px) {
+    #monitor-requests .model-request-row { grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; }
+    #monitor-requests .model-request-row button { grid-column: 1 / -1; justify-self: end; }
+}

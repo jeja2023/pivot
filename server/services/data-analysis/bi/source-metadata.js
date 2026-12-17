@@ -30,4 +30,9 @@ function versionSourceMetadata(dataset, version) {
         coverage: Number(dataset.truncated) === 2 ? 'unknown' : Number(dataset.truncated) === 1 ? 'partial' : stored.coverage || 'full' };
 }
 
-module.exports = { normalizeSourceMetadata, versionSourceMetadata };
+function dataIsStale(times, seconds, now = Date.now()) {
+    const oldest = Math.min(...(times || []).map(time => Date.parse(time?.updatedAt)));
+    return !Number.isFinite(oldest) || now - oldest > Number(seconds ?? 86400) * 1000;
+}
+
+module.exports = { normalizeSourceMetadata, versionSourceMetadata, dataIsStale };

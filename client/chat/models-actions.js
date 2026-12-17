@@ -311,7 +311,7 @@ window.Pivot.legacy.setGlobalDefaultModel = async (modelId, btn = null) => {
         );
         try {
             const response = await apiFetch(endpoint, {
-                method: 'POST',
+                method: 'POST', modelCheck: true,
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({ profile })
             });

@@ -33,6 +33,7 @@
 
                     function renderShell() {
                         const view = ensureView();
+                        ns.closeReader?.();
                         PivotSafeHtml.setHtml(view, buildViewHtml());
                         bindEvents(view);
                         renderDocuments();
@@ -116,7 +117,7 @@
                                                     <span>支持多字段联合检索</span>
                                                 </div>
                                                 <div class="regulations-search-form">
-                                                    <label class="regulations-search-field regulations-search-field-wide"><span>检索内容</span><input id="regulations-query" class="form-input regulations-query-input" type="search" placeholder="搜索法规名称、发布机构或条文" value="${esc(state.query)}"></label>
+                                                    <label class="regulations-search-field regulations-search-field-wide"><span>检索内容</span><input id="regulations-query" maxlength="500" class="form-input regulations-query-input" type="search" placeholder="搜索法规名称、发布机构或条文" value="${esc(state.query)}"></label>
                                                     <label class="regulations-search-field"><span>检索模式</span><select id="regulations-search-mode" class="form-input regulations-mode-select" aria-label="检索模式">
                                                         <option value="hybrid" ${state.searchMode !== 'keyword' ? 'selected' : ''}>混合检索</option>
                                                         <option value="keyword" ${state.searchMode === 'keyword' ? 'selected' : ''}>关键词</option>
@@ -124,11 +125,24 @@
                                                     <label class="regulations-search-field"><span>分类</span><input id="regulations-category-filter" class="form-input regulations-filter-input" placeholder="分类" value="${esc(state.filters.category)}"></label>
                                                     <label class="regulations-search-field"><span>发布机构</span><input id="regulations-issuing-body-filter" class="form-input regulations-filter-input" placeholder="发布机构" value="${esc(state.filters.issuingBody)}" list="regulations-issuing-body-list"></label>
                                                     <label class="regulations-search-field"><span>适用范围</span><input id="regulations-jurisdiction-filter" class="form-input regulations-filter-input" placeholder="适用范围" value="${esc(state.filters.jurisdiction)}"></label>
-                                                    <label class="regulations-search-field"><span>管理状态</span><select id="regulations-status-filter" class="form-input regulations-mode-select"><option value="" ${!state.filters.status ? 'selected' : ''}>全部</option><option value="active" ${state.filters.status === 'active' ? 'selected' : ''}>启用</option><option value="archived" ${state.filters.status === 'archived' ? 'selected' : ''}>归档</option></select></label>
+                                                    <label class="regulations-search-field"><span>管理状态</span><select id="regulations-status-filter" class="form-input regulations-mode-select"><option value="" ${!state.filters.status ? 'selected' : ''}>全部</option><option value="active" ${state.filters.status === 'active' ? 'selected' : ''}>启用</option>${canManage() ? '<option value="archived">归档</option>' : ''}</select></label>
                                                     ${renderSearchArchivedControl()}
+                                                    <details class="regulations-search-field-wide regulations-advanced-search" id="regulations-advanced-search">
+                                                        <summary>高级检索</summary>
+                                                        <div class="regulations-search-form">
+                                                            <label class="regulations-search-field regulations-search-field-wide"><span>法规全称</span><input id="regulations-title-filter" class="form-input" maxlength="120" placeholder="精确匹配，可带书名号"></label>
+                                                            <label class="regulations-search-field"><span>精确条号</span><input id="regulations-article-filter" class="form-input" maxlength="80" placeholder="如 12 或第十二条"></label>
+                                                            <label class="regulations-search-field"><span>正文包含</span><input id="regulations-fullText-filter" class="form-input" maxlength="500" placeholder="连续关键词"></label>
+                                                            <label class="regulations-search-field"><span>效力状态</span><select id="regulations-effectStatus-filter" class="form-input">
+                                                                <option value="effective">已审核有效</option><option value="all">全部状态</option><option value="pending">待生效</option><option value="expired">失效</option><option value="repealed">废止</option><option value="unverified">待核验</option>
+                                                            </select></label>
+                                                            <label class="regulations-search-field"><span>适用日期</span><input id="regulations-effectiveAt-filter" class="form-input" type="date"></label>
+                                                        </div>
+                                                    </details>
                                                 </div>
                                             </div>
                                             <div class="regulations-search-modal-actions">
+                                                <button id="regulations-reset-search-btn" type="button" class="btn-secondary">重置</button>
                                                 <button id="regulations-save-search-btn" class="btn-secondary" type="button" title="将当前筛选条件保存为常用预设，方便后续一键复用">保存为预设</button>
                                                 <button id="regulations-search-btn" class="btn-primary" type="button">检索</button>
                                             </div>
@@ -152,9 +166,26 @@
                                     <div id="regulations-detail-toolbar" class="regulations-detail-toolbar">
                                         <div id="regulations-detail-admin-actions" class="regulations-detail-actions-wrap"></div>
                                     </div>
+                                    <div id="regulations-reader-tools" class="regulations-reader-tools hidden" role="group" aria-label="原文阅读工具">
+                                        <select id="regulations-chapter" class="form-input" aria-label="章节目录"><option value="">章节目录</option></select>
+                                        <input id="regulations-find" type="search" maxlength="200" class="form-input" placeholder="文内查找" aria-label="文内查找">
+                                        <button type="button" class="btn-secondary" data-reader-step="-1">上一处</button>
+                                        <button type="button" class="btn-secondary" data-reader-step="1">下一处</button>
+                                        <span id="regulations-find-count" role="status"></span>
+                                        <button type="button" class="btn-secondary hidden" id="regulations-pdf-toggle" aria-expanded="false" aria-controls="regulations-pdf-aside">对照 PDF</button>
+                                    </div>
                                     <div id="regulations-detail-content" class="regulations-detail-content">
                                         <div id="regulations-detail-forms"></div>
                                         <div id="regulations-detail-body" class="workspace-modal-body regulations-dialog-body"></div>
+                                        <aside id="regulations-pdf-aside" class="hidden" aria-label="同版本 PDF 原件">
+                                            <div class="regulations-reader-tools">
+                                                <button class="btn-secondary" type="button" data-pdf-step="-1">上一页</button>
+                                                <span id="regulations-pdf-count" role="status"></span>
+                                                <button class="btn-secondary" type="button" data-pdf-step="1">下一页</button>
+                                                <a id="regulations-pdf-source" class="btn-secondary" target="_blank" rel="noopener">打开原件</a>
+                                            </div>
+                                            <div id="regulations-pdf-page"></div>
+                                        </aside>
                                     </div>
                                 </div>
                             </section>
@@ -193,6 +224,9 @@
                                         </div>
                                     </div>
                                     <div class="workspace-modal-body regulations-ai-modal-body">
+                                        <div id="regulations-fixed-scope" class="regulations-reader-tools hidden">
+                                            <span role="status"></span><button type="button" class="btn-secondary" id="regulations-release-scope">解除固定</button>
+                                        </div>
                                         <div id="regulations-ai-answer" class="regulations-ai-answer" role="log" aria-live="polite"></div>
                                         <div id="regulations-ai-search-results" class="regulations-search-results regulations-ai-search-results hidden" data-regulations-search-results></div>
                                         <div class="regulations-ai-composer">

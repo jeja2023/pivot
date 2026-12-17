@@ -149,6 +149,10 @@
                 document.source.mapping = { dimensions: mapping.dimensions.map(key => text(key, 96, '维度字段')), metric: mapping.metric ? text(mapping.metric, 96, '度量字段') : '', aggregation: mapping.aggregation, limit: mapping.limit };
                 if (mapping.aggregation !== 'count' && !document.source.mapping.metric) throw error('请选择度量字段。');
                 document.source.datasetRevision = text(input.source.datasetRevision, 96, '数据版本');
+                if (input.source.generatedDigest !== undefined) {
+                    if (!/^[a-f0-9]{64}$/.test(input.source.generatedDigest) || typeof input.source.generatedDigest !== 'string') throw error('生成分支的摘要无效，请重新生成预览。');
+                    document.source.generatedDigest = input.source.generatedDigest;
+                }
                 document.source.refreshMode = input.source.refreshMode === 'auto' ? 'auto' : 'manual';
             }
         }
@@ -209,8 +213,10 @@
         return lines.join('\n') + '\n';
     }
     function parseMarkdown(value) {
-        text(value, 30000, '导入文本');
+        if (typeof value !== 'string' || bytes(value) > LIMITS.bytes) throw error('Markdown 导图不能超过 4MiB，请拆分后导入。');
+        text(value, LIMITS.bytes, '导入文本');
         const lines = value.split(/\r?\n/).filter(line => line.trim());
+        if (lines.length > LIMITS.nodes) throw error('导入节点超过上限，请拆分后导入。');
         let sequence = 0;
         let root = null;
         const stack = [];

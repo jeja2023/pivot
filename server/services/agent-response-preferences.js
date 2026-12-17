@@ -1,6 +1,6 @@
 'use strict';
 
-const { responsePreferenceKey } = require('./long-term-memory/memory-candidate-policy');
+const { responsePreferenceKey, positivePreferenceText } = require('./long-term-memory/memory-candidate-policy');
 
 const scopePriority = { session: 3, project: 2, user: 1, global: 1 };
 const stamp = value => Number.isFinite(Date.parse(value || '')) ? Date.parse(value) : 0;
@@ -24,7 +24,17 @@ function resolveResponsePreferences(profile = {}, memories = [], { prompt = '' }
         if (!scoped && profileStamp > stamp(memory.updatedAt || memory.updated_at) && ['verbosity', 'language', 'format'].includes(dimension)) {
             suppressed.add(memory.id); continue;
         }
-        const text = String(memory.content);
+        const text = positivePreferenceText(memory.content);
+        if (text !== memory.content) {
+            const excluded = String(memory.content);
+            if (dimension === 'language' && ((/^en/i.test(style.language) && /英文|english/i.test(excluded))
+                || (/^zh/i.test(style.language) && /中文|chinese/i.test(excluded)))) style.language = '按本轮语言要求';
+            if (dimension === 'format' && ((style.format === 'table' && /表格|table/i.test(excluded))
+                || (style.format === 'bullets' && /列表|要点|bullet/i.test(excluded)))) style.format = 'structured';
+            if (dimension === 'verbosity' && ((style.verbosity === 'concise' && /简洁|简短|concise/i.test(excluded))
+                || (style.verbosity === 'detailed' && /详细|detail/i.test(excluded)))) style.verbosity = 'balanced';
+        }
+        if (!text || (/中文|chinese/i.test(text) && /英文|english/i.test(text))) continue;
         if (dimension === 'verbosity') {
             if (/简洁|简短|concise/i.test(text)) style.verbosity = 'concise';
             else if (/详细|detail|verbose/i.test(text)) style.verbosity = 'detailed';

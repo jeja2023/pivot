@@ -157,6 +157,25 @@ test('已提交事务重试使用原回执，完成任务状态且不执行副�
     } finally { f.cleanup(); }
 });
 
+test('未指定时间预算的任务在数据库回读后仍可长时间等待，不扩大明确指定的时限', async () => {
+    const f = createChatFixture({ prefix: 'agent_unbounded' });
+    const { prepareExecutionBudget } = require('../server/services/agent-runtime/execution-budget');
+    try {
+        for (const timeoutMs of [undefined, 75000]) {
+            const run = await createRun({ user: f.user, modelId: f.modelId, goal: '读取任务时限', timeoutMs });
+            const saved = await row(run.id);
+            assert.equal(Number(saved.timeout_ms), timeoutMs || 0);
+            assert.equal(parseJsonObject(saved.budget_config).max_runtime_seconds, undefined);
+            const budget = await prepareExecutionBudget(saved, { listSteps: async () => [] });
+            if (timeoutMs) assert.ok(budget.deadline <= Date.now() + timeoutMs);
+            else {
+                assert.equal(budget.deadline, Infinity);
+                budget.taskBudget.assertWithin(Date.now() + 24 * 3600000);
+            }
+        }
+    } finally { f.cleanup(); }
+});
+
 test('超时保留预算诊断和部分状态，而非登记用户取消', async t => {
     const url = await mockModel(t, () => {});
     const f = createChatFixture({ prefix: 'agent_task_deadline', upstreamUrl: url, modelColumns: { max_input_tokens: 64000 } });

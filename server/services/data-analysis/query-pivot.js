@@ -22,7 +22,6 @@ const {
 } = require('./shared');
 const { numericValueSql } = require('./numeric-values');
 
-const CELL_KEY_SEPARATOR = '\u001F';
 
 const DEFAULT_PIVOT_EMPTY_LABEL = '(空值)';
 
@@ -45,9 +44,17 @@ function normalizePivotEmptyLabel(value) {
     return (label || DEFAULT_PIVOT_EMPTY_LABEL).slice(0, 40);
   }
 
-function buildPivotLabelExpr(column, emptyLabel) {
-    return `COALESCE(NULLIF(TRIM(CAST(${sqlIdent(column.key)} AS VARCHAR)), ''), ${sqlLiteral(emptyLabel)})`;
-  }
+function buildPivotLabelExpr(column) {
+    return `NULLIF(TRIM(CAST(${sqlIdent(column.key)} AS VARCHAR)), '')`;
+}
+
+// 先按真实空值分组，最后才为缺失的维度分配一个未被占用的显示名。
+function pivotEmptyName(records, preferred) {
+    const taken = new Set(records.map(record => record.label));
+    let name = preferred;
+    for (let index = 1; taken.has(name); index++) name = `${preferred}（缺失${index === 1 ? '' : index}）`;
+    return name;
+}
 
 function toPivotNumber(value) {
     const num = Number(value);
@@ -68,22 +75,22 @@ function sortPivotLabels(totals, sortBy) {
     }).map(entry => entry[0]);
   }
 
-function pivotTotalsMap(records, key = 'label') {
+function pivotTotalsMap(records, missingName) {
     const totals = new Map();
     (records || []).forEach(record => {
-        totals.set(String(record[key]), toPivotNumber(record.value));
+        totals.set(String(record.label ?? missingName), toPivotNumber(record.value));
     });
     return totals;
   }
 
 function pivotTopItems(labels, totals, grandTotal, { limit = 5, additive = true } = {}) {
-    const denominator = Math.abs(toPivotNumber(grandTotal));
+    const denominator = toPivotNumber(grandTotal);
     return labels.slice(0, limit).map((label, index) => {
         const value = toPivotNumber(totals.get(label));
         return {
             label,
             value,
-            share: additive && denominator ? Math.abs(value) / denominator : null,
+            share: additive && denominator ? value / denominator : null,
             rank: index + 1
         };
     });
@@ -120,8 +127,8 @@ async function runPivot(userId, datasetId, input = {}) {
         ? 'COUNT(*)'
         : `${aggregation.toUpperCase()}(${numericValueSql(sqlIdent(valueCol.key))})`;
     const fromExpr = `FROM read_parquet(${sqlLiteral(parquetPath)})`;
-    const rowLabelExpr = buildPivotLabelExpr(rowCol, emptyLabel);
-    const colLabelExpr = colCol ? buildPivotLabelExpr(colCol, emptyLabel) : sqlLiteral('合计');
+    const rowLabelExpr = buildPivotLabelExpr(rowCol);
+    const colLabelExpr = colCol ? buildPivotLabelExpr(colCol) : sqlLiteral('合计');
     const cellSql = `
         SELECT ${rowLabelExpr} AS row_label, ${colLabelExpr} AS col_label, ${valueExpr} AS value
         ${fromExpr}
@@ -161,8 +168,10 @@ async function runPivot(userId, datasetId, input = {}) {
         }
     }, { userId: Number(userId?.id || userId) });
 
-    const rowTotals = pivotTotalsMap(rowTotalRecords);
-    const colTotals = pivotTotalsMap(colTotalRecords);
+    const missingRow = pivotEmptyName(rowTotalRecords, emptyLabel);
+    const missingCol = pivotEmptyName(colTotalRecords, emptyLabel);
+    const rowTotals = pivotTotalsMap(rowTotalRecords, missingRow);
+    const colTotals = pivotTotalsMap(colTotalRecords, missingCol);
     const grandTotal = toPivotNumber(grandRecords?.[0]?.value);
     const allRowLabels = sortPivotLabels(rowTotals, sortBy);
     const allColLabels = colCol ? sortPivotLabels(colTotals, sortBy) : ['合计'];
@@ -178,23 +187,23 @@ async function runPivot(userId, datasetId, input = {}) {
 
     const cellMap = new Map();
     cellRecords.forEach(record => {
-        cellMap.set(`${record.row_label}${CELL_KEY_SEPARATOR}${record.col_label}`, toPivotNumber(record.value));
+        cellMap.set(JSON.stringify([record.row_label ?? missingRow, record.col_label ?? missingCol]), toPivotNumber(record.value));
     });
     const rows = rowLabels.map((label, index) => {
-        const values = {};
+        const values = Object.create(null);
         colLabels.forEach(col => {
-            values[col] = cellMap.get(`${label}${CELL_KEY_SEPARATOR}${col}`) || 0;
+            values[col] = cellMap.get(JSON.stringify([label, col])) || 0;
         });
         const total = rowTotals.get(label) || 0;
         return {
             label,
             values,
             total,
-            share: additiveAggregation && grandTotal ? Math.abs(total) / Math.abs(grandTotal) : null,
+            share: additiveAggregation && grandTotal ? total / grandTotal : null,
             rank: index + 1
         };
     });
-    const colTotalsObj = {};
+    const colTotalsObj = Object.create(null);
     colLabels.forEach(col => {
         colTotalsObj[col] = colTotals.get(col) || 0;
     });
@@ -287,7 +296,7 @@ async function runUserQuery(userId, datasetId, input = {}) {
     if (!actor) throw Object.assign(new Error('当前账号不可用。'), { status: 401 });
     const row = await getDatasetForUser(actor, datasetId);
     const userSql = validateUserSql(input.sql);
-    const limit = Math.min(Math.max(Number(input.limit) || MAX_PREVIEW_ROWS, 1), MAX_QUERY_LIMIT);
+    const limit = Math.min(Math.max(Math.trunc(Number(input.limit) || MAX_PREVIEW_ROWS), 1), MAX_QUERY_LIMIT);
     // 共享数据集上的敏感字段不会被物化到临时 data 表，即使调用者猜中底层 c_N 键也无法绕过字段权限。
     const columns = await require('./governance').getAccessibleDatasetColumns(actor, row);
     const { parquetPath } = getDatasetPaths(row);

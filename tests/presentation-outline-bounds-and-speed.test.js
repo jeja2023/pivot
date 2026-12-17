@@ -231,7 +231,7 @@ test('多页 AI 精排在首页面探针通过后并发生成，同时严格串�
 
     assert.equal(maxPrepare, 2, '准备阶段模板安装与全稿视觉规划应并行执行');
     assert.equal(laterStartedBeforePage1, false, '首页面探针未完成前不得并发启动后续页面');
-    assert.equal(maxAuthor, 3, `首页面通过后后续页应按默认 3 路并发 AI 精排，实际最大并发 ${maxAuthor}`);
+    assert.equal(maxAuthor, 3, `首页面通过后后续页应按指定 3 路并发 AI 精排，实际最大并发 ${maxAuthor}`);
     assert.equal(maxExecute, 1, `同一任务的工作区 execute 调用必须严格串行，实际最大并发 ${maxExecute}`);
     // 5 页逐页通过时按每 3 页 + 尾页共触发 2 次源包快照，加上导出后 1 次快照，总共 3 次（远少于旧版 6 次）。
     assert.equal(captureCount, 3, `5 页整稿进度快照应节流为 3 次（2 次逐页 + 1 次导出），实际 ${captureCount}`);

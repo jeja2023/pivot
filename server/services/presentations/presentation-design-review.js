@@ -25,7 +25,7 @@ async function reviewPresentationSlide(content, user, options = {}, deps = {}) {
         { type: 'image_url', image_url: { url: `data:image/png;base64,${image.buffer.toString('base64')}` } }] }
     ];
     const usageRef = {};
-    const output = await (deps.callModel || callModelJson)(model, messages, { user, signal: options.signal, budget: options.budget, usageRef, maxTokens: 1600, temperature: 0, timeoutMs: 60000, enableThinking: false });
+    const output = await (deps.callModel || callModelJson)(model, messages, { user, monitorSource: 'ppt_review', page: options.slideIndex + 1, taskId: options.taskId || options.runId, signal: options.signal, budget: options.budget, usageRef, maxTokens: 1600, temperature: 0, enableThinking: false });
     if (!deps.callModel) await recordAgentModelUsage(user, model, messages, output, 'presentation_visual_review', options.runId || '', { usageRef, budget: options.budget });
     options.signal?.throwIfAborted();
     let parsed;

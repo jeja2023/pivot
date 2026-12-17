@@ -18,10 +18,12 @@ function embeddingDimensions(embedding) {
 
 async function maybeGenerateMemoryEmbedding(content, userId, user = null) {
     try {
-        return await generateEmbedding(content, null, null, userId, {
+        const vector = await generateEmbedding(content, null, null, userId, {
             user,
             source: 'memory_embedding'
         });
+        const values = parseEmbedding(vector);
+        return values ? JSON.stringify(values) : null;
     } catch (err) {
         logger.warn({ userId, err: err.message }, '长期记忆向量生成失败，将以纯文本存储');
         return null;
@@ -31,7 +33,7 @@ async function maybeGenerateMemoryEmbedding(content, userId, user = null) {
 async function archiveExpiredMemories(userId, options = {}) {
     invalidateMemoryQualityCache(userId);
     const now = getBeijingTimestamp();
-    const status = Object.values(MEMORY_STATUS).includes(options.status) ? options.status : MEMORY_STATUS.disabled;
+    const status = MEMORY_STATUS.disabled;
     const limit = Math.max(1, Math.min(Number.parseInt(options.limit, 10) || 500, 1000));
     const rows = await query(`
         SELECT id
@@ -49,7 +51,7 @@ async function archiveExpiredMemories(userId, options = {}) {
         UPDATE memories
         SET status = ?,
             updated_at = ?
-        WHERE user_id = ?
+        WHERE user_id = ? AND status = 'active' AND expires_at <= NOW()
           AND id IN (${ids.map(() => '?').join(',')})
     `, [status, now, userId, ...ids]);
     return { archived: changes, ids, status };
@@ -108,7 +110,9 @@ async function recoverMemoryEmbeddings(options = {}) {
     const rows = await query(`
         SELECT id, user_id, content
         FROM memories
-        WHERE status = ?
+        WHERE status = ? AND (superseded_at IS NULL OR superseded_at > NOW())
+          AND NOT EXISTS (SELECT 1 FROM user_settings s WHERE s.user_id=memories.user_id
+              AND s.key='long_term_memory_enabled' AND s.value='false')
           AND (embedding IS NULL OR embedding_status <> 'ready' OR embedding_dimensions <= 0)
         ORDER BY updated_at ASC, id ASC
         LIMIT ?
@@ -133,8 +137,8 @@ async function recoverMemoryEmbeddings(options = {}) {
             const changed = await execute(`
                 UPDATE memories
                 SET embedding = ?, embedding_dimensions = ?, embedding_status = ?, updated_at = ?
-                WHERE id = ? AND user_id = ? AND status = ?
-            `, [embedding, dimensionsCount, 'ready', getBeijingTimestamp(), row.id, row.user_id, MEMORY_STATUS.active]);
+                WHERE id = ? AND user_id = ? AND status = ? AND content = ?
+            `, [embedding, dimensionsCount, 'ready', getBeijingTimestamp(), row.id, row.user_id, MEMORY_STATUS.active, row.content]);
             if (changed > 0) {
                 recovered += 1;
                 dimensions.add(dimensionsCount);
@@ -157,6 +161,8 @@ function startLongTermMemoryMaintenanceRunner(intervalMs = 6 * 60 * 60 * 1000, {
     const safeInitialDelay = Math.max(0, Number.parseInt(initialDelayMs, 10) || 0);
     const runner = require('../periodic-runner').createPeriodicRunner({ intervalMs: safeInterval, initialDelayMs: safeInitialDelay, async run() {
         try {
+            await execute(`UPDATE memories SET status='disabled', revocation_reason='superseded', updated_at=NOW()
+                WHERE status='active' AND superseded_at <= NOW()`);
             await archiveExpiredMemoriesBatch();
             await archiveStaleLowValueMemoriesBatch();
             await recoverMemoryEmbeddings({ limit: 50 });
@@ -165,11 +171,13 @@ function startLongTermMemoryMaintenanceRunner(intervalMs = 6 * 60 * 60 * 1000, {
         }
     } });
     runner.start();
-    maintenanceTimer = { async stop() { await runner.stop(); maintenanceTimer = null; } };
+    const jobs = require('./memory-jobs').startMemoryJobRunner();
+    maintenanceTimer = { async stop() { await Promise.all([runner.stop(), jobs.stop()]); maintenanceTimer = null; } };
     return maintenanceTimer;
 }
 
 module.exports = {
+    recoverMemoryEmbeddings,
     embeddingDimensions,
     maybeGenerateMemoryEmbedding,
     archiveExpiredMemories,

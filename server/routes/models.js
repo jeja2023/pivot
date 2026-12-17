@@ -573,6 +573,23 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         if (model.status !== 'active') return res.status(400).json({ error: '请先启用该模型，再验证能力。' });
         const profile = req.body?.profile ?? 'basic';
         if (!['basic', 'planning'].includes(profile)) return res.status(400).json({ error: '模型评测类型无效。' });
+        if (req.headers?.prefer === 'respond-async') {
+            const { user } = req;
+            const task = await require('../services/model-check-tasks').startModelCheck(user, 'model.capability_check', model.id,
+                async ({ signal, ensureCurrent }) => {
+                    const check = async () => {
+                        await ensureCurrent();
+                        const actor = await require('../auth').getUserById(user.id);
+                        const current = await getModelCapabilityEndpoint(model.id);
+                        if (!actor || actor.status === 'disabled' || !canManageModel(current, actor) ||
+                            current?.status !== 'active' || current.api_key !== model.api_key || current.url !== model.url ||
+                            current.model_name !== model.model_name) throw new Error('模型或权限已变更。');
+                    };
+                    await probeModelCapabilities(model, user, profile, { signal, ensureCurrent: check });
+                });
+            logAction(req, '提交模型能力验证', '模型编号 ' + model.id, { result: 'accepted', objectId: task.id });
+            return res.status(202).json({ task });
+        }
         const evidence = await probeModelCapabilities(model, req.user, profile);
         logAction(req, '验证模型能力', `模型 ${model.id}，通过 ${evidence.verifiedCapabilities.length} 项`);
         return res.json(evidence);

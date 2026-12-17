@@ -105,7 +105,19 @@
         }
         return issues;
     }
-    const api = { stable, executionSpec, references, rewrite, cloneSelection, inspectReferences, normalizeJsonSchema, schemaHasRules,
+    // 运行表单、计划、触发器和子工作流共用同一输入边界，保留零值与布尔值。
+    function normalizeRunInputs(values) {
+        const entries = Object.entries(values);
+        if (entries.length > 100) throw new Error('工作流最多支持 100 个输入参数，请合并参数后重试。');
+        const names = new Set();
+        return Object.fromEntries(entries.map(([key, value]) => {
+            const name = key.trim();
+            if (!name || name.length > 80 || names.has(name)) throw new Error('工作流输入参数名称不能为空、重复或超过 80 个字符，请检查后重试。');
+            names.add(name);
+            return [name, value];
+        }));
+    }
+    const api = { normalizeRunInputs, stable, executionSpec, references, rewrite, cloneSelection, inspectReferences, normalizeJsonSchema, schemaHasRules,
         workflowModelCapabilities, modelEvidenceLabel, CAPABILITY_LABELS, AUTHORING_CAPABILITIES, PLANNING_CAPABILITIES };
     if (typeof window !== 'undefined') window.Pivot?.registerModule('agent.dagDefinition', api);
     if (typeof module !== 'undefined') module.exports = api;

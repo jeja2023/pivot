@@ -80,7 +80,7 @@ function normalizeReviewedArticles(value) {
     return articles;
 }
 
-async function saveRegulationDocumentVersion({ documentId, userId, file, metadata = {}, providedTitle = '', sourceExtraction = null }) {
+async function saveRegulationDocumentVersion({ documentId, userId, file, metadata = {}, providedTitle = '', sourceExtraction = null, recordDelivery = null }) {
     const normalizedDocId = normalizeRegulationId(documentId);
     if (!normalizedDocId) {
         const error = new Error('法规文档不存在');
@@ -241,6 +241,7 @@ async function saveRegulationDocumentVersion({ documentId, userId, file, metadat
                     updated_at = ?
                 WHERE id = ? AND deleted_at IS NULL
             `, [title, summary, vId, articleCount, userId || 0, createdAt, normalizedDocId]);
+            if (recordDelivery) await recordDelivery(trx, { documentId: normalizedDocId, versionId: vId, articleCount });
             return vId;
         });
 
@@ -288,7 +289,7 @@ async function saveRegulationDocumentVersion({ documentId, userId, file, metadat
     }
 }
 
-async function createRegulationDocumentFromUpload({ userId, file, metadata = {}, preloadedText = '', sourceExtraction = null }) {
+async function createRegulationDocumentFromUpload({ userId, file, metadata = {}, preloadedText = '', sourceExtraction = null, recordDelivery = null }) {
     const now = getBeijingTimestamp();
     const title = normalizeRegulationField(
         metadata.title || deriveRegulationTitleFromText(preloadedText || '', file?.originalname || ''),
@@ -325,6 +326,7 @@ async function createRegulationDocumentFromUpload({ userId, file, metadata = {},
             file,
             metadata,
             providedTitle: title,
+            recordDelivery,
             sourceExtraction
         });
     } catch (error) {
@@ -885,7 +887,10 @@ async function setRegulationArticleStatus({ articleId, status, amendedDate = '' 
     const id = normalizeRegulationId(articleId);
     if (!id) return null;
     const safeStatus = ['active', 'amended', 'repealed'].includes(String(status)) ? status : 'active';
-    const safeDate = normalizeRegulationDateValue(amendedDate) || normalizeRegulationField(amendedDate, 40);
+    const safeDate = normalizeRegulationDateValue(amendedDate);
+    if (safeStatus !== 'active' && amendedDate && !safeDate) {
+        throw Object.assign(new Error('修订或废止日期无效，请核对年月日。'), { statusCode: 400 });
+    }
     await execute('UPDATE regulation_articles SET status = ?, amended_date = ? WHERE id = ?', [safeStatus, safeStatus === 'active' ? '' : safeDate, id]);
     return await queryOne('SELECT id, status, amended_date FROM regulation_articles WHERE id = ?', [id]);
 }

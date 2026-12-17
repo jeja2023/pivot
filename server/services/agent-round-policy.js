@@ -3,9 +3,9 @@
 const { normalizeMaxSteps } = require('./agent-validators');
 
 const PROFILES = Object.freeze({
-    knowledge_qa: { segmentSteps: 6, totalSteps: 6, totalRuntimeSeconds: 600, noProgressRounds: 4 },
-    standard: { segmentSteps: 30, totalSteps: 60, totalRuntimeSeconds: 1800, noProgressRounds: 6 },
-    complex: { segmentSteps: 50, totalSteps: 120, totalRuntimeSeconds: 3600, noProgressRounds: 8 }
+    knowledge_qa: { segmentSteps: 6, totalSteps: 6, noProgressRounds: 4 },
+    standard: { segmentSteps: 30, totalSteps: 60, noProgressRounds: 6 },
+    complex: { segmentSteps: 50, totalSteps: 120, noProgressRounds: 8 }
 });
 
 function selectChatRoundProfile({ decision = {}, content = '', knowledgeOnly = false } = {}) {
@@ -36,7 +36,7 @@ function runRoundPolicy(run = {}) {
     const explicit = budget.max_steps ?? budget.maxSteps;
     const totalSteps = explicit == null ? segmentSteps : Math.max(0, Number(explicit) || 0);
     return { ...profileRoundPolicy(stored.profile || metadata.chatBridge?.executionProfile || 'standard', Number(budget.max_tokens_total ?? run.max_token_budget) || 0),
-        segmentSteps, totalSteps, totalRuntimeSeconds: Number(budget.max_runtime_seconds ?? budget.maxRuntimeSeconds) || 600,
+        segmentSteps, totalSteps,
         noProgressRounds: stored.noProgressRounds === 8 ? 8 : metadata.chatBridge?.executionProfile === 'knowledge_qa' ? 4 : 6 };
 }
 

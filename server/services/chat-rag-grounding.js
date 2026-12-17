@@ -35,7 +35,6 @@ async function groundChatRagAnswer({
         modelCfg,
         user,
         signal,
-        timeout: 45000,
         callModel: callModelTextWithBudget
     });
     let citations = [];

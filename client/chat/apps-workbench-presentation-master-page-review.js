@@ -462,7 +462,7 @@
     function formatTurnError(item) {
         if (!item || typeof item !== 'object') return '';
         const usage = window.Pivot.moduleApi('apps.presentations.masterUsage');
-        if (item.outcome === 'model_failed') return usage.formatModelError(item.errorCode, item.modelFailureKind);
+        if (item.outcome === 'model_failed') return usage.formatModelError(item.errorCode, item.modelFailureKind, item.timeoutMs);
         const preparation = usage.preparationDiagnostic(item);
         if (preparation) return preparation;
         if (item.outcome === 'retry') {

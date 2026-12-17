@@ -69,3 +69,14 @@ test('模型维度、币种字段与指标允许分组必须引用确定的模�
     input.dimensions[0].nodeId = 'orders'; input.dimensions[0].memberKeyFields = ['date', 'date'];
     assert.throws(() => normalizeModelDefinition(input), /重复/);
 });
+
+test('日期、数值区间及派生筛选在写入时明确校验，旧草稿可加载以修正', () => {
+    const range = { dimensionId: 'month', operator: 'range', value: ['2026-02-29', '2026-03-01'] };
+    assert.throws(() => normalizeFilters([{ ...range, valueType: 'date' }]), /日期区间/);
+    assert.throws(() => normalizeFilters([{ ...range, valueType: 'number' }]), /数值区间/);
+    assert.throws(() => normalizeFilters([{ ...range, valueType: 'unsupported' }]), /比较类型/);
+    const draft = example();
+    draft.metrics.push({ id: 'copy', type: 'derived', expression: { metricId: 'amount' }, filters: [range] });
+    assert.throws(() => normalizeModelDefinition(draft, { complete: false, writing: true }), /派生指标/);
+    assert.ok(normalizeModelDefinition(draft, { complete: false }).issues.some(issue => issue.message.includes('派生指标')));
+});

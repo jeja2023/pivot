@@ -68,7 +68,7 @@ async function renderSvg(input) {
 }
 async function render(document, format) {
     if (!require('./formats').EXPORT_FORMATS.includes(format)) throw schema.error('导出格式不受支持。');
-    if (format === 'json') return { buffer: Buffer.from(JSON.stringify(schema.normalize(document), null, 2)), mimeType: 'application/json; charset=utf-8' };
+    if (format === 'json') return { buffer: Buffer.from(JSON.stringify(schema.normalize(document))), mimeType: 'application/json; charset=utf-8' };
     if (format === 'md') return { buffer: Buffer.from(schema.markdown(document)), mimeType: 'text/markdown; charset=utf-8' };
     if (format === 'opml' || format === 'mm') return { buffer: Buffer.from(require('./formats').exportXml(document, format)), mimeType: 'application/xml; charset=utf-8' };
     if (format === 'xmind') return { buffer: await require('./formats').exportXmind(document), mimeType: 'application/x-xmind' };

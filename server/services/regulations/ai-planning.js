@@ -1,6 +1,6 @@
 'use strict';
 
-const { normalizeRegulationId } = require('./shared');
+const { normalizeRegulationId, REGULATION_DATE_RE, normalizeRegulationDateValue } = require('./shared');
 const { readTypedEnv } = require('../../config/env-registry');
 
 const MAX_AI_QUERY_VARIANTS = 3;
@@ -45,16 +45,12 @@ function extractNamedRegulation(question) {
     return match ? `《${match[1].trim()}》` : '';
 }
 
-function extractEffectiveDate(question) {
-    const text = String(question || '');
-    const iso = text.match(/((?:19|20)\d{2})[-/.年](0?[1-9]|1[0-2])[-/.月](0?[1-9]|[12]\d|3[01])日?/);
-    if (!iso) return '';
-    const year = Number(iso[1]);
-    const month = Number(iso[2]);
-    const day = Number(iso[3]);
-    const date = new Date(Date.UTC(year, month - 1, day));
-    if (date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return '';
-    return `${String(year).padStart(4, '0')}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
+function extractEffectiveDate(question, explicitDate) {
+    const raw = String(explicitDate || '').trim() || String(question || '').match(REGULATION_DATE_RE)?.[0];
+    if (!raw) return '';
+    const date = normalizeRegulationDateValue(raw);
+    if (!date) throw Object.assign(new Error('适用日期无效，请核对年月日。'), { statusCode: 400 });
+    return date;
 }
 
 function extractSearchAnchor(question) {
@@ -107,7 +103,7 @@ function buildRegulationAiQueryPlan({ question = '', history = [], effectiveAt =
         retrievalQueries: queries.length ? queries : [normalizedQuestion],
         articleReference,
         namedRegulation,
-        effectiveAt: String(effectiveAt || '').trim() || extractEffectiveDate(normalizedQuestion),
+        effectiveAt: extractEffectiveDate(normalizedQuestion, effectiveAt),
         followUpResolved: Boolean(historicalQuestion),
         historicalQuestion: historicalQuestion.slice(0, 500)
     };

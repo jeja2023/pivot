@@ -292,30 +292,6 @@ function showAgentAutomationWebhookNotice(token, triggerName = '') {
     notice.classList.remove('hidden');
 }
 
-function agentAutomationTriggerConfig(type, config = {}) {
-    if (type === 'webhook') return {
-        inputMapping: config.inputMapping || config.input_mapping || {},
-        staticInputs: config.staticInputs || config.static_inputs || {},
-        dedupePath: config.dedupePath || config.dedupe_path || '',
-        requireSignature: config.requireSignature === true || config.require_signature === true,
-        goalTemplate: config.goalTemplate || config.goal_template || ''
-    };
-    if (type === 'file') return {
-        directory: config.directory || '',
-        extensions: Array.isArray(config.extensions) ? config.extensions.join(', ') : String(config.extensions || ''),
-        inputName: config.inputName || config.input_name || 'filePath',
-        goalTemplate: config.goalTemplate || config.goal_template || ''
-    };
-    return {
-        connectionId: config.connectionId || config.connection_id || '',
-        query: config.query || '',
-        watermarkField: config.watermarkField || config.watermark_field || 'updated_at',
-        initialWatermark: config.initialWatermark || config.initial_watermark || '',
-        inputName: config.inputName || config.input_name || 'rows',
-        goalTemplate: config.goalTemplate || config.goal_template || ''
-    };
-}
-
 function agentAutomationTriggerConfigFields(type, config) {
     if (type === 'webhook') return `
         <div class="agent-automation-resources-form-grid">
@@ -374,9 +350,9 @@ async function loadAgentAutomationTriggerWorkflows(contextId, selectedId) {
     let workflows = [];
     if (!contextId) {
         const response = await apiFetch(endpoint, { cache: 'no-store' });
-        const { data } = await readAgentAutomationResourceResponse(response, '工作流列表加载失败');
-        if (!Array.isArray(data)) throw new Error('工作流列表加载失败');
-        workflows = data.filter(workflow => Number(workflow.published_version) > 0);
+        const first = await readAgentAutomationResourceResponse(response, '工作流列表加载失败');
+        workflows = await window.Pivot.moduleApi('agent.workflowTriggerConfig').publishedOptions(async page =>
+            readAgentAutomationResourceResponse(await apiFetch(`${endpoint}?view=published&page=${page}`), '工作流列表加载失败'), first);
     }
     // 列表接口有返回数量上限。编辑既有触发器或从工作流进入时，可按 ID 读取对应发布版。
     if (selectedId && !workflows.some(workflow => String(workflow.id) === selectedId)) {
@@ -389,7 +365,7 @@ async function loadAgentAutomationTriggerWorkflows(contextId, selectedId) {
 }
 
 function agentAutomationTriggerConfigContent(type, config) {
-    return `<strong>${agentEscape(agentAutomationResourceTypeLabel(type))} 配置</strong>${agentAutomationTriggerConfigFields(type, agentAutomationTriggerConfig(type, config))}`;
+    return `<strong>${agentEscape(agentAutomationResourceTypeLabel(type))} 配置</strong>${agentAutomationTriggerConfigFields(type, window.Pivot.moduleApi('agent.workflowTriggerConfig').normalize(type, config))}`;
 }
 
 async function openAgentAutomationTriggerEditor(item) {
@@ -636,6 +612,11 @@ async function saveAgentAutomationResource(event) {
         await runAgentAutomationResourceAction(`${state.kind}:${state.id || 'new'}`, submit, async () => {
             if (state.kind === 'trigger') {
                 const payload = readAgentAutomationTriggerEditor();
+                if (window.Pivot.moduleApi('agent.workflowTriggerConfig').resetsWatermark(state.item, payload)) {
+                    const start = payload.config.initialWatermark || '空水位';
+                    if (!await confirmAgentAutomationResource('重新设置读取起点', `来源或起点已更改，下一轮将从“${start}”开始读取，可能重新处理已有数据。确认保存吗？`)) return;
+                    if (agentAutomationResourceEditorState !== state) return;
+                }
                 const endpoint = state.id ? `${API_BASE}/agents/triggers/${encodeURIComponent(state.id)}` : `${API_BASE}/agents/triggers`;
                 const response = await apiFetch(endpoint, {
                     method: state.id ? 'PUT' : 'POST',

@@ -1,3 +1,4 @@
+const { trackModelRequest } = require('./model-request-monitor');
 const {
     buildModelHeaders,
     buildResponsesUrl,
@@ -16,8 +17,8 @@ const {
     parsePlannerJson
 } = require('./chat-route-helpers');
 const { forwardChatCompletion } = require('./model-forwarder');
+const { acquireModelCapacity } = require('./model-runtime');
 const { buildThinkingControlPayload, recordModelTokenUsage } = require('./models');
-const { aiSemaphore } = require('./concurrency');
 const { ensureModelQuota } = require('./model-daily-quota');
 const { defaultToolPolicyEngine } = require('./tool-policy-engine');
 const { createMcpIntentHelpers } = require('./chat-mcp-intent');
@@ -364,20 +365,21 @@ function buildChatMcpPlannerMessages(_history, userPrompt, tools, taskState = nu
 }
 
 async function callChatMcpPlanner(modelCfg, messages, user = null, options = {}) {
-    const signal = options.signal || null;
+    let signal = options.signal || null;
     if (signal?.aborted) {
         throw Object.assign(new Error('工具规划已取消'), { name: 'AbortError', code: 'ABORT_ERR' });
     }
     const modelName = modelCfg.model_name || modelCfg.name || 'default';
     const headers = buildModelHeaders(modelCfg, { acceptJson: true });
     let releaseQuota = () => {};
-    let semaphoreAcquired = false;
+    const monitored = trackModelRequest(modelCfg, { signal, user, source: 'chat_mcp' });
+    signal = monitored.signal;
+    let releaseCapacity;
     try {
         if (user?.id && modelCfg?.id && Number(modelCfg.daily_token_limit || 0) > 0) {
             releaseQuota = await ensureModelQuota(user, modelCfg, messages, 600, { signal });
         }
-        await aiSemaphore.acquire({ signal, timeoutMs: 20000 });
-        semaphoreAcquired = true;
+        releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass });
         const recordPlannerTokens = (data) => {
             if (!user?.id || !modelCfg?.id || Number(modelCfg.daily_token_limit || 0) <= 0) return;
             const totalTokens = Number(data?.usage?.total_tokens || 0)
@@ -399,7 +401,6 @@ async function callChatMcpPlanner(modelCfg, messages, user = null, options = {})
                         store: false,
                         max_output_tokens: 600
                     },
-                    timeout: 30000,
                     signal
                 });
                 recordPlannerTokens(response.data);
@@ -423,13 +424,12 @@ async function callChatMcpPlanner(modelCfg, messages, user = null, options = {})
                 // 工具调用决策要的是结构化判断，600 tokens 预算容不下思维链。
                 ...buildThinkingControlPayload(modelCfg)
             },
-            timeout: 30000,
             signal
         });
         recordPlannerTokens(response.data);
         return extractModelText(response.data);
     } finally {
-        if (semaphoreAcquired) aiSemaphore.release();
+        monitored.finish(); releaseCapacity?.();
         releaseQuota();
     }
 }

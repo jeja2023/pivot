@@ -26,6 +26,7 @@
     }
     const scripts = [
         '/chat/regulations/actions-core.js',
+        '/chat/regulations/reader.js',
         '/chat/regulations/actions-import.js',
         '/chat/regulations/actions-batch.js',
         '/chat/regulations/actions-batch-edit.js',

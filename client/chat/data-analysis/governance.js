@@ -109,16 +109,7 @@
     }
 
     function currentViewConfig(type) {
-        if (type === 'chart') {
-            const config = {
-                xField: getInputValue('data-analysis-chart-x'), yField: getInputValue('data-analysis-chart-y'), y2Field: getInputValue('data-analysis-chart-y2'),
-                groupField: getInputValue('data-analysis-chart-group'), aggregation: getInputValue('data-analysis-chart-aggregation') || 'count',
-                chartType: getInputValue('data-analysis-chart-type') || 'bar', limit: Number(getInputValue('data-analysis-chart-limit') || 30),
-                sortBy: getInputValue('data-analysis-chart-sort') || 'value', colorPalette: getInputValue('data-analysis-chart-palette') || 'teal'
-            };
-            if (!config.xField) throw new Error('请先在图表生成页选择分类字段。');
-            return config;
-        }
+        if (type === 'chart') return app.chartConfig();
         if (type === 'pivot') {
             const config = {
                 rowField: getInputValue('data-analysis-pivot-row'), colField: getInputValue('data-analysis-pivot-col'),
@@ -129,9 +120,9 @@
             if (!config.rowField) throw new Error('请先在数据透视页选择行维度。');
             return config;
         }
-        const sql = state.queryMode === 'visual' ? app.buildSqlFromVisual?.() : getInputValue('data-analysis-query-sql');
+        const sql = state.queryMode === 'visual' ? app.buildSqlFromVisual?.({ includeLimit: false }) : getInputValue('data-analysis-query-sql');
         if (!sql) throw new Error('请先在数据查询页配置并运行查询。');
-        return { sql, limit: Number(state.visualQuery?.limit || 100) };
+        return { sql, limit: state.queryMode === 'visual' ? app.visualLimit() : 100 };
     }
 
     function renderSavedViews() {

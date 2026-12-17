@@ -1111,6 +1111,7 @@ body.dark-mode #memory-merge-modal .memory-merge-copy p,
 }
 #memory-evaluations-modal .memory-eval-form-row {
     display: flex;
+    flex-wrap: wrap;
     align-items: flex-end;
     gap: 8px;
     width: 100%;

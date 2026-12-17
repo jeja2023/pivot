@@ -84,3 +84,14 @@ test('来源原有覆盖不足时追加仍标记部分，不能靠追加操作�
     await assert.rejects(captureManifest({ user, modelId: model.id, definition: model.definition }), error => error.code === 'ANALYSIS_MODEL_COVERAGE_INCOMPLETE');
     const partial = await captureManifest({ user, modelId: model.id, definition: { ...model.definition, coveragePolicy: 'partial' } }); assert.equal(partial.coverage, 'partial');
 }));
+
+test('同列数的换序、重命名、重复及空表头不允许错位追加，拒绝后保留原版', { timeout: 90000 }, () => fixture(async ({ user, fact }) => {
+    for (const text of ['订单,金额,明细,地区\nc,75.50,1,北', '订单,行号,金额,地区\nc,1,75.50,北', '订单,金额,金额,地区\nc,1,75.50,北', '订单,,金额,地区\nc,1,75.50,北']) {
+        await assert.rejects(append(user, fact.id, {}, text), error => error.code === 'ANALYSIS_INCREMENTAL_SCHEMA_MISMATCH');
+    }
+    const original = await actual(fact.id);
+    assert.equal(Number(original.dataset.source_version), 1);
+    assert.equal(original.values.amount, '250.00');
+    await append(user, fact.id);
+    assert.equal((await actual(fact.id)).values.amount, '325.50');
+}));

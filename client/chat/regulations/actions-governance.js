@@ -155,6 +155,10 @@
             notice: '重建向量索引',
             focus: ''
         },
+        source: { title: '缺少权威来源', description: '核对原文后补充官方来源地址。', notice: '补齐来源', focus: '[name="officialSourceUrl"]' },
+        conflict: { title: '版本效力冲突', description: '已复核版本的适用日期重叠。通过修订时间线核对各版本起止日期。', notice: '核对版本', focus: '[name="effectiveFrom"]' },
+        expired: { title: '失效或废止法规', description: '当前版本已过期或废止，请核对替代版本。', notice: '复核效力', focus: '[name="effectStatus"]' },
+        unreliable: { title: '定位异常法规', description: '条文定位置信度低于 80% 或页码、字符范围无效，请核对原件。', notice: '复核定位', focus: '' },
         location: {
             title: '条文缺少定位法规',
             description: '根据当前版本已抽取正文重新生成页码与字符位置；正文缺失时需补充原文件并重新解析。',
@@ -208,7 +212,7 @@
         try {
             // 元数据审核必须能同时核对正文。先切换工作台模式，再加载详情，
             // 以便正文与表单在同一窗口中呈现，而非由表单覆盖原文。
-            state.metadataReviewMode = normalizeGovernanceScope(scope) === 'metadata';
+            state.metadataReviewMode = ['metadata', 'source'].includes(normalizeGovernanceScope(scope));
             state.metadataReviewEvidenceScrollTop = 0;
             // 编辑表单始终会回传维护人字段；所有治理入口先加载候选项，避免
             // 从“版本待治理”进入时因下拉框为空而把既有维护人误保存为空。
@@ -532,6 +536,13 @@
                     ${renderQualityMetric('未解析引用', links.unresolved, '可重建回连或标记为外部引用', Number(links.unresolved || 0) ? '<button type="button" class="btn-secondary" data-regulation-citation-governance="unresolved">处理引用</button>' : '')}
                     ${renderQualityMetric('引用待审核', links.needsReview, '高置信引用可批量确认', Number(links.needsReview || 0) ? '<button type="button" class="btn-secondary" data-regulation-citation-governance="review">审核引用</button>' : '')}
                     ${renderQualityMetric('条文缺少定位', locations.articlesWithoutLocation, '按当前正文重建页码与字符位置', Number(locations.articlesWithoutLocation || 0) ? '<button type="button" class="btn-secondary" data-regulation-governance-worklist="location">重建定位</button>' : '')}
+                    ${[
+                        ['expired', '失效或废止法规', versions.expired, '复核当前版本效力'],
+                        ['conflict', '版本效力冲突', versions.conflict, '已审核版本的适用日期重叠'],
+                        ['source', '缺少权威来源', documents.missingOfficialSourceUrl, '补齐法规官方来源地址'],
+                        ['unreliable', '定位异常法规', locations.unreliable, '定位置信度低或范围异常']
+                    ].map(([scope, title, count, hint]) => renderQualityMetric(title, Number(count || 0), hint, count
+                        ? `<button type="button" class="btn-secondary" data-regulation-governance-worklist="${scope}">查看待办</button>` : '')).join('')}
                     ${renderQualityMetric('义务待审核', obligations.needsReview)}
                 </div>
                 <div class="regulations-quality-note">“现行有效”仅表示已由管理员填写并审核的版本状态；请继续以权威来源和组织正式意见为准。</div>
@@ -773,7 +784,7 @@
         showAnnotations,
         showAccessLogs,
         showRegulationAiLogs,
-        showArticleLocations,
+        governanceScopeConfig, showArticleLocations,
         renderQualityMetric,
         showQualitySummary,
         loadGovernanceAssignees,

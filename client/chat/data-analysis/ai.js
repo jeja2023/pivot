@@ -334,7 +334,7 @@
             return;
         }
         if (status) {
-            status.textContent = semanticStatusLabels[job.status] || job.status;
+            status.textContent = job.modelQueueMessage ? '模型排队中' : semanticStatusLabels[job.status] || job.status;
             status.dataset.status = job.status;
         }
         const completed = Number(job.completedBatches || 0);
@@ -342,9 +342,10 @@
         const percent = Math.max(0, Math.min(100, Number(job.progress || 0)));
         if (progress) {
             PivotSafeHtml.setHtml(progress, `
+                ${job.modelQueueMessage ? `<div class="data-analysis-semantic-progress-detail">${esc(job.modelQueueMessage)}</div>` : ''}
                 <div class="data-analysis-semantic-progress-meta"><span>${esc(job.status === 'succeeded' ? '全部记录已完成' : `已完成 ${completed}/${total || '?'} 批`)}</span><span>${percent}%</span></div>
                 <div class="data-analysis-semantic-progress-track"><span style="width:${percent}%"></span></div>
-                <div class="data-analysis-semantic-progress-detail">覆盖 ${fmtNumber(job.analyzedRows || job.totalRows)} 行，${fmtNumber(job.totalChars)} 字符${job.lastError ? `；${esc(job.lastError)}` : ''}</div>
+                <div class="data-analysis-semantic-progress-detail">已完成 ${fmtNumber(job.analyzedRows || 0)}/${fmtNumber(job.totalRows)} 行，来源共 ${fmtNumber(job.totalChars)} 字符${job.lastError ? `；${esc(job.lastError)}` : ''}</div>
             `);
         }
         if (report) {
@@ -745,7 +746,7 @@
         const evidenceHtml = evidence.length ? `
             <details class="data-analysis-ai-evidence">
                 <summary>数据依据（${evidence.length} 次查询）</summary>
-                ${evidence.map(item => `<div class="data-analysis-ai-evidence-item"><code>${esc(item.sql || '')}</code><span>返回 ${esc(item.rowCount)} 行${item.truncated ? '，结果已截断' : ''}</span></div>`).join('')}
+                ${evidence.map(item => `<div class="data-analysis-ai-evidence-item"><code>${esc(item.sql || '')}</code><span>返回 ${esc(item.rowCount)} 行${item.visibleRows != null ? `，模型可见 ${esc(item.visibleRows)} 行` : ''}${item.characterLimited ? '，已按字符预算缩减' : ''}${item.queryTruncated ?? item.truncated ? '，查询结果已截断' : item.truncated ? '，模型仅查看部分记录' : ''}</span></div>`).join('')}
             </details>
         ` : (isAgent ? '<div class="data-analysis-ai-no-evidence">本次回答未获得可验证的 SQL 查询依据。</div>' : '');
         const chartsHtml = charts.length ? `<div class="data-analysis-ai-charts">${charts.map(chart => `

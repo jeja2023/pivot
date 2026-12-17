@@ -13,6 +13,7 @@ const {
     createOcrRegionCandidate,
     submitOcrFeedback,
     listOcrFeedback,
+    getOcrFeedbackComparison,
     reviewOcrFeedback,
     assignReviewers,
     completeReview,
@@ -133,7 +134,7 @@ function createOcrRouter({ authMiddleware, uploadLimiter, upload, logAction }) {
     router.post('/preflight', authMiddleware, uploadLimiter, receiveOcrFiles, asyncHandler(async (req, res) => {
         const files = Array.isArray(req.files) && req.files.length ? req.files : (req.file ? [req.file] : []);
         try {
-            const preflight = await preflightOcrUploads({ files, config: readOcrUploadConfig(req.body || {}, req.user, files) });
+            const preflight = await preflightOcrUploads({ userId: req.user.id, files, config: readOcrUploadConfig(req.body || {}, req.user, []) });
             return res.json({ preflight });
         } catch (error) {
             return sendOcrUploadError(error, res);
@@ -148,6 +149,7 @@ function createOcrRouter({ authMiddleware, uploadLimiter, upload, logAction }) {
             page: req.query.page,
             limit: req.query.limit,
             status: req.query.status,
+            assigned: req.query.scope === 'assigned',
             jobType: 'ocr',
             sourceModule: 'ocr_app'
         }));
@@ -210,7 +212,7 @@ function createOcrRouter({ authMiddleware, uploadLimiter, upload, logAction }) {
     }));
 
     router.get('/jobs/:id/context', authMiddleware, asyncHandler(async (req, res) => {
-        const context = await getOcrChatContext({ userId: req.user.id, jobId: req.params.id });
+        const context = await getOcrChatContext({ userId: req.user.id, jobId: req.params.id, expectedRevision: req.query.expectedRevision });
         if (!context) return res.status(404).json({ error: '文字识别任务不存在' });
         return res.json({ context });
     }));
@@ -244,7 +246,7 @@ function createOcrRouter({ authMiddleware, uploadLimiter, upload, logAction }) {
     }));
 
     router.post('/jobs/:id/review-complete', authMiddleware, asyncHandler(async (req, res) => {
-        const result = await completeReview({ userId: req.user.id, jobId: req.params.id });
+        const result = await completeReview({ userId: req.user.id, jobId: req.params.id, expectedRevision: req.body?.expectedRevision });
         logAction?.(req, '完成文字识别复核', `任务: ${req.params.id}，已确认人数: ${result.approvals}`);
         return res.json({ success: true, review: result });
     }));
@@ -347,6 +349,15 @@ function createOcrRouter({ authMiddleware, uploadLimiter, upload, logAction }) {
         return res.json({ feedback: await listOcrFeedback({ status: req.query.status, limit: req.query.limit }) });
     }));
 
+    router.get('/admin/feedback/:id', authMiddleware, asyncHandler(async (req, res) => {
+        if (!requireOcrAdmin(req, res)) return;
+        const comparison = await getOcrFeedbackComparison(req.params.id);
+        if (!comparison) return res.status(404).json({ error: '此反馈已审核或不存在，请刷新列表。' });
+        res.setHeader('Cache-Control', 'private, no-store');
+        logAction?.(req, '查看文字识别纠错差异', `反馈: ${comparison.id}`);
+        return res.json({ comparison });
+    }));
+
     router.put('/admin/feedback/:id', authMiddleware, asyncHandler(async (req, res) => {
         if (!requireOcrAdmin(req, res)) return;
         const feedback = await reviewOcrFeedback({ reviewerUserId: req.user.id, feedbackId: req.params.id, status: req.body?.status, reviewNote: req.body?.reviewNote });
@@ -365,6 +376,7 @@ function createOcrRouter({ authMiddleware, uploadLimiter, upload, logAction }) {
             sourceModule: 'ocr_app'
         });
         if (!detail) return res.status(404).json({ error: '文字识别页面不存在' });
+        logAction?.(req, '文字识别保存复核', `任务: ${detail.job.id}，页面: ${req.params.id}，修订: ${detail.job.contentRevision}`);
         return res.json({ success: true, ...detail });
     }));
 

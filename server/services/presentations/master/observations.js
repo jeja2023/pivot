@@ -208,7 +208,11 @@ function sanitizeTurnSummary(summary) {
     const hostChecks = pageDiagnostics({ svgCheckPages: summary.hostSvgCheckPages });
     if (hostChecks.svgCheckPages) out.hostSvgCheckPages = hostChecks.svgCheckPages;
     if (Number.isSafeInteger(summary.skippedActions) && summary.skippedActions > 0) out.skippedActions = summary.skippedActions;
-    if (SAFE_ERROR_CODE.test(summary.errorCode || '')) out.errorCode = summary.errorCode;
+    if (SAFE_ERROR_CODE.test(summary.errorCode || '') || (out.outcome === 'model_failed'
+        && ['MODEL_ADMIN_STOPPED', 'AI_ENDPOINT_CIRCUIT_OPEN', 'AI_QUEUE_FULL', 'AI_QUEUE_TIMEOUT', 'AI_OVERLOADED'].includes(summary.errorCode))) {
+        out.errorCode = summary.errorCode;
+    }
+    if (Number.isSafeInteger(summary.timeoutMs) && summary.timeoutMs > 0 && summary.timeoutMs <= 3_600_000) out.timeoutMs = summary.timeoutMs;
     if (Number.isInteger(summary.exitCode) && summary.exitCode !== 0) out.exitCode = summary.exitCode;
     if (Number.isSafeInteger(summary.citationCount) && summary.citationCount > 0) out.citationCount = summary.citationCount;
     if (Number.isSafeInteger(summary.citationPatchIgnored) && summary.citationPatchIgnored > 0) out.citationPatchIgnored = Math.min(480, summary.citationPatchIgnored);

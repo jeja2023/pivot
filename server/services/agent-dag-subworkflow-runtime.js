@@ -88,10 +88,14 @@ async function listIterationItems(deps, runId, iterationKey) {
     const rows = await queryOne(`
         SELECT COALESCE(json_agg(item ORDER BY input_index), '[]'::json) AS items
         FROM (
-            SELECT input_index, item_id, input_digest, workflow_id, workflow_version_id, invocation_id, status,
-                   input_json, result_json, error_message, created_at, updated_at, completed_at
-            FROM agent_workflow_iteration_items
-            WHERE run_id = ? AND iteration_key = ?
+            SELECT i.input_index, i.item_id, i.input_digest, i.workflow_id,
+                   COALESCE(i.workflow_version_id, a.workflow_version_id) AS workflow_version_id,
+                   v.version AS workflow_version, i.invocation_id, i.status, i.result_json
+            FROM agent_workflow_iteration_items i
+            LEFT JOIN agent_workflow_invocations a ON a.run_id = i.run_id AND a.invocation_id = i.invocation_id
+            LEFT JOIN agent_workflow_versions v ON v.workflow_id = i.workflow_id
+                AND v.id = COALESCE(i.workflow_version_id, a.workflow_version_id)
+            WHERE i.run_id = ? AND i.iteration_key = ?
         ) item
     `, [runId, iterationKey]);
     return Array.isArray(rows?.items) ? rows.items : [];
@@ -130,16 +134,38 @@ function createSubworkflowRuntime({ executeDagNodeWithPolicy, buildDagErrorInfo,
         const iterationKey = [...baseExecutionPath.split('/').filter(Boolean), `iteration:${callerNodeId}:${config.workflowId}`].join('/');
         const persistedItems = new Map((await listIterationItems(deps, run.id, iterationKey))
             .map(row => [Number(row.input_index ?? row.inputIndex), row]));
+        // 第一个条目开始前固定已发布版本。中断恢复从已持久化的条目找回同一版本。
+        const savedIds = new Set([...persistedItems.values()].map(item =>
+            Number(item.workflow_version_id || item.workflowVersionId || item.result_json?.versionId)).filter(Boolean));
+        const saved = [...persistedItems.values()].find(item => item.workflow_version || item.result_json?.version);
+        const version = String(saved?.workflow_version || saved?.result_json?.version || config.version);
+        const resolveVersion = deps.resolveAgentWorkflowVersion || resolveAgentWorkflowVersion;
+        const pinned = await resolveVersion(config.workflowId, user, version, { publishedOnly: true });
+        if (!pinned || savedIds.size > 1 || (savedIds.size && !savedIds.has(Number(pinned.version_id)))) {
+            throw new Error('逐项调用的原发布版本不一致或已失效，请检查子工作流后重新运行。');
+        }
+        const bind = deps.resolveAgentWorkflowDependencyBindings || resolveAgentWorkflowDependencyBindings;
+        const batchWorkflow = await bind(pinned, user);
         const workerCount = config.onItemError === 'stop' ? 1 : Math.min(config.concurrency, config.items.length || 1);
         const executeItem = async index => {
             const item = config.items[index];
             const variableContext = { strictReferences: true, goal: run.goal, inputs: parentContext.dagInputs || {}, states: parentContext.states || new Map(), nodeMap: parentContext.nodeMap || new Map(), item, itemIndex: index };
-            const childInputs = resolveDagNodeInput({ input: config.inputs }, variableContext);
+            let mappingError;
+            let childInputs;
+            try {
+                childInputs = resolveDagNodeInput({ input: config.inputs }, variableContext);
+            } catch (error) {
+                // 单条映射缺字段也要遵守本节点的停止、继续或丢弃策略。
+                mappingError = error;
+            }
             const childGoal = typeof config.goal === 'string' ? resolveDagInputValue(config.goal, variableContext) : (run.goal || '');
-            const identity = iterationItemIdentity({ item, childInputs, childGoal, workflowId: config.workflowId, version: config.version });
+            const identity = iterationItemIdentity({ item, childInputs, childGoal, workflowId: config.workflowId, version: String(pinned.version) });
             const persisted = persistedItems.get(index);
-            if (persisted?.status === 'completed' && persisted.input_digest === identity.inputDigest && persisted.result_json) {
-                const reused = typeof persisted.result_json === 'string' ? JSON.parse(persisted.result_json) : persisted.result_json;
+            const reused = typeof persisted?.result_json === 'string' ? JSON.parse(persisted.result_json) : persisted?.result_json;
+            const sameInput = persisted?.input_digest === identity.inputDigest;
+            // 预览不能用于下游计算。按固定的调用路径恢复已完成的只读节点，缺失的项重新计算。
+            if (!mappingError && persisted?.status === 'completed' && sameInput && reused && !reused.__partial &&
+                Number(reused.versionId) === Number(pinned.version_id) && Object.hasOwn(reused, 'value')) {
                 await assertKnowledgeNodeOutput({ tool: 'workflow.iteration', output: reused }, user, run, deps);
                 results[index] = { ...reused, itemId: reused.itemId || identity.itemId, inputIndex: index, status: 'completed', reused: true };
                 recordWorkflowIterationItemResult({ status: 'reused' });
@@ -147,13 +173,15 @@ function createSubworkflowRuntime({ executeDagNodeWithPolicy, buildDagErrorInfo,
             }
             await writeIterationItem(deps, {
                 runId: run.id, iterationKey, inputIndex: index, itemId: identity.itemId, inputDigest: identity.inputDigest,
-                workflowId: config.workflowId, status: 'running', input: { item, childInputs, childGoal }
+                workflowId: config.workflowId, workflowVersionId: pinned.version_id, status: 'running', input: { item, childInputs, childGoal }
             });
             try {
+                if (mappingError) throw mappingError;
                 const child = await executeSubworkflowDag({
                     input: { workflowId: config.workflowId, version: config.version, goal: childGoal, inputs: childInputs }, run, user, modelCfg, toolList, deadline, deps,
                     taskTransactionId: parentContext.taskTransactionId, signal: parentContext.signal,
-                    stack: parentContext.stack || [], invocation: { parentInvocationId, callerNodeId: `${callerNodeId}:item:${index}`, executionPath: baseExecutionPath, iterationMode: true, itemId: identity.itemId }
+                    stack: parentContext.stack || [], invocation: { parentInvocationId, callerNodeId: `${callerNodeId}:item:${index}`, executionPath: baseExecutionPath,
+                        iterationMode: true, itemId: identity.itemId, batchWorkflow, changedInput: Boolean(persisted && !sameInput) }
                 });
                 results[index] = { itemId: identity.itemId, inputIndex: index, status: 'completed', value: child.output, outputs: child.outputs, invocationId: child.invocationId, workflowId: child.workflowId, version: child.version, versionId: child.versionId, ...(child.knowledgeEvidence ? { knowledgeEvidence: child.knowledgeEvidence } : {}) };
                 await writeIterationItem(deps, {
@@ -163,12 +191,13 @@ function createSubworkflowRuntime({ executeDagNodeWithPolicy, buildDagErrorInfo,
                 });
                 recordWorkflowIterationItemResult({ status: 'completed' });
             } catch (error) {
-                if (error.code === 'KNOWLEDGE_SOURCE_UNAVAILABLE') throw error;
+                if (['KNOWLEDGE_SOURCE_UNAVAILABLE', 'AGENT_RUN_CANCELLED', 'AGENT_RUN_PAUSED', 'AGENT_TIMEOUT',
+                    'AGENT_APPROVAL_REQUIRED', 'AGENT_RUN_LEASE_LOST'].includes(error.code)) throw error;
                 const entry = { itemId: identity.itemId, inputIndex: index, status: 'error', error: String(error?.message || error || '逐项子工作流执行失败').slice(0, 4000) };
                 results[index] = entry; errors.push(entry); recordWorkflowIterationItemResult({ status: 'error' });
                 await writeIterationItem(deps, {
                     runId: run.id, iterationKey, inputIndex: index, itemId: identity.itemId, inputDigest: identity.inputDigest,
-                    workflowId: config.workflowId, status: 'error', input: { item, childInputs, childGoal }, error: entry.error, completedAt: true
+                    workflowId: config.workflowId, workflowVersionId: pinned.version_id, status: 'error', input: { item, childInputs, childGoal }, error: entry.error, completedAt: true
                 }).catch(() => {});
                 if (config.onItemError === 'stop') stoppedOnError = true;
             }
@@ -181,9 +210,10 @@ function createSubworkflowRuntime({ executeDagNodeWithPolicy, buildDagErrorInfo,
             }
         };
         await Promise.all(Array.from({ length: workerCount }, () => worker()));
+        errors.sort((a, b) => a.inputIndex - b.inputIndex);
         const collected = config.onItemError === 'drop' ? results.filter(item => item?.status === 'completed') : results.slice(0, cursor).map(item => item || null);
         const knowledgeEvidence = mergeKnowledgeEvidence(collected);
-        return { items: collected, count: collected.length, inputCount: config.items.length, processedCount: results.filter(Boolean).length, errors, stoppedOnError, workflowId: config.workflowId, version: errors.length ? null : (collected.find(item => item?.version)?.version || null), ...(knowledgeEvidence ? { knowledgeEvidence } : {}) };
+        return { items: collected, count: collected.length, inputCount: config.items.length, processedCount: results.filter(Boolean).length, errors, stoppedOnError, workflowId: config.workflowId, version: pinned.version, ...(knowledgeEvidence ? { knowledgeEvidence } : {}) };
     }
 
     async function executeSubworkflowDag({ input, run, user, modelCfg, toolList, deadline, deps, stack = [], invocation = {}, taskTransactionId = '', signal = null }) {
@@ -197,9 +227,12 @@ function createSubworkflowRuntime({ executeDagNodeWithPolicy, buildDagErrorInfo,
         const fixedVersion = Number.parseInt(existingInvocation?.workflow_version, 10) || null;
         const resolveWorkflowVersion = deps.resolveAgentWorkflowVersion || resolveAgentWorkflowVersion;
         const resolveWorkflowBindings = deps.resolveAgentWorkflowDependencyBindings || resolveAgentWorkflowDependencyBindings;
-        const sourceWorkflow = await resolveWorkflowVersion(workflowId, user, fixedVersion ? String(fixedVersion) : (input.version || 'published'), { allowPinnedVersion: Boolean(fixedVersion) });
+        if (invocation.batchWorkflow && fixedVersion && fixedVersion !== Number(invocation.batchWorkflow.version)) {
+            throw new Error('子工作流的历史调用版本与本批次不一致，请重新运行。');
+        }
+        const sourceWorkflow = invocation.batchWorkflow || await resolveWorkflowVersion(workflowId, user, fixedVersion ? String(fixedVersion) : (input.version || 'published'), { allowPinnedVersion: Boolean(fixedVersion) });
         if (!sourceWorkflow) throw new Error(`子工作流不存在或无权访问：${workflowId}`);
-        const resolved = await resolveWorkflowBindings(sourceWorkflow, user);
+        const resolved = invocation.batchWorkflow || await resolveWorkflowBindings(sourceWorkflow, user);
         const dagSpec = normalizeDagSpec(resolved.dagSpec), topology = inspectDagTopology(dagSpec);
         require('./workflow-tool-scope').assertWorkflowTools(dagSpec);
         if (topology.blockers.length) throw new Error(`子工作流结构无效：${topology.blockers[0]}`);
@@ -226,16 +259,22 @@ function createSubworkflowRuntime({ executeDagNodeWithPolicy, buildDagErrorInfo,
         try {
             const invocationNodeKey = node => `${executionPath}:${node.tool}:${node.id}`;
             const readNodes = deps.listDagNodes || listDagNodes, writeNode = deps.upsertDagNode || upsertDagNode;
-            const persisted = new Map((await readNodes(run.id)).filter(item => String(item.node_key || '').startsWith(`${executionPath}:`)).map(item => [String(item.node_key || '').split(':').at(-1), item]));
+            const persisted = new Map((invocation.changedInput ? [] : await readNodes(run.id)).filter(item => String(item.node_key || '').startsWith(`${executionPath}:`)).map(item => [String(item.node_key || '').split(':').at(-1), item]));
             const terminal = new Set(['completed', 'continued_error', 'error', 'skipped']);
             for (const node of dagSpec.nodes) {
                 const existing = persisted.get(node.id);
                 if (!existing || !terminal.has(existing.status)) await writeNode(run.id, node, { nodeKey: invocationNodeKey(node), status: 'pending' });
             }
-            dagSpec.nodes.forEach(node => {
+            for (const node of dagSpec.nodes) {
                 const existing = persisted.get(node.id);
-                if (existing && terminal.has(existing.status)) states.set(node.id, { status: existing.status, input: existing.input || {}, output: unpackKnowledgeOutput(existing.output).value, knowledgeEvidence: existing.knowledge_evidence || unpackKnowledgeOutput(existing.output).knowledgeEvidence, error: existing.error_message || '', compactOutput: clampText(existing.output, 12000) });
-            });
+                if (!existing || !terminal.has(existing.status)) continue;
+                const full = await require('./agent-dag-output').resolvePersistedDagOutput(existing.output, { user });
+                if (!full.complete) throw new Error('子工作流完整结果已不可用，请重新运行。');
+                const unpacked = unpackKnowledgeOutput(full.value);
+                states.set(node.id, { status: existing.status, input: existing.input || {}, output: unpacked.value,
+                    knowledgeEvidence: existing.knowledge_evidence || unpacked.knowledgeEvidence,
+                    error: existing.error_message || '', compactOutput: clampText(full.value, 12000) });
+            }
             await assertDagKnowledgeCurrent(dagSpec.nodes, states, user, childRun, deps);
             while ([...states.values()].some(state => state.status === 'pending')) {
                 await deps.assertRunNotCancelled(run.id);
@@ -261,7 +300,17 @@ function createSubworkflowRuntime({ executeDagNodeWithPolicy, buildDagErrorInfo,
                     if (!selectedTool) throw new Error(`子工作流节点工具不可用：${node.tool || '-'}`);
                     require('./workflow-delivery').assertCompleteInputs(node, dagSpec, states);
                     assertPreviewToolAllowed(run, selectedTool);
-                    const resolvedInput = normalizeToolInput(node.tool, resolveDagNodeInput(node, { strictReferences: true, goal: childRun.goal, inputs: dagInputs, states, nodeMap }), { ...childRun, model_id: childRun.model_id ?? modelCfg?.id, chosen_model_id: childRun.chosen_model_id ?? modelCfg?.id });
+                    let resolvedInput;
+                    try {
+                        resolvedInput = normalizeToolInput(node.tool, resolveDagNodeInput(node, {
+                            strictReferences: true, goal: childRun.goal, inputs: dagInputs, states, nodeMap
+                        }), { ...childRun, model_id: childRun.model_id ?? modelCfg?.id,
+                            chosen_model_id: childRun.chosen_model_id ?? modelCfg?.id });
+                    } catch (error) {
+                        await writeNode(run.id, node, { nodeKey: invocationNodeKey(node), status: 'error',
+                            errorMessage: error.message, contractStatus: 'invalid', completedAt: getBeijingTimestamp() });
+                        throw error;
+                    }
                     const approvalKey = invocationNodeKey(node);
                     const policy = normalizeDagNodePolicy(node, childRun, deps.agentToolTimeoutMs, selectedTool);
                     const explicitInputSchema = normalizeJsonSchema(node.inputSchema || node.input_schema || {});
@@ -344,6 +393,7 @@ function createSubworkflowRuntime({ executeDagNodeWithPolicy, buildDagErrorInfo,
             recordWorkflowInvocationResult({ status: 'completed' });
             return result;
         } catch (error) {
+            if (error.code === 'AGENT_APPROVAL_REQUIRED') throw error;
             await writeInvocation(deps, { ...invocationState, status: 'error', error: error.message, completedAt: true }).catch(() => {});
             recordWorkflowInvocationResult({ status: 'error' });
             throw error;

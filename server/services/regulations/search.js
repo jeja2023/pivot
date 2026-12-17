@@ -7,12 +7,13 @@ const {
     generateEmbeddings,
     formatEmbeddingQuery,
     normalizeRegulationField,
-    normalizeRegulationDateValue,
     normalizeRegulationId,
     normalizeRegulationAlias,
     normalizeSearchText
 } = require('./shared');
-const { getSystemEmbeddingConfig, getEmbeddingProfile } = require('../rag-config');
+const { applicableVersion } = require('./eligibility');
+const { normalizeArticleKey } = require('./grounding');
+const { getSystemEmbeddingConfig, getEmbeddingProfile, getRerankConfig } = require('../rag-config');
 const { rerankCandidates } = require('../rerank-client');
 const { readTypedEnv } = require('../../config/env-registry');
 const { logger } = require('../../logger');
@@ -38,23 +39,44 @@ function normalizeSearchStatus(value) {
     return ['active', 'archived'].includes(status) ? status : '';
 }
 
-function buildArticleFilters({ documentId = null, versionId = null, category = '', issuingBody = '', jurisdiction = '', status = '', includeArchived = false, effectiveOnly = false, effectiveAt = '' } = {}) {
-    const normalizedVersionId = normalizeRegulationId(versionId);
-    const filters = [normalizedVersionId ? 'a.version_id = ?' : 'a.version_id = d.current_version_id', 'd.deleted_at IS NULL'];
+function articleLabels(input) {
+    const value = normalizeRegulationField(input, 80).replace(/\s/g, '');
+    if (!value) return [];
+    const key = normalizeArticleKey(/^\d+$/.test(value) ? `第${value}条` : value);
+    if (!key || !/^(?:\d+|第[零〇一二两三四五六七八九十百千万\d]+条(?:之[零〇一二两三四五六七八九十百千万\d]+)?)$/.test(value)) {
+        throw Object.assign(new Error('请填写数字或完整条号，如第十二条。'), { statusCode: 400 });
+    }
+    const chinese = key.replace(/\d+/g, digits => {
+        if (digits.length > 4) return digits;
+        return [...digits].map((digit, i) => digit === '0' ? '零' : '零一二三四五六七八九'[Number(digit)] + ['', '十', '百', '千'][digits.length - i - 1])
+            .join('').replace(/零+$/, '').replace(/零+/g, '零').replace(/^一十/, '十');
+    });
+    return [...new Set([key, chinese, value])];
+}
+
+function buildArticleFilters({ documentId = null, versionId = null, category = '', issuingBody = '', jurisdiction = '', status = '', includeArchived = false, effectiveOnly = false, effectiveAt = '', effectStatus = '', title = '', article = '', fullText = '' } = {}) {
+    const filters = ['d.deleted_at IS NULL'];
     const params = [];
-    if (normalizedVersionId) params.push(normalizedVersionId);
+    applicableVersion({ versionId: normalizeRegulationId(versionId), effectiveAt, effectiveOnly, effectStatus, filters, params });
+    if (title) {
+        filters.push("trim(d.title, '《》 ') = ?");
+        params.push(normalizeRegulationField(title, 120).replace(/^《|》$/g, ''));
+    }
+    const labels = articleLabels(article);
+    if (labels.length) {
+        filters.push(`regexp_replace(a.article_label, '[[:space:]]', '', 'g') IN (${labels.map(() => '?').join(',')})`);
+        params.push(...labels);
+    }
+    if (fullText) {
+        filters.push('strpos(lower(a.content), lower(?)) > 0');
+        params.push(normalizeRegulationField(fullText, 500));
+    }
     const normalizedDocId = normalizeRegulationId(documentId);
     const normalizedCategory = normalizeRegulationField(category, 120);
     const normalizedIssuingBody = normalizeRegulationField(issuingBody, 120);
     const normalizedJurisdiction = normalizeRegulationField(jurisdiction, 120);
     const normalizedStatus = normalizeSearchStatus(status);
     if (!includeArchived) filters.push("d.status <> 'archived'");
-    if (effectiveOnly && !normalizedVersionId) {
-        const asOf = normalizeRegulationDateValue(effectiveAt);
-        filters.push("v.effect_status = 'effective' AND COALESCE(v.review_status, 'pending') = 'approved'");
-        if (asOf) { filters.push('(v.effective_from IS NULL OR v.effective_from <= ?::date) AND (v.effective_to IS NULL OR v.effective_to >= ?::date)'); params.push(asOf, asOf); }
-        else filters.push('(v.effective_from IS NULL OR v.effective_from <= CURRENT_DATE) AND (v.effective_to IS NULL OR v.effective_to >= CURRENT_DATE)');
-    }
     if (normalizedDocId) {
         filters.push('d.id = ?');
         params.push(normalizedDocId);
@@ -94,7 +116,7 @@ function buildArticleSelect(scoreSql = '0 AS score') {
         v.effect_status,
         v.review_status,
         a.id AS article_id,
-        a.sort_order,
+        a.sort_order, a.status AS article_status, a.amended_date,
         a.article_label,
         a.article_title,
         a.heading_path,
@@ -147,11 +169,13 @@ async function searchRegulationArticles({
     effectiveAt = '',
     candidateMode = false,
     queryFn = query,
-    statementTimeoutMs = 0
+    statementTimeoutMs = 0,
+    offset = 0, title = '', article = '', fullText = '', effectStatus = ''
 } = {}) {
     const normalizedQuery = normalizeSearchText(searchQuery);
     const safeLimit = normalizeSearchLimit(limit, 8, candidateMode ? MAX_REGULATION_RETRIEVAL_CANDIDATES : MAX_REGULATION_SEARCH_RESULTS);
-    const { filters, params } = buildArticleFilters({ documentId, versionId, category, issuingBody, jurisdiction, status, includeArchived, effectiveOnly, effectiveAt });
+    const { filters, params } = buildArticleFilters({ documentId, versionId, category, issuingBody, jurisdiction, status, includeArchived, effectiveOnly, effectiveAt, title, article, fullText, effectStatus });
+    const skip = Math.max(0, Number.parseInt(offset, 10) || 0);
     const whereBase = `WHERE ${filters.join(' AND ')}`;
     if (!normalizedQuery) {
         const rows = await queryFn(`
@@ -161,9 +185,9 @@ async function searchRegulationArticles({
             JOIN regulation_versions v ON v.id = a.version_id
             ${whereBase}
             ORDER BY d.updated_at DESC, a.sort_order ASC, a.id ASC
-            LIMIT ?
-        `, [...params, safeLimit], statementTimeoutMs);
-        return formatSearchRows(rows, normalizedQuery, 'metadata');
+            LIMIT ? OFFSET ?
+        `, [...params, safeLimit, skip], statementTimeoutMs);
+        return formatSearchRows(rows, fullText, 'metadata');
     }
 
     const like = `%${normalizedQuery}%`;
@@ -215,8 +239,8 @@ async function searchRegulationArticles({
                 d.updated_at DESC,
                 a.sort_order ASC,
                 a.id ASC
-            LIMIT ?
-        `, [...relevanceParams, ...params, ...matchParams, ...titleOrAliasFirstParams, safeLimit], statementTimeoutMs);
+            LIMIT ? OFFSET ?
+        `, [...relevanceParams, ...params, ...matchParams, ...titleOrAliasFirstParams, safeLimit, skip], statementTimeoutMs);
         return formatSearchRows(rows, normalizedQuery);
     } catch (error) {
         console.warn('[regulations] 词法相关度排序不可用，回退基础检索:', error.message);
@@ -227,8 +251,8 @@ async function searchRegulationArticles({
             JOIN regulation_versions v ON v.id = a.version_id
             ${whereBase} AND ${matchSql}
             ORDER BY d.updated_at DESC, a.sort_order ASC, a.id ASC
-            LIMIT ?
-        `, [...params, ...matchParams, safeLimit], statementTimeoutMs);
+            LIMIT ? OFFSET ?
+        `, [...params, ...matchParams, safeLimit, skip], statementTimeoutMs);
         return formatSearchRows(rows, normalizedQuery);
     }
 }
@@ -259,6 +283,7 @@ async function searchRegulationArticlesByVector(queryVector, options = {}) {
         `, [JSON.stringify(queryVector), ...params, embeddingProfile, queryVector.length, JSON.stringify(queryVector), safeLimit], statementTimeoutMs);
         return formatSearchRows(rows, options.query, 'semantic');
     } catch (error) {
+        if (options.propagateFailure) throw error;
         const timedOut = error?.code === '57014' || /statement timeout|query timeout/i.test(String(error?.message || ''));
         logger.warn({
             err: error?.message || String(error),
@@ -309,87 +334,76 @@ function mergeRegulationCandidates(lexical, semantic, limit) {
         .slice(0, limit);
 }
 
-async function rerankRegulationCandidates(query, candidates) {
-    const result = await rerankCandidates(query, candidates, { source: 'regulations_search' });
-    if (!result.applied) return result.candidates;
-    return result.candidates.map(item => ({
-        ...item,
-        retrieval: `${item.retrieval || 'hybrid'}_reranked`
-    }));
+function searchUnavailable() {
+    return Object.assign(new Error('法规检索暂不可用，请稍后重试。'), { statusCode: 503, code: 'REGULATION_SEARCH_UNAVAILABLE' });
 }
 
-// 混合检索采用“词法、向量独立召回 + 倒数排名融合”。词法命中没有向量时仍会保留，
-// 语义候选也不要求先通过词面包含匹配，避免长尾别名和同义提问全部落空。
-async function searchRegulationArticlesHybrid({ query: searchQuery, documentId = null, versionId = null, category = '', issuingBody = '', jurisdiction = '', status = '', limit = 8, includeArchived = false, effectiveOnly = false, effectiveAt = '' } = {}) {
-    const normalizedQuery = normalizeSearchText(searchQuery);
-    const safeLimit = normalizeSearchLimit(limit, 8, MAX_REGULATION_RETRIEVAL_CANDIDATES);
-    const sharedOptions = { query: normalizedQuery, documentId, versionId, category, issuingBody, jurisdiction, status, includeArchived, effectiveOnly, effectiveAt };
-    const budget = regulationHybridSearchBudget();
-
-    if (!normalizedQuery) {
-        const lexical = await searchRegulationArticles({
-            ...sharedOptions,
-            limit: safeLimit,
-            candidateMode: false,
-            queryFn: queryWithStatementTimeout,
-            statementTimeoutMs: budget.lexicalTimeoutMs
-        });
-        return lexical.slice(0, safeLimit);
-    }
-
-    // 并行发起词法检索与查询向量生成；Embedding 仍受 4 秒边界，
-    // 后续 pgvector 排序另有更短的独立数据库时限，二者都不能占满
-    // HTTP 看门狗，从而始终有时间返回词法结果。
-    // 法规库是共享资料：不使用搜索者的个人 Embedding 配置，确保查询向量与
-    // 后台写入条文的系统向量 profile 永远一致。
-    const embeddingConfig = getSystemEmbeddingConfig();
-    const queryEmbeddingInput = formatEmbeddingQuery(normalizedQuery, embeddingConfig);
-    const [lexicalResult, vectorResult] = await Promise.allSettled([
-        searchRegulationArticles({
-            ...sharedOptions,
-            limit: MAX_REGULATION_RETRIEVAL_CANDIDATES,
-            candidateMode: true,
-            queryFn: queryWithStatementTimeout,
-            statementTimeoutMs: budget.lexicalTimeoutMs
-        }),
-        generateEmbeddings([queryEmbeddingInput], embeddingConfig.mode, embeddingConfig.http, null, { source: 'regulations_search', timeoutMs: 4000 })
-    ]);
-
-    const lexical = lexicalResult.status === 'fulfilled' && Array.isArray(lexicalResult.value) ? lexicalResult.value : [];
-    if (lexicalResult.status === 'rejected') {
-        console.warn('[regulations] 混合检索词法召回异常:', lexicalResult.reason?.message || lexicalResult.reason);
-    }
-
-    const queryVector = vectorResult.status === 'fulfilled' ? vectorResult.value?.[0] : null;
-    if (vectorResult.status === 'rejected') {
-        console.warn('[regulations] 混合检索向量生成不可用，回退词法检索:', vectorResult.reason?.message || vectorResult.reason);
-    }
-
-    if (!Array.isArray(queryVector) || !queryVector.length) {
-        const ranked = await rerankRegulationCandidates(normalizedQuery, lexical);
-        return ranked.slice(0, safeLimit).map(item => ({ ...item, retrieval: item.retrieval || 'keyword' }));
-    }
-
-    let semantic = [];
+// 所有分支共用本次请求的截止时间。超时后停止等待，数据库与模型自身也有执行上限。
+async function withinBudget(task, deadline, controller) {
+    let timer;
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) throw searchUnavailable();
     try {
-        semantic = await searchRegulationArticlesByVector(queryVector, {
-            ...sharedOptions,
-            embeddingProfile: getEmbeddingProfile(embeddingConfig),
-            limit: budget.semanticCandidateLimit,
-            statementTimeoutMs: budget.semanticTimeoutMs
-        });
-    } catch (semanticError) {
-        console.warn('[regulations] 混合检索向量召回失败，回退词法检索:', semanticError.message);
+        return await Promise.race([task(remaining), new Promise((_, reject) => {
+            timer = setTimeout(() => { controller?.abort(); reject(searchUnavailable()); }, remaining);
+        })]);
+    } finally {
+        clearTimeout(timer);
     }
+}
 
-    if (!semantic.length) {
-        const ranked = await rerankRegulationCandidates(normalizedQuery, lexical);
-        return ranked.slice(0, safeLimit).map(item => ({ ...item, retrieval: item.retrieval || 'keyword' }));
+async function searchRegulationArticlesHybrid(options = {}) {
+    const normalizedQuery = normalizeSearchText(options.query);
+    const limit = normalizeSearchLimit(options.limit, 8, MAX_REGULATION_RETRIEVAL_CANDIDATES);
+    const shared = { ...options, query: normalizedQuery };
+    const budget = regulationHybridSearchBudget();
+    const watchdog = Number(process.env.API_REQUEST_WATCHDOG_MS) || 20000;
+    const deadline = Date.now() + Math.max(100, Math.min(10000, watchdog * 0.75));
+    const retrievalDeadline = Math.min(deadline, Date.now() + 6500);
+    const lexicalTask = () => withinBudget(remaining => searchRegulationArticles({
+        ...shared, limit: normalizedQuery ? MAX_REGULATION_RETRIEVAL_CANDIDATES : limit,
+        candidateMode: true, queryFn: queryWithStatementTimeout,
+        statementTimeoutMs: Math.min(budget.lexicalTimeoutMs, remaining)
+    }), retrievalDeadline);
+    if (!normalizedQuery) return lexicalTask();
+
+    const semanticTask = async () => {
+        const config = getSystemEmbeddingConfig();
+        const input = formatEmbeddingQuery(normalizedQuery, config);
+        const controller = new AbortController();
+        const timeout = Math.min(4000, require('../model-timeouts').auxiliaryTimeoutMs());
+        const vectors = await withinBudget(remaining => generateEmbeddings([input], config.mode, config.http, null, {
+            source: 'regulations_search', timeoutMs: remaining, signal: controller.signal
+        }), Math.min(retrievalDeadline, Date.now() + timeout), controller);
+        if (!vectors?.[0]?.length) throw searchUnavailable();
+        return withinBudget(remaining => searchRegulationArticlesByVector(vectors[0], {
+            ...shared, embeddingProfile: getEmbeddingProfile(config), propagateFailure: true,
+            limit: budget.semanticCandidateLimit, statementTimeoutMs: Math.min(remaining, budget.semanticTimeoutMs)
+        }), retrievalDeadline);
+    };
+    const [lexical, semantic] = await Promise.allSettled([lexicalTask(), semanticTask()]);
+    if (lexical.status === 'rejected' && lexical.reason?.statusCode === 400) throw lexical.reason;
+    if (lexical.status === 'rejected' && !semantic.value?.length) throw searchUnavailable();
+    if (options.diagnostics && (lexical.status === 'rejected' || semantic.status === 'rejected')) {
+        options.diagnostics.fallback = lexical.status === 'rejected' ? 'semantic' : 'keyword';
     }
-
-    const rerankWindow = Math.min(MAX_REGULATION_RETRIEVAL_CANDIDATES, Math.max(safeLimit * 5, 30));
-    const merged = mergeRegulationCandidates(lexical, semantic, rerankWindow);
-    return (await rerankRegulationCandidates(normalizedQuery, merged)).slice(0, safeLimit);
+    const candidates = semantic.value?.length
+        ? mergeRegulationCandidates(lexical.value || [], semantic.value, MAX_REGULATION_RETRIEVAL_CANDIDATES)
+        : lexical.value;
+    if (!candidates.length) return [];
+    const config = getRerankConfig();
+    if (config.enabled && config.http?.url && Date.now() < deadline) {
+        try {
+            const result = await withinBudget(remaining => rerankCandidates(normalizedQuery, candidates, {
+                source: 'regulations_search',
+                config: { ...config, http: { ...config.http, timeoutMs: Math.min(remaining, config.http.timeoutMs) } }
+            }), deadline);
+            if (result.applied) return result.candidates.slice(0, limit).map(item => ({ ...item, retrieval: item.retrieval + '_reranked' }));
+        } catch (_error) {
+            logger.warn('[regulations] 重排序超时，已保留原检索顺序');
+        }
+    }
+    return candidates.slice(0, limit);
 }
 
 // 相似条文推荐：优先使用 pgvector，在向量不可用时退回同分类或同发布机构。
@@ -467,19 +481,20 @@ async function findSimilarRegulationArticles({ articleId, limit = 5, includeArch
     return withScore.slice(0, safeLimit);
 }
 
-async function createSavedSearch({ userId, name, query: searchQuery = '', category = '', jurisdiction = '' }) {
+async function createSavedSearch({ userId, name, query: searchQuery = '', category = '', jurisdiction = '', searchMode = 'hybrid', issuingBody = '', status = '', includeArchived = false, effectiveAt = '', effectStatus = 'effective', article = '', fullText = '', title = '' }) {
     const uid = normalizeRegulationId(userId);
     if (!uid || !String(name || '').trim()) return null;
     return await queryOne(`
-        INSERT INTO regulation_saved_searches (user_id, name, query, category, jurisdiction)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO regulation_saved_searches (user_id, name, query, category, jurisdiction, filters_json)
+        VALUES (?, ?, ?, ?, ?, ?::jsonb)
         RETURNING *
     `, [
         uid,
         normalizeRegulationField(name, 100),
         normalizeRegulationField(searchQuery, 500),
-        normalizeRegulationField(category, 50),
-        normalizeRegulationField(jurisdiction, 50)
+        normalizeRegulationField(category, 120),
+        normalizeRegulationField(jurisdiction, 120),
+        JSON.stringify({ searchMode, issuingBody, status, includeArchived, effectiveAt, effectStatus, article, fullText, title })
     ]);
 }
 
@@ -500,6 +515,7 @@ async function deleteSavedSearch({ searchId, userId }) {
 }
 
 module.exports = {
+    articleLabels, buildArticleFilters, searchUnavailable,
     buildRegulationSearchExcerpt,
     createSavedSearch,
     deleteSavedSearch,

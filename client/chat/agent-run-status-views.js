@@ -38,6 +38,7 @@ function agentRunFriendlySummary(run = {}, progress = {}) {
     const maxSteps = Number(progress.maxSteps || run.max_steps || 0);
     const isDag = String(run.run_mode || '') === 'dag';
     const limitMessage = String(run.error_message || '').trim();
+    if (run.modelQueueMessage && ['running', 'planning', 'executing', 'observing', 'replanning', 'verifying'].includes(status)) return run.modelQueueMessage;
     if (status === 'queued' && Number(continuation.count || 0) > 0) return `上一时间片已结束，正在从安全检查点自动续跑（第 ${Number(continuation.count)}/${Number(continuation.max || 0)} 次）。`;
     if (status === 'queued') return '任务已进入队列，稍后将自动开始。';
     if (['running', 'planning', 'executing', 'observing', 'replanning'].includes(status)) return isDag ? `工作流正在运行，当前已有 ${records} 条执行记录。`

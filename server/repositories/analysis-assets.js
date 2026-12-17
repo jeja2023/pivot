@@ -30,4 +30,10 @@ async function listVisible(table, user, { datasetId = '', limit = 100 } = {}) {
     return visible;
 }
 
-module.exports = { listVisible };
+async function cleaningSummaryForOutput(dataset) {
+    const rows = await query(`SELECT summary_json FROM analysis_cleaning_runs
+        WHERE output_dataset_id=? AND user_id=? AND status='applied' LIMIT 2`, [dataset.id, dataset.userId]);
+    return rows.length === 1 ? rows[0].summary_json : null;
+}
+
+module.exports = { listVisible, cleaningSummaryForOutput };

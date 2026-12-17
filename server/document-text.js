@@ -385,19 +385,21 @@ async function withPdfPageReader(filePath, options, consume) {
     }
 }
 
-async function renderPdfPages(filePath, options = {}) {
-    if (!pdfParse || typeof pdfParse.PDFParse !== 'function') return [];
-
-    const buffer = await readBoundedBuffer(filePath);
+async function withPdfRenderer(filePath, options, consume) {
+    if (!pdfParse || typeof pdfParse.PDFParse !== 'function') throw new Error('PDF 渲染组件不可用，请检查服务部署。');
     const parser = new pdfParse.PDFParse({
-        data: buffer,
+        data: await readBoundedBuffer(filePath),
         ...(options.password ? { password: options.password } : {})
     });
     try {
-        return await renderParsedPdfPages(parser, options);
+        return await consume(params => renderParsedPdfPages(parser, params));
     } finally {
-        if (typeof parser.destroy === 'function') await parser.destroy();
+        await parser.destroy?.();
     }
+}
+
+async function renderPdfPages(filePath, options = {}) {
+    return withPdfRenderer(filePath, options, render => render(options));
 }
 
 async function renderParsedPdfPages(parser, options) {
@@ -776,6 +778,7 @@ module.exports = {
     renderPdfPages,
     extractPdfTextByPage,
     withPdfPageReader,
+    withPdfRenderer,
     extractDocumentText,
     extractOfdText,
     truncateExtractedText,

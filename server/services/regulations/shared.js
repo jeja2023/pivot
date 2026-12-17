@@ -98,8 +98,7 @@ function normalizeRegulationIssuingBodies(value, maxItems = 8, maxLength = 120) 
 }
 
 // 把多种日期写法（ISO、YYYY年M月D日、YYYYMMDD）规范成 YYYY-MM-DD，无法识别返回空串
-const REGULATION_DATE_ISO_RE = /((?:19|20)\d{2})-(\d{1,2})-(\d{1,2})/;
-const REGULATION_DATE_CN_RE = /((?:19|20)\d{2})[年/.\-](0?[1-9]|1[0-2])[月/.\-](0?[1-9]|[12]\d|3[01])日?/;
+const REGULATION_DATE_RE = /(?<!\d)((?:19|20)\d{2})[年/.\-](\d{1,2})[月/.\-](\d{1,2})(?!\d)日?/;
 const REGULATION_DATE_COMPACT_RE = /((?:19|20)\d{2})(0[1-9]|1[0-2])([0-3]\d)/;
 
 function buildIsoDate(year, month, day) {
@@ -117,11 +116,7 @@ function buildIsoDate(year, month, day) {
 function normalizeRegulationDateValue(value) {
     const text = String(value || '').trim();
     if (!text) return '';
-    let m = text.match(REGULATION_DATE_ISO_RE);
-    if (m) return buildIsoDate(m[1], m[2], m[3]);
-    m = text.match(REGULATION_DATE_CN_RE);
-    if (m) return buildIsoDate(m[1], m[2], m[3]);
-    m = text.match(REGULATION_DATE_COMPACT_RE);
+    const m = text.match(REGULATION_DATE_RE) || text.match(REGULATION_DATE_COMPACT_RE);
     if (m) return buildIsoDate(m[1], m[2], m[3]);
     return '';
 }
@@ -303,6 +298,7 @@ module.exports = {
     normalizeRegulationIssuingBodies,
     buildIsoDate,
     normalizeRegulationDateValue,
+    REGULATION_DATE_RE,
     buildVersionLabelFromDate,
     normalizeRegulationAlias,
     deriveRegulationAliases,

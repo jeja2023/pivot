@@ -3,6 +3,7 @@
         PPT_MASTER_BUDGET_EXHAUSTED: '累计模型预算不足', PPT_MASTER_QUOTA_EXCEEDED: '模型今日额度已用完',
         PPT_MASTER_MODEL_UNAVAILABLE: '所选制作模型不可用',
         PPT_MASTER_UPSTREAM_CONTEXT_LIMIT: '模型服务拒绝了本轮上下文',
+        MODEL_ADMIN_STOPPED: '管理员已停止本次模型请求',
         PPT_MASTER_MODEL_TIMEOUT: '模型请求超时',
         PPT_MASTER_MODEL_RATE_LIMIT: '模型服务暂时限流',
         PPT_MASTER_MODEL_PROVIDER_QUOTA: '模型服务额度不足',
@@ -11,7 +12,8 @@
         PPT_MASTER_MODEL_REQUEST_REJECTED: '模型服务拒绝请求',
         AI_QUEUE_FULL: '模型请求队列已满',
         AI_QUEUE_TIMEOUT: '模型请求排队超时',
-        AI_ENDPOINT_CIRCUIT_OPEN: '模型端点暂不可用'
+        AI_OVERLOADED: '模型请求暂未获准进入队列，请稍后重试',
+        AI_ENDPOINT_CIRCUIT_OPEN: '模型端点处于熔断保护期，本次未发起推理'
     };
 
     function formatDuration(ms) {
@@ -48,10 +50,11 @@
         return `输入 ${input}，输出 ${output}${total}，累计已记录 ${item.cumulativeTokens}` + (item.zeroReport ? '（端点用量为零，已按估算分配用量）' : '');
     }
 
-    function formatModelError(code, kind) {
+    function formatModelError(code, kind, timeoutMs) {
+        const limit = Number.isSafeInteger(timeoutMs) && timeoutMs > 0 ? `（${timeoutMs / 1000} 秒）` : '';
         const detail = {
             connection_reset: '模型连接提前关闭，未收到完整回复', gateway_error: '模型服务或上游网关返回服务器错误',
-            local_timeout: '模型请求达到 Pivot 的等待时限', upstream_timeout: '上游模型网关返回 HTTP 504',
+            local_timeout: '模型请求达到 Pivot 的等待时限' + limit, upstream_timeout: '上游模型网关返回 HTTP 504',
             transport_timeout: '模型请求在连接或传输过程中超时'
         };
         const reason = Object.prototype.hasOwnProperty.call(MODEL_ERROR_REASONS, code) ? MODEL_ERROR_REASONS[code] : '模型调用未完成';
@@ -259,8 +262,13 @@
 
     function mountOutlineFailures(records, page, failures, node, showAsHistory) {
         if (failures.some(failure => failure.historical)) records.appendChild(node('p', 'presentation-master-outline-page-meta', '此检查点只保留了当轮结果。条目差异和候选稿文字未保存。'));
+        // 同一页从检查点多次恢复时可能反复被拒，保留每轮明细，逐页检查只汇总熔断次数。
+        const rejected = failures.filter(failure => failure.code === 'AI_ENDPOINT_CIRCUIT_OPEN');
         for (const failure of failures) {
-            records.appendChild(node('p', showAsHistory ? 'presentation-master-outline-page-meta' : 'presentation-master-outline-page-failure', outlineCheckMessage(failure.message)));
+            const circuitOpen = failure.code === 'AI_ENDPOINT_CIRCUIT_OPEN';
+            if (circuitOpen && failure !== rejected[0]) continue;
+            const message = circuitOpen ? `模型端点熔断，本页有 ${rejected.length} 次请求未发起推理。` : outlineCheckMessage(failure.message);
+            records.appendChild(node('p', showAsHistory ? 'presentation-master-outline-page-meta' : 'presentation-master-outline-page-failure', message));
             if (failure.missingTitle) records.appendChild(node('p', 'presentation-master-outline-page-expect', '预期标题：' + page.title));
             for (const index of failure.missingValues || []) records.appendChild(node('p', 'presentation-master-outline-page-expect', '预期第 ' + index + ' 项：' + (page.points[index - 1] || '')));
             const extra = failure.unexpectedItems?.length;
@@ -319,7 +327,8 @@
         const head = node('div', 'presentation-master-task-head');
         const headMeta = node('div', 'presentation-master-task-head-meta');
         const waitingLabel = value.inputRequest?.kind === 'continue' ? '可继续制作' : '需要人工确认';
-        const statusBadge = node('strong', 'presentation-master-task-badge ' + (value.status || ''), ({ working: '正在制作中', input_required: waitingLabel, completed: value.draftFirst ? '初稿已生成' : '制作完成', failed: '制作未完成', cancelled: '已取消', expired: '任务已过期' })[value.status] || '制作任务');
+        const waitingForModel = value.status === 'working' && value.progress?.modelQueueMessage;
+        const statusBadge = node('strong', 'presentation-master-task-badge ' + (value.status || ''), ({ working: waitingForModel ? '模型排队中' : '正在制作中', input_required: waitingLabel, completed: value.draftFirst ? '初稿已生成' : '制作完成', failed: '制作未完成', cancelled: '已取消', expired: '任务已过期' })[value.status] || '制作任务');
         headMeta.appendChild(statusBadge);
         if (value.request?.title) headMeta.appendChild(node('span', 'presentation-master-task-title', value.request.title));
         head.appendChild(headMeta);
@@ -337,7 +346,7 @@
                 }
                 panel.appendChild(errorBanner);
             } else {
-                panel.appendChild(node('p', 'presentation-master-task-message', value.result?.message || value.progress?.message || '正在准备。'));
+                panel.appendChild(node('p', 'presentation-master-task-message', waitingForModel || value.result?.message || value.progress?.message || '正在准备。'));
             }
         }
         return head;
@@ -416,11 +425,23 @@
         }
         const warnings = Array.isArray(value?.qualityWarnings) ? value.qualityWarnings : [];
         if (warnings.length) {
-            const box = node('details', 'presentation-master-review-panel');
-            box.appendChild(node('summary', '', `版式优化提示（${warnings.length} 项，不影响正式交付）`));
+            const box = node('details', 'presentation-master-review-panel presentation-master-quality-warnings');
+            const summary = node('summary', 'presentation-master-quality-warnings-summary');
+            const titleWrap = node('span', 'presentation-master-quality-warnings-title');
+            titleWrap.append(
+                node('span', '', '版式优化提示'),
+                node('span', 'presentation-master-quality-warnings-count', `${warnings.length} 项`)
+            );
+            summary.append(
+                titleWrap,
+                node('span', 'presentation-master-quality-warnings-note', '不影响正式交付')
+            );
+            box.appendChild(summary);
+            const list = node('div', 'presentation-master-quality-warnings-list');
             for (const item of warnings.slice(0, 12)) {
-                box.appendChild(node('p', 'presentation-master-task-summary', item.message));
+                list.appendChild(node('p', 'presentation-master-task-summary', item.message));
             }
+            box.appendChild(list);
             panel.appendChild(box);
         }
     }

@@ -163,11 +163,10 @@ function getRuntimeItemHint(item) {
     const hintMap = {
         max_concurrent_ai_requests: '同时处理的聊天请求数，过大可能影响响应稳定性。',
         max_ai_queue_size: '请求排队上限，队列满后会拒绝新的请求。',
-        ai_queue_timeout_ms: '请求在队列里等待多久后自动超时。',
+        ai_queue_timeout_ms: '普通聊天、对外补全和交互式应用共用的排队总时限，包含等待模型及端点的时间。',
         model_endpoint_default_concurrency: '单个模型端点默认并发量；模型单独填写并发上限时，该模型优先受自身上限约束。',
         model_endpoint_queue_size: '单个模型端点的排队长度。',
-        model_endpoint_queue_timeout_ms: '模型端点排队等待超时时间。',
-        openai_non_stream_timeout_ms: '等待模型返回完整结果的时限，仅用于 /v1/chat/completions 和 /v1/completions 的非流式请求。调用方和网关还需预留排队时间。',
+        model_endpoint_queue_timeout_ms: '交互请求在单模型与共享端点的合计等待上限，同时受排队总时限约束。',
         model_context_window_tokens: '模型未单独配置时使用，填 0 表示不设全局窗口。',
         context_reserved_output_tokens: '为模型回答保留的 Token 数，预留越多，可用输入空间越少。',
         memory_threshold: '会话活跃 Token 达到阈值时触发自动压缩。',
@@ -199,7 +198,7 @@ function getRuntimeItemHint(item) {
         chat_auto_execution_enabled: '开放聊天内显式通用任务入口。普通对话直接回答，历史自动派发由站点兼容配置控制。',
         memory_compression_max_concurrent: '后台同时压缩多少个记忆任务。'
     };
-    return hintMap[item?.key] || '';
+    return item?.hint || hintMap[item?.key] || '';
 }
 
 function collectRuntimeSettingsPayload(source = null) {

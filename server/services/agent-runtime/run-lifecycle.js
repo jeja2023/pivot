@@ -168,6 +168,7 @@ async function createChildRunFromExisting(run, user, { dedupeKey = null } = {}) 
         toolAllowlist: normalizeToolAllowlist(run.tool_allowlist),
         timeoutMs: run.timeout_ms,
         toolTimeoutMs: run.tool_timeout_ms,
+        explicitToolTimeout: getRunMetadata(run).explicitToolTimeout === true,
         retryLimit: run.retry_limit,
         // 重跑仍共享原任务额度，由资源账本原子分配剩余预算。
         maxTokenBudget: 0,
@@ -334,6 +335,7 @@ async function rerunAgentDagFromNode(runId, user, nodeId = '') {
         toolAllowlist: normalizeToolAllowlist(run.tool_allowlist),
         timeoutMs: run.timeout_ms,
         toolTimeoutMs: run.tool_timeout_ms,
+        explicitToolTimeout: getRunMetadata(run).explicitToolTimeout === true,
         retryLimit: run.retry_limit,
         maxTokenBudget: 0,
         budgetConfig: parseJsonObject(run.budget_config) || {},
@@ -407,6 +409,7 @@ async function resumeAgentRun(runId, user) {
         toolAllowlist: normalizeToolAllowlist(run.tool_allowlist),
         timeoutMs: run.timeout_ms,
         toolTimeoutMs: run.tool_timeout_ms,
+        explicitToolTimeout: getRunMetadata(run).explicitToolTimeout === true,
         retryLimit: run.retry_limit,
         // 续跑不能重新申请原始总额，0 表示继承账本的实际剩余额度。
         maxTokenBudget: 0,
@@ -440,6 +443,7 @@ async function softDeleteAgentRun(runId, user, reason = '', { expiredGoal = fals
     if (!user?.id) return null;
     const now = getBeijingTimestamp();
     const deleted = await runTransaction(async trx => {
+        await require('../long-term-memory/memory-gate').lockMemoryGateState(user.id, trx);
         const run = await trx.queryOne(`SELECT id, status FROM agent_runs WHERE id = ? AND user_id = ? AND deleted_at IS NULL
             AND (NOT ?::boolean OR (goal_retention_days IS NOT NULL AND metadata->>'source' = 'goal'
                 AND metadata->>'goalDeliveryPending' IS DISTINCT FROM 'true'
@@ -475,6 +479,9 @@ async function softDeleteAgentRun(runId, user, reason = '', { expiredGoal = fals
             error.status = 409;
             throw error;
         }
+        const linked = await trx.queryOne("SELECT 1 FROM memory_source_evidence WHERE user_id=? AND source_kind='agent_run' AND source_ref=? LIMIT 1", [user.id, 'agent_run:' + runId]);
+        if (linked) await require('../long-term-memory').revokeMemoriesForSourceReference(user.id, 'agent_run', 'agent_run:' + runId,
+            { reason: 'source_run_deleted' }, { executor: trx });
         return await trx.execute('UPDATE agent_runs SET deleted_at = ?, deleted_by_user = ?, delete_reason = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [
             now, user.id, String(reason || '').trim().slice(0, 500), now, runId, user.id
         ]) > 0;

@@ -1,6 +1,7 @@
 // Agent 工作流运行与发布运行辅助函数。
 /* eslint-disable no-undef */
 const agentWorkflowRunLocks = new Set();
+const pendingWorkflowSubmissions = new Map();
 
 function setAgentWorkflowRunBusy(source, busy) {
     const sourceMode = ['draft', 'current', 'published'].includes(source) ? source : 'draft';
@@ -137,6 +138,7 @@ function buildAgentWorkflowWorkbenchRunPayload(source = 'draft', workflowOverrid
             ...(payload.metadata || {}),
             workflowRunSource: 'preview',
             workflowEditorId: String(workflow?.id || ''),
+            workflowDraftKey: window.Pivot.moduleApi('agent.workflowDrafts')?.current?.()?.key || '',
             workflowVersionMode: 'draft',
             workflowName: currentAgentWorkflowName()
         };
@@ -181,6 +183,12 @@ async function runAgentWorkflowFromWorkbench(source = 'draft', options = {}) {
         }
         const payload = buildAgentWorkflowWorkbenchRunPayload(sourceMode, options.workflow || null, options);
         if (payload._invalid) return null;
+        const owner = window.Pivot.legacy.currentUser?.id;
+        const identity = `${sourceMode}:${workflowId}:${payload.metadata?.workflowDraftKey || ''}`;
+        const body = JSON.stringify(payload);
+        for (const [id, pending] of pendingWorkflowSubmissions) {
+            if (pending.owner !== owner) pendingWorkflowSubmissions.delete(id);
+        }
         try {
             setAgentWorkflowRunConsoleStatus(`正在预检：${agentWorkflowRunSourceLabel(sourceMode)}...`, 'running');
             const preflight = await preflightAgentPayload(payload);
@@ -202,18 +210,27 @@ async function runAgentWorkflowFromWorkbench(source = 'draft', options = {}) {
                 showToast(blockerMessage, 'error');
                 return null;
             }
+            if (owner !== window.Pivot.legacy.currentUser?.id) return null;
+            let submission = pendingWorkflowSubmissions.get(identity);
+            if (submission?.body !== body || submission.owner !== owner) {
+                submission = { owner, body, key: (typeof createAgentIdempotencyKey === 'function' && createAgentIdempotencyKey())
+                    || `agent-workflow-${Date.now()}-${Math.random().toString(16).slice(2)}` };
+                pendingWorkflowSubmissions.set(identity, submission);
+            }
             setAgentWorkflowRunConsoleStatus(`正在创建任务：${agentWorkflowRunSourceLabel(sourceMode)}...`, 'running');
             const res = await apiFetch(`${API_BASE}/agents/runs`, {
                 method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json',
-                    'Idempotency-Key': (typeof createAgentIdempotencyKey === 'function' ? createAgentIdempotencyKey() : null)
-                        || `agent-workflow-${Date.now()}-${Math.random().toString(16).slice(2)}`
-                },
-                body: JSON.stringify(payload)
+                headers: { 'Content-Type': 'application/json', 'Idempotency-Key': submission.key },
+                body
             });
             const data = await res.json().catch(() => ({}));
-            if (!res.ok) throw new Error(data.error || '工作流运行失败');
+            if (owner !== window.Pivot.legacy.currentUser?.id) return null;
+            if (!res.ok && res.status >= 400 && res.status < 500 && ![408, 429].includes(res.status)) {
+                pendingWorkflowSubmissions.delete(identity);
+                throw new Error(data.error || '工作流运行失败');
+            }
+            if (!res.ok || !data.run?.id) throw new Error('暂未确认工作流是否入队，原样重试将沿用本次提交标识。');
+            pendingWorkflowSubmissions.delete(identity);
             if (sourceMode === 'published') void window.Pivot.moduleApi('agent.workflowBridge')?.request?.(`/agents/workflows/${workflowId}/preference`, { method: 'PATCH', body: JSON.stringify({ used: true }) });
             if (options.inline) {
                 setAgentWorkflowRunConsoleStatus('已入队，正在当前页面读取执行结果。', 'ready');

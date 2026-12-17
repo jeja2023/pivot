@@ -80,6 +80,7 @@ test('task draft planner is deterministic, bounded, and declares no planning-tim
     assert.equal(plan.planner.type, 'deterministic_safe_baseline');
     assert.equal(plan.resources.discovery.includes('本次规划未调用任何工具'), true);
     assert.equal(plan.budget.toolPolicy, 'builtin_only');
+    assert.equal(plan.budget.timeoutMs, 0);
     assert.equal(plan.steps.length, 4);
     assert.ok(plan.budget.maxTokenBudget >= 500000);
     assert.equal(plan.clarification.required, false);
@@ -119,6 +120,7 @@ test('task draft requires explicit review confirmation before it creates exactly
     assert.equal(createdRuns.length, 1);
     assert.equal(createdRuns[0].toolPolicy, 'builtin_only');
     assert.equal(createdRuns[0].maxTokenBudget, approved.policySnapshot.maxTokenBudget);
+    assert.equal(createdRuns[0].timeoutMs, approved.policySnapshot.timeoutMs);
     assert.equal(createdRuns[0].metadata.taskDraft.planDigest, approved.planDigest);
     assert.equal(createdRuns[0].metadata.chatBridge.source, 'chat_task_draft');
     assert.equal(createdRuns[0].metadata.chatBridge.mcpEnabled, false);

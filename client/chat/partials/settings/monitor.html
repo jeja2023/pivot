@@ -109,6 +109,15 @@
     <section id="monitor-services-panel" class="hidden" role="tabpanel" aria-labelledby="monitor-services-tab" aria-hidden="true" data-quality-panels="monitor" data-quality-panel="services">
         <p class="monitor-empty monitor-services-tip">资源为本实例可见范围；GPU 仅代表本机探针，远端模型状态见端点列表。用量按北京时间统计。</p>
         <div class="monitor-panels">
+            <section id="monitor-requests" class="stat-card monitor-panel-card hidden" aria-labelledby="monitor-requests-title">
+                <div class="monitor-panel-head">
+                    <h4 id="monitor-requests-title">进行中的模型请求</h4>
+                    <span id="monitor-requests-count" class="monitor-badge-subtle"></span>
+                </div>
+                <p class="monitor-panel-description">只显示当前实例。推理满 10 分钟提示，满 30 分钟告警，均不会自动中断。非流式等待期间可能没有数据。</p>
+                <div id="monitor-requests-list"></div>
+                <div id="monitor-requests-pages" class="pagination workspace-pagination"></div>
+            </section>
             <div class="stat-card monitor-panel-card monitor-panel-gpu">
                 <div class="monitor-panel-head">
                     <h4>GPU 与并发保护</h4>

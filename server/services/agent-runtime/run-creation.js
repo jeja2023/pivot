@@ -102,8 +102,9 @@ function createAgentRunFactory(deps = {}) {
         toolPolicy = 'all',
         toolAllowlist = [],
         approvalPolicy = 'safe_mcp_auto',
-        timeoutMs = AGENT_DEFAULT_TIMEOUT_MS,
-        toolTimeoutMs = AGENT_TOOL_TIMEOUT_MS,
+        timeoutMs,
+        toolTimeoutMs,
+        explicitToolTimeout = Number(toolTimeoutMs) >= 30000,
         retryLimit = 1,
         maxTokenBudget = 0,
         budgetConfig = {},
@@ -122,6 +123,7 @@ function createAgentRunFactory(deps = {}) {
         dedupeKey = null,
         requestDigest = null,
         commitScheduledOccurrence = null,
+        commitTriggerOccurrence = null,
         commitGoalOccurrence = null,
         skillId = null,
         skillName = null,
@@ -162,7 +164,7 @@ function createAgentRunFactory(deps = {}) {
         }
         const normalizedDedupeKey = dedupeKey ? String(dedupeKey).trim().slice(0, 240) : null;
         const dedupeOptions = { includeDeleted: Boolean(requestDigest) };
-        if (normalizedDedupeKey && !commitScheduledOccurrence) {
+        if (normalizedDedupeKey && !commitScheduledOccurrence && !commitTriggerOccurrence) {
             const existing = await getRunByDedupeKey(user.id, normalizedDedupeKey, dedupeOptions);
             if (existing) {
                 assertSameRunRequest(existing, requestDigest);
@@ -174,9 +176,12 @@ function createAgentRunFactory(deps = {}) {
         const normalizedRouter = normalizeRouterStrategy(modelRouter);
         const runMetadata = metadata && typeof metadata === 'object' ? { ...metadata } : {};
         delete runMetadata.manualRequestDigest;
+        if (explicitToolTimeout === true) runMetadata.explicitToolTimeout = true;
+        else delete runMetadata.explicitToolTimeout;
         if (requestDigest) runMetadata.manualRequestDigest = requestDigest;
         // 新运行不继承或接受调用方自报的审批。审批只能由参数绑定的服务端决定写入。
-        for (const key of ['approvalGrants', 'approvedTools', 'approvedApprovalKeys', 'pendingApproval', 'revokedApproval']) delete runMetadata[key];
+        for (const key of ['approvalGrants', 'approvedTools', 'approvedApprovalKeys', 'pendingApproval', 'revokedApproval',
+            'workflowApprovals', 'workflowDelays', 'pendingWorkflowApproval', 'pendingWorkflowDelay']) delete runMetadata[key];
         if (runMetadata.resumeContext) {
             runMetadata.resumeContext = { ...runMetadata.resumeContext };
             for (const key of ['approvedTool', 'approvedInputHash', 'approvedApprovalKey', 'approvalHashVersion']) delete runMetadata.resumeContext[key];
@@ -184,6 +189,8 @@ function createAgentRunFactory(deps = {}) {
         // 新运行必须建立独立的消息和验收关联，不能把父任务的回写标记当作本次结果。
         if (runMetadata.chatBridge) {
             runMetadata.chatBridge = { ...runMetadata.chatBridge };
+            // 记忆仅在执行时按当前范围召回，任务历史不复制正文。
+            delete runMetadata.chatBridge.memoryContext;
             delete runMetadata.chatBridge.messageId;
             delete runMetadata.chatBridge.persistedAt;
         }
@@ -284,7 +291,16 @@ function createAgentRunFactory(deps = {}) {
                 throw Object.assign(new Error('请为计划重新选择已发布的工作流。'), { status: 409, code: 'SCHEDULE_WORKFLOW_RELEASE_REQUIRED' });
             }
             if (requestedWorkflowId && requestedWorkflowVersion) {
-                const sourceWorkflow = await resolveAgentWorkflowVersion(requestedWorkflowId, user, requestedWorkflowVersion, { publishedOnly: normalizedScheduleId !== null });
+                // 服务端重跑沿用原发布版，仍检查当前发布资格、接收者绑定和来源。
+                const replay = parentRunId && runMetadata.workflowVersionId &&
+                    ['published', 'published_pinned'].includes(runMetadata.workflowVersionMode);
+                const sourceWorkflow = await resolveAgentWorkflowVersion(requestedWorkflowId, user, requestedWorkflowVersion,
+                    { publishedOnly: normalizedScheduleId !== null || Boolean(replay) });
+                if (replay && sourceWorkflow && (Number(sourceWorkflow.version_id) !== Number(runMetadata.workflowVersionId) ||
+                    (!sourceWorkflow.workflow.is_owner && Number(sourceWorkflow.workflow.published_version) !== Number(sourceWorkflow.version)))) {
+                    throw Object.assign(new Error('共享工作流的发布版本已变化，请核对当前版本及依赖后重新发起。'),
+                        { status: 409, code: 'WORKFLOW_RUN_VERSION_CHANGED' });
+                }
                 if (sourceWorkflow && runMetadata.workflowExpectedVersionId && Number(sourceWorkflow.version_id) !== Number(runMetadata.workflowExpectedVersionId)) {
                     throw Object.assign(new Error('发布版本已变化，请重新载入参数并预检。'), { status: 409, code: 'WORKFLOW_RUN_VERSION_CHANGED' });
                 }
@@ -327,6 +343,7 @@ function createAgentRunFactory(deps = {}) {
                 if (existing) {
                     assertSameRunRequest(existing, requestDigest);
                     await commitScheduledOccurrence?.(trx, existing.id);
+                    await commitTriggerOccurrence?.(trx, existing.id);
                     return { ...existing, deduplicated: true };
                 }
             }
@@ -349,6 +366,8 @@ function createAgentRunFactory(deps = {}) {
                 }
             }
             const effectiveTaskBudget = normalizeModelTaskBudget(budgetConfig, modelCfg || {});
+            // 未指定时不为新任务填入隐式截止。保留审批和委派明确传入的预算（含零）。
+            if (budgetConfig?.max_runtime_seconds == null && budgetConfig?.maxRuntimeSeconds == null) delete effectiveTaskBudget.max_runtime_seconds;
             if (inheritedRiskBudget !== null) effectiveTaskBudget.risk_budget = Math.min(effectiveTaskBudget.risk_budget, inheritedRiskBudget);
             if (budgetConfig?.max_steps == null && budgetConfig?.maxSteps == null) {
                 effectiveTaskBudget.max_steps = normalizedRunMode === 'dag' ? Math.max(effectiveMaxSteps, runMetadata.dagSpec?.nodes?.length || 0) : Math.min(120, effectiveMaxSteps * 2);
@@ -384,7 +403,7 @@ function createAgentRunFactory(deps = {}) {
                     normalizedToolPolicy,
                     serializeToolAllowlist(toolAllowlist),
                     normalizeApprovalPolicy(approvalPolicy),
-                    normalizePositiveInt(timeoutMs, AGENT_DEFAULT_TIMEOUT_MS, 60000, 24 * 60 * 60 * 1000),
+                    timeoutMs == null || Number(timeoutMs) === 0 ? 0 : normalizePositiveInt(timeoutMs, AGENT_DEFAULT_TIMEOUT_MS, 60000, 24 * 60 * 60 * 1000),
                     normalizePositiveInt(toolTimeoutMs, AGENT_TOOL_TIMEOUT_MS, 30000, 10 * 60 * 1000),
                     normalizePositiveInt(retryLimit, 1, 0, 5),
                     effectiveChildTokenBudget,
@@ -436,6 +455,7 @@ function createAgentRunFactory(deps = {}) {
                 }
             }
             await commitScheduledOccurrence?.(trx, runId);
+            await commitTriggerOccurrence?.(trx, runId);
             await commitGoalOccurrence?.(trx, runId);
             return null;
         });

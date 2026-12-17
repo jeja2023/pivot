@@ -1,3 +1,4 @@
+const { modelDataReceived } = require('../../services/model-request-monitor');
 const { asyncHandler } = require('../../http');
 const { logger } = require('../../logger');
 const { estimateTokens } = require('../../llm');
@@ -5,15 +6,12 @@ const {
     getModelDailyUsageAsync,
     recordModelTokenUsage
 } = require('../../services/models');
-const { aiSemaphore } = require('../../services/concurrency');
 const {
-    acquireModelSlot,
     recordModelSuccess,
     recordModelFailure
 } = require('../../services/model-runtime');
 const { createSseEventParser, createStreamAccumulator } = require('../../streaming');
 const { createSseResponseWriter } = require('../../services/sse-response');
-const { createStreamIdleWatchdog } = require('../../services/stream-idle-watchdog');
 const {
     buildChatCompletionsUrl,
     buildModelHeaders
@@ -35,13 +33,17 @@ const {
     deleteOfficialWritingDocument,
     saveOfficialWritingDocument
 } = require('../../services/official-writing-documents');
-const { extractCompletionContent, buildModelSecretErrorPayload, shouldDisableThinking, applyNoThinkSoftSwitch, buildThinkingControlPayload, resolveOfficialWritingModel } = require('./helpers');
+const { createAppModelRequest, extractCompletionContent, buildModelSecretErrorPayload, shouldDisableThinking, applyNoThinkSoftSwitch, buildThinkingControlPayload, resolveOfficialWritingModel } = require('./helpers');
 const { createOfficialWritingTextFilter } = require('../../services/official-writing-stream');
 const { createOfficialWritingSaveAuditor } = require('../../services/official-writing-save-audit');
 
 function registerOfficialWritingRoutes({ router, authMiddleware, logAction, saveAuditor = createOfficialWritingSaveAuditor() }) {
     router.get('/apps/official-writing/format', authMiddleware, asyncHandler(async (_req, res) => {
         res.json(await require('../../services/document-rendering/official-fonts').officialFontStatus());
+    }));
+    router.post('/apps/official-writing/reference', authMiddleware, asyncHandler(async (req, res) => {
+        const { readOfficialWritingReference } = require('../../services/official-writing-references');
+        res.json({ reference: await readOfficialWritingReference(req.user, req.body || {}) });
     }));
     router.post('/apps/official-writing/documents/:clientId/references/check', authMiddleware, asyncHandler(async (req, res) => {
         res.json({ checks: await require('../../services/official-writing-references').checkOfficialWritingReferences(req.user, req.params.clientId) });
@@ -76,7 +78,7 @@ function registerOfficialWritingRoutes({ router, authMiddleware, logAction, save
     }));
 
     router.delete('/apps/official-writing/documents/:clientId', authMiddleware, asyncHandler(async (req, res) => {
-        const deleted = await deleteOfficialWritingDocument(req.user, req.params.clientId);
+        const deleted = await deleteOfficialWritingDocument(req.user, req.params.clientId, req.body?.version);
         if (!deleted) return res.status(404).json({ error: '公文不存在或无权访问。' });
         saveAuditor.clear(req.user?.id, req.params.clientId);
         logAction(req, '删除公文写作草稿', `公文标识: ${req.params.clientId}`);
@@ -155,44 +157,6 @@ function registerOfficialWritingRoutes({ router, authMiddleware, logAction, save
         const auditAction = body.action ? `/${String(body.action).slice(0, 20)}` : '';
         logAction(req, '公文写作 AI', `操作: ${auditLabel}${auditAction}，模型: ${modelCfg.name}，流式: ${wantStream}`);
 
-        // 从排队开始监听取消，防止已关闭的请求在获取队列名额后继续消耗模型。
-        const abortController = new AbortController();
-        const abortPending = () => { if (!res.writableEnded) abortController.abort(); };
-        req.once?.('aborted', abortPending);
-        res.once?.('close', abortPending);
-        // 全局与端点等待共享取消信号。
-        try {
-            await aiSemaphore.acquire({ signal: abortController.signal });
-        } catch (e) {
-            return res.status(e.statusCode || 503).json({
-                error: { message: e.message || 'Model service is busy. Please retry later.', type: 'server_overloaded', code: e.code || 'AI_OVERLOADED' }
-            });
-        }
-        let semaphoreReleased = false;
-        let endpointRelease = null;
-        const requestStartedAt = Date.now();
-        try {
-            endpointRelease = await acquireModelSlot(modelCfg, { signal: abortController.signal });
-        } catch (e) {
-            aiSemaphore.release();
-            return res.status(e.statusCode || 503).json({
-                error: { message: e.message || 'Model endpoint is busy. Please retry later.', type: 'server_overloaded', code: e.code || 'AI_ENDPOINT_OVERLOADED' }
-            });
-        }
-        const releaseSemaphore = () => {
-            if (!semaphoreReleased) {
-                if (endpointRelease) endpointRelease();
-                aiSemaphore.release();
-                semaphoreReleased = true;
-            }
-        };
-        const onClientDisconnect = () => {
-            try { abortController.abort(); } catch (_) {}
-            releaseSemaphore();
-        };
-        if (typeof req.once === 'function') req.once('aborted', onClientDisconnect);
-        if (typeof res.once === 'function') res.once('close', onClientDisconnect);
-
         const targetUrl = buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: true });
         const payload = {
             model: modelCfg.model_name,
@@ -211,7 +175,11 @@ function registerOfficialWritingRoutes({ router, authMiddleware, logAction, save
         Object.assign(payload, buildThinkingControlPayload(modelCfg));
         const headers = buildModelHeaders(modelCfg);
 
+        const { signal, acquire, release: releaseSemaphore, stopped } = createAppModelRequest(req, res, modelCfg, 'official_writing');
+        const requestStartedAt = Date.now();
+        let providerPending = false;
         try {
+            await acquire();
             const response = await forwardChatCompletion({
                 modelCfg,
                 user: req.user,
@@ -219,8 +187,10 @@ function registerOfficialWritingRoutes({ router, authMiddleware, logAction, save
                 data: payload,
                 headers,
                 stream: wantStream,
-                signal: abortController.signal
+                signal,
+                beforeProviderRequest: () => { providerPending = true; }
             });
+            providerPending = false;
 
             if (wantStream) {
                 const sse = createSseResponseWriter(res);
@@ -234,7 +204,7 @@ function registerOfficialWritingRoutes({ router, authMiddleware, logAction, save
                         accumulator.pushPayload(p);
                         let data;
                         try { data = JSON.parse(p); } catch (_) { return; }
-                        if (data.error) { upstreamError = true; recordModelFailure(modelCfg, new Error(data.error.message || '公文模型流式响应失败'), { signal: abortController.signal }); sse.writeData({ error: data.error }); return; }
+                        if (data.error) { upstreamError = true; recordModelFailure(modelCfg, new Error(data.error.message || '公文模型流式响应失败'), { signal }); sse.writeData({ error: data.error }); return; }
                         const choice = data.choices?.[0];
                         const content = data.content ?? choice?.delta?.content ?? choice?.message?.content ?? '';
                         if (typeof content === 'string') sendVisible(textFilter.push(content));
@@ -245,72 +215,43 @@ function registerOfficialWritingRoutes({ router, authMiddleware, logAction, save
                     },
                     onDone() { sendVisible(textFilter.finish()); sse.writeData('[DONE]'); }
                 });
-                // 与上面同理：axios 的 timeout 不覆盖流体传输，上游静默挂住需要看门狗兜底
-                let streamIdleAborted = false;
-                const streamIdleWatchdog = createStreamIdleWatchdog({
-                    onIdle: (idleMs) => {
-                        streamIdleAborted = true;
-                        const idleError = new Error(`上游流式响应空闲超过 ${Math.round(idleMs / 1000)} 秒`);
-                        idleError.code = 'MODEL_STREAM_IDLE_TIMEOUT';
-                        logger.error({ model: modelCfg.name, idleMs }, '公文写作流式上游长时间无数据，已主动中止');
-                        recordModelFailure(modelCfg, idleError, { signal: abortController.signal });
-                        try { response.data?.destroy?.(); } catch (_) {}
-                        try { abortController.abort(); } catch (_) {}
-                        if (!res.writableEnded) {
-                            sse.writeData({ error: { message: idleError.message, code: idleError.code, type: 'upstream_timeout' } });
-                            res.end();
-                        }
-                        releaseSemaphore();
-                    }
-                });
+                response.data.once('close', releaseSemaphore);
                 response.data.on('data', chunk => {
-                    streamIdleWatchdog.touch();
+                    modelDataReceived(signal);
                     parser.write(chunk);
                 });
                 response.data.on('end', async () => {
+                    if (signal.aborted) return;
                     try {
-                    streamIdleWatchdog.stop();
-                    parser.end();
-                    sendVisible(textFilter.finish());
-                    accumulator.finish();
-                    const totalContent = accumulator.getContent();
-                    const apiUsage = accumulator.getUsage();
-                    const usage = normalizeTokenUsage({
-                        inputTokens: apiUsage?.prompt_tokens || estimateTokens(JSON.stringify(upstreamMessages)),
-                        outputTokens: apiUsage?.completion_tokens || estimateTokens(totalContent),
-                        totalTokens: apiUsage?.total_tokens
-                    });
-                    await recordModelTokenUsage(userId, modelCfg.id, usage.totalTokens, 'official_writing', usage.inputTokens, usage.outputTokens);
-                    if (!upstreamError && !abortController.signal.aborted) recordModelSuccess(modelCfg, Date.now() - requestStartedAt);
-                    res.end();
-                    releaseSemaphore();
+                        parser.end();
+                        sendVisible(textFilter.finish());
+                        accumulator.finish();
+                        const totalContent = accumulator.getContent();
+                        const apiUsage = accumulator.getUsage();
+                        const usage = normalizeTokenUsage({
+                            inputTokens: apiUsage?.prompt_tokens || estimateTokens(JSON.stringify(upstreamMessages)),
+                            outputTokens: apiUsage?.completion_tokens || estimateTokens(totalContent),
+                            totalTokens: apiUsage?.total_tokens
+                        });
+                        await recordModelTokenUsage(userId, modelCfg.id, usage.totalTokens, 'official_writing', usage.inputTokens, usage.outputTokens);
+                        if (!upstreamError && !signal.aborted) recordModelSuccess(modelCfg, Date.now() - requestStartedAt);
+                        res.end();
                     } catch (error) {
                         logger.error({ code: error.code }, '公文消费记录未确认，请刷新结果后重试');
                         if (!res.writableEnded) { sse.writeData({ error: { message: '消费记录未确认，请刷新结果后重试。', code: 'MODEL_USAGE_UNCONFIRMED' } }); res.end(); }
                     } finally { releaseSemaphore(); }
                 });
                 response.data.on('error', err => {
-                    streamIdleWatchdog.stop();
-                    if (streamIdleAborted) {
+                    if (signal.aborted) {
+                        stopped(sse);
                         releaseSemaphore();
                         return;
                     }
                     logger.error({ err: err.message, model: modelCfg.name }, '公文写作流式转发中断');
-                    recordModelFailure(modelCfg, err, { signal: abortController.signal });
+                    recordModelFailure(modelCfg, err, { signal });
                     if (!res.writableEnded) { sse.writeData({ error: { message: '上游生成中断，请重试', code: 'MODEL_STREAM_INTERRUPTED' } }); res.end(); }
                     releaseSemaphore();
                 });
-                response.data.on('close', () => {
-                    streamIdleWatchdog.stop();
-                    releaseSemaphore();
-                });
-                if (typeof req.on === 'function') {
-                    req.on('close', () => {
-                        streamIdleWatchdog.stop();
-                        if (response.data && typeof response.data.destroy === 'function') response.data.destroy();
-                        onClientDisconnect();
-                    });
-                }
             } else {
                 const choice = response.data?.choices?.[0];
                 const finishReason = choice?.finish_reason || null;
@@ -346,15 +287,19 @@ function registerOfficialWritingRoutes({ router, authMiddleware, logAction, save
             }
         } catch (e) {
             releaseSemaphore();
-            if (abortController.signal.aborted || e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED') {
+            if (stopped() || res.destroyed) return;
+            if (signal.aborted || e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED') {
                 if (!res.headersSent && !res.writableEnded) {
                     return res.status(499).json({ error: { message: '客户端请求已取消。', type: 'client_closed_request' } });
                 }
                 return undefined;
             }
+            if (!providerPending && e.statusCode) {
+                return res.status(e.statusCode).json({ error: { message: e.message, type: 'server_overloaded', code: e.code } });
+            }
             const errorMsg = e.response?.data?.error?.message || e.message;
             logger.error({ err: errorMsg, model: modelCfg.name }, '公文写作 AI 转发失败');
-            recordModelFailure(modelCfg, e, { signal: abortController.signal });
+            if (providerPending) recordModelFailure(modelCfg, e, { signal });
             if (!res.headersSent) {
                 res.status(e.response?.status || 500).json({ error: { message: errorMsg, type: 'api_error' } });
             } else if (!res.writableEnded) {

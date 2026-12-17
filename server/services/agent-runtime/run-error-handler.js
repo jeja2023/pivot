@@ -3,7 +3,7 @@
 function createAgentRunErrorHandler(deps = {}) {
     const {
         requeueAgentRunAfterLeaseLoss, execute, getBeijingTimestamp, enqueueAgentRun, finalizeTerminalRun, instanceId, logger,
-        updateRun, getRunStatus, isRunCancelled, continueRunFromCheckpoint, withTimeout, synthesizeFinalAnswer,
+        updateRun, getRunStatus, isRunCancelled, continueRunFromCheckpoint, synthesizeFinalAnswer,
         getRunMetadata, normalizePositiveInt, buildAgentResumeContext, calculateAgentRetryDelayMs,
         setRunMetadata = async () => {}, recordRunRetryReason, listSteps, insertStep, getRunUser, createAgentNotification,
         loadRetryRow, TERMINAL_STATUSES, verifyAgentOutcome
@@ -43,6 +43,12 @@ function createAgentRunErrorHandler(deps = {}) {
         }
         // 暂停、审批、提交和终态已经接管控制权，旧执行器的迟到异常不能重新排队。
         if (TERMINAL_STATUSES.has(currentStatus) || ['needs_input', 'approval_required', 'awaiting_approval', 'waiting_approval', 'awaiting_commit'].includes(currentStatus)) return;
+        if (e.code === 'MODEL_ADMIN_STOPPED') {
+            await updateRun(runId, { status: 'needs_input', error_message: e.message, updated_at: getBeijingTimestamp() });
+            await insertStep(runId, (await listSteps(runId)).length + 1, { type: 'control', title: '模型请求已由管理员停止',
+                status: 'error', output: { reasonCode: e.code } });
+            return;
+        }
         const gapError = e.code === 'AGENT_BUDGET_EXCEEDED' && e.details?.key === 'max_consecutive_errors'
             ? Object.assign(new Error('连续工具调用未成功，已停止重复调用。'), { code: 'AGENT_NO_PROGRESS' }) : e;
         if (runForSummary && await require('../agent-capability-fallback').finishCapabilityFallback({ run: runForSummary, runId, user, modelCfg: modelCfgForSummary,
@@ -75,16 +81,11 @@ function createAgentRunErrorHandler(deps = {}) {
             const tokenBudgetExhausted = taskBudget && taskBudget.counts.tokens_total >= taskBudget.limits.max_tokens_total;
             if (!signal?.aborted && modelCfgForSummary && runForSummary && !tokenBudgetExhausted) {
                 try {
-                    answer = await withTimeout(
-                        modelSignal => synthesizeFinalAnswer(modelCfgForSummary, runForSummary.goal, observations, user, runId, {
-                            budget: taskBudget, signal: modelSignal,
-                            allowBudgetExceeded: true,
-                            ...require('../agent-skill-contract').skillPromptContext(getRunMetadata(runForSummary)),
-                            chatAgent: runForSummary ? getRunMetadata(runForSummary).chatBridge : null
-                        }),
-                        30000,
-                        'partial final summary', { signal }
-                    );
+                    answer = await synthesizeFinalAnswer(modelCfgForSummary, runForSummary.goal, observations, user, runId, {
+                        budget: taskBudget, signal, allowBudgetExceeded: true,
+                        ...require('../agent-skill-contract').skillPromptContext(getRunMetadata(runForSummary)),
+                        chatAgent: getRunMetadata(runForSummary).chatBridge
+                    });
                 } catch (summaryError) {
                     logger.warn({ runId, err: summaryError.message }, '资源受限后的部分结果总结失败');
                 }

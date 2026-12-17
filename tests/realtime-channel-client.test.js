@@ -6,6 +6,37 @@ const path = require('node:path');
 const test = require('node:test');
 const vm = require('node:vm');
 
+test('耗时模型操作只提交一次，轮询支持短暂断网、旧服务返回及账号切换', async () => {
+    const calls = [];
+    let next;
+    const sandbox = {
+        console, URL, AbortController, Date, Response: globalThis.Response,
+        setTimeout(fn, ms) { if (ms < 10000) Promise.resolve().then(fn); return 1; },
+        clearTimeout() {},
+        localStorage: { removeItem() {} },
+        sessionStorage: { getItem() { return null; }, setItem() {}, removeItem() {} },
+        document: { cookie: 'pivot_csrf_token=test', addEventListener() {}, dispatchEvent() {} },
+        window: { location: { origin: 'https://pivot.example.internal' }, Pivot: { legacy: {} } },
+        fetch: async (url, options) => { calls.push([url, options.method || 'GET', options.headers.Prefer]); return next(); }
+    };
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../client/chat/config.js'), 'utf8'), sandbox);
+    const { api, legacy } = sandbox.window.Pivot;
+    legacy.currentUser = { id: 8 };
+    const run = () => api.fetch('/api/models/123/capability-evidence', { method: 'POST', modelCheck: true });
+    const accepted = () => globalThis.Response.json({ task: { id: 'task_a' } }, { status: 202 });
+    const replies = [accepted, () => { throw new Error('连接断开'); }, () => globalThis.Response.json({ data: { status: 'working' } }),
+        () => globalThis.Response.json({ data: { status: 'completed' } }), () => globalThis.Response.json({ items: ['ok'] })];
+    next = () => replies.shift()();
+    assert.deepEqual(await (await run()).json(), { items: ['ok'] });
+    assert.equal(calls[0][2], 'respond-async');
+    assert.deepEqual(calls.map(call => call[1]), ['POST', 'GET', 'GET', 'GET', 'GET']);
+    next = () => globalThis.Response.json({ items: [] });
+    assert.deepEqual(await (await run()).json(), { items: [] });
+    next = () => { legacy.currentUser = { id: 9 }; return accepted(); };
+    await assert.rejects(run(), /当前账号/);
+    assert.equal(calls.length, 7);
+});
+
 test('渠道使用独立游标并在无消费者时不推进，重连携带已处理游标', () => {
     const sources = [];
     class Source {

@@ -43,6 +43,7 @@ function serializeCase(row) {
         expectedMemoryIds: normalizeIds(row.expected_memory_ids),
         forbiddenMemoryIds: normalizeIds(row.forbidden_memory_ids),
         scope: normalizeScope(row.scope),
+        expectsNoMemory: row.expects_no_memory === true,
         category: String(row.category || 'general'),
         status: String(row.status || 'active'),
         createdAt: row.created_at || null,
@@ -81,13 +82,14 @@ async function createMemoryEvaluationCase(user, input = {}) {
     const now = getBeijingTimestamp();
     const row = await queryOne(`
         INSERT INTO memory_evaluation_cases (
-            user_id, name, query, expected_memory_ids, forbidden_memory_ids, scope, category, status, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?) RETURNING *
+            user_id, name, query, expected_memory_ids, forbidden_memory_ids, scope, expects_no_memory, category, status, created_at, updated_at
+        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?) RETURNING *
     `, [
         Number(user.id), name, question,
         JSON.stringify(normalizeIds(input.expectedMemoryIds || input.expected_memory_ids)),
         JSON.stringify(normalizeIds(input.forbiddenMemoryIds || input.forbidden_memory_ids)),
         JSON.stringify(normalizeScope(input.scope)),
+        input.expectsNoMemory === true,
         String(input.category || 'general').trim().slice(0, 32) || 'general',
         now, now
     ]);
@@ -103,15 +105,16 @@ async function updateMemoryEvaluationCase(user, caseId, input = {}) {
     if (!name || !question) return null;
     const row = await queryOne(`
         UPDATE memory_evaluation_cases
-        SET name = ?, query = ?, expected_memory_ids = ?, forbidden_memory_ids = ?, scope = ?,
+        SET name = ?, query = ?, expected_memory_ids = ?, forbidden_memory_ids = ?, scope = ?, expects_no_memory = ?,
             category = ?, status = ?, updated_at = ?
         WHERE id = ? AND user_id = ? RETURNING *
     `, [
         name,
         question,
-        input.expectedMemoryIds === undefined ? current.expected_memory_ids : JSON.stringify(normalizeIds(input.expectedMemoryIds || input.expected_memory_ids)),
-        input.forbiddenMemoryIds === undefined ? current.forbidden_memory_ids : JSON.stringify(normalizeIds(input.forbiddenMemoryIds || input.forbidden_memory_ids)),
-        input.scope === undefined ? current.scope : JSON.stringify(normalizeScope(input.scope)),
+        JSON.stringify(normalizeIds(input.expectedMemoryIds ?? input.expected_memory_ids ?? current.expected_memory_ids)),
+        JSON.stringify(normalizeIds(input.forbiddenMemoryIds ?? input.forbidden_memory_ids ?? current.forbidden_memory_ids)),
+        JSON.stringify(normalizeScope(input.scope ?? current.scope)),
+        input.expectsNoMemory === undefined ? current.expects_no_memory === true : input.expectsNoMemory === true,
         input.category === undefined ? current.category : (String(input.category || '').trim().slice(0, 32) || 'general'),
         input.status === undefined ? current.status : (['active', 'disabled'].includes(input.status) ? input.status : 'active'),
         getBeijingTimestamp(),
@@ -160,7 +163,7 @@ async function runMemoryEvaluation(user, options = {}) {
                 estimatedInjectedTokens: estimateTokens(contextMessage?.content || '')
             });
         } catch (error) {
-            results.push({ id: evaluationCase.id, category: evaluationCase.category, error: String(error.message || error), passed: false });
+            results.push({ id: evaluationCase.id, category: evaluationCase.category, error: error.code || 'MEMORY_EVALUATION_FAILED', passed: false });
         }
     }
     const summary = summarizeMemoryEvaluation(results);

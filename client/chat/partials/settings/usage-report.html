@@ -1,42 +1,86 @@
 <div id="tab-content-report" class="usage-view admin-only hidden" data-usage-panel="report" role="tabpanel" aria-labelledby="usage-subtab-report">
     <div class="report-filter-bar">
-        <select id="report-unit" class="form-input">
-            <option value="">所有部门</option>
-        </select>
-        <input type="text" id="report-username" class="form-input" placeholder="搜索用户">
-        <select id="report-days" class="form-input">
-            <option value="1">今天</option>
-            <option value="3">近 3 天</option>
-            <option value="7">近 7 天</option>
-            <option value="14">近 14 天</option>
-            <option value="30" selected>近 30 天</option>
-            <option value="90">近 90 天</option>
-            <option value="180">近半年</option>
-            <option value="365">近 1 年</option>
-            <option value="730">近 2 年</option>
-            <option value="custom">自定义</option>
-        </select>
-        <div id="report-custom-range" class="report-custom-range hidden">
-            <input type="date" id="report-start" class="form-input">
-            <span>至</span>
-            <input type="date" id="report-end" class="form-input">
+        <div class="report-filter-fields">
+            <label class="report-filter-field">
+                <span>部门</span>
+                <select id="report-unit" class="form-input" aria-label="按部门筛选">
+                    <option value="">所有部门</option>
+                </select>
+            </label>
+            <label class="report-filter-field">
+                <span>用户</span>
+                <input type="text" id="report-username" class="form-input" placeholder="搜索用户名或姓名" aria-label="搜索用户">
+            </label>
+            <label class="report-filter-field">
+                <span>周期</span>
+                <select id="report-days" class="form-input" aria-label="报表周期">
+                    <option value="1">今天</option>
+                    <option value="3">近 3 天</option>
+                    <option value="7">近 7 天</option>
+                    <option value="14">近 14 天</option>
+                    <option value="30" selected>近 30 天</option>
+                    <option value="90">近 90 天</option>
+                    <option value="180">近半年</option>
+                    <option value="365">近 1 年</option>
+                    <option value="730">近 2 年</option>
+                    <option value="custom">自定义</option>
+                </select>
+            </label>
+            <div id="report-custom-range" class="report-custom-range hidden">
+                <input type="date" id="report-start" class="form-input" aria-label="开始日期">
+                <span>至</span>
+                <input type="date" id="report-end" class="form-input" aria-label="结束日期">
+            </div>
         </div>
-        <button id="report-reset-btn" type="button" class="btn-secondary" data-static-action="reset-report">重置</button>
-        <button id="report-query-btn" class="btn-primary" type="button">生成报表</button>
-        <button id="report-export-btn" type="button" class="btn-secondary" data-static-action="export-report">导出报表</button>
+        <div class="report-filter-actions">
+            <button id="report-reset-btn" type="button" class="btn-secondary" data-static-action="reset-report">重置</button>
+            <button id="report-export-btn" type="button" class="btn-secondary" data-static-action="export-report">导出报表</button>
+            <button id="report-query-btn" class="btn-primary" type="button">生成报表</button>
+        </div>
     </div>
-    <div class="stat-card trend-card">
-        <h4>Token 使用趋势</h4>
-        <canvas id="report-trend-chart" height="220"></canvas>
+    <div id="report-summary-strip" class="report-summary-strip" aria-live="polite">
+        <div class="report-summary-card">
+            <span class="report-summary-label">筛选期总 Token</span>
+            <strong id="report-sum-tokens">—</strong>
+            <span id="report-sum-avg" class="report-summary-sub">日均 —</span>
+        </div>
+        <div class="report-summary-card">
+            <span class="report-summary-label">单日峰值</span>
+            <strong id="report-sum-peak">—</strong>
+            <span id="report-sum-peak-day" class="report-summary-sub">暂无记录</span>
+        </div>
+        <div class="report-summary-card">
+            <span class="report-summary-label">消耗最高用户</span>
+            <strong id="report-sum-top-user">—</strong>
+            <span id="report-sum-top-user-sub" class="report-summary-sub">占比 —</span>
+        </div>
+        <div class="report-summary-card">
+            <span class="report-summary-label">消耗最高部门</span>
+            <strong id="report-sum-top-unit">—</strong>
+            <span id="report-sum-top-unit-sub" class="report-summary-sub">占比 —</span>
+        </div>
+    </div>
+    <div class="stat-card trend-card report-trend-card">
+        <div class="report-card-head">
+            <h4>Token 使用趋势</h4>
+            <span id="report-trend-meta" class="report-card-meta">按日统计</span>
+        </div>
+        <canvas id="report-trend-chart" height="176"></canvas>
     </div>
     <div class="report-chart-grid">
         <div class="stat-card report-bar-card">
-            <h4>用户消耗排行 (Top 10)</h4>
-            <canvas id="report-user-chart" height="260"></canvas>
+            <div class="report-card-head">
+                <h4>用户消耗排行（Top 10）</h4>
+                <span id="report-user-meta" class="report-card-meta">按 Token 降序</span>
+            </div>
+            <canvas id="report-user-chart" height="224"></canvas>
         </div>
         <div class="stat-card report-bar-card">
-            <h4>部门消耗对比 (Top 10)</h4>
-            <canvas id="report-unit-chart" height="260"></canvas>
+            <div class="report-card-head">
+                <h4>部门消耗对比（Top 10）</h4>
+                <span id="report-unit-meta" class="report-card-meta">按 Token 降序</span>
+            </div>
+            <canvas id="report-unit-chart" height="224"></canvas>
         </div>
     </div>
 </div>

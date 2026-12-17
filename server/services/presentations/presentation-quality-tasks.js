@@ -80,7 +80,7 @@ async function runQualityTask(id, user, input, deps = {}) {
                 result.progress = { completed: index, total: document.content.slides.length, phase: 'visual', message: `正在复核第 ${index + 1} 页` };
                 await publish(id, user, result);
                 const reviewSlideFn = deps.reviewSlide || reviewPresentationSlide;
-                const reviewOpts = { ...options, slideIndex: index, modelId: input.modelId, budget: deps.budget, runId: input.runId };
+                const reviewOpts = { ...options, taskId: id, slideIndex: index, modelId: input.modelId, budget: deps.budget, runId: input.runId };
                 let review;
                 try {
                     review = await reviewSlideFn(workingContent, user, reviewOpts);
@@ -146,7 +146,9 @@ async function getQualityTask(user, presentationId, taskId) {
         scheduleQualityTask(task.id, user, taskJson(row.input_request));
     }
     delete result._lease; delete result._leaseUntil; delete result._deadline;
-    return { ...task, mode: taskJson(row.input_request).mode, result, progress: result.progress || { completed: 0, total: document.content.slides.length, phase: 'preparing' },
+    return { ...task, mode: taskJson(row.input_request).mode, result,
+        modelQueueMessage: task.status === 'working' ? require('../model-request-monitor').taskQueueMessage(user, task.id) : '',
+        progress: result.progress || { completed: 0, total: document.content.slides.length, phase: 'preparing' },
         sourceDigest: result.contentDigest || taskJson(row.input_request).contentDigest,
         stale: (result.contentDigest || taskJson(row.input_request).contentDigest) !== computePresentationDigest(document.content) };
 }

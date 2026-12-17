@@ -267,9 +267,12 @@ function drawTrendChart(canvasId) {
     const values = chartData.map(d => Number(d?.tokens) || 0);
     const labels = chartData.map(d => String(d?.day || '').slice(5));
     const max = Math.max(...values, 1);
-    const padLeft = 30;
+    const showAxisMax = canvasId !== 'usage-trend-chart' && values.length > 0;
+    const maxAxisText = showAxisMax ? formatTokenCount(max) : '';
+    ctx.font = '11px sans-serif';
+    const padLeft = showAxisMax ? Math.max(48, Math.ceil(ctx.measureText(maxAxisText).width) + 16) : 30;
     const padRight = 30;
-    const padTop = height < 180 ? 16 : 28;
+    const padTop = height < 180 ? 22 : 28;
     const padBottom = height < 180 ? 24 : 42;
     const chartW = width - padLeft - padRight;
     const chartH = height - padTop - padBottom;
@@ -332,10 +335,14 @@ function drawTrendChart(canvasId) {
         const text = formatTokenCount(p.value);
         const y = Math.max(14, p.y - 7);
         const textWidth = ctx.measureText(text).width;
+        const labelX = Math.min(
+            width - padRight - textWidth / 2,
+            Math.max(padLeft + textWidth / 2, p.x)
+        );
         ctx.fillStyle = color('--surface');
-        ctx.fillRect(p.x - textWidth / 2 - 4, y - 12, textWidth + 8, 14);
+        ctx.fillRect(labelX - textWidth / 2 - 3, y - 12, textWidth + 6, 14);
         ctx.fillStyle = color('--text-main');
-        ctx.fillText(text, p.x, y);
+        ctx.fillText(text, labelX, y);
     });
     const labelIndexes = buildTrendChartLabelIndexes(values.length, chartW, 110);
     ctx.fillStyle = color('--text-muted');
@@ -347,9 +354,11 @@ function drawTrendChart(canvasId) {
         if (!p) return;
         ctx.fillText(p.label || '', p.x, height - padBottom + 8);
     });
-    ctx.textAlign = 'left';
-    ctx.textBaseline = 'alphabetic';
-    if (canvasId !== 'usage-trend-chart') ctx.fillText(formatTokenCount(max), padLeft, 14);
+    if (showAxisMax) {
+        ctx.textAlign = 'right';
+        ctx.textBaseline = 'middle';
+        ctx.fillText(maxAxisText, padLeft - 8, padTop);
+    }
     canvas.style.visibility = 'visible';
 }
 
@@ -463,9 +472,10 @@ window.Pivot.legacy.loadReport = async function() {
             unitSelect.value = unit;
         }
 
+        renderReportSummary(data);
         renderTrendChart('report-trend-chart', data.trend);
-        renderBarChart('report-user-chart', data.byUser, 'nickname', 'username');
-        renderBarChart('report-unit-chart', data.byUnit, 'unit', 'unit');
+        renderBarChart('report-user-chart', data.byUser, 'nickname', 'username', 'primary');
+        renderBarChart('report-unit-chart', data.byUnit, 'unit', 'unit', 'blue');
         window.Pivot.legacy.scheduleSettingsWorkspaceScale?.();
         setTimeout(() => window.Pivot.legacy.scheduleSettingsWorkspaceScale?.(), 0);
     } catch (e) {
@@ -531,14 +541,72 @@ window.Pivot.legacy.resetReportFilters = function() {
     window.Pivot.legacy.loadReport?.();
 };
 
-function renderBarChart(canvasId, data, labelField, fallbackField) {
+function renderReportSummary(data = {}) {
+    const trend = Array.isArray(data.trend) ? data.trend : [];
+    const byUser = Array.isArray(data.byUser) ? data.byUser : [];
+    const byUnit = Array.isArray(data.byUnit) ? data.byUnit : [];
+    const setText = (id, text, title) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        el.textContent = text;
+        if (title !== undefined) el.title = title;
+    };
+
+    const totalTokens = trend.reduce((sum, item) => sum + (Number(item?.tokens) || 0), 0);
+    const activeDays = trend.filter(item => (Number(item?.tokens) || 0) > 0).length;
+    const avgTokens = trend.length ? Math.round(totalTokens / trend.length) : 0;
+    const peak = trend.reduce((best, item) => ((Number(item?.tokens) || 0) > (Number(best?.tokens) || 0) ? item : best), null);
+    const peakTokens = Number(peak?.tokens) || 0;
+
+    setText('report-sum-tokens', totalTokens ? formatTokenCount(totalTokens) : '0', Number(totalTokens).toLocaleString('zh-CN'));
+    setText('report-sum-avg', trend.length ? `日均 ${formatTokenCount(avgTokens)} · 活跃 ${activeDays}/${trend.length} 天` : '暂无周期数据');
+    setText('report-sum-peak', peakTokens ? formatTokenCount(peakTokens) : '—', peakTokens ? Number(peakTokens).toLocaleString('zh-CN') : '');
+    setText('report-sum-peak-day', peakTokens && peak?.day ? `发生于 ${peak.day}` : '暂无峰值记录');
+
+    const topUser = byUser[0];
+    const topUserTokens = Number(topUser?.tokens) || 0;
+    const topUserName = topUser ? String(topUser.nickname || topUser.username || '未知用户') : '—';
+    const userRatio = totalTokens > 0 && topUserTokens > 0 ? (topUserTokens / totalTokens * 100) : 0;
+    setText('report-sum-top-user', topUserName, topUserName);
+    setText('report-sum-top-user-sub', topUserTokens ? `${formatTokenCount(topUserTokens)} · 占 ${userRatio < 0.1 ? '<0.1' : userRatio.toFixed(1)}%` : '暂无消耗记录');
+
+    const topUnit = byUnit[0];
+    const topUnitTokens = Number(topUnit?.tokens) || 0;
+    const topUnitName = topUnit ? String(topUnit.unit || '未分配部门') : '—';
+    const unitRatio = totalTokens > 0 && topUnitTokens > 0 ? (topUnitTokens / totalTokens * 100) : 0;
+    setText('report-sum-top-unit', topUnitName, topUnitName);
+    setText('report-sum-top-unit-sub', topUnitTokens ? `${formatTokenCount(topUnitTokens)} · 占 ${unitRatio < 0.1 ? '<0.1' : unitRatio.toFixed(1)}%` : '暂无消耗记录');
+
+    setText('report-trend-meta', trend.length ? `共 ${trend.length} 天 · 合计 ${formatTokenCount(totalTokens)}` : '按日统计');
+    setText('report-user-meta', byUser.length ? `上榜 ${byUser.length} 位用户` : '暂无排行数据');
+    setText('report-unit-meta', byUnit.length ? `上榜 ${byUnit.length} 个部门` : '暂无对比数据');
+}
+
+function drawRoundedBar(ctx, x, y, width, height, radius) {
+    if (width <= 0 || height <= 0) return;
+    const r = Math.min(radius, width / 2, height / 2);
+    ctx.beginPath();
+    ctx.moveTo(x + r, y);
+    ctx.lineTo(x + width - r, y);
+    ctx.quadraticCurveTo(x + width, y, x + width, y + r);
+    ctx.lineTo(x + width, y + height - r);
+    ctx.quadraticCurveTo(x + width, y + height, x + width - r, y + height);
+    ctx.lineTo(x + r, y + height);
+    ctx.quadraticCurveTo(x, y + height, x, y + height - r);
+    ctx.lineTo(x, y + r);
+    ctx.quadraticCurveTo(x, y, x + r, y);
+    ctx.closePath();
+    ctx.fill();
+}
+
+function renderBarChart(canvasId, data, labelField, fallbackField, tone = 'primary') {
     const canvas = document.getElementById(canvasId);
     if (!canvas) return;
     const ctx = canvas.getContext('2d');
     const rect = canvas.getBoundingClientRect();
     const parentWidth = canvas.parentElement?.clientWidth || 0;
-    const width = Math.max(rect.width || parentWidth || 400, 320);
-    const height = Number(canvas.getAttribute('height')) || 140;
+    const width = Math.max(rect.width || parentWidth || 400, 300);
+    const height = Number(canvas.getAttribute('height')) || 224;
     const ratio = window.devicePixelRatio || 1;
     canvas.width = width * ratio;
     canvas.height = height * ratio;
@@ -547,64 +615,78 @@ function renderBarChart(canvasId, data, labelField, fallbackField) {
     ctx.scale(ratio, ratio);
     ctx.clearRect(0, 0, width, height);
 
+    const styles = window.getComputedStyle(document.body);
+    const readThemeColor = (name, fallback) => styles.getPropertyValue(name).trim() || fallback;
+    const textMain = readThemeColor('--text-main', styles.color);
+    const textMuted = readThemeColor('--text-muted', textMain);
+    const borderCol = readThemeColor('--border', textMuted);
+    const accentCol = tone === 'blue'
+        ? readThemeColor('--chart-blue', readThemeColor('--primary', textMain))
+        : readThemeColor('--primary', textMain);
+
     const chartData = Array.isArray(data) ? data : [];
     const values = chartData.map(d => Number(d?.tokens) || 0);
     const labels = chartData.map(d => String(d?.[labelField] || d?.[fallbackField] || '未知'));
+    const total = values.reduce((sum, v) => sum + v, 0);
     const max = Math.max(...values, 1);
-    ctx.font = '12px sans-serif';
-    const longestLabelWidth = labels.reduce((longest, label) => Math.max(longest, ctx.measureText(label).width), 0);
-    const labelColumnWidth = Math.min(
-        Math.max(Math.ceil(longestLabelWidth + 20), 140),
-        Math.max(180, Math.floor(width * 0.45))
-    );
-    const padX = labelColumnWidth;
-    const padY = height < 180 ? 10 : 20;
-    const chartW = width - padX - 60;
-    const chartH = height - padY * 2;
 
     if (values.length === 0) {
-        ctx.fillStyle = '#6b7280';
+        ctx.fillStyle = textMuted;
         ctx.font = '13px sans-serif';
-        ctx.fillText('暂无数据', padX, height / 2);
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        ctx.fillText('当前筛选条件暂无消耗数据', width / 2, height / 2);
         return;
     }
 
-    const spacing = chartH / Math.max(values.length, 5);
-    const barHeight = spacing * 0.6;
+    ctx.font = '12px sans-serif';
+    const longestLabelWidth = labels.reduce((longest, label) => Math.max(longest, ctx.measureText(label).width), 0);
+    const labelColumnWidth = Math.min(
+        Math.max(Math.ceil(longestLabelWidth + 24), 116),
+        Math.max(150, Math.floor(width * 0.36))
+    );
+    const valueColumnWidth = 86;
+    const padX = labelColumnWidth;
+    const padY = 8;
+    const chartW = Math.max(60, width - padX - valueColumnWidth);
+    const chartH = height - padY * 2;
+    const rows = Math.max(values.length, 6);
+    const spacing = chartH / rows;
+    const barHeight = Math.min(16, Math.max(9, spacing * 0.56));
 
     ctx.textBaseline = 'middle';
-
     values.forEach((v, i) => {
         const y = padY + spacing * i + spacing / 2;
-        
-        // 标签绘制
-        ctx.fillStyle = '#4b5563';
-        const labelText = labels[i];
+        const barY = y - barHeight / 2;
+
+        // 左侧排名标签
+        ctx.fillStyle = i === 0 ? textMain : textMuted;
+        ctx.font = i === 0 ? '600 12px sans-serif' : '12px sans-serif';
         ctx.textAlign = 'right';
-        ctx.fillText(labelText, padX - 10, y, padX - 16);
+        ctx.fillText(labels[i], padX - 10, y, padX - 16);
 
-        // 条块绘制
-        const barWidth = (v / max) * chartW;
-        ctx.fillStyle = '#10a37f';
-        ctx.beginPath();
-        // 绘制圆角矩形
-        const r = 4;
-        const bx = padX, by = y - barHeight / 2, bw = barWidth, bh = barHeight;
-        ctx.moveTo(bx + r, by);
-        ctx.lineTo(bx + bw - r, by);
-        ctx.quadraticCurveTo(bx + bw, by, bx + bw, by + r);
-        ctx.lineTo(bx + bw, by + bh - r);
-        ctx.quadraticCurveTo(bx + bw, by + bh, bx + bw - r, by + bh);
-        ctx.lineTo(bx + r, by + bh);
-        ctx.quadraticCurveTo(bx, by + bh, bx, by + bh - r);
-        ctx.lineTo(bx, by + r);
-        ctx.quadraticCurveTo(bx, by, bx + r, by);
-        ctx.fill();
+        // 柔和底槽轨道
+        ctx.save();
+        ctx.globalAlpha = 0.28;
+        ctx.fillStyle = borderCol;
+        drawRoundedBar(ctx, padX, barY, chartW, barHeight, 4);
+        ctx.restore();
 
-        // 数值绘制
+        // 实际数据条
+        const barWidth = Math.max(v > 0 ? 4 : 0, (v / max) * chartW);
+        ctx.save();
+        ctx.globalAlpha = i === 0 ? 1 : (i < 3 ? 0.84 : 0.68);
+        ctx.fillStyle = accentCol;
+        drawRoundedBar(ctx, padX, barY, barWidth, barHeight, 4);
+        ctx.restore();
+
+        // 右侧数值与占比
+        const pct = total > 0 ? (v / total * 100) : 0;
+        const pctText = pct < 0.1 && v > 0 ? '<0.1%' : `${pct.toFixed(0)}%`;
         ctx.textAlign = 'left';
-        ctx.fillStyle = '#6b7280';
-        ctx.fillText(formatTokenCount(v), padX + barWidth + 8, y);
+        ctx.fillStyle = textMain;
+        ctx.font = '600 11px sans-serif';
+        ctx.fillText(`${formatTokenCount(v)} (${pctText})`, padX + chartW + 8, y, valueColumnWidth - 10);
     });
 }
 

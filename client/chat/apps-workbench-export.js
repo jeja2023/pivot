@@ -46,12 +46,13 @@ function classifyOfficialWritingParagraph(text, index, total) {
     if (index === 0) return 'title';
     const value = text.trim();
     if (index <= 2 && /[：:]$/.test(value) && value.length <= 120) return 'recipient';
+    if (index >= total - 3 && officialWritingDocument.isoDate(value)) return 'date';
     const level = officialWritingFormat.headingLevel(value);
     if (level) return 'h' + level;
     if (/^附件[：:]/.test(value)) return 'attachment-note';
     if (index >= total - 3) {
-        if (officialWritingDocument.isoDate(value)) return 'date';
-        if (value.length <= 60 && /(单位|部门|科室|中心|办公室|公司|集团|党委|支部|政府|局|厅|委)$/.test(value)) return 'signoff';
+        if (value.length <= 40 && /^[\u3400-\u9fffA-Za-z0-9（）()]+(?:单位|部门|科室|中心|办公室|公司|集团|党委|支部|政府|局|厅|委)$/.test(value)
+            && !/(请|联系|报送|提交|转交|咨询|交由|负责|发送|通知|反馈|配合|各有关)/.test(value)) return 'signoff';
     }
     return 'body';
 }
@@ -81,8 +82,14 @@ function buildOfficialWritingFooterLines() {
 }
 
 // 导出为 Markdown：标题用 #，一/二/三级标题分别用 ##/###/####，发文要素以引用块呈现。
+function officialWritingExportBody(state) {
+    const draft = String(state.draft || '');
+    const title = String(state.meta?.documentTitle || '').trim();
+    return title && draft.trimStart().split('\n', 1)[0].trim() !== title ? title + '\n' + draft : draft;
+}
+
 function buildOfficialWritingMarkdown() {
-    const items = splitOfficialWritingParagraphs(officialWritingState.draft || '');
+    const items = splitOfficialWritingParagraphs(officialWritingExportBody(officialWritingState));
     const total = items.length;
     const lines = [];
     const header = buildOfficialWritingHeaderLines();
@@ -123,7 +130,7 @@ function buildOfficialWritingFormattedText() {
         if (len >= WIDTH) return text;
         return '　'.repeat(Math.max(0, WIDTH - len)) + text;
     };
-    const items = splitOfficialWritingParagraphs(officialWritingState.draft || '');
+    const items = splitOfficialWritingParagraphs(officialWritingExportBody(officialWritingState));
     const total = items.length;
     const lines = [];
     buildOfficialWritingHeaderLines().forEach(line => {
@@ -195,7 +202,7 @@ function collectOfficialWritingIrEntries(draft) {
         const text = item.text.trim();
         const level = isOfficialWritingPageBreak(text) ? 'page-break' : classifyOfficialWritingParagraph(text, index, total);
         if (level === 'attachment-note') attachmentNotes = true;
-        else if (attachmentNotes && /^\d+[.．]\s*/.test(text)) {
+        else if (attachmentNotes && officialWritingFormat.headingLevel(text) === 3 && /^\d+[.．]/.test(text)) {
             const number = /^\d+[.．]\s*/.exec(text)[0];
             return { text: '　　　' + text, level: 'attachment-note', attachmentPrefix: '　　　' + number };
         } else attachmentNotes = false;
@@ -205,18 +212,27 @@ function collectOfficialWritingIrEntries(draft) {
 
 // 从文末回收落款单位与成文日期，各只取一处。日期必须能解析为 YYYY-MM-DD，
 // 否则留在正文里右对齐排版，绝不改写用户写下的日期文字。
-function takeOfficialWritingTailMeta(entries) {
+function takeOfficialWritingTailMeta(entries, meta, notes) {
     const result = { signoff: '', issuedAt: '' };
     for (let index = entries.length - 1; index >= 0; index -= 1) {
         const entry = entries[index];
         if (entry.level === 'date' && !result.issuedAt) {
             const iso = parseOfficialWritingIsoDate(entry.text);
             if (!iso) break;
+            if (meta.issuedAt && parseOfficialWritingIsoDate(meta.issuedAt) !== iso) {
+                notes.push('文末日期与成文日期不同，已保留原文，请核对');
+                break;
+            }
             result.issuedAt = iso;
             entry.level = 'meta';
             continue;
         }
-        if (entry.level === 'signoff' && !result.signoff) {
+        if ((entry.level === 'signoff' || (entry.level === 'body' && entry.text === meta.signoff)) && !result.signoff) {
+            if (meta.signoff && meta.signoff !== entry.text) {
+                notes.push('文末内容与落款单位不同，已保留原文，请核对');
+                break;
+            }
+            if (!meta.signoff && (!result.issuedAt || !entries.slice(0, index).some(item => item.level !== 'meta'))) break;
             result.signoff = entry.text;
             entry.level = 'meta';
             continue;
@@ -231,12 +247,20 @@ function takeOfficialWritingTailMeta(entries) {
 function buildOfficialWritingDocumentIr(state = officialWritingState, { layout = 'plain' } = {}) {
     if ((state.attachments || []).some(item => item.content.trim() && !item.name.trim())) return { ir: null, error: '请填写有正文的附件名称', notes: [] };
     const meta = normalizeOfficialWritingMeta(state.meta);
-    const entries = collectOfficialWritingIrEntries(state.draft || '');
+    const draft = String(state.draft || '');
+    const separateTitle = meta.documentTitle.trim();
+    const firstLine = draft.trimStart().split('\n', 1)[0].trim();
+    if (!draft.trim()) return { ir: null, error: '正文为空，无法导出', notes: [] };
+    if (!separateTitle && firstLine.length > officialWritingFormat.MAX_TITLE_LENGTH) {
+        return { ir: null, error: '首段过长，请在发文要素中填写独立标题，或将标题与正文分行', notes: [] };
+    }
+    const entries = collectOfficialWritingIrEntries(officialWritingExportBody(state));
     if (!entries.length) return { ir: null, error: '正文为空，无法导出', notes: [] };
     const title = entries.find(entry => entry.level === 'title');
     const recipient = entries.find(entry => entry.level === 'recipient');
     if (title) title.level = 'meta'; if (recipient) recipient.level = 'meta';
-    const tail = takeOfficialWritingTailMeta(entries);
+    const notes = [...officialWritingDocument.summary(state).issues];
+    const tail = takeOfficialWritingTailMeta(entries, meta, notes);
     const issuedAt = parseOfficialWritingIsoDate(meta.issuedAt) || tail.issuedAt;
     const printedAt = parseOfficialWritingIsoDate(meta.printDate);
     if (meta.issuedAt && !parseOfficialWritingIsoDate(meta.issuedAt)) return { ir: null, error: '成文日期不是有效日期', notes: [] };
@@ -261,7 +285,6 @@ function buildOfficialWritingDocumentIr(state = officialWritingState, { layout =
             blocks.push(level ? { type: 'heading', level, text: officialWritingFormat.normalizeHeading(entry.text, level) } : buildOfficialWritingIrParagraph(entry.text, { indent_chars: 2 }));
         }
     }
-    const notes = [...officialWritingDocument.summary(state).issues];
     const originalTitle = title?.text || state.docType || '公文';
     const customTitle = meta.titleBreaks.trim();
     if (customTitle && customTitle.replace(/\s/g, '') !== originalTitle.replace(/\s/g, '')) return { ir: null, error: '标题分行文字与正文标题不一致，请仅调整换行位置', notes: [] };
@@ -437,7 +460,7 @@ function exportOfficialWritingText() {
         return;
     }
     const safeType = getOfficialWritingDocType().replace(/[\\/:*?"<>|]/g, '');
-    downloadOfficialWritingFile(`${safeType || '公文'}-${Date.now()}.txt`, text, 'text/plain;charset=utf-8');
+    downloadOfficialWritingFile(`${safeType || '公文'}-${Date.now()}.txt`, officialWritingExportBody(officialWritingState), 'text/plain;charset=utf-8');
     showToast('已导出文本');
 }
 

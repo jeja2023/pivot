@@ -31,6 +31,24 @@ function createOcrFeedbackService({ canAccessDocumentJob }) {
         return rows.map(serializeFeedback);
     }
 
+    async function feedbackComparison(feedbackId) {
+        const row = await queryOne("SELECT * FROM document_ocr_feedback WHERE id = ? AND consented = 1 AND status = 'pending'", [Number(feedbackId)]);
+        if (!row) return null;
+        // 仅返回发生修改的片段，不向审核页面发送整份原文。
+        const mask = value => String(value).replace(/[\w.+-]+@[\w.-]+/gu, '【邮箱】')
+            .replace(/\d[\d -]{5,}\d[Xx]?/gu, '【号码】')
+            .replace(/(姓名|联系人|住址|地址)\s*[:：]?[^，。\s]+/gu, '$1【已隐藏】');
+        const before = mask(row.original_text);
+        const after = mask(row.corrected_text);
+        let start = 0, tail = 0;
+        const shorter = Math.min(before.length, after.length);
+        while (start < shorter && before[start] === after[start]) start++;
+        while (start + tail < shorter && before[before.length - tail - 1] === after[after.length - tail - 1]) tail++;
+        const clip = text => text.slice(Math.max(0, start - 8), Math.min(start + 200, text.length - tail + 8));
+        return { ...serializeFeedback(row), before: clip(before), after: clip(after),
+            incomplete: before === after || Math.max(before.length, after.length) - start - tail > 192 };
+    }
+
     async function reviewFeedback({ reviewerUserId, feedbackId, status, reviewNote = '' }) {
         const normalized = ['approved', 'rejected'].includes(String(status)) ? String(status) : '';
         if (!normalized) throw feedbackError('反馈审核状态只能是通过或拒绝。', 'OCR_FEEDBACK_STATUS_INVALID');
@@ -46,7 +64,7 @@ function createOcrFeedbackService({ canAccessDocumentJob }) {
         return { id: row.id, jobId: row.job_id, pageId: row.page_id, contentRevision: Number(row.content_revision || 1), feedbackType: row.feedback_type, status: row.status, consented: Boolean(row.consented), reviewNote: row.review_note || '', createdAt: row.created_at, reviewedAt: row.reviewed_at || '' };
     }
 
-    return { listFeedback, reviewFeedback, submitFeedback };
+    return { listFeedback, feedbackComparison, reviewFeedback, submitFeedback };
 }
 
 module.exports = { createOcrFeedbackService };

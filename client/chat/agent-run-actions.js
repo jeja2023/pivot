@@ -317,7 +317,7 @@ window.Pivot.legacy.steerAgentRun = async function(runId) {
 window.Pivot.legacy.createWorkflowDraftFromAgentRun = async function(runId) {
     try {
         const res = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}/learn`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'workflow', runNow: true })
+            modelCheck: true, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ kind: 'workflow', runNow: true })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '生成工作流草稿失败');
@@ -448,7 +448,7 @@ function exportAgentAuditBundle(runId) {
 async function learnFromAgentRun(runId) {
     try {
         const res = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}/learn`, {
-            method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runNow: true })
+            modelCheck: true, method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ runNow: true })
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '学习任务创建失败');

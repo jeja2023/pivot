@@ -31,13 +31,13 @@ async function admit(user, input, create) {
 }
 async function claim(id, user, lease) {
     return queryOne(`UPDATE tool_tasks SET result_json=result_json||jsonb_build_object('_lease',?::text,
-        '_leaseUntil',extract(epoch from NOW())+90,'_deadline',COALESCE((result_json->>'_deadline')::numeric,extract(epoch from NOW()+INTERVAL '2 hours')))
+        '_leaseUntil',extract(epoch from NOW())+90)
         WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND expires_at>NOW()
           AND COALESCE((result_json->>'_leaseUntil')::numeric,0)<=extract(epoch from NOW()) RETURNING id`, [lease, id, user.id, TOOL]);
 }
 async function renew(id, user, lease) {
     return queryOne(`UPDATE tool_tasks SET result_json=result_json||jsonb_build_object('_leaseUntil',extract(epoch from NOW())+90),
-        expires_at=LEAST(NOW()+INTERVAL '15 minutes',to_timestamp((result_json->>'_deadline')::double precision))
+        expires_at=NOW()+INTERVAL '15 minutes'
         WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND expires_at>NOW() ${leaseAlive} RETURNING id`,
     [id, user.id, TOOL, lease]);
 }

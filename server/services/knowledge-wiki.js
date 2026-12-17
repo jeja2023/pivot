@@ -56,7 +56,6 @@ function getKnowledgeWikiConfig(env = process.env) {
         maxPagesPerRun: readTypedEnv('PIVOT_KNOWLEDGE_WIKI_MAX_PAGES_PER_RUN', env),
         maxOutputTokens: readTypedEnv('PIVOT_KNOWLEDGE_WIKI_MAX_OUTPUT_TOKENS', env),
         maxInputTokens: readTypedEnv('PIVOT_KNOWLEDGE_WIKI_MAX_INPUT_TOKENS', env),
-        timeoutMs: readTypedEnv('PIVOT_KNOWLEDGE_WIKI_TIMEOUT_MS', env),
         autoCompile: readTypedEnv('PIVOT_KNOWLEDGE_WIKI_AUTO_COMPILE', env),
         requireReview: readTypedEnv('PIVOT_KNOWLEDGE_WIKI_REQUIRE_REVIEW', env),
         searchLimit: readTypedEnv('PIVOT_KNOWLEDGE_WIKI_SEARCH_LIMIT', env),
@@ -73,7 +72,6 @@ function defaultCompilePolicy(value = {}, env = process.env) {
         maxPagesPerRun: Math.max(1, Math.min(Number.parseInt(source.maxPagesPerRun, 10) || config.maxPagesPerRun || 3, MAX_PAGES_PER_RUN)),
         maxOutputTokens: Math.max(512, Math.min(Number.parseInt(source.maxOutputTokens, 10) || config.maxOutputTokens || 2200, 8000)),
         maxInputTokens: Math.max(2048, Math.min(Number.parseInt(source.maxInputTokens, 10) || config.maxInputTokens || 12000, 64000)),
-        timeoutMs: Math.max(10000, Math.min(Number.parseInt(source.timeoutMs, 10) || config.timeoutMs || 120000, 600000)),
         autoCompile: source.autoCompile === undefined ? config.autoCompile === true : source.autoCompile === true,
         requireReview: source.requireReview === undefined ? config.requireReview !== false : source.requireReview !== false,
         // 自动编译必须显式绑定可访问模型，避免资料变化时隐式占用聊天默认模型。
@@ -581,7 +579,7 @@ async function runWikiCompile({ runId, user, modelRef = null, signal = null, wor
                 space, sources, policy, topicPlan: snapshot.topicPlan,
                 changeSummary: { changedBlockCount: runSummary.changedBlockCount, removedBlockCount: runSummary.removedBlockCount }
             }),
-            source: 'knowledge_wiki_compile', maxTokens: policy.maxOutputTokens, temperature: 0, timeout: policy.timeoutMs, signal: controller.signal
+            source: 'knowledge_wiki_compile', maxTokens: policy.maxOutputTokens, temperature: 0, signal: controller.signal
         });
         controller.signal.throwIfAborted();
         const candidates = parseWikiCompilerOutput(completion?.content || completion);

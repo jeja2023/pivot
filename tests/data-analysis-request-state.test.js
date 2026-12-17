@@ -95,3 +95,18 @@ test('相同数据集下账号切换也会使在途分析与汇报响应失效',
     h.context.window.Pivot.legacy.currentUser = { id: 2 };
     assert.equal(current(), false);
 });
+
+test('同一数据集加载详情期间已生成的图表、查询及新设置不会被迟到详情清空', async () => {
+    const h = harness();
+    const loading = h.app.loadDatasetDetail('a');
+    h.app.state.chart = { labels: ['华东'] };
+    h.app.state.query = { rows: [{ total: 150 }] };
+    h.app.state.visualQuery.limit = 150;
+    h.requests[0].resolve({ dataset: { id: 'a', name: '数据甲', columns: [] } });
+    await turn();
+    h.requests[1].resolve({ summary: '甲摘要' });
+    await loading;
+    assert.deepEqual(h.app.state.chart.labels, ['华东']);
+    assert.equal(h.app.state.query.rows[0].total, 150);
+    assert.equal(h.app.state.visualQuery.limit, 150);
+});

@@ -619,7 +619,7 @@ async function publishWorkflowRelease(workflowId, user, input = {}) {
     const now = getBeijingTimestamp();
     const release = await transaction(async trx => {
         const locked = await trx.queryOne(`
-            SELECT id, user_id, current_version_id
+            SELECT id, user_id, current_version_id, published_version_id
             FROM agent_workflows
             WHERE id = ? AND deleted_at IS NULL
             FOR UPDATE
@@ -632,25 +632,18 @@ async function publishWorkflowRelease(workflowId, user, input = {}) {
         if (requestedVersion === 'current' && Number(locked.current_version_id) !== Number(resolved.version_id)) {
             throw invalid('工作流已在发布期间更新，请确认目标版本后重试。', 409, 'WORKFLOW_VERSION_CONFLICT');
         }
-        const previous = await trx.queryOne("SELECT * FROM agent_workflow_releases WHERE workflow_id = ? AND status = 'published' ORDER BY published_at DESC LIMIT 1 FOR UPDATE", [resolved.workflow.id]);
+        const previous = await trx.queryOne(`SELECT id, previous_release_id, workflow_version_id
+            FROM agent_workflow_releases WHERE workflow_id = ? AND workflow_version_id = ?
+              AND status = 'published' FOR UPDATE`, [locked.id, locked.published_version_id]);
+        const predecessor = Number(previous?.workflow_version_id) === Number(resolved.version_id)
+            ? previous.previous_release_id : previous?.id;
+        await trx.execute(`UPDATE agent_workflow_releases SET status = 'superseded'
+            WHERE workflow_id = ? AND workflow_version_id = ? AND status = 'published'`, [locked.id, resolved.version_id]);
         const next = await trx.queryOne(`
             INSERT INTO agent_workflow_releases (workflow_id, workflow_version_id, tenant_id, rollout_scope, rollout_percent, target_user_ids, target_units, breaker_thresholds, status, previous_release_id, published_by, published_at, release_note, review_status)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, 'published', ?, ?, ?, ?, ?)
-            ON CONFLICT(workflow_id, workflow_version_id) DO UPDATE SET
-                tenant_id = excluded.tenant_id,
-                rollout_scope = excluded.rollout_scope,
-                rollout_percent = excluded.rollout_percent,
-                target_user_ids = excluded.target_user_ids,
-                target_units = excluded.target_units,
-                breaker_thresholds = excluded.breaker_thresholds,
-                status = 'published',
-                published_by = excluded.published_by,
-                published_at = excluded.published_at,
-                release_note = excluded.release_note,
-                review_status = excluded.review_status,
-                review_note = '', reviewed_by = NULL, reviewed_at = NULL
             RETURNING *
-        `, [resolved.workflow.id, resolved.version_id, tenant.tenantId, rollout.rolloutScope, rollout.rolloutPercent, JSON.stringify(rollout.targetUserIds), JSON.stringify(rollout.targetUnits), JSON.stringify(rollout.breakerThresholds), previous?.id || null, user.id, now, releaseNote, rollout.rolloutScope === 'personal' ? 'not_required' : 'pending']);
+        `, [resolved.workflow.id, resolved.version_id, tenant.tenantId, rollout.rolloutScope, rollout.rolloutPercent, JSON.stringify(rollout.targetUserIds), JSON.stringify(rollout.targetUnits), JSON.stringify(rollout.breakerThresholds), predecessor || null, user.id, now, releaseNote, rollout.rolloutScope === 'personal' ? 'not_required' : 'pending']);
         const updated = await trx.execute(`
             UPDATE agent_workflows
             SET published_version_id = ?, published_at = ?, updated_at = ?
@@ -785,21 +778,8 @@ async function rollbackWorkflowRelease(id, user) {
         tenantId
     });
     if (!resolved || (!resolved.workflow.is_owner && !isTenantAdmin(user))) return null;
-    const now = getBeijingTimestamp();
-    await execute("UPDATE agent_workflow_releases SET status = 'rolled_back', rolled_back_at = ? WHERE id = ?", [now, id]);
-    if (release.previous_release_id) {
-        const previous = await queryOne('SELECT workflow_version_id FROM agent_workflow_releases WHERE id = ?', [release.previous_release_id]);
-        await execute("UPDATE agent_workflow_releases SET status = 'published' WHERE id = ?", [release.previous_release_id]);
-        await execute('UPDATE agent_workflows SET published_version_id = ?, published_at = ?, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [previous?.workflow_version_id || null, now, now, release.workflow_id]);
-    } else {
-        await execute('UPDATE agent_workflows SET published_version_id = NULL, published_at = NULL, updated_at = ? WHERE id = ? AND deleted_at IS NULL', [now, release.workflow_id]);
-    }
-    try {
-        await markMemoriesForSourceReview(release.workflow_owner_id, {
-            sourceKind: 'agent_workflow', sourceRef: `agent_workflow:${release.workflow_id}`,
-            reason: 'workflow_release_rolled_back'
-        });
-    } catch (_) {}
+    const action = await containWorkflowReleaseBySystem(release, '手动回退', { rollback: true });
+    if (action.action === 'skipped') return null;
     return queryOne('SELECT * FROM agent_workflow_releases WHERE id = ?', [id]);
 }
 
@@ -807,20 +787,26 @@ async function containWorkflowReleaseBySystem(release, reason = '', { rollback =
     if (!release?.id || !release?.workflow_id) return { action: 'skipped' };
     const now = getBeijingTimestamp();
     const targetStatus = rollback ? 'rolled_back' : 'paused';
-    const updated = await query(`
-        UPDATE agent_workflow_releases SET status = ?, rolled_back_at = ?
-        WHERE id = ? AND status = 'published' RETURNING id
-    `, [targetStatus, now, release.id]);
-    if (!updated.length) return { action: 'skipped' };
-    const previous = release.previous_release_id
-        ? await queryOne('SELECT workflow_version_id FROM agent_workflow_releases WHERE id = ?', [release.previous_release_id]) : null;
-    if (release.previous_release_id) {
-        await execute("UPDATE agent_workflow_releases SET status = 'published' WHERE id = ? AND status IN ('paused', 'rolled_back')", [release.previous_release_id]);
-        await execute('UPDATE agent_workflows SET published_version_id = ?, published_at = ?, updated_at = ? WHERE id = ?', [previous?.workflow_version_id || null, now, now, release.workflow_id]);
-    } else {
-        await execute('UPDATE agent_workflows SET published_version_id = NULL, published_at = NULL, updated_at = ? WHERE id = ?', [now, release.workflow_id]);
-    }
-    if (release.workflow_owner_id) {
+    const outcome = await transaction(async trx => {
+        const workflow = await trx.queryOne(`SELECT id, published_version_id FROM agent_workflows
+            WHERE id = ? AND deleted_at IS NULL FOR UPDATE`, [release.workflow_id]);
+        if (!workflow) return null;
+        const changed = await trx.queryOne(`UPDATE agent_workflow_releases SET status = ?, rolled_back_at = ?
+            WHERE id = ? AND workflow_id = ? AND status = 'published'
+            RETURNING workflow_version_id, previous_release_id`, [targetStatus, now, release.id, workflow.id]);
+        if (!changed) return null;
+        // 历史批次触发熔断只影响该批次，不能撤下后来发布的版本。
+        if (Number(changed.workflow_version_id) !== Number(workflow.published_version_id)) return 'history';
+        const previous = await trx.queryOne(`SELECT workflow_version_id FROM agent_workflow_releases
+            WHERE workflow_id = ? AND status = 'published' AND rollout_percent > 0
+              AND NOT COALESCE(tool_dependency_stale, false)
+            ORDER BY (id = ?) DESC, published_at DESC, id DESC LIMIT 1 FOR UPDATE`, [workflow.id, changed.previous_release_id]);
+        await trx.execute(`UPDATE agent_workflows SET published_version_id = ?, published_at = ?, updated_at = ?
+            WHERE id = ?`, [previous?.workflow_version_id || null, previous ? now : null, now, workflow.id]);
+        return 'current';
+    });
+    if (!outcome) return { action: 'skipped' };
+    if (outcome === 'current' && release.workflow_owner_id) {
         try {
             await markMemoriesForSourceReview(release.workflow_owner_id, {
                 sourceKind: 'agent_workflow', sourceRef: `agent_workflow:${release.workflow_id}`,
@@ -852,7 +838,7 @@ async function listWorkflowReleasesForUser(workflowId, user, options = {}) {
         FROM agent_workflow_releases r
         JOIN agent_workflow_versions v ON v.id = r.workflow_version_id
         WHERE r.workflow_id = ?
-        ORDER BY r.published_at DESC
+        ORDER BY r.published_at DESC, r.id DESC
         LIMIT ?
     `, [resolved.workflow.id, limit]);
     const includeTargets = Boolean(resolved.workflow.is_owner || (isTenantAdmin(user) && options.allowTenantAdmin === true));

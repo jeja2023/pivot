@@ -8,7 +8,7 @@ const {
     listRefreshSchedules, saveRefreshSchedule, saveAlertRule, getAlertRule, listAlertRules, getDatasetSourceState,
     listMetricDefinitions, saveMetricDefinition, evaluateMetricDefinition,
     getDataModel, listDataModels, saveDataModel, addDataModelRelation, previewDataModelRelation, deleteDataModel, deleteDataModelRelation, runDataModelJoin, runDataModelAnalysis,
-    createAsyncQueryJob, getAsyncQueryJob, listAsyncQueryJobs, cancelAsyncQueryJob,
+    downloadQueryCsv, createAsyncQueryJob, getAsyncQueryJob, listAsyncQueryJobs, cancelAsyncQueryJob,
     getScalabilityState, createDatasetPartitions, listMaterializations, saveMaterialization
 } = require('../../services/data-analysis');
 const { listShareTargets } = require('../../services/share-targets');
@@ -187,6 +187,13 @@ function registerDataAnalysisProductRoutes(router, { authMiddleware, logAction }
     }));
     router.get('/apps/data-analysis/datasets/:id/async-queries', authMiddleware, asyncHandler(async (req, res) => res.json({ jobs: await listAsyncQueryJobs(req.user, { datasetId: req.params.id, limit: req.query?.limit }) })));
     router.get('/apps/data-analysis/async-queries/:jobId', authMiddleware, asyncHandler(async (req, res) => res.json({ job: await getAsyncQueryJob(req.user, req.params.jobId) })));
+    router.get('/apps/data-analysis/async-queries/:jobId/result.csv', authMiddleware, asyncHandler(async (req, res) => {
+        res.setHeader('Cache-Control', 'private, no-store');
+        await downloadQueryCsv(req.user, req.params.jobId, (file, name) => new Promise((resolve, reject) => {
+            res.download(file, name, { dotfiles: 'allow' }, failure => failure ? reject(failure) : resolve());
+        }));
+        logAction(req, '数据分析-导出后台查询结果', `任务: ${req.params.jobId}`);
+    }));
     router.post('/apps/data-analysis/async-queries/:jobId/cancel', authMiddleware, asyncHandler(async (req, res) => {
         const job = await cancelAsyncQueryJob(req.user, req.params.jobId);
         logAction(req, '数据分析-取消异步查询任务', `任务: ${req.params.jobId}`);

@@ -4,6 +4,7 @@
 /* eslint-disable no-undef */
 let activeAutomationTab = 'workflows';
 let automationAssetQuery = '';
+let workflowSearchTimer;
 let agentWorkflowReadOnly = false;
 
 function automationScheduleConfig(schedule) {
@@ -75,6 +76,10 @@ function setAutomationTab(tab = 'workflows') {
     scheduleMore?.classList.toggle('hidden', activeAutomationTab !== 'schedules');
     if (scheduleMore) scheduleMore.open = false;
     const input = document.getElementById('automation-assets-search-input');
+    if (activeAutomationTab === 'workflows' && automationAssetQuery !== workflowListState.query) {
+        automationAssetQuery = workflowListState.query;
+        if (input) input.value = automationAssetQuery;
+    }
     if (input) input.placeholder = activeAutomationTab === 'workflows' ? '搜索工作流' : '搜索计划任务';
     const title = document.getElementById('automation-workspace-title');
     if (title) title.textContent = activeAutomationTab === 'schedules' ? '计划任务' : '工作流';
@@ -91,21 +96,25 @@ function renderAutomationAssetCenter() {
     const workflowList = document.getElementById('automation-workflow-assets-list');
     const scheduleList = document.getElementById('automation-schedule-assets-list');
     if (!workflowList || !scheduleList) return;
-    const publishedCount = agentWorkflowsCache.filter(item => Number(item.published_version || 0) > 0).length;
+    const publishedCount = workflowListState.ids ? workflowListState.published : agentWorkflowsCache.filter(item => Number(item.published_version || 0) > 0).length;
     const activeScheduleCount = agentSchedulesCache.filter(item => item.status !== 'paused').length;
     const workflowCount = document.getElementById('automation-workflow-count');
     const published = document.getElementById('automation-published-count');
     const scheduleCount = document.getElementById('automation-schedule-count');
-    if (workflowCount) workflowCount.textContent = String(agentWorkflowsCache.length);
+    if (workflowCount) workflowCount.textContent = String(workflowListState.ids ? workflowListState.total : agentWorkflowsCache.length);
     if (published) published.textContent = String(publishedCount);
     if (scheduleCount) scheduleCount.textContent = String(activeScheduleCount);
 
     const query = String(automationAssetQuery || '').trim().toLowerCase();
-    const workflows = agentWorkflowsCache.filter(item => !query || [
-        item.name,
-        item.description,
-        agentWorkflowVersionText(item)
-    ].filter(Boolean).join(' ').toLowerCase().includes(query));
+    const { page, total, limit, ids } = workflowListState;
+    const workflows = agentWorkflowsCache.filter(item => !ids || ids.has(String(item.id)));
+    const pagination = document.getElementById('automation-workflow-pagination');
+    if (pagination) {
+        pagination.hidden = total <= limit;
+        if (!pagination.hidden) window.Pivot.legacy.renderWorkspacePagination?.(pagination, {
+            page, total, limit, onPageChange: next => loadAgentWorkflows(next)
+        });
+    }
     const experience = window.Pivot.moduleApi('agent.workflowExperience');
     const prefs = experience?.preferences?.() || [];
     const preference = id => prefs.find(item => String(item.workflow_id) === String(id)) || {};
@@ -132,7 +141,7 @@ function renderAutomationAssetCenter() {
             : `<span class="automation-version-badge">V${publishedVersion || currentVersion}</span>`;
         return `
                     <tr>
-                        <td class="text-center automation-index-cell">${index + 1}</td>
+                        <td class="text-center automation-index-cell">${(page - 1) * limit + index + 1}</td>
                         <td>
                             <div class="automation-name-cell">
                                 <button type="button" class="btn-secondary automation-workflow-title-link" data-automation-workflow-edit="${agentEscapeAttr(workflow.id)}" title="${workflowTitle}">
@@ -424,7 +433,7 @@ async function openAgentDagWorkbench(options = {}) {
         renderAgentWorkflowLibrary();
         showAutomationWorkflowEditor('', { keepDraft: true });
         showToast('自主任务已转为工作流草稿，检查节点后可保存、发布或计划运行。', 'success');
-    } else if (options.publishedWorkflow) {
+    } else if (requestedWorkflowId) {
         let workflow = agentWorkflowsCache.find(item => String(item.id) === String(requestedWorkflowId));
         if (!workflow) {
             const response = await apiFetch(`${API_BASE}/agents/workflows/${encodeURIComponent(requestedWorkflowId)}/editor-context`);
@@ -434,14 +443,8 @@ async function openAgentDagWorkbench(options = {}) {
             workflow = data.workflow;
             if (!agentWorkflowsCache.some(item => String(item.id) === String(workflow.id))) agentWorkflowsCache.push(workflow);
         }
-        await window.Pivot.moduleApi('agent.workflowRunForm').open(workflow, options.launch);
-    } else if (requestedWorkflowId) {
-        const workflow = agentWorkflowsCache.find(item => String(item.id) === String(requestedWorkflowId));
-        if (workflow) showAutomationWorkflowEditor(requestedWorkflowId, { readOnly: workflow.can_edit === false });
-        else {
-            showAutomationAssetCenter({ tab: 'workflows' });
-            showToast('暂时无法打开此工作流，请在列表中重新查找。', 'warning');
-        }
+        if (options.publishedWorkflow) await window.Pivot.moduleApi('agent.workflowRunForm').open(workflow, options.launch);
+        else showAutomationWorkflowEditor(requestedWorkflowId, { readOnly: workflow.can_edit === false });
     } else if (options.editor) {
         showAutomationWorkflowEditor();
     } else if (activeAutomationTab === 'schedules') {
@@ -543,7 +546,11 @@ window.Pivot.legacy.bindAgentDagWorkbench = function() {
         automationSearch.dataset.boundAutomationSearch = '1';
         automationSearch.addEventListener('input', () => {
             automationAssetQuery = automationSearch.value || '';
-            renderAutomationAssetCenter();
+            clearTimeout(workflowSearchTimer);
+            if (activeAutomationTab === 'workflows') {
+                const term = automationAssetQuery;
+                workflowSearchTimer = setTimeout(() => void loadAgentWorkflows(1, term), 220);
+            } else renderAutomationAssetCenter();
         });
     }
     const workflowPicker = document.getElementById('agent-workflow-picker');

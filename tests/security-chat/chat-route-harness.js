@@ -207,9 +207,13 @@ async function startChatRouteServer({
         get port() {
             return server.address().port;
         },
-        close() {
+        async close() {
             server.closeAllConnections?.();
-            return new Promise(resolve => server.close(resolve));
+            await new Promise(resolve => server.close(resolve));
+            // 先等正在写入的批次，再提交期间新入队的记录，避免清理账号后触发外键重试。
+            const { flushPendingDecisionObservability } = require('../../server/services/decision-observability');
+            await flushPendingDecisionObservability();
+            await flushPendingDecisionObservability();
         }
     };
 }

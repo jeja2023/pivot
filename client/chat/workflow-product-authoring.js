@@ -1,5 +1,6 @@
 /* 画布共用的资料上传、引用删除检查与自然语言草稿生成。 */
 (function () {
+    const proposals = new WeakMap();
     const bridge = () => window.Pivot.moduleApi('agent.workflowBridge');
     const definition = () => window.Pivot.moduleApi('agent.dagDefinition');
     const escape = value => window.Pivot.legacy.PivotSafeHtml.escapeHtml(String(value ?? ''));
@@ -59,6 +60,7 @@
             });
             const observer = new window.MutationObserver(() => {
                 if (panel.hidden) {
+                    proposals.get(panel)?.abort();
                     overlay.classList.add('hidden');
                     overlay.hidden = true;
                 }
@@ -77,6 +79,7 @@
         return panel;
     }
     async function describe(target = ensurePanel()) {
+        proposals.get(target)?.abort();
         const models = bridge().models();
         const isNew = Boolean(target.closest('#workflow-product-start'));
         const owner = bridge().userId();
@@ -126,18 +129,20 @@
         }
         target.querySelector('[data-author-propose]').addEventListener('click', async event => {
             event.target.disabled = true;
+            const controller = new AbortController();
+            proposals.set(target, controller);
             const output = target.querySelector('[data-author-plan]'); output.textContent = '正在生成草稿，当前内容不会被覆盖…';
             try {
                 const current = isNew ? { nodes: [] } : bridge().spec();
                 const editorIdentity = bridge().editor();
-                const response = await bridge().request('/agents/workflow-editor/propose', { method: 'POST', body: JSON.stringify({ prompt: target.querySelector('[data-author-prompt]').value, modelId: target.querySelector('[data-author-model]').value, spec: current }) });
+                const response = await bridge().request('/agents/workflow-editor/propose', { method: 'POST', signal: controller.signal, body: JSON.stringify({ prompt: target.querySelector('[data-author-prompt]').value, modelId: target.querySelector('[data-author-model]').value, spec: current }) });
                 const proposal = await response.json();
-                if (isNew && (!target.isConnected || target.closest('#workflow-product-start')?.hidden || owner !== bridge().userId())) return;
+                if (controller.signal.aborted || !target.isConnected || target.hidden || owner !== bridge().userId() || (isNew && target.closest('#workflow-product-start')?.hidden)) return;
                 if (!response.ok) throw new Error(proposal.error || '无法生成，请使用模板或手工编排。');
                 const pending = (proposal.modelEvidence || []).filter(item => item.status !== 'passed').map(item => item.label);
                 PivotSafeHtml.setHtml(output, `<p>${escape(proposal.plan)}</p>${pending.length ? `<p>模型暂无有效评测证据：${escape(pending.join('、'))}。请核对生成的草稿。</p>` : ''}${(proposal.issues || []).map(issue => `<p>${escape(issue)}</p>`).join('')}<details><summary>查看变更范围</summary><pre>${escape(JSON.stringify({ before: current, proposed: proposal.spec }, null, 2))}</pre></details><button type="button" class="btn-secondary" data-author-apply>应用为可撤销草稿</button>`);
                 output.querySelector('[data-author-apply]').addEventListener('click', () => {
-                    if (isNew && (!target.isConnected || target.closest('#workflow-product-start')?.hidden || owner !== bridge().userId())) return;
+                    if (controller.signal.aborted || !target.isConnected || target.hidden || owner !== bridge().userId() || (isNew && target.closest('#workflow-product-start')?.hidden)) return;
                     if (!isNew && editorIdentity !== bridge().editor()) { output.textContent = '当前编辑流程已切换，请在目标流程重新生成方案。'; return; }
                     if (isNew) window.Pivot.moduleApi('agent.workflowExperience').closeStart({ restoreFocus: false });
                     if (isNew || !bridge().editor()) bridge().newWorkflow({ name: proposal.name, description: proposal.description });
@@ -145,7 +150,7 @@
                     window.Pivot.moduleApi('agent.workflowDrafts').changed(); target.hidden = true;
                 });
             } catch (error) { output.textContent = error.message; }
-            finally { event.target.disabled = false; }
+            finally { if (proposals.get(target) === controller) proposals.delete(target); event.target.disabled = false; }
         });
     }
     window.Pivot.registerModule('agent.workflowAuthoring', { describe, confirmDelete, bindUploads, uploadFile });

@@ -10,9 +10,13 @@ const { biError } = require('./errors');
 function exportColumns(definition, query) {
     const dimensions = query.dimensions.map(id => definition.dimensions.find(item => item.id === id));
     const metrics = query.metrics.map(id => definition.metrics.find(item => item.id === id));
-    return { headers: ['记录类型', '说明键', '说明值', ...dimensions.flatMap(item => [`${item.name}（${item.id}）`, `${item.id}：成员键`]), ...metrics.flatMap(item => [`${item.name}（${item.id}）`, `${item.id}：类型`, `${item.id}：单位`, `${item.id}：空值原因`])],
-        values: row => [row.isTotal ? 'total' : 'data', '', '', ...dimensions.flatMap(item => [row.members[item.id]?.label ?? '', JSON.stringify(row.members[item.id]?.key ?? null)]),
-            ...metrics.flatMap(item => { const value = row.values[item.id]; return [value?.value ?? '', value?.value === null ? 'null' : 'decimal_string', value?.unit || item.currency || item.unit || '', value?.nullReason || '']; })] };
+    return { headers: ['记录类型', '说明键', '说明值', ...dimensions.flatMap(item => [`${item.name}（${item.id}）`, `${item.id}：成员键`, `${item.id}：是否匹配`]), ...metrics.flatMap(item => [`${item.name}（${item.id}）`, `${item.id}：类型`, `${item.id}：单位`, `${item.id}：币种`, `${item.id}：空值原因`])],
+        values: row => [row.isTotal ? 'total' : 'data', '', '', ...dimensions.flatMap(item => {
+                if (row.isTotal) return ['', '', ''];
+                const member = row.members[item.id];
+                return [member?.unmatched ? '未匹配' : member?.label ?? item.nullLabel ?? '空值', JSON.stringify(member?.key ?? null), member?.unmatched ? '否' : '是'];
+            }),
+            ...metrics.flatMap(item => { const value = row.values[item.id]; return [value?.value ?? '', value?.value === null ? 'null' : 'decimal_string', value?.unit || item.unit || '', value?.currency || item.currency || '', value?.nullReason || '']; })] };
 }
 
 async function exportModelResult({ definition, query, inputResult, outputRoot, format, metadata }) {

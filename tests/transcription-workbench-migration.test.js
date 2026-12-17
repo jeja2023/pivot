@@ -7,6 +7,7 @@ const { getPgPool } = require('../server/db/pg-connection');
 const { runMigrationsPg } = require('../server/db/migrate');
 const { ensurePgMigrationTable, recordPgMigration } = require('../server/db/migrations/runner');
 const migration = require('../server/db/migrations/transcription-workbench');
+const recovery = require('../server/db/migrations/transcription-recovery');
 
 test('升级已运行早期版本的转写库时先补去重字段，旧任务和修订原样保留', async () => {
     const client = await getPgPool().connect();
@@ -47,6 +48,16 @@ test('升级已运行早期版本的转写库时先补去重字段，旧任务�
         assert.equal((await client.query('SELECT COUNT(*) AS total FROM transcription_jobs')).rows[0].total, 1);
         const { rows } = await client.query('SELECT id FROM schema_migrations ORDER BY id');
         assert.deepEqual(rows.map(row => row.id), [legacyId, migration.id]);
+        await client.query(`INSERT INTO transcription_segments(job_id,ordinal,start_ms,end_ms,state,review_needed)
+            VALUES ($1,2,2000,3000,'pending',TRUE)`, [jobId]);
+        const upgrade = { pool, migrations: [migration, recovery] };
+        assert.deepEqual(await runMigrationsPg(upgrade), [recovery.id]);
+        assert.deepEqual(await runMigrationsPg(upgrade), []);
+        const check = await client.query(`SELECT j.retry_after,j.defer_count,s.review_needed FROM transcription_jobs j
+            JOIN transcription_segments s ON s.job_id=j.id WHERE s.ordinal=2`);
+        assert.deepEqual(check.rows, [{ retry_after: null, defer_count: 0, review_needed: false }]);
+        await recovery.downPg(client);
+        assert.equal((await client.query('SELECT text FROM transcription_revisions')).rows[0].text, '已修订');
     } finally {
         await client.query('ROLLBACK').catch(() => {});
         await client.query(`SET search_path TO ${originalPath}`);

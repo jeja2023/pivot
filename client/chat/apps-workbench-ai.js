@@ -132,6 +132,7 @@ async function runOfficialWritingAiTask(mode, { selection, action, instruction }
     if (!original.trim() && mode !== 'draft') return showToast('请先输入正文或选中片段', 'warning');
     const context = { docId: doc.id, owner: getOfficialWritingOwner(), state: doc.state, original, baseText: doc.state[target],
         digest: officialWritingDocument.digest(doc.state[target]), target, start: selection?.start || 0, end: selection?.end ?? doc.state.draft.length };
+    context.inputDigest = officialWritingDocument.reviewDigest(doc.state);
     const abortController = new AbortController();
     officialWritingAiAbortController = abortController;
     officialWritingActiveTask = context;
@@ -140,31 +141,42 @@ async function runOfficialWritingAiTask(mode, { selection, action, instruction }
     if (mode !== 'review') openOfficialWritingResultPreview('', original, '正在生成，完成后可预览采纳');
     try {
         const result = await requestOfficialWritingAi({ mode, action, instruction, docType: doc.state.docType, standard: doc.state.standard,
-            ...(localEdit ? { selection: { text: original } } : { title: doc.title, requirements: doc.state.requirements,
+            ...(localEdit ? { selection: { text: original } } : { title: doc.state.meta?.documentTitle || doc.title, documentTitle: doc.state.meta?.documentTitle, requirements: doc.state.requirements,
                 comments: buildOfficialWritingComments(), source: doc.state.source, draft: doc.state.draft }) },
         { stream: mode !== 'review', signal: abortController?.signal, modelId,
-            onDelta(full) { if (officialWritingActiveTask === context && !officialWritingVersionPreview && officialWritingLibrary.activeId === context.docId) setText('official-writing-result-text', full); } });
+            onDelta(full) { if (officialWritingActiveTask === context && !officialWritingVersionPreview && !officialWritingMaterialReview && officialWritingLibrary.activeId === context.docId) setText('official-writing-result-text', full); } });
         if (context.owner !== getOfficialWritingOwner() || officialWritingDeletedDocumentIds.has(context.docId)) return;
         let text = String(result?.content || '').trim();
         if (localEdit && text) text = (context.original.match(/^\s*/)?.[0] || '') + text + (context.original.match(/\s*$/)?.[0] || '');
         if (!text && mode !== 'review') {
             if (!result?.aborted) showToast(officialWritingNoContentMessage(result), 'warning');
-            if (!officialWritingVersionPreview && officialWritingLibrary.activeId === context.docId) closeOfficialWritingResultPreview();
+            if (!officialWritingVersionPreview && !officialWritingMaterialReview && officialWritingLibrary.activeId === context.docId) closeOfficialWritingResultPreview();
             return;
         }
         if (mode === 'review') {
             const items = Array.isArray(result.items) ? result.items : [];
-            context.state.review = { status: result.status || 'error', digest: officialWritingDocument.digest(context.original), checkedAt: new Date().toISOString(), error: result.error || '' };
+            if (doc.state !== context.state || officialWritingActiveTask !== context) return;
+            const omitted = Math.max(0, items.length - OFFICIAL_WRITING_SUGGESTION_LIMIT);
+            const review = { status: omitted ? 'partial' : result.status || 'error', inputDigest: context.inputDigest, total: items.length,
+                omitted, checkedAt: new Date().toISOString(), error: result.error || '' };
+            context.state.review = review;
             if (result.status !== 'complete') { void scheduleOfficialWritingDocumentSave(doc, { immediate: true }); showToast(result.error || '审校未完成，请重试', 'warning'); return; }
-            addOfficialWritingTaskSuggestions(context, items.slice(0, 20).map(item => {
+            const ranks = { 高: 0, 中: 1, 低: 2, 提示: 3 };
+            const kept = omitted ? [...items].sort((a, b) => (ranks[a.severity] ?? 3) - (ranks[b.severity] ?? 3)).slice(0, OFFICIAL_WRITING_SUGGESTION_LIMIT) : items;
+            for (const prior of doc.state.suggestions) {
+                if (prior.type === '审校' && prior.status === 'pending') prior.status = 'stale';
+            }
+            addOfficialWritingTaskSuggestions(context, kept.map(item => {
                 const index = context.original.indexOf(item.original || '');
                 const unique = item.original && index !== -1 && context.original.indexOf(item.original, index + 1) === -1;
                 const anchor = unique ? officialWritingDocument.anchor(context.original, index, index + item.original.length) : { original: item.original || '', start: 0, end: 0, digest: context.digest };
-                return { ...anchor, target: 'draft', type: '审校', title: item.title || '审校意见', detail: item.explanation || item.suggestion || '',
+                return { ...anchor, target: 'draft', type: '审校', reviewInput: context.inputDigest, title: item.title || '审校意见', detail: item.explanation || item.suggestion || '',
                     replacement: item.replacement || '', canApply: !!unique && typeof item.replacement === 'string', severity: item.severity || '提示' };
             }));
-            if (!items.length) { void scheduleOfficialWritingDocumentSave(doc, { immediate: true }); showToast('AI 审校完成，未发现需修改项'); }
-            else showToast(`已生成 ${Math.min(items.length, 20)} 条审校意见`);
+            if (getActiveOfficialWritingDoc() !== doc) return;
+            if (omitted) showToast(`收到 ${items.length} 条意见，优先保留 ${kept.length} 条，省略 ${omitted} 条，请分段审校`, 'warning');
+            else if (!officialWritingDocument.isReviewed(doc.state)) showToast('审校期间内容已更新，请重新审校', 'warning');
+            else showToast(items.length ? `已生成 ${items.length} 条审校意见` : 'AI 审校完成，未发现需修改项');
             return;
         }
         const complete = result.status === 'complete';
@@ -175,7 +187,7 @@ async function runOfficialWritingAiTask(mode, { selection, action, instruction }
             title: mode === 'draft' ? 'AI 全文初稿' : 'AI 改写结果', target, wholeDocument: !localEdit, sentenceReview: mode === 'rewrite_stream',
             replacement: text, detail: complete ? '预览后采纳，采纳前会核对原文是否变化。' : result.error || '生成未完成，部分结果仅供参考',
             canApply: complete, partial: !complete }]);
-        if (suggestion && !officialWritingVersionPreview && officialWritingLibrary.activeId === context.docId) openOfficialWritingResultPreview(suggestion.id, original, suggestion.detail);
+        if (suggestion && !officialWritingVersionPreview && !officialWritingMaterialReview && officialWritingLibrary.activeId === context.docId && isOfficialWritingEditorBound()) openOfficialWritingResultPreview(suggestion.id, original, suggestion.detail);
     } finally {
         if (officialWritingActiveTask === context) {
             officialWritingActiveTask = null;
@@ -249,6 +261,7 @@ function renderOfficialWritingResultDifference(original, after) {
 }
 
 function openOfficialWritingResultPreview(id, original = '', message = '') {
+    officialWritingMaterialReview = null;
     officialWritingVersionPreview = null;
     officialWritingPreviewId = id;
     const suggestion = officialWritingState.suggestions.find(item => item.id === id);
@@ -272,6 +285,7 @@ function openOfficialWritingResultPreview(id, original = '', message = '') {
 }
 
 function closeOfficialWritingResultPreview() {
+    officialWritingMaterialReview = null;
     const drawer = document.getElementById('official-writing-drawer');
     if (drawer) drawer.inert = false;
     hideOfficialWritingModal('official-writing-result-modal');

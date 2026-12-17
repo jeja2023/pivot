@@ -6384,3 +6384,147 @@ body.dark-mode .regulations-article-focused .regulations-article-block-head stro
         margin-left: 12px;
     }
 }
+/* 检索和阅读工具使用工作区的表单、分页与主题。 */
+.regulations-advanced-search {
+    grid-column: 1 / -1;
+    min-width: 0;
+    border-top: 1px solid var(--border);
+    padding-top: 10px;
+}
+
+.regulations-advanced-search summary {
+    color: var(--primary);
+    cursor: pointer;
+    font-weight: 600;
+}
+
+.regulations-advanced-search[open] summary { margin-bottom: 10px; }
+.regulations-search-modal-actions { flex-wrap: wrap; }
+.regulations-search-modal-actions .btn-secondary { min-width: 0; }
+.regulations-result-pager,
+.regulations-reader-tools {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 8px;
+    padding: 8px 12px;
+    flex-wrap: wrap;
+    border-top: 1px solid var(--border);
+    color: var(--text-muted);
+    background: var(--surface);
+}
+
+.regulations-result-pager { justify-content: space-between; }
+.regulations-match-version {
+    color: var(--text-muted);
+    font-size: inherit;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.regulations-reader-tools .form-input {
+    min-width: 0;
+    flex: 1 1 128px;
+    max-width: 260px;
+    width: auto;
+}
+
+.regulations-reader-tools button { flex-shrink: 0; }
+.regulations-reader-tools button:focus-visible,
+.regulations-inline-reference:focus-visible,
+.regulations-advanced-search summary:focus-visible {
+    outline: 2px solid var(--primary);
+    outline-offset: 2px;
+}
+
+#regulations-detail-content.regulations-reading-pdf {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+}
+
+.regulations-reading-pdf #regulations-detail-forms { display: contents; }
+.regulations-reading-pdf #regulations-detail-body,
+#regulations-pdf-aside {
+    min-width: 0;
+    min-height: 0;
+    max-height: none;
+    overflow: auto;
+}
+
+#regulations-pdf-aside:not(.hidden) {
+    background: var(--bg-side);
+    border-left: 1px solid var(--border);
+    display: flex;
+    flex-direction: column;
+}
+
+#regulations-pdf-page {
+    min-height: 0;
+    overflow: auto;
+    color: var(--text-muted);
+    padding: 8px;
+}
+#regulations-pdf-page canvas { display: block; width: 100%; height: auto; }
+#regulations-detail-body[aria-busy="true"] { cursor: progress; }
+#regulations-detail-body .regulations-article-body:has([data-reader-hit]) { white-space: pre-wrap; }
+#regulations-detail-body [data-reader-hit] { outline: 2px solid var(--primary); }
+.regulations-ai-card-body .regulations-inline-reference {
+    min-height: 0;
+    padding: 0 5px;
+    margin: 0 3px;
+    color: var(--primary);
+    font: inherit;
+    vertical-align: baseline;
+}
+.regulations-claim-quote {
+    border-left: 3px solid var(--primary);
+    padding: 6px 12px;
+    margin: 8px 0;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
+}
+.regulations-claim-quote p { display: inline; }
+@media (max-width: 760px) {
+    #regulations-detail-content.regulations-reading-pdf {
+        grid-template-columns: minmax(0, 1fr);
+        grid-template-rows: repeat(2, minmax(0, 1fr));
+    }
+    #regulations-pdf-aside { border-left: 0; border-top: 1px solid var(--border); }
+    #regulations-reader-tools { max-height: 24vh; overflow: auto; gap: 5px; padding: 6px 8px; }
+    .regulations-result-pager { justify-content: center; padding: 5px; }
+    .regulations-result-pager span { order: -1; flex-basis: 100%; text-align: center; }
+    .regulations-search-results-head-hint { display: none; }
+    .regulations-search-results-head { flex-wrap: wrap; }
+}
+@media (max-width: 900px) {
+    .apps-workspace-modal .workspace-modal.regulations-admin-dialog.regulations-search-dialog .regulations-search-modal-body {
+        display: flex !important;
+        flex-direction: column;
+        padding: 12px !important;
+        gap: 12px !important;
+    }
+
+    .regulations-search-sidebar {
+        flex: none;
+        min-height: max-content;
+        padding-right: 0;
+    }
+
+    .regulations-search-group { padding: 10px; }
+    .regulations-search-form { gap: 10px; }
+    .regulations-search-group .form-input { min-width: 0; padding: 0 6px; }
+    .regulations-search-results-list { padding: 10px; }
+    .regulations-search-results-title-group { flex-wrap: wrap; }
+    .regulations-search-modal-actions { gap: 6px; }
+    #regulations-detail-toolbar { max-height: 18vh; overflow: auto; padding: 6px; }
+    #regulations-detail-toolbar .regulations-toolbar-left-group { min-width: 0; max-width: 100%; }
+    #regulations-detail-toolbar .regulations-toolbar-cluster {
+        max-width: 100%;
+        height: auto;
+        flex-wrap: wrap;
+    }
+}

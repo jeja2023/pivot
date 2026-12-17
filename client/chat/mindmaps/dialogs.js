@@ -229,7 +229,7 @@
 
         function showAiDialog(onAction, handoff = null) {
             const sourceSessionId = String(handoff?.sourceSessionId || '').trim();
-            const prefill = [String(handoff?.prompt || '').trim(), String(handoff?.text || '').trim()].filter(Boolean).join('\n\n').slice(0, 12000);
+            const prefill = [String(handoff?.prompt || ''), String(handoff?.text || '')].filter(value => value.trim()).join('\n\n');
             const aiHtml = `
 <div class="mm-modal-form mm-ai-modal">
     <div class="mm-modal-subtitle">输入核心主题或粘贴长文大纲，AI 模型将智能解析并构建思维导图层级结构</div>
@@ -273,20 +273,27 @@
     </div>
 </div>`;
             void dialog('AI 生成导图', aiHtml, { hideClose: true });
-            window.Pivot.moduleApi('apps.modelSelector').refresh?.('mindmaps', 'mindmap-ai-model');
+            const sequence = state.dialogSequence;
+            const selector = $('mindmap-ai-model');
+            if (handoff?.model) {
+                const option = document.createElement('option');
+                option.value = handoff.model; option.textContent = handoff.modelLabel; selector.appendChild(option); selector.value = handoff.model;
+            }
+            state.aiSourceSessionId = sourceSessionId;
+            window.Pivot.moduleApi('apps.modelSelector').refresh?.('mindmaps', selector, { isCurrent: () => state.dialogSequence === sequence });
             const promptInput = $('mindmap-ai-prompt');
             if (promptInput) {
                 if (prefill) promptInput.value = prefill;
                 promptInput.focus();
                 promptInput.addEventListener('keydown', e => {
-                    if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
+                    if (!e.isComposing && e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
                         e.preventDefault();
-                        void onAction('ai-generate');
+                        void onAction('ai-generate').catch(context.fail);
                     }
                 });
             }
             if (prefill && $('mindmap-ai-status')) {
-                $('mindmap-ai-status').textContent = '已带入来自对话的内容，确认或补充后点击「生成预览」。';
+                $('mindmap-ai-status').textContent = prefill.length > 12000 ? `材料共 ${prefill.length} 字符，请选取不超过 12000 字符后生成。` : '已带入上次输入，请核对后生成预览。';
             }
             $('mindmap-handoff-return-btn')?.addEventListener('click', () => {
                 closeDialog();
@@ -296,16 +303,22 @@
 
         async function generateAi() {
             const button = $('mindmap-dialog-body').querySelector('[data-mm-action="ai-generate"]');
+            if (state.aiController) return;
+            const prompt = $('mindmap-ai-prompt').value;
+            if (!prompt.trim() || prompt.length > 12000) {
+                $('mindmap-ai-status').textContent = '请输入 1–12000 字符的主题或材料再生成。';
+                return;
+            }
+            const retry = { prompt, sourceSessionId: state.aiSourceSessionId, model: $('mindmap-ai-model').value, modelLabel: $('mindmap-ai-model').selectedOptions[0]?.textContent };
             if (button) button.disabled = true;
             if ($('mindmap-ai-status')) $('mindmap-ai-status').textContent = '正在分析材料并生成结构化导图…';
             const sequence = state.dialogSequence;
-            state.aiController = new AbortController();
+            const controller = state.aiController = new AbortController();
             try {
-                const result = await request('/ai', { ...json({ prompt: $('mindmap-ai-prompt').value, model: $('mindmap-ai-model').value }), signal: state.aiController.signal });
+                const result = await request('/ai', { ...json({ prompt, model: retry.model }), signal: state.aiController.signal });
                 if (sequence !== state.dialogSequence) return;
                 const generated = result.document;
                 if (!generated) throw new Error('未收到有效导图，请重试。');
-                state.aiGenerated = generated;
                 const preview = schema.markdown(generated);
                 const previewHtml = `
 <div class="mm-modal-form mm-ai-preview-modal">
@@ -314,17 +327,20 @@
     <div class="mm-modal-footer">
         <span class="mm-footer-hint">确认无误后即可保存到导图库并开启可视化编辑</span>
         <div class="mm-footer-btns">
-            <button class="btn-secondary mm-modal-cancel" type="button" data-mm-action="dialog-close">返回重试</button>
+            <button class="btn-secondary mm-modal-cancel" type="button" data-mm-action="ai-retry">返回重试</button>
             <button class="btn-primary mm-modal-submit" type="button" data-mm-action="ai-save">保存为新导图</button>
         </div>
     </div>
 </div>`;
                 void dialog('检查生成结果', previewHtml);
+                state.aiGenerated = generated;
+                state.aiRetry = retry;
             } catch (error) {
                 if (error.name === 'AbortError') return;
                 if ($('mindmap-ai-status')) $('mindmap-ai-status').textContent = error.message;
                 throw error;
             } finally {
+                if (state.aiController === controller) state.aiController = null;
                 if (button && button.isConnected) button.disabled = false;
             }
         }
@@ -342,6 +358,7 @@
             if (name === 'new') { showNewDialog(action); return true; }
             if (name === 'create-confirm') { await createConfirm(); return true; }
             if (name === 'ai') { showAiDialog(action); return true; }
+            if (name === 'ai-retry') { showAiDialog(action, state.aiRetry); return true; }
             if (name === 'ai-generate') { await generateAi(); return true; }
             if (name === 'ai-save') { await saveAi(); return true; }
             return false;

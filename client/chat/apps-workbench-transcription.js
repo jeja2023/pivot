@@ -1,6 +1,6 @@
 (function () {
     const API = '/api/apps/transcription';
-    const LAYOUT_VERSION = '2';
+    const LAYOUT_VERSION = '3';
     const VIDEO_EXTENSIONS = new Set(['mp4', 'mov', 'm4v', 'webm', 'mkv', 'avi']);
     const messages = {
         queued: '排队中', processing: '处理中', completed: '已完成', partial: '部分完成',
@@ -15,7 +15,11 @@
     let generation = 0;
     let owner = '';
     let view = 'list';
-    let requestId = 0;
+    let listRequest = 0;
+    let detailRequest = 0;
+    let dictionaryRequest = 0;
+    let capabilityRequest = 0;
+    let detailId = '';
     let currentJob;
     let currentSegment;
     let rows = [];
@@ -23,211 +27,30 @@
     let segmentsPage = 1;
     let jobsPage = 1;
     let dictionaryView = '';
+    let dictionaryPage = 1;
     let player;
     let playbackEnd;
     let polling = false;
     let uploadRequestId = '';
+    let uploading = false;
+    let enabled = false;
+    let starting = false;
+    let saving = false;
 
-    // 生产环境若服务端仍缓存旧版工作区模板，客户端打开时自动升级至新版双栏骨架。
-    const WORKBENCH_MARKUP = `
-        <section id="transcription-list" class="doc-tool-layout transcription-list-layout" aria-label="音视频转写任务">
-            <aside class="workspace-panel doc-tool-sidebar transcription-sidebar" aria-label="新建转写任务配置">
-                <div class="transcription-sidebar-head">
-                    <div class="transcription-sidebar-title">
-                        <span class="transcription-brand-dot" aria-hidden="true">
-                            <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-                                <path d="M2 10v4"></path><path d="M6 6v12"></path><path d="M10 3v18"></path>
-                                <path d="M14 8v8"></path><path d="M18 5v14"></path><path d="M22 10v4"></path>
-                            </svg>
-                        </span>
-                        <h4>新建转写任务</h4>
-                    </div>
-                    <p>上传录音或视频，自动分段识别并支持按时间轴回听修订。</p>
-                </div>
-                <form id="transcription-upload" class="doc-tool-form transcription-upload-form" aria-label="创建转写任务">
-                    <div class="doc-tool-field doc-tool-field-wide">
-                        <span id="transcription-file-label">音频或视频</span>
-                        <label id="transcription-dropzone" class="transcription-dropzone">
-                            <input id="transcription-file-input" class="transcription-file-input" type="file" name="file" required
-                                aria-labelledby="transcription-file-label"
-                                accept=".wav,.mp3,.m4a,.aac,.ogg,.flac,.mp4,.mov,.m4v,.webm,.mkv,.avi">
-                            <span class="transcription-dropzone-icon" aria-hidden="true">
-                                <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
-                                    <path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path>
-                                    <polyline points="17 8 12 3 7 8"></polyline>
-                                    <line x1="12" y1="3" x2="12" y2="15"></line>
-                                </svg>
-                            </span>
-                            <span id="transcription-file-title" class="transcription-dropzone-title">点击选择或拖放音视频文件</span>
-                            <span id="transcription-file-meta" class="transcription-dropzone-meta">支持 MP3、WAV、M4A、MP4、MOV 等格式</span>
-                        </label>
-                    </div>
-                    <label class="doc-tool-field doc-tool-field-wide">
-                        <span>识别语言</span>
-                        <select name="language" class="form-input" required></select>
-                    </label>
-                    <label class="doc-tool-field doc-tool-field-wide">
-                        <span>项目词表</span>
-                        <input name="project" class="form-input" type="text" maxlength="60" placeholder="可选，复用同名项目词表">
-                    </label>
-                    <div class="doc-tool-actions transcription-upload-actions">
-                        <button id="transcription-submit" class="btn-primary" type="submit" disabled>开始转写</button>
-                    </div>
-                </form>
-                <p id="transcription-capability" class="transcription-capability-card" role="status">正在检查语音服务…</p>
-                <div class="transcription-dict-entry">
-                    <div class="transcription-dict-entry-text">
-                        <strong>纠错词表</strong>
-                        <p>沉淀个人与项目常用词，自动提示后续转写修订。</p>
-                    </div>
-                    <button class="btn-secondary transcription-dict-entry-btn" type="button" data-transcription-action="dictionary">管理纠错词表</button>
-                </div>
-            </aside>
-            <main class="workspace-panel doc-tool-main transcription-main">
-                <div class="workspace-toolbar doc-tool-toolbar transcription-main-toolbar">
-                    <div class="transcription-toolbar-heading">
-                        <h4>转写任务列表</h4>
-                        <span id="transcription-list-summary" class="transcription-summary-tag">0 个任务</span>
-                    </div>
-                    <form id="transcription-job-filter" class="transcription-filter-bar" aria-label="筛选转写任务">
-                        <input class="form-input transcription-search-input" name="search" type="search" aria-label="搜索文件名或项目" placeholder="搜索文件名或项目" maxlength="120">
-                        <select class="form-input transcription-status-select" name="status" aria-label="任务状态">
-                            <option value="">全部状态</option><option value="queued">排队中</option><option value="processing">处理中</option>
-                            <option value="completed">已完成</option><option value="partial">部分完成</option><option value="failed">失败</option><option value="cancelled">已取消</option>
-                        </select>
-                        <button class="btn-secondary" type="submit">查询</button>
-                        <button class="btn-secondary" type="button" data-transcription-action="refresh">刷新</button>
-                    </form>
-                </div>
-                <div class="table-container workspace-table-wrap transcription-table-wrap">
-                    <table class="data-table compact-table doc-tool-table transcription-job-table" aria-label="转写任务">
-                        <thead>
-                            <tr>
-                                <th scope="col" class="transcription-col-index text-center">序号</th>
-                                <th scope="col" class="transcription-col-file">文件</th>
-                                <th scope="col" class="transcription-col-status text-center">状态</th>
-                                <th scope="col" class="transcription-col-progress text-center">进度</th>
-                                <th scope="col" class="transcription-col-time">更新时间</th>
-                                <th scope="col" class="transcription-col-actions text-center">操作</th>
-                            </tr>
-                        </thead>
-                        <tbody id="transcription-jobs"></tbody>
-                    </table>
-                </div>
-                <div id="transcription-job-pages" class="workspace-pagination transcription-pagination"></div>
-            </main>
-        </section>
-        <section id="transcription-detail" class="workspace-panel transcription-subpanel hidden" aria-labelledby="transcription-detail-title">
-            <div class="workspace-section-head transcription-panel-head">
-                <div class="transcription-panel-title-group">
-                    <h3 id="transcription-detail-title" tabindex="-1">任务详情</h3>
-                    <div id="transcription-job-status" class="transcription-status-pills" role="status"></div>
-                </div>
-                <div class="transcription-panel-head-actions">
-                    <button class="btn-secondary" type="button" data-transcription-action="list">返回任务</button>
-                </div>
-            </div>
-            <div id="transcription-playback" class="transcription-playback-bar hidden"></div>
-            <form id="transcription-segment-filter" class="workspace-toolbar transcription-detail-toolbar" aria-label="搜索转写文本">
-                <div class="transcription-filter-group">
-                    <input class="form-input transcription-search-input" name="search" type="search" aria-label="搜索原话与修订稿" placeholder="搜索原话与修订稿" maxlength="120">
-                    <label class="transcription-checkbox-pill"><input name="review" type="checkbox"><span>只看待复核和失败片段</span></label>
-                    <button class="btn-secondary" type="submit">查询</button>
-                    <button class="btn-secondary" type="button" data-transcription-action="refresh-detail">刷新</button>
-                </div>
-                <div class="transcription-export-group">
-                    <span class="transcription-export-label">导出</span>
-                    <button class="btn-secondary" type="button" data-transcription-action="export" data-value="txt">下载 TXT</button>
-                    <button class="btn-secondary" type="button" data-transcription-action="export" data-value="srt">下载 SRT</button>
-                    <button class="btn-secondary" type="button" data-transcription-action="export" data-value="vtt">下载 VTT</button>
-                </div>
-            </form>
-            <form id="transcription-edit" class="transcription-edit-card hidden" aria-label="修订片段">
-                <div class="workspace-section-head transcription-edit-head">
-                    <h4 id="transcription-edit-title">修订片段</h4>
-                    <button class="btn-secondary" type="button" data-transcription-action="close-edit">关闭修订</button>
-                </div>
-                <p id="transcription-original" class="transcription-original-box"></p>
-                <div id="transcription-suggestions" class="transcription-suggestions"></div>
-                <label class="doc-tool-field transcription-edit-textarea-field">
-                    <span>修订文字</span>
-                    <textarea name="text" class="form-input transcription-edit-textarea" rows="3" maxlength="4000"></textarea>
-                </label>
-                <div class="workspace-toolbar transcription-edit-footer">
-                    <label class="doc-tool-field">
-                        <span>纠错用途</span>
-                        <select name="scope" class="form-input">
-                            <option value="">仅修改本次</option><option value="personal">记住到个人词表</option>
-                            <option value="project">记住到当前项目</option><option value="shared">提交当前项目共享审核</option>
-                        </select>
-                    </label>
-                    <label class="doc-tool-field hidden" data-transcription-term-field><span>原错误词</span><input name="wrong" class="form-input" maxlength="40"></label>
-                    <label class="doc-tool-field hidden" data-transcription-term-field><span>正确词</span><input name="correct" class="form-input" maxlength="40"></label>
-                    <div class="transcription-edit-buttons">
-                        <button class="btn-primary" type="submit">保存修订</button>
-                        <button class="btn-secondary" type="button" data-transcription-action="history">查看历史修订</button>
-                    </div>
-                </div>
-                <div id="transcription-revisions" class="transcription-revisions"></div>
-            </form>
-            <div class="table-container workspace-table-wrap transcription-table-wrap">
-                <table class="data-table compact-table doc-tool-table transcription-segment-table" aria-label="转写片段">
-                    <thead>
-                        <tr>
-                            <th scope="col" class="transcription-col-seg-time text-center">时间</th>
-                            <th scope="col" class="transcription-col-seg-text">文字</th>
-                            <th scope="col" class="transcription-col-seg-review text-center">复核</th>
-                            <th scope="col" class="transcription-col-seg-actions text-center">操作</th>
-                        </tr>
-                    </thead>
-                    <tbody id="transcription-segments"></tbody>
-                </table>
-            </div>
-            <div id="transcription-segment-pages" class="workspace-pagination transcription-pagination"></div>
-        </section>
-        <section id="transcription-dictionary" class="workspace-panel transcription-subpanel hidden" aria-labelledby="transcription-dictionary-title">
-            <div class="workspace-section-head transcription-panel-head">
-                <div class="transcription-panel-title-group">
-                    <h3 id="transcription-dictionary-title" tabindex="-1">纠错词表</h3>
-                    <p class="transcription-status-line">词条用于后续同语言任务。项目词表在填写相同项目名称时生效。</p>
-                </div>
-                <div class="transcription-panel-head-actions">
-                    <button class="btn-secondary" type="button" data-transcription-action="list">返回任务</button>
-                </div>
-            </div>
-            <div class="workspace-toolbar transcription-dict-tabs">
-                <div class="transcription-dict-tab-group">
-                    <button class="btn-secondary transcription-tab-btn" type="button" data-transcription-action="dictionary" aria-pressed="false">我的词条</button>
-                    <button id="transcription-pending-button" class="btn-secondary transcription-tab-btn hidden" type="button" data-transcription-action="pending" aria-pressed="false">待审核共享词条</button>
-                    <button id="transcription-shared-button" class="btn-secondary transcription-tab-btn hidden" type="button" data-transcription-action="shared-list" aria-pressed="false">已共享词条</button>
-                </div>
-                <span id="transcription-dict-summary" class="transcription-summary-tag">0 条词条</span>
-            </div>
-            <div class="table-container workspace-table-wrap transcription-table-wrap">
-                <table class="data-table compact-table doc-tool-table transcription-dict-table" aria-label="纠错词条">
-                    <thead>
-                        <tr>
-                            <th scope="col" class="transcription-col-index text-center">序号</th>
-                            <th scope="col" class="transcription-col-term">原错误词</th>
-                            <th scope="col" class="transcription-col-term">正确词</th>
-                            <th scope="col" class="transcription-col-scope">适用范围</th>
-                            <th scope="col" class="transcription-col-status text-center">状态</th>
-                            <th scope="col" class="transcription-col-actions text-center">操作</th>
-                        </tr>
-                    </thead>
-                    <tbody id="transcription-terms"></tbody>
-                </table>
-            </div>
-        </section>
-    `;
-
-    function ensureModernLayout(root) {
-        if (!root) return;
+    // 仅旧工作区缺少新控件时重取同源模板，避免在脚本中再维护一份工作台结构。
+    async function ensureModernLayout(root, token) {
+        if (root.dataset.layoutVersion === LAYOUT_VERSION && get('term-filter') && root.querySelector('.transcription-dropzone')) return;
+        const response = await api('/chat/partials/workspaces/apps-transcription.html', { cache: 'no-store' });
+        const markup = await response.text();
+        if (generation !== token || owner !== userId()) return;
+        const holder = document.createElement('div');
+        window.Pivot.html.setHtml(holder, markup);
+        const updated = holder.querySelector('#transcription-view');
+        if (updated?.dataset.layoutVersion !== LAYOUT_VERSION || !updated.querySelector('#transcription-term-filter')) {
+            throw new Error('转写模板未更新，请刷新应用中心后重试。');
+        }
         root.classList.add('transcription-view');
-        if (root.dataset.layoutVersion === LAYOUT_VERSION && root.querySelector('.transcription-dropzone')) return;
-        const safeHtml = window.Pivot?.html;
-        if (!safeHtml?.setHtml) return;
-        safeHtml.setHtml(root, WORKBENCH_MARKUP);
+        root.replaceChildren(...updated.childNodes);
         root.dataset.layoutVersion = LAYOUT_VERSION;
         delete root.dataset.bound;
     }
@@ -463,7 +286,7 @@
         if (job.project) nodes.push(metaPill(`项目 ${job.project}`));
         if (job.failed) nodes.push(metaPill(`${job.failed} 段失败`, 'is-danger'));
         if (job.review) nodes.push(metaPill(`${job.review} 段待复核`, 'is-warning'));
-        if (job.error) nodes.push(metaPill(job.error, 'is-danger'));
+        if (job.error) nodes.push(metaPill(job.error, active(job) ? 'is-info' : 'is-danger'));
         container.replaceChildren(...nodes);
     }
 
@@ -492,12 +315,15 @@
 
     function setView(next) {
         view = next;
-        requestId++;
+        listRequest++;
+        detailRequest++;
+        dictionaryRequest++;
         for (const item of ['list', 'detail', 'dictionary']) get(item).classList.toggle('hidden', item !== next);
         if (next !== 'detail') resetDetail();
     }
 
     function resetDetail() {
+        detailId = '';
         currentJob = null;
         closeEdit();
         stopAudio();
@@ -515,6 +341,7 @@
     }
 
     function closeEdit() {
+        lockEdit(false);
         currentSegment = null;
         markEditingRow('');
         const form = get('edit');
@@ -525,24 +352,56 @@
         get('suggestions').replaceChildren();
     }
 
+    function hasDraft() {
+        return currentSegment && owner === userId() && (value(get('edit'), 'text') !== currentSegment.text || value(get('edit'), 'scope'));
+    }
+
     function confirmLeaveEdit() {
-        return !currentSegment || value(get('edit'), 'text') === currentSegment.text && !value(get('edit'), 'scope')
-            || window.confirm('片段修改尚未保存。确定放弃修改吗？');
+        if (saving && owner === userId()) {
+            notify('修订正在保存，请稍后再离开。', 'warning');
+            return false;
+        }
+        return !hasDraft() || window.confirm('片段修改尚未保存。确定放弃修改吗？');
+    }
+
+    function leave() {
+        if (!owner) return true;
+        if (!confirmLeaveEdit()) return false;
+        suspend();
+        return true;
+    }
+
+    function lockEdit(locked) {
+        saving = locked;
+        const form = get('edit');
+        for (const control of form.elements) control.disabled = locked;
+        form.setAttribute('aria-busy', String(locked));
+    }
+
+    function syncUpload() {
+        const form = get('upload');
+        for (const field of ['file', 'project', 'language']) form.elements.namedItem(field).disabled = uploading;
+        form.setAttribute('aria-busy', String(uploading));
+        get('submit').disabled = uploading || !enabled;
+        get('submit').textContent = uploading ? '正在提交…' : '开始转写';
     }
 
     async function loadCapabilities() {
-        const token = generation;
+        const token = ++capabilityRequest;
         const caps = await json(`${API}/capabilities`);
-        if (token !== generation || !visible()) return;
+        if (token !== capabilityRequest || !visible()) return;
         const select = get('upload').elements.namedItem('language');
         const before = select.value;
         select.replaceChildren(...['auto', 'zh-CN', 'yue-HK'].filter(key => caps.languages.includes(key)).map(key => new Option(languages[key], key)));
         if (caps.languages.includes(before)) select.value = before;
-        get('submit').disabled = !caps.available || !caps.languages.length;
+        enabled = caps.available && caps.languages.length > 0;
+        starting = caps.starting === true;
+        syncUpload();
         const capabilityEl = get('capability');
         capabilityEl.dataset.capabilityState = caps.available ? 'ready' : 'unavailable';
         capabilityEl.textContent = caps.available
             ? '单个文件最多 256 MB、最长 2 小时。文件和稿件自最近一次更新起保留 30 天。'
+                + (caps.supportsHotwords === false ? '当前引擎仅在复核时提供词表建议。' : '识别时最多提示 100 个热词，复核建议按原话匹配。')
             : caps.reason || '请联系管理员启用本机或内网语音服务。';
         get('pending-button').classList.toggle('hidden', !caps.canReview);
         get('shared-button').classList.toggle('hidden', !caps.canReview);
@@ -551,9 +410,10 @@
     function filters(form, page) { return new URLSearchParams({ ...Object.fromEntries(new FormData(form)), page }); }
 
     async function loadJobs(page = jobsPage) {
-        const token = ++requestId;
+        if (view !== 'list') return;
+        const token = ++listRequest;
         const data = await json(`${API}/jobs?${filters(get('job-filter'), page)}`);
-        if (token !== requestId || view !== 'list' || !visible()) return;
+        if (token !== listRequest || view !== 'list' || !visible()) return;
         if (page > 1 && !data.jobs.length) return loadJobs(Math.max(1, Math.ceil(data.total / data.limit)));
         jobsPage = page;
         rows = data.jobs;
@@ -609,16 +469,33 @@
     }
 
     async function loadDetail(id, page = segmentsPage, opening = false) {
-        const token = ++requestId;
+        if (view !== 'detail' || id !== detailId) return;
+        const token = ++detailRequest;
         const form = get('segment-filter');
         const query = filters(form, page);
         query.set('review', String(form.elements.namedItem('review').checked));
         const base = taskUrl(id);
-        const [{ job }, data] = await Promise.all([
-            json(base, opening ? { headers: { 'X-Pivot-App-View': 'detail' } } : undefined),
-            json(`${base}/segments?${query}`)
-        ]);
-        if (token !== requestId || view !== 'detail' || !visible()) return;
+        const current = () => token === detailRequest && view === 'detail' && id === detailId && visible();
+        let data;
+        let job;
+        try {
+            // 首次查看仍走详情审计。轮询直接使用片段接口的同一快照，兼容没有 job 字段的旧服务。
+            const [opened, result] = await Promise.all([
+                opening ? json(base, { headers: { 'X-Pivot-App-View': 'detail' } }) : null,
+                json(`${base}/segments?${query}`)
+            ]);
+            if (!current()) return;
+            data = result;
+            job = data.job || opened?.job || (await json(base)).job;
+            if (!data.job && job.status === 'completed' && data.segments.some(row => row.state === 'pending') && current()) {
+                data = await json(`${base}/segments?${query}`);
+            }
+        } catch (error) {
+            if (!current()) return;
+            if (!currentJob) get('job-status').replaceChildren(metaPill('详情加载失败，请点击刷新重试。', 'is-danger'));
+            throw error;
+        }
+        if (!current()) return;
         if (!data.segments.length && page > 1) return loadDetail(id, Math.max(1, Math.ceil(data.total / data.limit)));
         currentJob = job;
         segmentsPage = page;
@@ -662,13 +539,17 @@
         if (!confirmLeaveEdit()) return;
         resetDetail();
         setView('detail');
+        detailId = id;
+        segmentsPage = 1;
+        segmentRows = [];
         get('segment-filter').reset();
+        get('segment-filter').querySelectorAll('[data-transcription-action="export"]').forEach(control => { control.disabled = true; });
         get('detail-title').textContent = '任务详情';
         get('job-status').replaceChildren(metaPill('正在加载转写详情…'));
         get('segments').replaceChildren();
         get('segment-pages').replaceChildren();
         await loadDetail(id, 1, true);
-        get('detail-title').focus();
+        if (detailId === id && view === 'detail' && visible()) get('detail-title').focus();
     }
 
     function updateTermFields() {
@@ -702,14 +583,32 @@
         form.elements.namedItem('text').focus();
     }
 
-    async function loadDictionary(target) {
-        const token = ++requestId;
-        const options = new URLSearchParams({ pending: String(target === 'pending'), shared: String(target === 'shared-list') });
-        const data = await json(`${API}/dictionary?${options}`);
-        if (token !== requestId || view !== 'dictionary' || !visible()) return;
-        dictionaryView = target;
-        syncDictionaryTabs(target);
-        setSummary('dict-summary', `${data.terms.length} 条词条`);
+    async function loadDictionary(target, page = 1) {
+        const token = ++dictionaryRequest;
+        if (dictionaryView !== target) {
+            dictionaryView = target;
+            dictionaryPage = 1;
+            syncDictionaryTabs(target);
+            get('terms').replaceChildren();
+            get('term-pages').replaceChildren();
+            setSummary('dict-summary', '正在加载…');
+        }
+        const options = filters(get('term-filter'), page);
+        options.set('pending', String(target === 'pending'));
+        options.set('shared', String(target === 'shared-list'));
+        let data;
+        try {
+            data = await json(`${API}/dictionary?${options}`);
+        } catch (error) {
+            if (token !== dictionaryRequest || !visible()) return;
+            setSummary('dict-summary', '加载失败，请重新查询');
+            throw error;
+        }
+        if (token !== dictionaryRequest || view !== 'dictionary' || !visible()) return;
+        if (page > 1 && !data.terms.length) return loadDictionary(target, Math.max(1, Math.ceil(data.total / data.limit)));
+        dictionaryPage = page;
+        setSummary('dict-summary', `${data.total ?? data.terms.length} 条词条`);
+        paginate('term-pages', data, next => loadDictionary(target, next));
         const body = get('terms');
         if (!data.terms.length) {
             return empty(body, '当前没有匹配的词条', 6, '修订转写片段时选择记住到个人词表或项目词表，词条会沉淀在这里。');
@@ -720,7 +619,7 @@
             if (target === 'shared-list') buttons = [button('撤销共享', 'disabled', term.id, 'btn-danger')];
             return cellRow(
                 [
-                    String(index + 1),
+                    String((page - 1) * (data.limit || 20) + index + 1),
                     termBadge(term.wrong, 'transcription-term-wrong'),
                     termBadge(term.correct, 'transcription-term-correct'),
                     `${term.project || '个人通用'} · ${languages[term.language] || term.language}`,
@@ -733,50 +632,64 @@
     }
 
     async function upload() {
+        if (uploading || !enabled) return;
         const form = get('upload');
-        const submit = get('submit');
         const token = generation;
-        submit.disabled = true;
-        submit.textContent = '正在提交…';
+        const body = new FormData(form);
+        uploading = true;
+        syncUpload();
         try {
             uploadRequestId ||= uploadId();
-            const body = new FormData(form);
             body.set('requestId', uploadRequestId);
             await json(`${API}/jobs`, { method: 'POST', body, timeoutMs: 180000 });
             if (token !== generation || !visible()) return;
-            uploadRequestId = '';
-            form.elements.namedItem('file').value = '';
-            syncDropzoneDisplay();
-            get('job-filter').reset();
-            await loadJobs(1);
+            if (uploadRequestId === body.get('requestId')) {
+                uploadRequestId = '';
+                form.elements.namedItem('file').value = '';
+                syncDropzoneDisplay();
+            }
             notify('转写任务已提交。', 'success');
+            if (view === 'list') {
+                get('job-filter').reset();
+                await loadJobs(1);
+            }
         } finally {
-            if (token === generation && visible()) {
-                submit.disabled = false;
-                submit.textContent = '开始转写';
+            if (token === generation) {
+                uploading = false;
+                syncUpload();
             }
         }
     }
 
     async function save() {
-        if (!currentSegment || !currentJob) return;
+        if (saving || !currentSegment || !currentJob) return;
         const token = generation;
         const jobId = currentJob.id;
         const segment = currentSegment;
         const form = get('edit');
-        const saveButton = form.querySelector('[type="submit"]');
         const scope = value(form, 'scope');
         const body = { expectedRevision: segment.revision, text: value(form, 'text') };
         if (scope) body.remember = { scope, wrong: value(form, 'wrong'), correct: value(form, 'correct') };
-        saveButton.disabled = true;
+        lockEdit(true);
         try {
-            await json(`${taskUrl(jobId)}/segments/${segment.ordinal}`, mutate('PATCH', body));
+            const result = await json(`${taskUrl(jobId)}/segments/${segment.ordinal}`, mutate('PATCH', body));
             if (token !== generation || !visible() || currentJob?.id !== jobId || currentSegment !== segment) return;
+            if (result.segment) {
+                const index = segmentRows.findIndex(row => row.ordinal === segment.ordinal);
+                if (index >= 0) segmentRows[index] = result.segment;
+                if (value(form, 'text') !== body.text) {
+                    Object.assign(segment, result.segment);
+                    notify('已保存提交时的版本，请继续保存后续修改。', 'warning');
+                    return;
+                }
+            }
             closeEdit();
-            await loadDetail(jobId);
             const message = scope === 'shared' ? '已保存修订，词条等待共享审核。' : '片段已保存。';
             notify(message, 'success');
-        } finally { saveButton.disabled = false; }
+            await loadDetail(jobId);
+        } finally {
+            if (token === generation && currentSegment === segment) lockEdit(false);
+        }
     }
 
     async function history() {
@@ -795,6 +708,7 @@
 
     async function download(format) {
         const job = currentJob;
+        if (!job) return;
         const token = generation;
         const response = await api(`${taskUrl(job.id)}/export/${format}`);
         const blob = await response.blob();
@@ -812,9 +726,9 @@
         if (action === 'open') return openDetail(argument);
         if (action === 'refresh') return Promise.all([loadCapabilities(), loadJobs()]);
         if (action === 'refresh-detail') {
-            if (!currentJob) return;
+            if (!detailId) return;
             if (player?.error) stopAudio();
-            return loadDetail(currentJob.id);
+            return loadDetail(detailId, segmentsPage, !currentJob);
         }
         if (action === 'list') {
             if (!confirmLeaveEdit()) return;
@@ -822,6 +736,7 @@
             return loadJobs();
         }
         if (['dictionary', 'pending', 'shared-list'].includes(action)) {
+            if (view !== 'dictionary') get('term-filter').reset();
             setView('dictionary');
             get('dictionary-title').focus();
             return loadDictionary(action);
@@ -845,10 +760,11 @@
         if (action === 'export') return download(argument);
         const token = generation;
         if (['disable', 'disabled', 'shared', 'rejected'].includes(action)) {
+            const current = dictionaryRequest;
             if ((action === 'disable' || action === 'disabled') && !window.confirm('停用该词条？以后将不再使用该词条。')) return;
             const target = `${API}/dictionary/${encodeURIComponent(argument)}`;
             await api(action === 'disable' ? target : `${target}/review`, action === 'disable' ? mutate('DELETE') : mutate('PUT', { decision: action }));
-            if (token === generation && view === 'dictionary' && visible()) return loadDictionary(dictionaryView);
+            if (token === generation && current === dictionaryRequest && view === 'dictionary' && visible()) return loadDictionary(dictionaryView, dictionaryPage);
             return;
         }
         if (['delete', 'retry', 'cancel'].includes(action)) {
@@ -884,6 +800,7 @@
             });
         }
         dropzone.addEventListener('drop', event => {
+            if (uploading) return;
             const file = event.dataTransfer?.files?.[0];
             if (!file || typeof globalThis.DataTransfer !== 'function') return;
             const transfer = new globalThis.DataTransfer();
@@ -904,6 +821,10 @@
         get('upload').addEventListener('submit', event => { event.preventDefault(); dispatch(upload); });
         get('upload').addEventListener('change', () => { uploadRequestId = ''; syncDropzoneDisplay(); });
         get('job-filter').addEventListener('submit', event => { event.preventDefault(); dispatch(() => loadJobs(1)); });
+        get('term-filter').addEventListener('submit', event => {
+            event.preventDefault();
+            dispatch(() => loadDictionary(dictionaryView || 'dictionary', 1));
+        });
         get('segment-filter').addEventListener('submit', event => {
             event.preventDefault();
             if (currentJob) dispatch(() => loadDetail(currentJob.id, 1));
@@ -915,21 +836,26 @@
 
     function suspend() {
         generation++;
-        requestId++;
+        listRequest++;
+        dictionaryRequest++;
+        detailRequest++;
+        capabilityRequest++;
         clearInterval(timer);
-        if (!get('view')) return;
-        resetDetail();
         owner = '';
+        uploading = false;
+        enabled = false;
+        starting = false;
+        dictionaryView = '';
+        dictionaryPage = 1;
         uploadRequestId = '';
         rows = [];
         segmentRows = [];
-        for (const id of ['jobs', 'segments', 'terms', 'job-pages', 'segment-pages']) get(id)?.replaceChildren();
-        for (const id of ['upload', 'job-filter', 'segment-filter']) get(id)?.reset();
-        const submit = get('submit');
-        if (submit) {
-            submit.disabled = true;
-            submit.textContent = '开始转写';
-        }
+        if (!get('view') || !get('edit')) return;
+        resetDetail();
+        for (const id of ['jobs', 'segments', 'terms', 'job-pages', 'segment-pages', 'term-pages', 'job-status']) get(id)?.replaceChildren();
+        get('detail-title').textContent = '任务详情';
+        for (const id of ['upload', 'job-filter', 'segment-filter', 'term-filter']) get(id)?.reset();
+        syncUpload();
         const capability = get('capability');
         if (capability) {
             delete capability.dataset.capabilityState;
@@ -944,10 +870,12 @@
     async function open({ jobId } = {}) {
         const root = get('view');
         if (!root) throw new Error('转写工作台没有加载，请刷新应用中心。');
-        ensureModernLayout(root);
+        if (!confirmLeaveEdit()) return false;
         suspend();
         owner = userId();
         const token = generation;
+        await ensureModernLayout(root, token);
+        if (token !== generation || owner !== userId()) return;
         bind(root);
         setView('list');
         window.Pivot.moduleApi('workspaces.apps').setStoredAppsActiveApp('transcription');
@@ -958,25 +886,26 @@
         window.Pivot.moduleApi('workspaces.apps').setAppsTitle('音视频转写', '上传音视频，按时间回听和修订，导出文字或字幕。');
         await Promise.all([loadCapabilities(), loadJobs(1)]);
         if (token !== generation || !visible()) return;
-        if (jobId) {
-            try { await openDetail(jobId); }
-            catch (error) {
-                if (token === generation && visible()) setView('list');
-                throw error;
-            }
-        }
-        if (token !== generation || !visible()) return;
         timer = setInterval(async () => {
             if (owner !== userId()) { suspend(); return; }
             if (!visible() || document.hidden || polling || currentSegment) return;
             polling = true;
             try {
+                if (view === 'list' && starting) await loadCapabilities();
+                if (token !== generation) return;
                 if (view === 'list' && rows.some(active)) await loadJobs();
                 if (view === 'detail' && active(currentJob)) await loadDetail(currentJob.id);
             } catch (_error) { /* 用户可手动刷新。 */ }
             finally { polling = false; }
         }, 3500);
+        if (jobId) await openDetail(jobId);
     }
 
-    window.Pivot.exposeModule('apps.transcription', { open, suspend });
+    window.addEventListener('beforeunload', event => {
+        if (hasDraft() || saving) {
+            event.preventDefault();
+            event.returnValue = true;
+        }
+    });
+    window.Pivot.exposeModule('apps.transcription', { open, suspend, leave });
 })();

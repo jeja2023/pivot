@@ -45,7 +45,7 @@ function summary(row, user, sources) {
         const changed = members.some(member => String(nodeSources.get(member.nodeId)?.source_version) !== member.sourceRevision);
         model.dataBinding = row.manifest_id ? { manifestId: row.manifest_id, revision: Number(row.binding_revision), checkId: row.check_id, dataState: row.data_state, lastRefreshError: row.last_refresh_error } : null;
         model.dataTimes = members.map(member => ({ nodeId: member.nodeId, ...member.watermark }));
-        model.availability = row.data_state === 'source_unavailable' ? 'source_unavailable' : row.data_state === 'refresh_failed' ? 'refresh_failed' : row.data_state === 'pending' || changed ? 'pending' : 'available';
+        model.availability = row.data_state === 'source_unavailable' ? 'source_unavailable' : require('./source-metadata').dataIsStale(model.dataTimes, row.max_staleness) ? 'stale' : row.data_state === 'refresh_failed' ? 'refresh_failed' : row.data_state === 'pending' || changed ? 'pending' : 'available';
         if (row.data_state === 'source_unavailable') model.message = '来源完整性异常，已停止新分析；请联系维护者恢复或重新检查来源。';
     }
     return model;
@@ -71,7 +71,7 @@ async function page(user, input = {}) {
     if (!Number.isSafeInteger(options.page) || options.page < 1 || options.page > 1000000 || !Number.isSafeInteger(options.limit) || options.limit < 1 || options.limit > 200
         || typeof options.search !== 'string' || options.search.length > 120 || /[\u0000-\u001f]/.test(options.search)
         || !['all', 'mine', 'shared'].includes(options.ownership) || !['all', 'draft', 'published', 'archived', 'exploration'].includes(options.lifecycle)
-        || !['all', 'available', 'pending', 'source_unavailable', 'refresh_failed'].includes(options.availability)) invalid();
+        || !['all', 'available', 'pending', 'stale', 'source_unavailable', 'refresh_failed'].includes(options.availability)) invalid();
     options.search = options.search.trim();
     const { actor, result, authorizationHash } = await transaction(async trx => {
         const current = await authorization.authorize(trx, { userId: user.id, definition: { nodes: [] }, required: new Map() });

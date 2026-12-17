@@ -2,8 +2,8 @@
 
 const runtime = require('./runtime');
 const { getRunnableModelForUserAsync, getModelDailyUsageAsync } = require('../../models');
-const { callModelJson, recordAgentModelUsage, AGENT_MODEL_REQUEST_TIMEOUT_MS } = require('../../agent-model');
-const { readTypedEnv } = require('../../../config/env-registry');
+const { callModelJson, recordAgentModelUsage } = require('../../agent-model');
+const { modelFailureKind } = require('../presentation-model-error');
 const { normalizeChatError } = require('../../chat-errors');
 const { estimateMessagesTokens } = require('../../context-budget');
 const { estimateTokens } = require('../../../llm');
@@ -22,6 +22,7 @@ const MAX_SPEC_CHARS = 26000;
 const DECLARED_SIZES = Object.values(DECLARED_TYPOGRAPHY).sort((a, b) => a - b);
 
 const RUN_LEVEL_MODEL_ERRORS = new Set([
+    'MODEL_ADMIN_STOPPED',
     'PPT_MASTER_MODEL_UNAVAILABLE',
     'PPT_MASTER_QUOTA_EXCEEDED',
     'PPT_MASTER_MODEL_PROVIDER_QUOTA',
@@ -34,6 +35,7 @@ const RUN_LEVEL_MODEL_ERRORS = new Set([
 const TRANSIENT_MODEL_ERRORS = new Set([
     'PPT_MASTER_MODEL_TIMEOUT',
     'PPT_MASTER_MODEL_RATE_LIMIT',
+    'AI_OVERLOADED',
     'AI_QUEUE_FULL',
     'AI_QUEUE_TIMEOUT'
 ]);
@@ -45,11 +47,11 @@ const MODEL_FAILURE_CODES = new Set([
     'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT'
 ]);
 
-function normalizeModelError(error, timeoutMs) {
+function normalizeModelError(error) {
     if (error?.code === 'AI_ENDPOINT_CIRCUIT_OPEN') {
-        return runtime.error('所选模型端点因连续故障已触发熔断保护，请在“确认演示大纲”页面切换其他可用模型或稍后重试。', 'AI_ENDPOINT_CIRCUIT_OPEN', 503);
+        return runtime.error('模型端点处于熔断保护期，本次未发起推理。请稍后从检查点继续，或切换可用模型。', 'AI_ENDPOINT_CIRCUIT_OPEN', 503);
     }
-    if (error?.code === 'AI_QUEUE_FULL' || error?.code === 'AI_QUEUE_TIMEOUT') {
+    if (['AI_QUEUE_FULL', 'AI_QUEUE_TIMEOUT', 'AI_OVERLOADED'].includes(error?.code)) {
         return runtime.error('模型请求队列繁忙，请稍后重试或切换其他可用模型。', error.code, 503);
     }
     if (error?.code && MODEL_FAILURE_CODES.has(error.code) && error.expose) return error;
@@ -65,12 +67,17 @@ function normalizeModelError(error, timeoutMs) {
     if (status === 402 || diagnosis.code === 'INSUFFICIENT_QUOTA') return runtime.error('模型服务额度不足，请核对余额或切换其他可用模型。', 'PPT_MASTER_MODEL_PROVIDER_QUOTA', 429);
     if (status === 429) return runtime.error('模型服务暂时限流，请稍后重试或切换其他可用模型。', 'PPT_MASTER_MODEL_RATE_LIMIT', 429);
     if (status === 401 || status === 403) return runtime.error('模型服务鉴权失败，请检查密钥配置或切换其他可用模型。', 'PPT_MASTER_MODEL_AUTH', status);
-    if (status === 504 || error?.code === 'AGENT_MODEL_FIRST_RESPONSE_TIMEOUT' || error?.code === 'ETIMEDOUT' || error?.code === 'ECONNABORTED') {
-        return runtime.error(`模型精排请求超时（>${Math.ceil(timeoutMs / 1000)} 秒），请重试或切换响应更稳定的模型。`, 'PPT_MASTER_MODEL_TIMEOUT', 504);
+    const kind = modelFailureKind(error);
+    if (kind === 'local_timeout' || kind === 'upstream_timeout' || kind === 'transport_timeout') {
+        const message = kind === 'local_timeout' ? '精排模型连接超时，请检查模型服务和网关后重试。'
+            : kind === 'upstream_timeout' ? '上游模型网关返回 HTTP 504，请检查网关超时设置后重试。'
+                : '连接模型服务超时，请检查网络和模型服务后重试。';
+        return Object.assign(runtime.error(message, 'PPT_MASTER_MODEL_TIMEOUT', 504), { modelFailureKind: kind });
     }
     if (status >= 500 || diagnosis.code === 'UPSTREAM_UNAVAILABLE' || ['ECONNRESET', 'EPIPE', 'ERR_STREAM_PREMATURE_CLOSE', 'EAI_AGAIN', 'ECONNREFUSED', 'ENOTFOUND'].includes(error?.code)) {
         const codeHint = status >= 500 ? `（HTTP ${status}）` : '';
-        return runtime.error(`所选模型服务暂不可用${codeHint}，请在“确认演示大纲”页面切换其他可用模型后重试。`, 'PPT_MASTER_MODEL_CONNECTION', 502);
+        return Object.assign(runtime.error(`所选模型服务暂不可用${codeHint}，请稍后重试或切换可用模型。`, 'PPT_MASTER_MODEL_CONNECTION', 502),
+            { modelFailureKind: kind });
     }
     if (status >= 400) return runtime.error(`模型服务拒绝了请求（HTTP ${status}），请检查模型配置或切换其他模型。`, 'PPT_MASTER_MODEL_REQUEST_REJECTED', 422);
     return error;
@@ -145,14 +152,7 @@ function outputCapacity(state, limits, inputEstimate, maxTokens) {
     return { window, remaining, maxTokens: Math.min(limits.outputLimit, maxTokens, window, remaining) };
 }
 
-function pageTimeoutLimits() {
-    const configured = Number(readTypedEnv('PIVOT_PPT_MASTER_PAGE_TIMEOUT_MS')) || 150_000;
-    const timeoutMs = Math.max(30_000, Math.min(configured, AGENT_MODEL_REQUEST_TIMEOUT_MS));
-    const firstResponseTimeoutMs = Math.max(20_000, Math.min(Math.floor(timeoutMs * 0.55), 90_000, timeoutMs));
-    return { timeoutMs, firstResponseTimeoutMs };
-}
-
-async function invokeModel({ user, state, messages, maxTokens, temperature, hooks, deps, modelCache }) {
+async function invokeModel({ user, state, messages, maxTokens, temperature, hooks, deps, modelCache, monitorPage }) {
     const tokenBudget = Number(state.request?.tokenBudget || 0);
     if (tokenBudget > 0 && Number(state.usedTokens || 0) >= tokenBudget) {
         throw runtime.error('当前任务模型预算已达上限，请提高预算或调整后重试。', 'PPT_MASTER_BUDGET_EXHAUSTED', 429);
@@ -167,7 +167,6 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     }
     if (capacity.window < 1024) throw runtime.error('当前提示与模板超出模型上下文窗口，请切换更大窗口的制作模型。', 'PPT_MASTER_UPSTREAM_CONTEXT_LIMIT', 422);
     let effectiveMaxTokens = capacity.maxTokens;
-    const { timeoutMs, firstResponseTimeoutMs } = pageTimeoutLimits();
 
     await hooks.ensureCurrent();
     const startedAt = Date.now();
@@ -177,10 +176,9 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     const callFn = deps.callModel || callModelJson;
     const buildOptions = withJsonFormat => ({
         user,
-        signal: hooks.signal,
+        signal: hooks.signal, taskId: hooks.taskId, page: monitorPage,
+        monitorSource: monitorPage ? 'ppt_page' : 'ppt_plan',
         maxTokens: effectiveMaxTokens,
-        timeoutMs,
-        firstResponseTimeoutMs,
         temperature,
         usageRef,
         quotaManaged: true,
@@ -201,8 +199,9 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
                 { startedAt: timestamp, durationMs: Date.now() - start, failed: Boolean(failure) });
             const entry = state.usageDiagnostics.at(-1);
             entry.step = hooks.modelStep || state.steps;
+            const diagnosis = failure && normalizeModelError(failure);
             entry.turnSummary = { outcome: failure ? 'model_failed' : 'progressed',
-                ...(failure ? { errorCode: normalizeModelError(failure, firstResponseTimeoutMs).code } : {}),
+                ...(failure ? { errorCode: diagnosis.code, modelFailureKind: diagnosis.modelFailureKind } : {}),
                 ...(hooks.modelPage ? { precisionPage: hooks.modelPage } : { visualPlan: true }) };
             if (!deps.callModel && (!failure || entry.inputTokens || entry.outputTokens || entry.reportedTotal)) {
                 await recordAgentModelUsage(user, model, messages, response || '', 'ppt_master_engine', state.request.runId || '', {
@@ -240,7 +239,7 @@ async function invokeModel({ user, state, messages, maxTokens, temperature, hook
     } catch (error) {
         releaseQuota();
         hooks.signal?.throwIfAborted();
-        throw normalizeModelError(error, firstResponseTimeoutMs);
+        throw normalizeModelError(error);
     }
     const durationMs = Date.now() - startedAt;
     try {
@@ -536,6 +535,7 @@ async function authorOutlinePage({ user, state, outline, page, contract, design,
         messages,
         maxTokens: compactBudget ? COMPACT_PAGE_OUTPUT_TOKENS : MAX_PAGE_OUTPUT_TOKENS,
         temperature: retryFeedback ? 0.2 : 0.35,
+        monitorPage: hooks.modelPage || contract.page,
         hooks,
         deps,
         modelCache

@@ -28,7 +28,8 @@ async function get(user, presentationId, id) {
     const document = await accessible(user, presentationId, false), row = await repository.read(user, presentationId, id);
     if (!row) return null;
     const task = await store.getForUser(row.id, user), result = row.result_json;
-    return { id: row.id, status: task.status, phase: result.phase || 'generating', error: task.error, sourceDigest: row.input_request.contentDigest,
+    return { id: row.id, status: task.status, modelQueueMessage: task.status === 'working' ? require('../../model-request-monitor').taskQueueMessage(user, row.id) : '',
+        phase: result.phase || 'generating', error: task.error, sourceDigest: row.input_request.contentDigest,
         stale: result.phase !== 'applied' && (computePresentationDigest(document.content) !== row.input_request.contentDigest || Number(document.version) !== row.input_request.baseVersion),
         preview: result.preview || null, planDigest: result.planDigest || '', appliedVersion: result.appliedVersion || null, usage: result.usage || null,
         canResumeApply: task.status === 'working' && result.phase === 'applying' && Number(result._leaseUntil) < Date.now() / 1000 };
@@ -43,7 +44,7 @@ async function run(user, presentationId, id, deps = {}) {
         const document = await accessible(user, presentationId);
         if (computePresentationDigest(document.content) !== request.contentDigest || Number(document.version) !== request.baseVersion) throw presentationError('文稿已修改，请基于最新内容重新生成方案。', 409, 'PRESENTATION_STORY_STALE');
         const model = await modelFor(user, request.modelId);
-        const response = await (deps.callModel || callModelTextWithBudget)({ modelCfg: model, user, messages: planner.messages(document, request.scope, request.slideId, request.instruction), source: 'presentation_storyline', maxTokens: 12000, maxOutputTokensCap: 12000, timeout: 120000, jsonObject: true, signal });
+        const response = await (deps.callModel || callModelTextWithBudget)({ modelCfg: model, user, messages: planner.messages(document, request.scope, request.slideId, request.instruction), source: 'presentation_storyline', taskId: id, maxTokens: 12000, maxOutputTokensCap: 12000, jsonObject: true, signal });
         signal.throwIfAborted();
         requireCompleteModelReply(response);
         const latest = await accessible(user, presentationId);
@@ -61,7 +62,8 @@ async function start(user, presentationId, input) {
     await modelFor(user, input.modelId);
     const request = { presentationId, scope, slideId: scope === 'page' ? input.slideId : '', instruction: input.instruction || '', modelId: input.modelId,
         contentDigest: computePresentationDigest(document.content), baseVersion: Number(document.version) };
-    const task = await repository.create(user, request, client => store.createToolTaskStore({ queryOne: client.queryOne, execute: client.execute }).create({ user, toolName: repository.TOOL, inputRequest: request, ttlMs: 30 * 60 * 1000 }));
+    const task = await repository.create(user, request, client => store.createToolTaskStore({ queryOne: client.queryOne, execute: client.execute })
+        .create({ user, toolName: repository.TOOL, inputRequest: request, ttlMs: 30 * 60 * 1000 }));
     setImmediate(() => run(user, presentationId, task.id).catch(() => {})); return { id: task.id, status: 'working', phase: 'generating' };
 }
 async function cancel(user, presentationId, id) {

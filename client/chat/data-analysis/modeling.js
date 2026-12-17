@@ -10,7 +10,7 @@
     let listSearchTimer = null;
     const changed = m.changed;
     m.changed = () => { editRevision++; changed(); };
-    function editable() { if (!state.selected?.isOwner || state.selected.lifecycle === 'archived') throw new Error('当前模型只读，请由所有者编辑未归档草稿。'); }
+    function editable() { if (state.detailLoading || state.detailError || !state.draft) throw new Error('请等待模型详情加载完成后再操作。'); if (!state.selected?.isOwner || state.selected.lifecycle === 'archived') throw new Error('当前模型只读，请由所有者编辑未归档草稿。'); }
     function saved() { if (state.dirty) throw new Error('草稿尚未保存，请先点击“保存草稿”，再执行此操作。'); }
 
     async function loadList() {
@@ -38,20 +38,32 @@
     async function loadModel(id, { force = false } = {}) {
         if (!force && !await m.canLeave()) return;
         m.reset();
-        state.selected = state.models.find(model => model.id === id) || { id, name: '正在加载模型', availability: 'loading' };
+        state.selected = { id, name: '正在加载模型', availability: 'loading' };
+        state.detailLoading = true;
         state.saveState = 'saved';
         state.drawerOpen = false;
         state.drawerMode = 'node';
         const current = m.capture('model');
         m.render();
-        const data = await request(`/models/${encodeURIComponent(id)}`);
+        let data;
+        try { data = await request(`/models/${encodeURIComponent(id)}`); }
+        catch (error) {
+            if (!current()) return;
+            state.detailLoading = false;
+            state.detailError = error.message || '模型详情加载失败，请重试。';
+            state.selected.name = '模型加载失败';
+            m.render();
+            throw error;
+        }
         if (!current()) return;
+        state.detailLoading = false;
         state.selected = data.model;
         state.draft = m.clone(data.model.definition);
         state.flowGraph = m.clone(data.model.flowGraph || { nodes: [], edges: [] });
         state.canvasLayout = Object.assign(Object.create(null), m.clone(data.model.canvasLayout || {}));
         state.dirty = false;
         state.check = data.model.latestCheck || null;
+        if (['queued', 'running'].includes(state.check?.status)) void pollCheck(state.check.id).catch(error => app.toast(error.message, 'error'));
         state.analysisDefinition = data.model.publishedDefinition || null;
         state.analysisVersion = data.model.publishedVersion;
         state.queryMode = data.model.publishedVersion ? 'published' : 'trial';
@@ -94,7 +106,9 @@
     async function ensureSaved() {
         if (!state.dirty) return;
         editable();
+        const current = m.capture('ensure-saved');
         await saveDraft();
+        if (!current() || state.dirty) throw new Error('保存期间草稿已变化，请确认最新内容后重新操作。');
     }
 
     function createModel(presetDatasetId = '') {
@@ -126,15 +140,17 @@
         }, { hideCancel: true });
     }
 
-    async function pollCheck(id) {
-        m.stopPolling();
-        const current = m.capture('check');
-        const data = await request(path(`/checks/${encodeURIComponent(id)}`));
-        if (!current()) return;
-        state.check = data.check;
+    async function pollCheck(id, refresh = false) {
+        const timer = refresh ? 'refreshTimer' : 'pollTimer';
+        clearTimeout(state[timer]);
+        const current = m.capture(refresh ? 'refresh-poll' : 'check');
+        const { check } = await request(path(`/checks/${encodeURIComponent(id)}`));
+        if (!current() || Boolean(check.publishedVersion) !== refresh) return;
+        if (!refresh && (state.dirty || check.draftRevision !== state.selected.version)) return;
+        state[refresh ? 'refreshCheck' : 'check'] = check;
         if (state.drawerOpen && state.drawerMode === 'quality') m.render();
-        if (['queued', 'running'].includes(state.check.status) && visible()) {
-            state.pollTimer = setTimeout(() => pollCheck(id).catch(error => app.toast(error.message, 'error')), 1200);
+        if (['queued', 'running'].includes(check.status) && visible()) {
+            state[timer] = setTimeout(() => pollCheck(id, refresh).catch(error => app.toast(error.message, 'error')), 1200);
         }
     }
 
@@ -155,16 +171,27 @@
     async function publish() {
         editable();
         await ensureSaved();
-        if (!state.check || state.check.status !== 'passed' || !state.check.complete) {
+        if (state.check?.draftRevision !== state.selected.version || state.check.status !== 'passed' || !state.check.complete) {
             throw new Error('请先点击“检查”完成当前草稿的全量校验，并处理所有阻断项后再发布。');
         }
-        const warnings = state.check.report?.warnings || [];
-        m.dialog('发布模型版本', `<p class="modeling-dialog-note">发布后将生成不可变的正式口径版本，供图表、透视表、仪表盘及共享人员稳定复用；已有分析视图保持原固定版本不受影响。</p>${warnings.map((warning, index) => `${m.checkbox(`warning${index}`, warning.message)}${m.input(`reason${index}`, '接受此警告的业务原因', '', 'maxlength="1000" required')}`).join('')}${m.checkbox('confirm', '已核对表粒度、关联关系、指标口径及检查结果，确认正式发布')}`, async form => {
+        const checked = state.check;
+        const currentReview = m.capture('publish-review');
+        let reviewSelector = '';
+        if (state.selected.scope === 'shared') {
+            const data = await request(path(`/checks/${encodeURIComponent(checked.id)}`));
+            if (!currentReview() || state.check?.id !== checked.id) return;
+            const reviews = data.check.approvedReviews || [];
+            if (!reviews.length) throw new Error('请从“共享与复核”为当前检查和原共享范围发起复核，获批后再发布。');
+            reviewSelector = m.select('reviewId', '本次检查已通过的业务复核', reviews.map(item => [item.id, `复核人 ${item.reviewer_id} · ${item.reviewed_at} · ${item.id}`]), reviews[0].id);
+        }
+        const warnings = checked.report?.warnings || [];
+        m.dialog('发布模型版本', `${reviewSelector}<p class="modeling-dialog-note">发布后将生成不可变的正式口径版本，供图表、透视表、仪表盘及共享人员稳定复用；已有分析视图保持原固定版本不受影响。</p>${warnings.map((warning, index) => `${m.checkbox(`warning${index}`, warning.message)}${m.input(`reason${index}`, '接受此警告的业务原因', '', 'maxlength="1000" required')}`).join('')}${m.checkbox('confirm', '已核对表粒度、关联关系、指标口径及检查结果，确认正式发布')}`, async form => {
             if (!m.checked(form, 'confirm') || warnings.some((_, index) => !m.checked(form, `warning${index}`))) {
                 throw new Error('请勾选发布确认项，并逐条确认可接受的质量警告及原因。');
             }
+            if (!currentReview() || state.dirty || state.check?.id !== checked.id) throw new Error('检查状态已变化，请重新确认。');
             const current = m.capture('publish');
-            const data = await request(path('/publish'), json({ expectedVersion: state.selected.version, checkId: state.check.id, requestKey: m.key(), warningAcceptance: warnings.map((warning, index) => ({ code: warning.code, relationId: warning.relationId || null, metricId: warning.metricId || null, reason: m.value(form, `reason${index}`) })) }));
+            const data = await request(path('/publish'), json({ expectedVersion: state.selected.version, checkId: checked.id, ...(reviewSelector ? { reviewId: m.value(form, 'reviewId') } : {}), requestKey: m.key(), warningAcceptance: warnings.map((warning, index) => ({ code: warning.code, relationId: warning.relationId || null, metricId: warning.metricId || null, reason: m.value(form, `reason${index}`) })) }));
             if (!current()) return;
             state.selected.publishedVersion = data.version.version;
             app.toast('模型正式版本已发布。', 'success');
@@ -173,31 +200,40 @@
     }
 
     async function pollRun(id) {
-        m.stopPolling();
+        clearTimeout(state.pollTimer);
         const current = m.capture('run');
         const data = await request(`/async-queries/${encodeURIComponent(id)}`);
         if (!current()) return;
         state.run = data.job || data;
         m.renderRun();
+        await m.restoreSavedDisplay?.(state.run);
+        if (!current() || state.run?.id !== id) return;
         if (['queued', 'running', 'retry_wait', 'cancelling'].includes(state.run.status) && visible()) {
             state.pollTimer = setTimeout(() => pollRun(id).catch(error => app.toast(error.message, 'error')), 1200);
         }
     }
 
     async function ensureCheckedForTrial() {
-        if (state.check?.status === 'passed') return;
+        if (state.check?.status === 'passed' && state.check.complete && state.check.draftRevision === state.selected.version) return;
         if (state.selected.migrationOrigin && !state.selected.publishedVersion) {
             throw new Error('迁移草稿首次试算前，请先点击顶部“检查”完成新旧探索对照。');
         }
         const current = m.capture('trial-precheck');
+        const ensureCurrent = () => { if (!current()) throw new Error('试算期间草稿已变化，请重新试算。'); };
         const created = await request(path('/checks'), json({ expectedVersion: state.selected.version, requestKey: m.key() }));
-        if (!current()) return;
+        ensureCurrent();
         state.check = created.check;
         for (let attempt = 0; attempt < 25 && ['queued', 'running'].includes(state.check?.status); attempt++) {
             await new Promise(resolve => setTimeout(resolve, 400));
-            const polled = await request(path(`/checks/${encodeURIComponent(state.check.id)}`));
-            if (!current()) return;
+            ensureCurrent();
+            const polled = await request(path(`/checks/${encodeURIComponent(created.check.id)}`));
+            ensureCurrent();
             state.check = polled.check;
+        }
+        if (['queued', 'running'].includes(state.check?.status)) {
+            state.drawerMode = 'quality'; state.drawerOpen = true; m.render();
+            void pollCheck(state.check.id).catch(error => app.toast(error.message, 'error'));
+            throw new Error('全量检查仍在进行，请在检查完成后再试算。');
         }
         if (state.check?.status !== 'passed') {
             state.drawerMode = 'quality';
@@ -340,6 +376,7 @@
         const data = await request(path('/archive'), json({ expectedVersion: state.selected.version, archived }));
         if (!current()) return;
         state.selected = data.model;
+        state.check = data.model.latestCheck || null;
         m.render();
     }
 
@@ -354,6 +391,7 @@
 
     async function action(actionName, id) {
         if (['goto-analysis', 'goto-analysis-empty', 'goto-analysis-editor'].includes(actionName)) return switchToDataAnalysis();
+        if (actionName === 'retry-detail') return loadModel(state.selected.id, { force: true });
         if (actionName === 'refresh-list') return loadList();
         if (actionName === 'reset-filters') {
             state.search = ''; state.ownership = 'all'; state.lifecycle = 'all'; state.availability = 'all'; state.listPage = 1;
@@ -647,6 +685,7 @@
             m.mount();
             m.render();
             void loadList().catch(error => app.toast(error.message, 'error'));
+            if (state.refreshCheck && ['queued', 'running'].includes(state.refreshCheck.status)) void pollCheck(state.refreshCheck.id, true).catch(error => app.toast(error.message, 'error'));
             if (state.nodeJob && ['queued', 'running', 'retry_wait', 'cancelling'].includes(state.nodeJob.status)) void m.resumeNodeJob().catch(error => app.toast(error.message, 'error'));
             if (state.run && ['queued', 'running', 'retry_wait', 'cancelling'].includes(state.run.status)) void pollRun(state.run.id).catch(error => app.toast(error.message, 'error'));
             else if (state.check && ['queued', 'running'].includes(state.check.status)) void pollCheck(state.check.id).catch(error => app.toast(error.message, 'error'));
@@ -657,6 +696,7 @@
     document.addEventListener('visibilitychange', () => {
         m.stopPolling();
         if (!visible()) return;
+        if (state.refreshCheck && ['queued', 'running'].includes(state.refreshCheck.status)) void pollCheck(state.refreshCheck.id, true).catch(error => app.toast(error.message, 'error'));
         if (state.nodeJob && ['queued', 'running', 'retry_wait', 'cancelling'].includes(state.nodeJob.status)) void m.resumeNodeJob().catch(error => app.toast(error.message, 'error'));
         if (state.run && ['queued', 'running', 'retry_wait', 'cancelling'].includes(state.run.status)) void pollRun(state.run.id).catch(error => app.toast(error.message, 'error'));
         else if (state.check && ['queued', 'running'].includes(state.check.status)) void pollCheck(state.check.id).catch(error => app.toast(error.message, 'error'));

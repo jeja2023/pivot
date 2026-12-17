@@ -1,11 +1,13 @@
+const { trackModelRequest } = require('../model-request-monitor');
 const { forwardChatCompletion } = require('../model-forwarder');
+const { acquireModelCapacity } = require('../model-runtime');
+const { auxiliaryTimeoutMs } = require('../model-timeouts');
 const { buildChatCompletionsUrl, buildModelHeaders } = require('../model-adapter');
 const { buildThinkingControlPayload, recordModelTokenUsage } = require('../models');
 const { estimateTokens } = require('../../llm');
 const {
     MEMORY_TYPES,
     MIN_MEMORY_CONTENT_CHARS,
-    MODEL_EXTRACTION_TIMEOUT_MS,
     MODEL_EXTRACTION_MAX_OUTPUT_TOKENS,
     MODEL_EXTRACTION_MAX_CANDIDATES,
     MODEL_EXTRACTION_DISABLED,
@@ -56,12 +58,12 @@ function buildEvidenceExcerpt(sourceText, requestedExcerpt, candidateContent) {
     const source = memoryUserText(sourceText).replace(/\s+/g, ' ').trim();
     const requested = String(requestedExcerpt || '').replace(/\s+/g, ' ').trim();
     const candidate = String(candidateContent || '').replace(/\s+/g, ' ').trim();
-    if (requested && source.includes(requested)) return requested.slice(0, 400);
-    if (candidate) {
-        const position = source.indexOf(candidate);
-        if (position >= 0) return source.slice(position, position + 400);
-    }
-    return '';
+    const excerpt = requested && source.includes(requested) && requested.length >= 4 ? requested
+        : candidate && source.includes(candidate) ? candidate : '';
+    if (!excerpt) return '';
+    const sentence = source.split(/(?<=[。！？!?；;])/u).find(part => part.includes(excerpt)) || source;
+    if (/[？?]|例如|比如|假设/.test(sentence) || (isTemporaryInstruction(sentence) && !isTemporaryInstruction(excerpt))) return '';
+    return excerpt.slice(0, 400);
 }
 
 function resolveCandidateEvidence(raw = {}, content = '', context = {}) {
@@ -212,24 +214,35 @@ async function extractMemoryCandidatesWithModel(messages = [], context = {}) {
     if (MODEL_EXTRACTION_DISABLED || !context.modelCfg?.url) return { candidates: [], completed: false, reason: 'disabled_or_unavailable' };
     const modelCfg = context.modelCfg;
     const url = buildChatCompletionsUrl(modelCfg.url);
-    const res = await forwardChatCompletion({
-        modelCfg,
-        user: context.user || null,
-        url,
-        headers: buildModelHeaders(modelCfg, { acceptJson: true }),
-        timeout: MODEL_EXTRACTION_TIMEOUT_MS,
-        signal: context.signal || null,
-        data: {
-            model: modelCfg.model_name || modelCfg.name || modelCfg.model || 'memory-extractor',
-            messages: buildExtractorMessages(sourceMessages),
-            temperature: 0,
-            stream: false,
-            max_tokens: MODEL_EXTRACTION_MAX_OUTPUT_TOKENS,
-            response_format: { type: 'json_object' },
-            // 抽取要求严格 JSON，思维链会挤占有限的输出预算并把 JSON 截断。
-            ...buildThinkingControlPayload(modelCfg)
-        }
-    });
+    const timeout = auxiliaryTimeoutMs();
+    const deadline = AbortSignal.timeout(timeout);
+    const monitored = trackModelRequest(modelCfg, { user: context.user, source: 'memory', taskId: context.sessionId,
+        signal: context.signal ? AbortSignal.any([context.signal, deadline]) : deadline });
+    const { signal } = monitored;
+    let res, releaseCapacity;
+    try {
+        releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass });
+        res = await forwardChatCompletion({
+            modelCfg,
+            user: context.user || null,
+            url,
+            headers: buildModelHeaders(modelCfg, { acceptJson: true }),
+            signal,
+            data: {
+                model: modelCfg.model_name || modelCfg.name || modelCfg.model || 'memory-extractor',
+                messages: buildExtractorMessages(sourceMessages),
+                temperature: 0,
+                stream: false,
+                max_tokens: MODEL_EXTRACTION_MAX_OUTPUT_TOKENS,
+                response_format: { type: 'json_object' },
+                // 抽取要求严格 JSON，思维链会挤占有限的输出预算并把 JSON 截断。
+                ...buildThinkingControlPayload(modelCfg)
+            }
+        });
+    } catch (error) {
+        if (deadline.aborted && !context.signal?.aborted) throw Object.assign(new Error('长期记忆模型抽取超时。'), { code: 'ECONNABORTED' });
+        throw error;
+    } finally { monitored.finish(); releaseCapacity?.(); }
     const parsed = parseExtractorJsonResult(extractModelMessageText(res.data));
     await recordMemoryExtractionUsage(context.user?.id, modelCfg, messages, res.data);
     return {
@@ -269,7 +282,7 @@ function buildCandidate({ type, governanceClass = '', retentionMode = '', factKe
 
 function splitMeaningfulLines(text) {
     return String(text || '')
-        .split(/[\r\n。！？!?；;]+/)
+        .split(/[\r\n。！!；;]+|(?<=[?？])/u)
         .map(line => line.trim())
         .filter(line => line.length >= MIN_MEMORY_CONTENT_CHARS)
         .slice(0, 20);
@@ -318,7 +331,7 @@ function extractMemoryCandidatesFromMessages(messages = [], context = {}) {
                     sourceEvidence: [{ messageId: message.id, excerpt: line }],
                     origin: MEMORY_ORIGINS.automatic,
                     assertedBy: MEMORY_ASSERTED_BY.user
-                }), line, { ...context, sessionId: sourceSessionId });
+                }), line, { ...context, sessionId: sourceSessionId, scopeEvidence: memoryUserText(message.content) });
                 if (!candidate) return;
                 const parts = candidate.type === MEMORY_TYPES.preference ? splitResponsePreference(candidate.content) : [candidate.content];
                 parts.forEach(content => candidates.push({ ...candidate, content,

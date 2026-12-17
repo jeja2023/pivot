@@ -126,7 +126,7 @@ async function getOutputDownload({ userId, outputId, sourceModule = '' }) {
         SELECT o.*
         FROM document_outputs o
         JOIN document_jobs j ON j.id = o.job_id AND j.user_id = o.user_id
-        WHERE o.id = ? AND o.status = ? ${sourceModule ? 'AND j.source_module = ?' : ''}
+        WHERE o.id = ? AND o.status = ? AND (o.expires_at IS NULL OR o.expires_at > NOW()) ${sourceModule ? 'AND j.source_module = ?' : ''}
     `, sourceModule
         ? [Number.parseInt(outputId, 10), 'ready', sourceModule]
         : [Number.parseInt(outputId, 10), 'ready']);

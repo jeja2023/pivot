@@ -17,6 +17,7 @@ function ir(job) {
         { type: 'paragraph', text: `数据集：${job.datasetId}；数据版本：${job.sourceRevision}；统计窗口：${result.window.start || '无'} 至 ${result.window.end || '无'}；规则版本：${result.ruleVersion}；时区偏移：${result.window.timezoneOffsetMinutes} 分钟。` },
         { type: 'paragraph', text: `源记录 ${result.counts.source} 行；纳入 ${result.counts.accepted} 行；无效 ${result.counts.invalid} 行；重复排除 ${result.counts.duplicates} 行；取消 ${result.counts.cancelled} 行；范围外 ${result.counts.outsideScope} 行；内部转账排除 ${result.counts.internalTransfers} 行。` },
         ...(result.source?.truncated ? [{ type: 'paragraph', text: '数据集标记为已截断。本报告仅覆盖已导入的流水。' }] : []),
+        ...(result.counts.missingTransactionId ? [{ type: 'paragraph', text: `${result.counts.missingTransactionId} 行无交易编号，已保留且未按编号去重。` }] : []),
         ...(result.counts.conflictRows || result.counts.balanceWarnings || result.counts.dateOnly ? [{ type: 'paragraph',
             text: `交易编号冲突待核对 ${result.counts.conflictRows || 0} 行。余额待核对 ${result.counts.balanceWarnings || 0} 行。仅有日期 ${result.counts.dateOnly || 0} 行。` }] : []),
         { type: 'heading', level: 2, text: '币种收支概览' }, table(['币种', '收入', '支出', '净流量', '笔数'], result.currencies.map(row => [row.currency, row.income, row.expense, row.net, row.count])),

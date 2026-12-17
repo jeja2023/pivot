@@ -38,7 +38,7 @@ const {
     isCacheableDagTool
 } = require('./agent-dag-cache');
 const { verifyTaskOutcome } = require('./agent-verification');
-const { buildDagFallbackFinalAnswer, buildIncompleteDagAnswer, extractReadableDagOutput } = require('./agent-dag-results');
+const { summarizeDagResults, buildDagFallbackFinalAnswer, buildIncompleteDagAnswer, extractReadableDagOutput } = require('./agent-dag-results');
 const { collectDagKnowledgeObservations, assertKnowledgeNodeOutput, assertDagKnowledgeCurrent } = require('./agent-dag-knowledge');
 const { restoreDagStates } = require('./agent-dag-state');
 const { inheritDagEvidence, packKnowledgeOutput, unpackKnowledgeOutput } = require('./knowledge-evidence-lineage');
@@ -272,7 +272,7 @@ async function executeDagNodeWithPolicy({ run, user, modelCfg, node, resolvedInp
                 e.recoveryApprovalTool = e.recoveryApprovalTool || node.tool;
                 throw e;
             }
-            if (['AGENT_APPROVAL_REQUIRED', 'AGENT_RUN_CANCELLED', 'AGENT_TIMEOUT', 'KNOWLEDGE_SOURCE_UNAVAILABLE'].includes(e.code)) throw e;
+            if (['AGENT_APPROVAL_REQUIRED', 'AGENT_RUN_CANCELLED', 'AGENT_TIMEOUT', 'MODEL_ADMIN_STOPPED', 'KNOWLEDGE_SOURCE_UNAVAILABLE'].includes(e.code)) throw e;
             lastError = e;
             if (e.code === 'AGENT_NODE_TIMEOUT') break;
             await deps.insertStep(run.id, (await listRunSteps(run.id)).length + 1, {
@@ -337,6 +337,8 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
     const metadata = deps.getRunMetadata(run);
     const dagSpec = normalizeDagSpec(metadata.dagSpec || metadata.dag || {});
     const dagInputs = normalizeDagRunInputs(metadata.dagInputs || metadata.inputs || {});
+    const rerunNodes = new Set(metadata.rerunFromRunId && metadata.rerunFromRunId === run.parent_run_id &&
+        Array.isArray(metadata.rerunNodeIds) ? metadata.rerunNodeIds : []);
     const reusedDagNodes = metadata.reusedDagNodes && typeof metadata.reusedDagNodes === 'object' ? metadata.reusedDagNodes : {};
     if (!dagSpec.nodes.length) {
         throw new Error('DAG 模式至少需要一个有效节点。');
@@ -495,7 +497,13 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
             runnable.push(node);
         }
 
-        for (const node of runnable.slice(0, Math.max(0, (deps.dagNodeConcurrency || 4) - activeNodes.size))) {
+        // 同一运行只有一个等待入口。串行接纳会挂起运行的节点，避免同时创建多个待办。
+        const canSuspend = node => ['workflow.approval', 'workflow.delay', 'workflow.subworkflow'].includes(node.tool);
+        let suspending = [...activeNodes.keys()].some(id => canSuspend(nodeMap.get(id)));
+        for (const node of runnable) {
+            if (activeNodes.size >= (deps.dagNodeConcurrency || 4)) break;
+            if (canSuspend(node) && suspending) continue;
+            if (canSuspend(node)) suspending = true;
             const execution = (async () => {
             batchSignal.throwIfAborted();
             deps.taskBudget?.consumeStep();
@@ -680,9 +688,9 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
                         }
                     })
                     : null;
-                // 用户明确整项重跑时重新计算，仍允许新结果更新缓存。
+                // 整项及指定范围内的节点均重新计算，仍允许新结果更新缓存。
                 const fullRerun = metadata.fullRerunFromRunId && metadata.fullRerunFromRunId === run.parent_run_id;
-                const cachedHit = cacheKey && !fullRerun ? getCachedNodeOutput(cacheKey) : null;
+                const cachedHit = cacheKey && !fullRerun && !rerunNodes.has(node.id) ? getCachedNodeOutput(cacheKey) : null;
                 if (cachedHit && cachedHit.hit) {
                     recordDagCacheResult('hit');
                     recordDagNodeResult({ tool: node.tool, status: 'cached' });
@@ -905,13 +913,7 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
         }
     }
 
-    const failedNodes = dagSpec.nodes.filter(node => ['error', 'continued_error'].includes(states.get(node.id)?.status));
-    const incompleteResultNodes = dagSpec.nodes.filter(node => (
-        String(node.tool || '') === 'agent.content_review'
-        && states.get(node.id)?.status === 'completed'
-        && states.get(node.id)?.output?.reviewComplete === false
-    ));
-    const skippedNodes = dagSpec.nodes.filter(node => states.get(node.id)?.status === 'skipped');
+    const { failedNodes, skippedNodes, incompleteResultNodes, answer, partial } = summarizeDagResults(dagSpec, states);
     if (failedNodes.length || skippedNodes.length || incompleteResultNodes.length) {
         await deps.insertStep(run.id, stepIndex, {
             type: 'control',
@@ -932,11 +934,6 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
     }
 
     await assertDagKnowledgeCurrent(dagSpec.nodes, states, user, run, deps);
-    const answer = buildIncompleteDagAnswer(dagSpec, states)
-        || buildDagFallbackFinalAnswer(dagSpec, states)
-        || `工作流执行完成，共 ${dagSpec.nodes.length} 个节点。`;
-    // 路由未命中跳过属于预期控制流，不能将成功路由的工作流判定为部分完成结果。
-    const partial = failedNodes.length > 0 || incompleteResultNodes.length > 0;
     await deps.assertRunNotCancelled(run.id);
     await deps.updateRun(run.id, { status: 'verifying', updated_at: getBeijingTimestamp() });
     const buildFinalState = report => {

@@ -3,7 +3,7 @@
     const schema = window.Pivot.moduleApi('mindmaps.document');
     const $ = id => document.getElementById(id);
     function create(context) {
-        const { state, dialog, closeDialog, escape, changed } = context;
+        const { state, dialog, closeDialog, escape, changed, randomId } = context;
         let sequence = []; let position = 0; let presentation = false;
         let aiContext; let aiResult; let dataResult;
         let sharingConfig; let organizeRow; let dataSource; let themes;
@@ -370,7 +370,7 @@
         </div>
         <div class="mm-dimension-hint-box">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2"><circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>
-            <span>提示：重名模板将自动覆盖更新已有同名快照。</span>
+            <span>同名时将更新最近保存的模板。需要保留旧内容时，请填写新名称。</span>
         </div>
     </div>
 
@@ -537,6 +537,14 @@
                     void dialog('检查数据导图', `<p>${escape(dataResult.source.description)}</p><pre>${escape(schema.markdown(dataResult))}</pre><button type="button" class="btn-primary" data-mm-action="data-save">保存为新导图</button>`); return true;
                 }
                 if (name === 'data-save') { if (!dataResult) throw new Error('请先生成数据预览。'); await context.create(dataResult); dataResult = null; closeDialog(); return true; }
+                if (name === 'ai-branch-retry') {
+                    if (!aiContext || state.active?.id !== aiContext.artifactId || JSON.stringify(state.document) !== aiContext.signature) throw new Error('导图已更新，请重新选择分支。');
+                    state.editor.focus(aiContext.nodeId, false);
+                    const prompt = aiContext.prompt;
+                    await this.action(aiContext.mode === 'expand' ? 'ai-expand' : 'ai-summarize');
+                    $('mindmap-branch-prompt').value = prompt;
+                    return true;
+                }
                 if (name === 'ai-expand' || name === 'ai-summarize') {
                     const nodeId = state.editor.selection(); if (!nodeId) throw new Error('请先选择一个节点。');
                     await context.save();
@@ -624,6 +632,7 @@
                     if (statusBar) statusBar.textContent = aiContext?.mode === 'summarize' ? '正在分析分支内容并提炼核心摘要…' : '正在分析分支上下文并生成子分支…';
                     const sequence = state.dialogSequence;
                     state.aiController = new AbortController();
+                    aiContext.prompt = $('mindmap-branch-prompt')?.value || '';
                     let result;
                     try {
                         result = await context.request('/ai', {
@@ -632,7 +641,7 @@
                                 artifactId: aiContext.artifactId,
                                 nodeId: aiContext.nodeId,
                                 expectedVersionId: aiContext.versionId,
-                                prompt: $('mindmap-branch-prompt')?.value || ''
+                                prompt: aiContext.prompt
                             }),
                             signal: state.aiController.signal
                         });
@@ -676,7 +685,7 @@
     <div class="mm-modal-footer">
         <span class="mm-footer-hint">${isSummarize ? '可在属性面板中随时修改该节点的备注' : '应用后可在画布中继续编辑与调整位置'}</span>
         <div class="mm-footer-btns">
-            <button class="btn-secondary mm-modal-cancel" type="button" data-mm-action="dialog-close">返回重试</button>
+            <button class="btn-secondary mm-modal-cancel" type="button" data-mm-action="ai-branch-retry">返回重试</button>
             <button class="btn-primary mm-modal-submit" type="button" data-mm-action="ai-branch-apply" aria-label="应用到原分支">
                 <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2"><polyline points="20 6 9 17 4 12"/></svg>
                 <span>应用到原分支</span>
@@ -692,7 +701,7 @@
                     const next = schema.normalize(state.document); let target; (function find(node) { if (node.id === aiContext.nodeId) target = node; node.children.forEach(find); })(next.tree);
                     if (aiContext.mode === 'summarize') next.presentation.nodes[target.id] = { ...next.presentation.nodes[target.id], note: aiResult.summary };
                     else {
-                        const remap = node => ({ id: `node-${window.crypto.randomUUID()}`, text: node.text, children: node.children.map(remap) });
+                        const remap = node => ({ id: `node-${randomId()}`, text: node.text, children: node.children.map(remap) });
                         const additions = aiResult.document.tree.children; if (!additions.length) throw new Error('模型没有返回可添加的子分支，请重新生成。');
                         target.children.push(...additions.map(remap));
                     }
@@ -715,7 +724,7 @@
                 if (name === 'summaries') { summaries(); return true; }
                 if (name === 'summary-add' || name === 'summary-remove') {
                     const next = schema.normalize(state.document);
-                    if (name === 'summary-add') next.summaries.push({ id: `summary-${window.crypto.randomUUID()}`, parentId: $('mindmap-summary-parent').value, start: Number($('mindmap-summary-start').value) - 1, end: Number($('mindmap-summary-end').value) - 1, text: $('mindmap-summary-text').value });
+                    if (name === 'summary-add') next.summaries.push({ id: `summary-${randomId()}`, parentId: $('mindmap-summary-parent').value, start: Number($('mindmap-summary-start').value) - 1, end: Number($('mindmap-summary-end').value) - 1, text: $('mindmap-summary-text').value });
                     else next.summaries.splice(Number(button.dataset.mmIndex), 1);
                     apply(next); summaries(); return true;
                 }

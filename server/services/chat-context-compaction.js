@@ -1,13 +1,12 @@
 'use strict';
 
 const { randomUUID } = require('node:crypto');
-const { KeyedConcurrencyGuard, withTimeout } = require('./concurrency');
+const { KeyedConcurrencyGuard } = require('./concurrency');
 const { getBackgroundRuntimeConfig } = require('./runtime-settings');
 const { buildCompactionPlan, SUMMARY_PREFIX } = require('./chat-context-compaction-plan');
 const repository = require('../repositories/chat-context-compaction');
 const { logger } = require('../logger');
 
-const TIMEOUT_MS = Math.max(15000, Number.parseInt(process.env.MEMORY_COMPRESSION_TIMEOUT_MS, 10) || 180000);
 const SEND_WAIT_MS = 1500;
 const BACKGROUND_TRIGGER_RATIO = 0.9;
 const RECENT_JOB_TTL_MS = 300000;
@@ -117,7 +116,7 @@ async function summarizePlan(plan, modelCfg, user, signal) {
     for (const batch of batches) {
         signal.throwIfAborted();
         const result = await callModelTextWithBudget({ modelCfg, user, messages: [system, userMessage(summary, batch)],
-            source: 'chat_compaction', maxTokens: outputLimit, temperature: 0, signal, timeout: TIMEOUT_MS });
+            source: 'chat_compaction', maxTokens: outputLimit, temperature: 0, signal });
         summary = sanitizeUserVisibleText(typeof result.content === 'string' ? result.content : '').replace(/^【短期会话记忆摘要】：\s*/, '').trim();
         if (!/[\p{L}\p{N}]/u.test(summary) || result.truncated || estimateTokens(summary) > outputLimit) {
             throw compactionError('COMPACTION_SUMMARY_INVALID', '模型未返回可用的完整摘要，原上下文已保留。');
@@ -167,7 +166,7 @@ function startCompaction(sessionId, userId, modelCfg, options = {}) {
     // 每次应用一个快照。租约超时或另一进程抢先提交时，由数据库提交前复核阻止重复归档。
     const job = { id: randomUUID(), key, status: 'running', result: null, tracked: Boolean(options.force) };
     runningBySession.set(key, job);
-    job.promise = guard.run(key, () => withTimeout(signal => executeSessionCompaction(sessionId, userId, modelCfg, options, signal), TIMEOUT_MS, '记忆压缩'))
+    job.promise = guard.run(key, () => executeSessionCompaction(sessionId, userId, modelCfg, options, options.signal || new AbortController().signal))
         .then(result => {
             job.result = result.skipped ? result : result.value;
             job.status = job.result.compressed ? 'completed' : 'skipped';

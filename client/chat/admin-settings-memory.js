@@ -295,14 +295,15 @@ function renderMemorySource(data = {}, options = {}) {
         </div>
         ${evidence.length ? `<div class="memory-source-list">${evidence.map(item => {
             const pendingReview = Boolean(item.reviewRequiredAt);
+            const canConfirmRun = pendingReview && item.sourceKind === 'agent_run' && item.sourceRef;
             const canConfirmMessage = pendingReview && item.sourceKind === 'message' && item.sourceRef;
             const canConfirmKnowledge = pendingReview && item.sourceKind === 'knowledge_document' && /^knowledge_document:\d+$/.test(item.sourceRef || '');
             const canConfirmWorkflow = pendingReview && item.sourceKind === 'agent_workflow' && /^agent_workflow:\d+$/.test(item.sourceRef || '');
             const canConfirmSkill = pendingReview && item.sourceKind === 'agent_skill' && /^agent_skill:[A-Za-z0-9._-]{1,64}$/.test(item.sourceRef || '');
             const canConfirmWorkspace = pendingReview && item.sourceKind === 'workspace' && /^workspace:[A-Za-z0-9._-]{1,64}:[A-Za-z0-9._-]{1,64}$/.test(item.sourceRef || '');
-            const sourceLabel = canConfirmKnowledge ? '知识文档' : canConfirmWorkflow ? '工作流' : canConfirmSkill ? '技能' : canConfirmWorkspace ? '代码工作区' : '消息';
-            const sourceKind = canConfirmKnowledge ? 'knowledge_document' : canConfirmWorkflow ? 'agent_workflow' : canConfirmSkill ? 'agent_skill' : canConfirmWorkspace ? 'workspace' : 'message';
-            const reviewControl = canConfirmMessage || canConfirmKnowledge || canConfirmWorkflow || canConfirmSkill || canConfirmWorkspace
+            const sourceLabel = canConfirmRun ? '任务' : canConfirmKnowledge ? '知识文档' : canConfirmWorkflow ? '工作流' : canConfirmSkill ? '技能' : canConfirmWorkspace ? '代码工作区' : '消息';
+            const sourceKind = canConfirmRun ? 'agent_run' : canConfirmKnowledge ? 'knowledge_document' : canConfirmWorkflow ? 'agent_workflow' : canConfirmSkill ? 'agent_skill' : canConfirmWorkspace ? 'workspace' : 'message';
+            const reviewControl = canConfirmRun || canConfirmMessage || canConfirmKnowledge || canConfirmWorkflow || canConfirmSkill || canConfirmWorkspace
                 ? `<button class="btn-primary" type="button" data-memory-source-review="1" data-memory-id="${escapeHtml(String(options.memoryId || ''))}" data-source-kind="${sourceKind}" data-source-ref="${escapeHtml(item.sourceRef)}">确认当前${sourceLabel}来源</button>`
                 : pendingReview
                     ? '<p class="muted">此来源需由受控连接器提供当前内容后完成复核。</p>'
@@ -359,7 +360,7 @@ window.Pivot.legacy.openMemorySourceModal = async function(memoryId, options = {
                                 : button.dataset.sourceKind === 'workspace'
                                     ? await approveWorkspaceSourceReview(memoryId, button.dataset.sourceRef)
                                 : await approveMemorySourceReview(memoryId, button.dataset.sourceKind, button.dataset.sourceRef);
-                    showToast(result.activated ? '来源复核完成，记忆已恢复活跃' : `该来源已复核，仍有 ${Number(result.reviewRemaining || 0)} 个来源待确认`);
+                    showToast(result.activated ? '来源复核完成，记忆已恢复活跃' : !result.reviewRemaining ? '来源已复核，保留原启停或待确认状态' : `该来源已复核，仍有 ${Number(result.reviewRemaining || 0)} 个来源待确认`);
                     await window.Pivot.legacy.openMemorySourceModal(memoryId, options);
                     await window.Pivot?.getModule?.('settings.memory')?.loadMemories?.();
                 } catch (error) {
@@ -602,7 +603,9 @@ function renderProductMemoryRows(memories = []) {
                     <button class="btn-secondary memory-source-btn" data-memory-action="source" data-memory-id="${memory.id}" ${(memory.sourceMessageIds?.length || memory.hasSourceEvidence || memory.status === 'review_required') ? '' : 'disabled'}>来源</button>
                     <button class="btn-secondary" data-memory-action="usage" data-memory-id="${memory.id}">使用记录</button>
                     <button class="btn-secondary" data-memory-action="edit" data-memory-id="${memory.id}">编辑</button>
-                    ${memory.status === 'active'
+                    ${memory.status === 'deleted' || memory.revocationReason === 'superseded'
+                        ? '<button class="btn-secondary" disabled>历史记录</button>'
+                        : memory.status === 'active'
                         ? `<button class="btn-secondary" data-memory-action="disable" data-memory-id="${memory.id}">禁用</button>`
                         : memory.status === 'pending'
                             ? `<button class="btn-primary" data-memory-action="restore" data-memory-id="${memory.id}">确认</button>`
@@ -692,6 +695,7 @@ function renderMemoryEvaluation(runs = []) {
             const irrelevantNum = Number(latest.irrelevantRate || 0);
             const metrics = [
                 ['评测用例', Number(latest.cases || 0), 'normal'],
+                ['执行失败', Number(latest.errors || 0), latest.errors ? 'danger' : 'normal'],
                 ['用例通过率', latest.passRate == null ? '-' : `${Math.round(passRateNum * 100)}%`, passRateNum >= 0.8 ? 'good' : 'warn'],
                 ['Recall@8', latest.recallAt8 == null ? '-' : `${Math.round(recallNum * 100)}%`, recallNum >= 0.8 ? 'good' : 'warn'],
                 ['无关注入率', latest.irrelevantRate == null ? '-' : `${Math.round(irrelevantNum * 100)}%`, irrelevantNum <= 0.1 ? 'good' : 'warn'],
@@ -711,7 +715,7 @@ function renderMemoryEvaluation(runs = []) {
                 <span class="memory-evaluation-run" title="创建时间: ${escapeHtml(run.createdAt || '')} | 耗时: ${escapeHtml(String(run.durationMs || '-'))}ms">
                     <span class="run-badge">#${escapeHtml(String(run.id))}</span>
                     <span class="run-time">${escapeHtml(run.createdAt ? run.createdAt.slice(5, 16) : '')}</span>
-                    <span class="run-score">${escapeHtml(String(run.summary?.passed || 0))}/${escapeHtml(String(run.summary?.cases || 0))} 通过</span>
+                    <span class="run-score">${escapeHtml(String(run.summary?.passed || 0))}/${escapeHtml(String(run.summary?.evaluated ?? run.summary?.cases ?? 0))} 通过</span>
                 </span>
             `).join('')
             : '<span class="memory-eval-runs-empty">暂无历史运行记录。创建用例后即可运行当前账号的记忆检索评测。</span>');
@@ -739,6 +743,9 @@ function renderMemoryEvaluationCases(cases = []) {
                 <div class="case-header-row">
                     <strong class="case-name">${escapeHtml(item.name || '')}</strong>
                     <div class="case-tags">
+                        ${item.expectsNoMemory ? '<span class="case-tag tag-expected">不应召回</span>' : ''}
+                        ${item.scope?.sessionId ? `<span class="case-tag">会话 ${escapeHtml(item.scope.sessionId)}</span>` : ''}
+                        ${item.scope?.projectId ? `<span class="case-tag">项目 ${escapeHtml(item.scope.projectId)}</span>` : ''}
                         ${item.expectedMemoryIds && item.expectedMemoryIds.length ? `<span class="case-tag tag-expected">期望: ${escapeHtml(item.expectedMemoryIds.join(', '))}</span>` : ''}
                         ${item.forbiddenMemoryIds && item.forbiddenMemoryIds.length ? `<span class="case-tag tag-forbidden">禁止: ${escapeHtml(item.forbiddenMemoryIds.join(', '))}</span>` : ''}
                     </div>
@@ -804,6 +811,9 @@ function fillMemoryEvaluationForm(item) {
     document.getElementById('memory-evaluation-id').value = item.id || '';
     document.getElementById('memory-evaluation-name').value = item.name || '';
     document.getElementById('memory-evaluation-query').value = item.query || '';
+    document.getElementById('memory-evaluation-empty').checked = item.expectsNoMemory === true;
+    document.getElementById('memory-evaluation-session').value = item.scope?.sessionId || '';
+    document.getElementById('memory-evaluation-project').value = item.scope?.projectId || '';
     document.getElementById('memory-evaluation-expected').value = (item.expectedMemoryIds || []).join(',');
     document.getElementById('memory-evaluation-forbidden').value = (item.forbiddenMemoryIds || []).join(',');
     const submit = form.querySelector('button[type="submit"]');
@@ -867,19 +877,28 @@ function renderMemoryPagination(tab, total, currentPage) {
     });
 }
 
+let memoryListRequest = 0;
+
 window.Pivot.legacy.loadMemories = async function(page = pageState.memories || 1) {
     const toggle = document.getElementById('long-term-memory-toggle');
     const requestedPage = Math.max(1, Number.parseInt(page, 10) || 1);
     pageState.memories = requestedPage;
+    const request = ++memoryListRequest;
+    const owner = typeof currentUser === 'undefined' ? null : currentUser;
+    const key = memoryQueryParams(requestedPage).toString();
+    const current = () => request === memoryListRequest
+        && owner === (typeof currentUser === 'undefined' ? null : currentUser)
+        && key === memoryQueryParams(requestedPage).toString();
     try {
         const [memoriesRes, qualitySummary, jobsData, evaluationRuns, evaluationCases] = await Promise.all([
-            apiFetch(`${API_BASE}/memories?${memoryQueryParams(requestedPage).toString()}`),
+            apiFetch(`${API_BASE}/memories?${key}`),
             fetchMemoryQuality().catch(() => ({})),
             fetchMemoryJobs().catch(() => ({})),
             fetchMemoryEvaluationRuns().catch(() => []),
             fetchMemoryEvaluationCases().catch(() => [])
         ]);
         const data = await memoriesRes.json();
+        if (!current()) return;
         if (!memoriesRes.ok) throw new Error(data.error || '长期记忆加载失败');
         if (toggle) toggle.checked = data.enabled !== false;
         const total = Number(data.total || 0);
@@ -898,6 +917,7 @@ window.Pivot.legacy.loadMemories = async function(page = pageState.memories || 1
         currentMemoryEvaluationCases = evaluationCases;
         renderMemoryEvaluationCases(evaluationCases);
     } catch (e) {
+        if (!current()) return;
         renderMemoryPagination('memories', 0, 1);
         showToast(e.message || '长期记忆加载失败', 'error');
     }

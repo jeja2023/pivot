@@ -2,9 +2,12 @@ const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 
+const { withDocumentJobLock } = require('../../repositories/document-job-lock');
+const { runWithScopedSession } = require('../../db/scoped-session');
+const { readRegulationSource } = require('../regulations/extraction');
 const { query, queryOne, execute } = require('../../db/client');
 const { getBeijingTimestamp } = require('../../time');
-const { createKnowledgeDocumentFromUpload, scheduleKnowledgeDocumentIndexing } = require('../rag-documents');
+const knowledge = require('../rag-documents');
 const { createRegulationDocumentFromUpload } = require('../regulations');
 const { buildManagedPath, resolveStoredDocumentPath, tempRoot } = require('./paths');
 
@@ -29,6 +32,8 @@ function buildOcrSource(detail) {
         jobId: detail?.job?.id || null,
         contentRevision: Number(detail?.job?.contentRevision || 1),
         fileId: detail?.file?.id || null,
+        missingPages: detail.missingPages || [],
+        omittedPages: detail.job?.omittedPages || [],
         pages: (detail?.pages || []).map(page => ({
             pageId: page.id,
             pageNumber: Number(page.pageNumber || 0),
@@ -114,10 +119,13 @@ async function recordArtifactReference({ userId, outputId, target, referenceId }
     `, [userId, outputId, String(target || '').slice(0, 40), String(referenceId).slice(0, 120), getBeijingTimestamp()]);
 }
 
-function createDocumentDistributionService({ getJobDetail }) {
-    async function sendTextToTarget({ user, detail, target, options = {} }) {
+function createDocumentDistributionService({ getJobDetail, createKnowledgeDocumentFromUpload = knowledge.createKnowledgeDocumentFromUpload,
+    scheduleKnowledgeDocumentIndexing = knowledge.scheduleKnowledgeDocumentIndexing }) {
+    async function sendTextToTarget({ user, detail, target, options = {}, recordDelivery }) {
         const userId = user?.id;
-        const text = buildJobShareText(detail);
+        const text = [detail.missingPages?.length ? '本次缺失页：' + detail.missingPages.join('、') : '',
+            detail.job.omittedPages?.length ? '原件未选页：' + detail.job.omittedPages.join('、') : '',
+            buildJobShareText(detail)].filter(Boolean).join('\n\n');
         if (!text) {
             const error = new Error('暂无可分发的 OCR 文本。');
             error.status = 400;
@@ -130,7 +138,7 @@ function createDocumentDistributionService({ getJobDetail }) {
             let created;
             try {
                 const tags = Array.isArray(options.tags) ? options.tags : String(options.tags || 'ocr').split(/[;,\s]+/);
-                created = await createKnowledgeDocumentFromUpload({ userId, file: upload, collectionId: options.collectionId, tags: tags.filter(Boolean) });
+                created = await createKnowledgeDocumentFromUpload({ userId, file: upload, collectionId: options.collectionId, tags: tags.filter(Boolean), recordDelivery });
             } finally {
                 await cleanupTempUpload(upload);
             }
@@ -140,7 +148,16 @@ function createDocumentDistributionService({ getJobDetail }) {
         if (normalizedTarget === 'regulations' || normalizedTarget === 'regulation') {
             let created;
             try {
+                const sourceExtraction = await readRegulationSource(upload.path, upload.originalname, {
+                    extractText: async (_file, _mime, _name, params) => {
+                        params.onCoverage({ coverageComplete: true, sourcePageCount: detail.job.sourcePageCount || detail.pages.length,
+                            pages: detail.pages.map(page => ({ pageNumber: page.pageNumber, text: page.text, source: 'ocr' })) });
+                        return text;
+                    }
+                });
                 created = await createRegulationDocumentFromUpload({
+                    recordDelivery,
+                    sourceExtraction,
                     userId,
                     file: upload,
                     metadata: {
@@ -156,68 +173,110 @@ function createDocumentDistributionService({ getJobDetail }) {
             }
             return { target: 'regulations', documentId: created.document?.id || null, versionId: created.version?.id || null, articleCount: Array.isArray(created.articles) ? created.articles.length : 0, textLength: text.length, source: buildOcrSource(detail) };
         }
+        await cleanupTempUpload(upload);
         return { target: normalizedTarget || 'text', textLength: text.length, source: buildOcrSource(detail) };
     }
 
-    async function shareJobResult({ user, jobId, target, options = {}, sourceModule = '' }) {
-        const detail = await getJobDetail({ userId: user?.id, jobId, sourceModule });
-        if (!detail) return null;
-        const userId = user?.id;
-        const normalizedTarget = String(target || '').trim().toLowerCase().replace(/_/g, '-').slice(0, 40) || 'text';
-        const contentRevision = Math.max(Number(detail.job?.contentRevision || 1), 1);
-        const optionsHash = crypto.createHash('sha256').update(stableJson(options && typeof options === 'object' ? options : {})).digest('hex');
-        let record = await queryOne(`
-            SELECT * FROM document_distributions
-            WHERE user_id = ? AND job_id = ? AND target = ? AND content_revision = ? AND options_hash = ?
-        `, [userId, detail.job.id, normalizedTarget, contentRevision, optionsHash]);
-        if (record?.status === 'ready') return { ...parseJson(record.result_json, {}), idempotent: true };
-        if (record?.status === 'processing') {
-            const error = new Error('相同版本正在分发，请勿重复提交。');
-            error.code = 'DISTRIBUTION_IN_PROGRESS';
-            error.status = 409;
-            throw error;
+    async function shareJobResult(input) {
+        const jobId = Number(input.jobId);
+        const result = await withDocumentJobLock(jobId, async () => ({ share: await dispatchLocked(input) }));
+        if (!result) throw Object.assign(new Error('任务正在更新或分发，请稍后再试。'), { code: 'DISTRIBUTION_IN_PROGRESS', status: 409 });
+        return result.share;
+    }
+
+    async function dispatchLocked({ user, jobId, target, options = {}, sourceModule = '' }) {
+        const userId = user.id;
+        const detail = await getJobDetail({ userId, jobId, sourceModule });
+        if (!detail || !detail.job.isOwner) return null;
+        const normalized = String(target || '').trim().toLowerCase().replace(/_/g, '-');
+        const destination = ['knowledge', 'knowledge-base', 'rag'].includes(normalized) ? 'knowledge'
+            : ['regulation', 'regulations'].includes(normalized) ? 'regulations' : normalized;
+        if (!['knowledge', 'regulations', 'chat', 'text', 'official-writing'].includes(destination)) {
+            throw Object.assign(new Error('请选择有效的分发目标。'), { status: 400 });
         }
+        const { job } = detail;
+        const revision = job.contentRevision;
+        const reject = message => { throw Object.assign(new Error(message), { status: 409, code: 'DISTRIBUTION_NOT_READY' }); };
+        if (options.expectedRevision != null && Number(options.expectedRevision) !== revision) reject('正文已更新，请重新打开任务核对。');
+        if (!['succeeded', 'partial_success'].includes(job.status) || (job.reviewState === 'pending' && job.status !== 'partial_success')) reject('请等待任务结束并完成复核后再分发。');
+        const planned = job.result?.coverage?.plannedPages || detail.pages.map(p => p.pageNumber);
+        if (job.plannedPageCount && planned.length !== job.plannedPageCount) reject('计划页数不一致，请核对后重试。');
+        const pages = detail.pages.filter(p => planned.includes(p.pageNumber) && ['succeeded', 'text_extracted'].includes(p.processingState) && p.text.trim());
+        if (!pages.length || pages.some(p => p.ocrStatus === 'needs_review')) reject('请先核对待复核页面和空白内容。');
+        const missingPages = planned.filter(n => !pages.some(p => p.pageNumber === n));
+        if (job.sourceModule === 'ocr_app' && (missingPages.length || !job.coverageComplete || job.failedPageCount || job.status === 'partial_success')) {
+            if (!missingPages.length || destination !== 'knowledge' || options.confirmPartial !== true) reject('计划页面尚未全部完成，请补齐后再分发。');
+        }
+        if (destination === 'regulations' && job.omittedPages?.length) reject('法规入库需要完整原件，请处理全部页面。');
+        const selected = { ...detail, pages, missingPages };
+        const { expectedRevision: _revision, confirmPartial: _partial, ...keyOptions } = options;
+        const optionsHash = crypto.createHash('sha256').update(stableJson({ ...keyOptions, target: destination })).digest('hex');
+        const params = [userId, job.id, destination, revision, optionsHash];
+        const existing = await queryOne(`SELECT * FROM document_distributions WHERE user_id = ? AND job_id = ?
+            AND target = ? AND content_revision = ? AND options_hash = ?`, params);
+        const prior = parseJson(existing?.result_json);
+        if (existing?.status === 'ready') return { ...prior, distributionId: existing.id, idempotent: true };
         const now = getBeijingTimestamp();
-        if (record?.id) {
-            await execute(`UPDATE document_distributions SET status = 'processing', error_message = '', updated_at = ?, completed_at = NULL WHERE id = ?`, [now, record.id]);
-        } else {
-            const id = crypto.randomUUID();
-            await execute(`
-                INSERT INTO document_distributions (id, user_id, job_id, target, content_revision, options_hash, status, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, 'processing', ?, ?)
-                ON CONFLICT (user_id, job_id, target, content_revision, options_hash) DO NOTHING
-            `, [id, userId, detail.job.id, normalizedTarget, contentRevision, optionsHash, now, now]);
-        }
-        record = await queryOne(`
-            SELECT * FROM document_distributions
-            WHERE user_id = ? AND job_id = ? AND target = ? AND content_revision = ? AND options_hash = ?
-        `, [userId, detail.job.id, normalizedTarget, contentRevision, optionsHash]);
-        if (!record || record.status !== 'processing') {
-            if (record?.status === 'ready') return { ...parseJson(record.result_json, {}), idempotent: true };
-            const error = new Error('相同版本正在分发，请勿重复提交。');
-            error.code = 'DISTRIBUTION_IN_PROGRESS';
-            error.status = 409;
-            throw error;
-        }
+        const token = crypto.randomUUID();
+        const claim = JSON.stringify({ token });
+        const id = existing?.id || crypto.randomUUID();
+        // 锁连接断开后由下一次请求接管。目标事务同时登记回执，防止重复创建。
+        const acquired = await queryOne(`INSERT INTO document_distributions
+            (id, user_id, job_id, target, content_revision, options_hash, status, result_json, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, 'processing', ?, ?, ?)
+            ON CONFLICT (user_id, job_id, target, content_revision, options_hash) DO UPDATE
+            SET status = 'processing', error_message = '', updated_at = EXCLUDED.updated_at,
+                result_json = EXCLUDED.result_json, completed_at = NULL
+            WHERE document_distributions.status <> 'ready' AND document_distributions.result_json = ?
+            RETURNING id`, [id, ...params, JSON.stringify(prior.documentId ? prior : { token }), now, now, existing?.result_json || '{}']);
+        if (!acquired) reject('该版本已由另一请求处理，请刷新后核对。');
+        const source = buildOcrSource(selected);
+        const recordDelivery = async (trx, received) => {
+            const changed = await trx.execute(`UPDATE document_distributions SET result_json = ?, updated_at = ?
+                WHERE id = ? AND status = 'processing' AND result_json = ?`,
+            [JSON.stringify({ target: destination, source, ...received }), getBeijingTimestamp(), id, claim]);
+            if (changed !== 1) reject('分发状态发生变化，请重新核对。');
+        };
         try {
-            const result = await sendTextToTarget({ user, detail, target: normalizedTarget, options });
-            const completedAt = getBeijingTimestamp();
-            await execute(`UPDATE document_distributions SET status = 'ready', result_json = ?, error_message = '', updated_at = ?, completed_at = ? WHERE id = ?`, [JSON.stringify(result), completedAt, completedAt, record.id]);
-            return { ...result, distributionId: record.id, idempotent: false };
+            // 下游使用自己的事务连接，持锁连接只负责本次分发的状态。
+            const result = await runWithScopedSession(null, async () => {
+                if (!prior.documentId) return sendTextToTarget({ user, detail: selected, target: destination, options, recordDelivery });
+                if (destination === 'knowledge') {
+                    const scheduled = await scheduleKnowledgeDocumentIndexing({ docId: prior.documentId, userId, user });
+                    prior.scheduled = Boolean(scheduled.started);
+                }
+                return prior;
+            });
+            const completed = getBeijingTimestamp();
+            await execute(`UPDATE document_distributions SET status = 'ready', result_json = ?, error_message = '', updated_at = ?, completed_at = ?
+                WHERE id = ? AND status = 'processing'`, [JSON.stringify(result), completed, completed, id]);
+            return { ...result, distributionId: id, idempotent: Boolean(prior.documentId) };
         } catch (error) {
-            const completedAt = getBeijingTimestamp();
-            await execute(`UPDATE document_distributions SET status = 'failed', error_message = ?, updated_at = ?, completed_at = ? WHERE id = ?`, [String(error.message || '分发失败').slice(0, 500), completedAt, completedAt, record.id]);
+            await execute(`UPDATE document_distributions SET status = 'failed', error_message = ?, updated_at = ? WHERE id = ? AND status = 'processing'`,
+                [String(error.message || '分发失败').slice(0, 500), getBeijingTimestamp(), id]);
             throw error;
         }
     }
 
-    async function dispatchPdfJobResult({ user, jobId, target, options = {} }) {
+    async function dispatchPdfJobResult(input) {
+        // 与删除共用作业锁，目标模块使用独立事务，引用登记完成后才允许删除。
+        const result = await withDocumentJobLock(Number(input.jobId), async () => ({
+            dispatch: await runWithScopedSession(null, () => dispatchPdfLocked(input))
+        }));
+        if (!result) throw Object.assign(new Error('任务正在处理或分发，请稍后再试。'), { code: 'DISTRIBUTION_IN_PROGRESS', status: 409 });
+        return result.dispatch;
+    }
+
+    async function dispatchPdfLocked({ user, jobId, target, options = {} }) {
         const userId = user?.id;
         const detail = await getJobDetail({ userId, jobId, sourceModule: 'pdf_tools' });
         if (!detail) return null;
         const normalizedTarget = String(target || '').trim().toLowerCase().replace(/_/g, '-');
         const output = await getJobOutputForDispatch({ userId, jobId, outputId: options.outputId, sourceModule: 'pdf_tools' });
         if (!output) return null;
+        if (!['knowledge', 'knowledge-base', 'rag', 'regulations', 'regulation'].includes(normalizedTarget)) {
+            throw Object.assign(new Error('不支持的 PDF 结果分发目标。'), { status: 400 });
+        }
         const upload = await createTempOutputUpload({ userId, output });
         if (normalizedTarget === 'knowledge' || normalizedTarget === 'knowledge-base' || normalizedTarget === 'rag') {
             let created;

@@ -621,6 +621,10 @@ ${app.dataModelPanelMarkup}
                         <input id="data-analysis-alert-name" class="form-input" maxlength="120" placeholder="例如：日销售额偏低预警">
                     </label>
                     <label>
+                        <span class="data-analysis-label-title">告警数据集</span>
+                        <select id="data-analysis-alert-dataset" class="form-input"></select>
+                    </label>
+                    <label>
                         <span class="data-analysis-label-title">监控字段</span>
                         <select id="data-analysis-alert-field" class="form-input"></select>
                     </label>

@@ -60,14 +60,29 @@ function numeric(value = {}) {
     return result;
 }
 
+function validateRange(filter, values) {
+    if (filter.valueType === 'date') {
+        for (const date of values) {
+            if (!/^\d{4}-\d\d-\d\d$/.test(date) || !Number.isFinite(Date.parse(date)) || new Date(date).toISOString().slice(0, 10) !== date) invalid('日期区间请填写有效的年-月-日。');
+        }
+    }
+    if (filter.valueType === 'number') {
+        for (const entry of values) if (!/^[+-]?\d+(?:\.\d+)?$/.test(String(entry).trim())) invalid('数值区间需要两个有效的十进制数。');
+    }
+}
+
 function normalizeFilters(value = []) {
     return boundedDefinitionList(value, '筛选条件', BI_POLICY.maxFilters).map(filter => {
-        keys(filter, ['dimensionId', 'field', 'operator', 'value'], '筛选条件');
+        keys(filter, ['dimensionId', 'field', 'operator', 'value', 'valueType'], '筛选条件');
         if (Boolean(filter.dimensionId) === Boolean(filter.field)) invalid('筛选必须且只能引用一个维度或字段。');
         const result = filter.dimensionId ? { dimensionId: id(filter.dimensionId, '筛选维度') } : { field: reference(filter.field, '筛选字段') };
         const operator = filter.operator;
         if (!['eq', 'in', 'range', 'is_null', 'is_not_null', 'contains'].includes(operator)) invalid('筛选操作不受支持。');
         result.operator = operator;
+        if (filter.valueType !== undefined) {
+            if (operator !== 'range' || !['auto', 'number', 'text', 'date'].includes(filter.valueType)) invalid('区间比较类型无效。');
+            result.valueType = filter.valueType;
+        }
         if (!['is_null', 'is_not_null'].includes(operator)) {
             const values = ['in', 'range'].includes(operator) ? boundedDefinitionList(filter.value, '筛选值', operator === 'in' ? BI_POLICY.maxSetValues : 2) : [filter.value];
             if (!values.length || (operator === 'range' && values.length !== 2)) invalid('筛选值数量无效。');
@@ -78,13 +93,14 @@ function normalizeFilters(value = []) {
                 if (entry === null && operator !== 'eq') invalid('此筛选操作不接受空值。');
             }
             if (operator === 'contains' && typeof filter.value !== 'string') invalid('文本匹配需要文本筛选值。');
+            if (operator === 'range') validateRange(result, values);
             result.value = filter.value;
         }
         return result;
     });
 }
 
-function normalizeModelDefinition(input, { complete = true } = {}) {
+function normalizeModelDefinition(input, { complete = true, writing = false } = {}) {
     // 先验证普通 JSON，避免 getter、原型对象或循环引用进入持久快照。
     const bytes = canonicalJson(input);
     if (Buffer.byteLength(bytes, 'utf8') > BI_POLICY.maxRequestBytes) invalid('模型定义超过一 MiB 上限。');
@@ -144,6 +160,7 @@ function normalizeModelDefinition(input, { complete = true } = {}) {
     definition.metrics = boundedDefinitionList(input.metrics || [], '指标', 1000).map(metric => {
         keys(metric, ['id', 'name', 'description', 'type', 'field', 'grainKey', 'scale', 'numeric', 'unit', 'currency', 'currencyField', 'additivity', 'filters', 'expression', 'validFrom', 'validTo', 'allowedDimensionIds', 'invalidValuePolicy', 'required', 'maintainerId'], '指标');
         const result = { id: id(metric.id, '指标标识'), name: text(metric.name ?? metric.id, '指标名称', 120), description: text(metric.description ?? '', '指标口径说明'), type: metric.type, scale: metric.scale ?? (String(metric.type).startsWith('count') ? 0 : 2), unit: text(metric.unit ?? '', '指标单位', 80), additivity: metric.additivity || (['avg', 'count_distinct', 'derived'].includes(metric.type) ? 'non_additive' : 'additive'), filters: normalizeFilters(metric.filters), invalidValuePolicy: metric.invalidValuePolicy || 'block', required: metric.required ?? false, allowedDimensionIds: ids(metric.allowedDimensionIds || definition.dimensions.map(dimension => dimension.id), '允许分组维度', 1000) };
+        if (writing && metric.type === 'derived' && result.filters.length) invalid('派生指标不支持独立筛选，请将条件移到基础指标或查询筛选。');
         if (!['block', 'ignore'].includes(result.invalidValuePolicy)) invalid('无效值策略不受支持。');
         bool(result.required, '指标必填规则');
         if (metric.field) result.field = reference(metric.field, '指标字段');
@@ -186,6 +203,7 @@ function validateReferences(definition) {
         if (dimension.hierarchyId) { const key = `${dimension.hierarchyId}:${dimension.hierarchyLevel}`; if (hierarchyLevels.has(key)) invalid('同一维度层级序号不能重复。'); hierarchyLevels.add(key); }
     }
     for (const metric of definition.metrics) {
+        if (metric.type === 'derived' && metric.filters.length) invalid('派生指标不支持独立筛选，请将条件移到基础指标或查询筛选。');
         if (metric.field) ref(metric.field);
         if (metric.currencyField) { ref(metric.currencyField); if (nodes.get(metric.currencyField.nodeId).role !== 'fact') invalid('币种字段必须来自事实表。'); }
         filters(metric.filters);

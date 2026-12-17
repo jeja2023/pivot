@@ -102,3 +102,13 @@ test('跨节点流式状态提示不允许步骤或完成状态倒退', () => {
     assert.equal(api.applyStreaming(state, { metadataOnly: true, step: 3, completed: false, partialToolCalls: [{}] }), true);
     assert.equal(state.streaming.preparingTool, true);
 });
+
+test('对话任务卡在事件序号不变时也展示最新排队提示，取得名额后清除', () => {
+    const api = harness(), state = api.create('run', 'session');
+    const queued = feed('planning', 1);
+    queued.run.modelQueueMessage = '模型请求正在排队，已等待 10 分 1 秒。';
+    api.applyFeed(state, queued);
+    assert.equal(api.summary(state), queued.run.modelQueueMessage);
+    api.applyFeed(state, feed('planning', 1));
+    assert.doesNotMatch(api.summary(state), /正在排队/);
+});

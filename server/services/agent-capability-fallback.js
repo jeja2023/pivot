@@ -51,9 +51,9 @@ async function finishCapabilityFallback({ run, runId = run.id, user, modelCfg, o
         ? '当前所需操作工具不可用，无法确认要求的外部操作已经全部完成。已有记录已保留，请核对实际状态后继续，避免重复提交；不会把模型文字当作操作完成凭据。'
         : '当前未取得完成本任务所需的有效资料或业务数据，无法核实具体结论。本次没有执行成功所需查询或生成要求的成果；请提供可访问的资料或恢复对应工具后继续。';
     else if (modelCfg) {
-        const operation = () => deps.withTimeout(cancelSignal => deps.synthesizeFinalAnswer(modelCfg, run.goal,
-            summaryObservations, user, runId, { signal: cancelSignal, budget, capabilityFallback: { mode, instruction: fallbackInstruction(mode) },
-                ...require('./agent-skill-contract').skillPromptContext(metadata), chatAgent: metadata.chatBridge }), 20000, '生成能力受限答复', { signal });
+        const operation = () => deps.synthesizeFinalAnswer(modelCfg, run.goal,
+            summaryObservations, user, runId, { signal, budget, capabilityFallback: { mode, instruction: fallbackInstruction(mode) },
+                ...require('./agent-skill-contract').skillPromptContext(metadata), chatAgent: metadata.chatBridge });
         try { answer = budget?.withFinalization ? await budget.withFinalization(operation) : await operation(); }
         catch (summaryError) {
             if (['AGENT_RUN_CANCELLED', 'AGENT_RUN_PAUSED', 'AGENT_RUN_LEASE_LOST'].includes(summaryError.code)) throw summaryError;

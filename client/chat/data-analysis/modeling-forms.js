@@ -94,7 +94,7 @@
     }
     function filterRow(filter = {}, definition = state.draft, dimensionsOnly = false) {
         const selectedKey = filter.dimensionId ? `d:${filter.dimensionId}` : filter.field ? `f:${filter.field.nodeId}:${filter.field.fieldKey}` : '';
-        return `<div class="modeling-filter-row">${select('filterField', '筛选字段', [['', '请选择字段或维度'], ...filterFieldOptions(definition, dimensionsOnly)], selectedKey)}${select('filterOperator', '条件', [['eq', '等于'], ['in', '属于多个值'], ['range', '区间（含起、不含止）'], ['is_null', '为空'], ['is_not_null', '不为空'], ['contains', '包含文本']], filter.operator || 'eq')}<label><span class="modeling-field-label">筛选值</span><textarea class="form-input" name="modeling_filterValue" rows="2" maxlength="20000" placeholder="多个值每行填写一个；区间分两行填写起点与终点">${esc(Array.isArray(filter.value) ? filter.value.join('\n') : filter.value ?? '')}</textarea></label><button type="button" class="btn-secondary" data-modeling-remove-filter>移除条件</button></div>`;
+        return `<div class="modeling-filter-row">${select('filterField', '筛选字段', [['', '请选择字段或维度'], ...filterFieldOptions(definition, dimensionsOnly)], selectedKey)}${select('filterOperator', '条件', [['eq', '等于'], ['in', '属于多个值'], ['range', '区间（含起、不含止）'], ['is_null', '为空'], ['is_not_null', '不为空'], ['contains', '包含文本']], filter.operator || 'eq')}<div data-modeling-range-type class="${filter.operator === 'range' ? '' : 'hidden'}">${select('filterValueType', '区间比较类型', [['auto', '自动（数值边界的原始字段按数值）'], ['number', '数值'], ['text', '文本或编号'], ['date', '日期（年-月-日）']], filter.valueType || 'auto')}</div><label><span class="modeling-field-label">筛选值</span><textarea class="form-input" name="modeling_filterValue" rows="2" maxlength="20000" placeholder="多个值每行填写一个；区间分两行填写起点与终点">${esc(Array.isArray(filter.value) ? filter.value.join('\n') : filter.value ?? '')}</textarea></label><button type="button" class="btn-secondary" data-modeling-remove-filter>移除条件</button></div>`;
     }
     function readFilters(container) {
         if (!container) return [];
@@ -102,6 +102,7 @@
             const reference = row.querySelector('[name="modeling_filterField"]').value.split(':');
             const result = reference[0] === 'd' ? { dimensionId: reference[1] } : { field: { nodeId: reference[1], fieldKey: reference[2] } };
             result.operator = row.querySelector('[name="modeling_filterOperator"]').value;
+            if (result.operator === 'range') result.valueType = row.querySelector('[name="modeling_filterValueType"]').value;
             const text = row.querySelector('[name="modeling_filterValue"]').value;
             if (!['is_null', 'is_not_null'].includes(result.operator)) result.value = ['in', 'range'].includes(result.operator) ? text.split('\n').filter(item => item.length) : text;
             return result;
@@ -192,7 +193,7 @@
         const nodeId = dimension?.nodeId || preset.nodeId || state.draft.nodes[0]?.id;
         const initialFieldKey = dimension?.fieldKey || preset.fieldKey || fields(nodeId)[0]?.[0] || '';
         const initialName = dimension?.name || preset.name || '';
-        const hasAdvanced = Boolean(dimension && ((dimension.memberKeyFields || []).length > 1 || dimension.hierarchyId || dimension.sort === 'desc' || (dimension.nullLabel && dimension.nullLabel !== '空值')));
+        const hasAdvanced = Boolean(dimension && ((dimension.memberKeyFields || []).some(key => key !== dimension.fieldKey) || dimension.hierarchyId || dimension.sort === 'desc' || (dimension.nullLabel && dimension.nullLabel !== '空值')));
         dialog(dimension ? '编辑维度' : '添加维度', `${input('name', '维度名称', initialName, 'maxlength="120" required placeholder="例如：所属地区、班级、下单月份"')}${select('nodeId', '来源表', nodeOptions(), nodeId)}${select('fieldKey', '来源展示字段', fields(nodeId), initialFieldKey)}${select('logicalType', '维度数据类型', [['text', '文本分类（如地区、部门、姓名）'], ['enum', '固定枚举分类'], ['date', '日期（可按年/季/月/日汇总）'], ['timestamp', '带时区的时间点']], dimension?.logicalType || preset.logicalType || 'text')}
             <div id="modeling-dimension-date-group" class="modeling-inline-pair">${select('granularity', '日期汇总粒度', [['day', '按日'], ['month', '按月'], ['quarter', '按季度'], ['year', '按年']], dimension?.granularity || 'day')}<div id="modeling-dimension-format-group">${select('dateFormat', '原始日期文本格式', [['%Y-%m-%d', '2026-11-07（年-月-日）'], ['%Y/%m/%d', '2026/11/07（年/月/日）'], ['%Y%m%d', '20261107（紧凑八位）']], dimension?.dateFormat || '%Y-%m-%d')}</div></div>
             <label class="modeling-span-full"><span class="modeling-field-label">业务说明（可选）</span><textarea class="form-input" name="modeling_description" rows="2" maxlength="1000" placeholder="可选：说明该维度的分类口径或适用场景">${esc(dimension?.description || '')}</textarea></label>
@@ -210,6 +211,10 @@
             m.changed();
             m.render();
         });
+        const form = byId('modeling-dialog-form');
+        const memberKeys = control(form, 'memberKeyFields');
+        memberKeys.dataset.followField = String(!dimension || !dimension.memberKeyFields?.length
+            || dimension.memberKeyFields.length === 1 && dimension.memberKeyFields[0] === dimension.fieldKey);
         dimensionTypeChanged();
     }
 
@@ -218,6 +223,9 @@
         if (!form || !byId('modeling-metric-expression')) return;
         const type = value(form, 'type');
         const currencyMode = value(form, 'currencyMode');
+        byId('modeling-derived-filter-tip').classList.toggle('hidden', type !== 'derived');
+        form.querySelector('[data-modeling-add-metric-filter]').disabled = type === 'derived';
+        if (type === 'derived' && byId('modeling-metric-filters').children.length) byId('modeling-metric-filters').closest('details').open = true;
         byId('modeling-metric-expression').classList.toggle('hidden', type !== 'derived');
         byId('modeling-metric-source').classList.toggle('hidden', type === 'derived' || type === 'count');
         byId('modeling-metric-currency').classList.toggle('hidden', type === 'derived' || type.startsWith('count'));
@@ -239,9 +247,10 @@
             <label class="modeling-span-full"><span class="modeling-field-label">业务定义与口径说明（必填）</span><textarea class="form-input" name="modeling_description" rows="2" maxlength="1000" required placeholder="请用通俗语言说明统计口径，例如：统计事实表实付金额合计">${esc(metric?.description || preset.description || '')}</textarea></label>
             ${input('unit', '展示单位（可选）', metric?.unit || '', 'maxlength="80" placeholder="如：元、分、人、单"')}${input('scale', '展示保留小数位', metric?.scale ?? 2, 'type="number" min="0" max="38"')}
             <fieldset id="modeling-metric-currency"><legend>金额与币种设置</legend>${select('currencyMode', '币种规则', [['none', '普通数值（不涉及币种）'], ['fixed', '固定单一币种（如人民币 CNY）'], ['field', '按事实表中的币种字段区分']], initialCurrencyMode)}<div id="modeling-metric-currency-fixed">${input('currency', '固定币种代码（三位大写）', metric?.currency || 'CNY', 'maxlength="3" placeholder="如 CNY"')}</div><div id="modeling-metric-currency-field">${select('currencyFieldKey', '币种所在字段', fields(fact.id), metric?.currencyField?.fieldKey)}</div></fieldset>
-            <details class="modeling-advanced-panel"${hasAdvanced ? ' open' : ''}><summary>数值解析精度、允许分组维度、有效期与附加筛选条件（高级可选）</summary><div class="modeling-advanced-grid">${checkbox('grainKey', '去重计数时直接使用完整事实粒度键', metric?.grainKey)}${checkbox('required', '要求来源数值不能为空', metric?.required)}${input('precision', '来源十进制总精度', numeric.precision ?? 18, 'type="number" min="1" max="38"')}${input('numericScale', '来源数值小数位', numeric.scale ?? 2, 'type="number" min="0" max="38"')}<div class="modeling-checkbox-row">${checkbox('allowCurrency', '自动识别货币符号', numeric.allowCurrency)}${checkbox('allowThousands', '自动识别千分位逗号', numeric.allowThousands)}${checkbox('allowPercent', '识别百分号并折算比例', numeric.allowPercent)}</div>${select('invalidValuePolicy', '遇到异常非数值时处理策略', [['block', '严格阻断检查与计算（推荐）'], ['ignore', '忽略异常值并记录条数（非金额适用）']], metric?.invalidValuePolicy || 'block')}${many('allowedDimensionIds', '允许用于分组分析的维度（默认全部勾选）', state.draft.dimensions.map(dimension => [dimension.id, dimension.name]), metric?.allowedDimensionIds || state.draft.dimensions.map(dimension => dimension.id))}${input('validFrom', '口径生效时间（可留空）', metric?.validFrom || '', 'maxlength="40" placeholder="例如：2026-11-07T00:00:00+08:00"')}${input('validTo', '口径失效时间（可留空）', metric?.validTo || '', 'maxlength="40" placeholder="例如：2027-01-01T00:00:00+08:00"')}<fieldset><legend>指标专属附加筛选条件（在查询条件之上叠加）</legend><div id="modeling-metric-filters">${(metric?.filters || []).map(item => filterRow(item)).join('')}</div><button class="btn-secondary" type="button" data-modeling-add-metric-filter>+ 添加指标筛选条件</button></fieldset></div></details>`, form => {
+            <details class="modeling-advanced-panel"${hasAdvanced ? ' open' : ''}><summary>数值解析精度、允许分组维度、有效期与附加筛选条件（高级可选）</summary><div class="modeling-advanced-grid">${checkbox('grainKey', '去重计数时直接使用完整事实粒度键', metric?.grainKey)}${checkbox('required', '要求来源数值不能为空', metric?.required)}${input('precision', '来源十进制总精度', numeric.precision ?? 18, 'type="number" min="1" max="38"')}${input('numericScale', '来源数值小数位', numeric.scale ?? 2, 'type="number" min="0" max="38"')}<div class="modeling-checkbox-row">${checkbox('allowCurrency', '自动识别货币符号', numeric.allowCurrency)}${checkbox('allowThousands', '自动识别千分位逗号', numeric.allowThousands)}${checkbox('allowPercent', '识别百分号并折算比例', numeric.allowPercent)}</div>${select('invalidValuePolicy', '遇到异常非数值时处理策略', [['block', '严格阻断检查与计算（推荐）'], ['ignore', '忽略异常值并记录条数（非金额适用）']], metric?.invalidValuePolicy || 'block')}${many('allowedDimensionIds', '允许用于分组分析的维度（默认全部勾选）', state.draft.dimensions.map(dimension => [dimension.id, dimension.name]), metric?.allowedDimensionIds || state.draft.dimensions.map(dimension => dimension.id))}${input('validFrom', '口径生效时间（可留空）', metric?.validFrom || '', 'maxlength="40" placeholder="例如：2026-11-07T00:00:00+08:00"')}${input('validTo', '口径失效时间（可留空）', metric?.validTo || '', 'maxlength="40" placeholder="例如：2027-01-01T00:00:00+08:00"')}<fieldset><legend>基础指标专属筛选条件（在查询条件之上叠加）</legend><p id="modeling-derived-filter-tip" class="modeling-dialog-note">派生指标使用已汇总的基础指标。如有独立条件，请先移除，再在基础指标或查询中设置。</p><div id="modeling-metric-filters">${(metric?.filters || []).map(item => filterRow(item)).join('')}</div><button class="btn-secondary" type="button" data-modeling-add-metric-filter>+ 添加指标筛选条件</button></fieldset></div></details>`, form => {
             const type = value(form, 'type');
             const next = { id: metric?.id || `metric_${m.key().replaceAll('-', '')}`, name: value(form, 'name'), description: value(form, 'description'), type, scale: type.startsWith('count') ? 0 : number(form, 'scale'), unit: value(form, 'unit'), allowedDimensionIds: selected(form, 'allowedDimensionIds'), invalidValuePolicy: value(form, 'invalidValuePolicy'), required: checked(form, 'required'), filters: readFilters(byId('modeling-metric-filters')) };
+            if (type === 'derived' && next.filters.length) throw new Error('派生指标不支持独立筛选，请先移除附加条件。');
             if (type === 'derived') next.expression = expressionValue(byId('modeling-metric-expression').querySelector('.modeling-expression-node'));
             else if (type === 'count_distinct' && checked(form, 'grainKey')) next.grainKey = true;
             else if (type !== 'count') next.field = { nodeId: fact.id, fieldKey: value(form, 'fieldKey') };
@@ -258,8 +267,21 @@
     }
 
     function formChanged(event) {
+        if (event.target.name === 'modeling_filterOperator') {
+            event.target.closest('.modeling-filter-row')?.querySelector('[data-modeling-range-type]')?.classList.toggle('hidden', event.target.value !== 'range');
+        }
         const form = byId('modeling-dialog-form');
         if (!form?.contains(event.target)) return;
+        const memberKeys = control(form, 'memberKeyFields');
+        if (memberKeys) {
+            if (event.target === memberKeys) memberKeys.dataset.followField = String(!memberKeys.selectedOptions.length);
+            if (event.target.name === 'modeling_nodeId') memberKeys.dataset.followField = 'true';
+            if (event.target.name === 'modeling_fieldKey' && memberKeys.dataset.followField === 'true') {
+                for (const option of memberKeys.options) option.selected = false;
+                const count = memberKeys.closest('[data-modeling-multi-group]')?.querySelector('[data-modeling-multi-count]');
+                if (count) count.textContent = '已选 0 项';
+            }
+        }
         const name = event.target.name?.replace(/^modeling_/, '');
         if (name === 'type' || name === 'currencyMode') metricTypeChanged();
         if (name === 'logicalType') dimensionTypeChanged();

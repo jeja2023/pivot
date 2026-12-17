@@ -113,73 +113,51 @@ async function listRegulationAccessLogs({ documentId = null, userId = null, limi
 }
 
 // #11 生成合规报告（Markdown）：把 AI 问答的问题、回答、依据条文、引用关系汇总
-function buildRegulationQaReport({ question, answer, sources = [] }) {
-    const lines = [];
-    lines.push('# 法规查询合规报告');
-    lines.push('');
-    lines.push(`**生成时间**：${getBeijingTimestamp()}`);
-    lines.push('');
-    lines.push('## 咨询问题');
-    lines.push('');
-    lines.push(String(question || '').trim() || '（未提供问题）');
-    lines.push('');
-    lines.push('## AI 回答');
-    lines.push('');
-    lines.push(String(answer || '').trim() || '（无回答内容）');
-    lines.push('');
-    const direct = sources.filter(s => !s.viaLink);
-    const related = sources.filter(s => s.viaLink);
-    if (direct.length) {
-        lines.push('## 依据法条（直接命中）');
-        lines.push('');
-        direct.forEach((s, i) => {
-            lines.push(`${i + 1}. **${String(s.label || '相关条文').trim()}**`);
-            if (s.excerpt) lines.push(`   > ${String(s.excerpt).trim()}`);
-        });
-        lines.push('');
-    }
-    if (related.length) {
-        lines.push('## 关联法条（经引用关联）');
-        lines.push('');
-        related.forEach((s, i) => {
-            lines.push(`${i + 1}. **${String(s.label || '相关条文').trim()}**${s.relation ? ` _(${s.relation})_` : ''}`);
-            if (s.excerpt) lines.push(`   > ${String(s.excerpt).trim()}`);
-        });
-        lines.push('');
-    }
-    lines.push('---');
-    lines.push('');
-    lines.push('> 本报告由法规查询 AI 自动生成，仅供解释与检索辅助，不应替代正式法务意见。');
-    return lines.join('\n');
+function reportEvidence({ sources = [], grounding = {} }) {
+    const verified = grounding?.accepted === true && grounding.status === 'verified';
+    const cited = new Set(verified ? grounding.citedSourceIndexes || [] : []);
+    const groups = [{ title: '回答引用的条文', items: [] }, { title: '其他检索候选（未引用）', items: [] }];
+    sources.forEach((source, i) => {
+        if (!source) return;
+        const id = Number(source.index) || i + 1;
+        const quotes = (grounding?.claims || []).filter(claim => claim.sourceIds.includes(id)).map(claim => claim.quote);
+        const text = [
+            `[${id}] ${String(source.label || '相关条文').trim()}`,
+            source.viaLink ? source.relation || '引用关联' : '',
+            source.pageStart ? `第 ${source.pageStart}${source.pageEnd > source.pageStart ? '–' + source.pageEnd : ''} 页` : '',
+            quotes.join(' / ') || source.excerpt
+        ].filter(Boolean).join(' · ');
+        groups[cited.has(id) ? 0 : 1].items.push(text);
+    });
+    return { groups: groups.filter(group => group.items.length),
+        status: verified ? '引用核对通过，仍需人工确认适用性' : '未核验或依据不足，请复核原文' };
 }
 
-// 报告导出统一转换为 Document IR，随后交给项目唯一的 DOCX/PDF 渲染器；
-// 避免法规应用自行拼接 Office 或 PDF 二进制，保证中文排版与审计内容一致。
-function buildRegulationQaReportIr({ question, answer, sources = [] }) {
-    const direct = (Array.isArray(sources) ? sources : []).filter(source => !source?.viaLink);
-    const related = (Array.isArray(sources) ? sources : []).filter(source => source?.viaLink);
-    const paragraph = (text, options = {}) => ({ type: 'paragraph', runs: [{ text: String(text || '') }], ...options });
-    const sourceText = source => [
-        String(source?.label || '相关条文').trim(),
-        source?.relation ? `（${String(source.relation).trim()}）` : '',
-        source?.excerpt ? `：${String(source.excerpt).trim()}` : ''
-    ].join('');
+const reportNote = '本报告由法规查询 AI 自动生成，仅供解释与检索辅助，不应替代正式法务意见。';
+
+function buildRegulationQaReport(report) {
+    const { groups, status } = reportEvidence(report);
+    const lines = ['# 法规查询合规报告', `生成时间 ${getBeijingTimestamp()}`, status, '## 咨询问题',
+        String(report.question || '').trim() || '（未提供问题）', '## AI 回答', String(report.answer || '').trim() || '（无回答内容）'];
+    for (const group of groups) lines.push('## ' + group.title, group.items.map(text => '- ' + text).join('\n'));
+    return [...lines, '> ' + reportNote].join('\n\n');
+}
+
+function buildRegulationQaReportIr(report) {
+    const { groups, status } = reportEvidence(report);
+    const paragraph = text => ({ type: 'paragraph', runs: [{ text }] });
     const blocks = [
-        { type: 'heading', level: 1, text: '法规查询合规报告' },
+        { type: 'heading', level: 1, text: '法规查询合规报告' }, paragraph(status),
         { type: 'heading', level: 2, text: '咨询问题' },
-        paragraph(String(question || '').trim() || '（未提供问题）'),
+        paragraph(String(report.question || '').trim() || '（未提供问题）'),
         { type: 'heading', level: 2, text: 'AI 回答' },
-        paragraph(String(answer || '').trim() || '（无回答内容）')
+        paragraph(String(report.answer || '').trim() || '（无回答内容）')
     ];
-    if (direct.length) {
-        blocks.push({ type: 'heading', level: 2, text: '依据法条（直接命中）' });
-        blocks.push({ type: 'list', ordered: true, items: direct.map(sourceText) });
+    for (const group of groups) {
+        blocks.push({ type: 'heading', level: 2, text: group.title });
+        blocks.push({ type: 'list', ordered: false, items: group.items });
     }
-    if (related.length) {
-        blocks.push({ type: 'heading', level: 2, text: '关联法条（经引用关联）' });
-        blocks.push({ type: 'list', ordered: true, items: related.map(sourceText) });
-    }
-    blocks.push(paragraph('本报告由法规查询 AI 自动生成，仅供解释与检索辅助，不应替代正式法务意见。'));
+    blocks.push(paragraph(reportNote));
     return {
         ir_version: '1',
         doc_type: 'report',

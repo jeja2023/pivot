@@ -12,7 +12,7 @@
         balanceMismatch: '余额连续性差异'
     };
     let listTimer;
-    let dialogTimer;
+    let dialogTimer, explanation;
     let listSequence = 0;
     let outputSequence = 0;
     let viewSequence = 0;
@@ -61,6 +61,8 @@
     };
 
     function close() {
+        explanation?.abort();
+        explanation = null;
         clearTimeout(dialogTimer);
         sequence++;
         disposeFlows?.();
@@ -213,6 +215,7 @@
                 </div>
 
                 <div class="finance-result-block">
+                    ${result.counts.missingTransactionId ? `<p class="finance-flow-notice">${result.counts.missingTransactionId} 行无交易编号，已保留且未按编号去重。</p>` : ''}
                     ${result.counts.conflictRows ? `<p class="finance-flow-notice">${result.counts.conflictRows} 行交易编号冲突，整组暂未计入收支。</p>` : ''}
                     ${result.counts.dateOnly ? `<p class="finance-flow-note">${result.counts.dateOnly} 行只有日期，未用于依赖具体时刻的线索。</p>` : ''}
                     <div class="finance-result-section-title">收支概览</div>
@@ -428,13 +431,16 @@
             if (!selector?.value || selector.disabled) throw new Error('请选择可用的解读模型。');
             const version = sequence;
             $('finance-ai').textContent = '正在生成基于已计算事实的解读…';
+            if (explanation) return;
+            const controller = explanation = new AbortController();
             let response;
             try {
-                response = await request(`/${job.id}/ai`, json({ model: selector.value }));
+                response = await request(`/${job.id}/ai`, { ...json({ model: selector.value }), signal: controller.signal });
             } catch (error) {
+                if (controller.signal.aborted) return;
                 if (version === sequence && $('finance-ai')) $('finance-ai').textContent = `解读失败：${error.message}`;
                 throw error;
-            }
+            } finally { if (explanation === controller) explanation = null; }
             if (version === sequence && $('finance-ai')) {
                 const cards = (Array.isArray(response.observations) ? response.observations : []).map(item =>
                     `<article class="finance-section-card"><h4>事实依据</h4><p>${esc(item.fact?.text)}</p><h4>复核建议</h4><p>${esc(item.comment)}</p></article>`);

@@ -86,7 +86,7 @@
         const flowNode = m.getFlowNode?.(targetId);
         const defNode = state.draft?.nodes?.find(item => item.id === targetId);
         const isFlowTarget = Boolean(flowNode);
-        const job = state.nodeJob;
+        const job = state.nodeSubmitting ? null : state.nodeJob;
         const nodeLabel = m.getAnyNodeName ? m.getAnyNodeName(targetId) : targetId;
         const nodeKindBadge = flowNode
             ? (m.OPERATOR_MAP?.get(flowNode.kind)?.badge || '算子')
@@ -120,7 +120,7 @@
         if (activeTab === 'schema') {
             bodyMarkup = renderSchemaView(targetId, preview);
         } else if (state.previewLoading) {
-            bodyMarkup = `<div class="modeling-notice is-info">节点任务${esc(statusLabel(job))}，正在固定来源并通过隔离执行器计算，请稍候…</div>`;
+            bodyMarkup = `<div class="modeling-notice is-info">${state.nodeSubmitting ? '正在提交本次预览或输出任务…' : `节点任务${esc(statusLabel(job))}，正在固定来源并通过隔离执行器计算，请稍候…`}</div>`;
         } else if (state.previewError) {
             if (state.previewLocalSample && localDataset?.rows?.length) {
                 bodyMarkup = `<div class="modeling-notice is-warning modeling-preview-inline-bar">
@@ -206,9 +206,14 @@
         dock.replaceWith(wrapper.firstElementChild);
     }
 
+    function updateHistoryButton() {
+        document.getElementById('modeling-node-jobs-button')?.classList.toggle('hidden', !state.nodeJobs.length);
+    }
+
     function rememberJob(job) {
         state.nodeJob = job;
         state.nodeJobs = [job, ...state.nodeJobs.filter(item => item.id !== job.id)].slice(0, 20);
+        updateHistoryButton();
         if (!pending(job)) for (const [signature, key] of state.nodeRequests) if (key === job.node?.requestKey) state.nodeRequests.delete(signature);
     }
 
@@ -216,8 +221,22 @@
         const id = state.nodeJob?.id;
         if (!id) return null;
         const current = m.capture('node-poll');
+        let retries = 0;
         while (current() && state.nodeJob?.id === id && visible()) {
-            const data = await request(`/async-queries/${encodeURIComponent(id)}`);
+            let data;
+            try {
+                data = await request(`/async-queries/${encodeURIComponent(id)}`);
+                retries = 0;
+            } catch (error) {
+                if (!current() || state.nodeJob?.id !== id || !visible()) return null;
+                if (error.code !== 'ANALYSIS_SECURITY_CONFIRMATION_PENDING') throw error;
+                if (retries >= 5) throw new Error('任务已受理，安全记录仍待确认。请稍后重新读取原任务。');
+                state.previewError = '';
+                const hint = document.getElementById('modeling-task-confirmation');
+                if (hint) hint.textContent = '任务已受理，等待安全记录确认，正在重新读取任务状态。';
+                await new Promise(resolve => setTimeout(resolve, Math.min(4000, 500 * 2 ** retries++)));
+                continue;
+            }
             if (!current() || state.nodeJob?.id !== id || !visible()) return null;
             const job = data.job;
             rememberJob(job);
@@ -256,7 +275,7 @@
         return null;
     }
 
-    async function submitNodeTask(nodeId, datasetName = '') {
+    async function submitNodeTask(nodeId, datasetName = '', onAccepted) {
         if (!nodeId || !state.selected?.id) throw new Error('请先在画布中选择一个表或算子节点。');
         if (state.nodeSubmitting || pending(state.nodeJob)) throw new Error('已有节点任务正在提交或执行，请先等待完成或取消当前任务。');
         m.capture('node-history');
@@ -286,6 +305,7 @@
             if (!current()) return null;
             state.nodeSubmitting = false;
             rememberJob(data.job);
+            onAccepted?.(data.job.id);
             // 编辑后的迟到结果只更新任务状态，不覆盖新配置下的预览或字段缓存。
             state.nodeTaskRevision = revision;
             return await pollNodeJob();
@@ -336,22 +356,33 @@
         const data = await request(`/models/${encodeURIComponent(state.selected.id)}/node-jobs`);
         if (!current()) return;
         state.nodeJobs = data.jobs || [];
+        updateHistoryButton();
         if (!state.nodeJob && state.nodeJobs.length) {
             const active = state.nodeJobs.find(pending);
             state.nodeJob = active || state.nodeJobs[0];
             if (active) { state.previewOpen = true; state.previewLoading = true; m.render(); return resumeNodeJob(); }
         }
-        m.render();
+        if (state.previewOpen) renderPreviewState();
     }
 
     function materializeNodeDataset(targetNodeId) {
         const nodeId = targetNodeId || state.selectedNodeId;
         if (!nodeId || !state.selected?.id) throw new Error('请先选择需要输出的算子节点。');
         const label = m.getAnyNodeName ? m.getAnyNodeName(nodeId) : nodeId;
+        let acceptedId = '';
         m.dialog('保存节点输出为数据集', `${m.input('datasetName', '新数据集名称', `${label}_输出表`.slice(0, 60), 'maxlength="80" required')}
+            <p id="modeling-task-confirmation" role="status"></p>
             <p class="modeling-dialog-note">任务将固定当前上游来源版本并在隔离执行器中计算，保留全部来源、业务截止时间及完整性声明。正式分析继续使用已发布模型；您可在输出完成后基于该数据集新建正式模型。</p>`,
         async form => {
-            const job = await submitNodeTask(nodeId, m.value(form, 'datasetName').trim());
+            if (acceptedId && state.nodeJob?.id !== acceptedId) throw new Error('当前任务已切换，请从节点任务列表查看原任务。');
+            const hint = form.querySelector('#modeling-task-confirmation');
+            const job = acceptedId ? await resumeNodeJob() : await submitNodeTask(nodeId, m.value(form, 'datasetName').trim(), id => {
+                acceptedId = id;
+                if (!hint?.isConnected) return;
+                hint.textContent = '任务已受理，正在读取保存进度。';
+                form.querySelector('[name="modeling_datasetName"]').readOnly = true;
+                form.querySelector('[type="submit"]').textContent = '重新读取原任务';
+            });
             if (job?.status === 'succeeded') { m.render(); app.toast(`已生成数据集「${job.result.dataset.name}」（共 ${job.result.rowCount} 行）。`, 'success'); }
         });
     }

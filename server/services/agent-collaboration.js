@@ -135,6 +135,10 @@ function resolveChildDelegationConstraints(parent = {}, task = {}) {
         toolPolicy = 'builtin_only';
         approvalPolicy = rolePolicy.approvalPolicy;
     }
+    // 继承普通工具默认值时不把它变成子任务的显式模型截止。手动设置的同值仍须保留。
+    const toolTimeoutMs = Number(parent.parentToolTimeoutMs ?? parent.tool_timeout_ms ?? 0) || 0;
+    const inheritedDefault = toolTimeoutMs === require('./agent-runtime/runtime-env').AGENT_TOOL_TIMEOUT_MS
+        && !parseJson(parent.parentMetadata ?? parent.metadata, {}).explicitToolTimeout;
     const parentTokenBudget = Number(parent.parentMaxTokenBudget ?? parent.max_token_budget ?? 0) || 0;
     const requestedTokenBudget = Math.max(0, Number(task.maxTokenBudget ?? task.max_token_budget ?? 0) || 0);
     let maxTokenBudget = parentTokenBudget > 0
@@ -147,7 +151,7 @@ function resolveChildDelegationConstraints(parent = {}, task = {}) {
         maxSteps,
         maxTokenBudget,
         timeoutMs: Number(parent.parentTimeoutMs ?? parent.timeout_ms ?? 0) || 0,
-        toolTimeoutMs: Number(parent.parentToolTimeoutMs ?? parent.tool_timeout_ms ?? 0) || 0,
+        toolTimeoutMs: inheritedDefault ? undefined : toolTimeoutMs,
         approvalPolicy,
         toolPolicy,
         toolAllowlist,

@@ -218,7 +218,8 @@
                             <label>左侧主键<select id="data-analysis-compare-left-key" class="form-input"></select></label>
                             <label>右侧数据集<select id="data-analysis-compare-right" class="form-input"></select></label>
                             <label>右侧主键<select id="data-analysis-compare-right-key" class="form-input"></select></label>
-                            <label>对比字段<select id="data-analysis-compare-field" class="form-input"></select></label>
+                            <label>左侧对比字段<select id="data-analysis-compare-field" class="form-input"></select></label>
+                            <label>右侧对比字段<select id="data-analysis-compare-right-field" class="form-input"></select></label>
                             <button id="data-analysis-run-compare" class="btn-primary" type="button">开始比对</button>
                         </div>
                         <div id="data-analysis-compare-result" class="data-analysis-compare-result"></div>
@@ -661,6 +662,7 @@
                         <button id="data-analysis-compare-modal-close" class="btn-secondary" type="button">关闭</button>
                     </div>
                     <div id="data-analysis-compare-modal-content" class="data-analysis-compare-modal-content"></div>
+                    <div id="data-analysis-compare-pagination" class="workspace-pagination"></div>
                 </div>
             </div>
 

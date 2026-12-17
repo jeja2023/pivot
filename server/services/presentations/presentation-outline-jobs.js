@@ -54,8 +54,8 @@ function createOutlineJobs({ resolveTemplate, resolveModel, callModel }) {
                 signal.throwIfAborted();
                 stage = 'model';
                 const result = await callModel({ req: { user, body }, logAction: () => {}, messages,
-                    source: 'presentation_outline' + (options.sourceSuffix || ''),
-                    maxTokens: options.maxTokens || outlineOutputTokens(body), signal, modelCfg: model, jsonObject, timeoutMs: options.timeoutMs });
+                    taskId: id, source: 'presentation_outline' + (options.sourceSuffix || ''),
+                    maxTokens: options.maxTokens || outlineOutputTokens(body), signal, modelCfg: model, jsonObject });
                 if (result.jsonObjectAccepted === false) jsonObject = false;
                 if (Number.isFinite(result.usage?.totalTokens)) tokens = (tokens || 0) + result.usage.totalTokens;
                 stage = 'outline';
@@ -108,6 +108,7 @@ function createOutlineJobs({ resolveTemplate, resolveModel, callModel }) {
         return {
             id: row.id, topic: row.topic, guided: row.guided, status: expired ? 'expired' : row.status,
             pollAfterMs: row.poll_after_ms, progress: row.progress, error,
+            modelQueueMessage: !expired && row.status === 'working' ? require('../model-request-monitor').taskQueueMessage(user, row.id) : '',
             ...(row.request ? { ...row.output, request: row.request } : {})
         };
     }

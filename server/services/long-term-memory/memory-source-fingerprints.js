@@ -5,7 +5,7 @@ const { query, queryOne, transaction } = require('../../db/client');
 const { getBeijingTimestamp } = require('../../time');
 const { MEMORY_STATUS } = require('./memory-utils');
 const { invalidateMemoryQualityCache } = require('./memory-quality');
-const { bumpMemoryRevision } = require('./memory-gate');
+const { bumpMemoryRevision, lockMemoryGateState } = require('./memory-gate');
 
 const MIN_FINGERPRINT_SECRET_BYTES = 32;
 
@@ -72,10 +72,7 @@ async function attachMemorySourceEvidence(userId, memoryId, input = {}, deps = {
             ON CONFLICT (memory_id, source_kind, source_ref) WHERE source_ref <> '' DO UPDATE SET
                 source_fingerprint = EXCLUDED.source_fingerprint,
                 asserted_by = EXCLUDED.asserted_by,
-                evidence_excerpt = CASE WHEN EXCLUDED.evidence_excerpt <> '' THEN EXCLUDED.evidence_excerpt ELSE memory_source_evidence.evidence_excerpt END,
-                review_required_at = NULL,
-                reviewed_at = NULL,
-                reviewed_by_user_id = NULL
+                evidence_excerpt = CASE WHEN EXCLUDED.evidence_excerpt <> '' THEN EXCLUDED.evidence_excerpt ELSE memory_source_evidence.evidence_excerpt END
         `, [id, Number(userId), kind, ref, fingerprint, assertedBy, evidenceExcerpt, now]);
         return { memoryId: id, sourceKind: kind, sourceRef: ref };
     };
@@ -192,11 +189,12 @@ async function markMemoriesForChangedSource(userId, { sourceKind = '', sourceRef
     const fingerprint = String(currentFingerprint || '').trim().slice(0, 64);
     if (!userId || !kind || !ref || !fingerprint) return { reviewed: 0, memoryIds: [] };
     const run = async trx => {
+        await lockMemoryGateState(userId, trx);
         const rows = await trx.query(`
             SELECT m.id
             FROM memories m
             WHERE m.user_id = ?
-              AND m.status IN (?, ?)
+              AND m.status IN (?, ?, 'disabled', 'review_required') AND COALESCE(m.revocation_reason,'') <> 'superseded'
               AND EXISTS (
                   SELECT 1 FROM memory_source_evidence e
                   WHERE e.memory_id = m.id AND e.user_id = m.user_id
@@ -210,7 +208,8 @@ async function markMemoriesForChangedSource(userId, { sourceKind = '', sourceRef
         await bumpMemoryRevision(userId, trx);
         const ids = rows.map(row => Number(row.id)).filter(Number.isSafeInteger);
         await trx.execute(`
-            UPDATE memories SET status = ?, revocation_reason = ?, updated_at = ?
+            UPDATE memories SET review_return_status = CASE WHEN status = 'review_required' THEN review_return_status ELSE status END,
+                status = ?, revocation_reason = ?, updated_at = ?
             WHERE user_id = ? AND id IN (${ids.map(() => '?').join(',')})
         `, [MEMORY_STATUS.reviewRequired, `source_changed:${String(reason || 'source_changed').slice(0, 60)}`, now, Number(userId), ...ids]);
         await trx.execute(`
@@ -229,10 +228,11 @@ async function markMemoriesForSourceReview(userId, { sourceKind = '', sourceRef 
     const ref = normalizeSourceRef(sourceRef);
     if (!userId || !kind || !ref) return { reviewed: 0, memoryIds: [] };
     const run = async trx => {
+        await lockMemoryGateState(userId, trx);
         const rows = await trx.query(`
             SELECT m.id
             FROM memories m
-            WHERE m.user_id = ? AND m.status IN (?, ?)
+            WHERE m.user_id = ? AND m.status IN (?, ?, 'disabled', 'review_required') AND COALESCE(m.revocation_reason,'') <> 'superseded'
               AND EXISTS (
                   SELECT 1 FROM memory_source_evidence e
                   WHERE e.memory_id = m.id AND e.user_id = m.user_id
@@ -245,7 +245,8 @@ async function markMemoriesForSourceReview(userId, { sourceKind = '', sourceRef 
         const now = getBeijingTimestamp();
         await bumpMemoryRevision(userId, trx);
         await trx.execute(`
-            UPDATE memories SET status = ?, revocation_reason = ?, updated_at = ?
+            UPDATE memories SET review_return_status = CASE WHEN status = 'review_required' THEN review_return_status ELSE status END,
+                status = ?, revocation_reason = ?, updated_at = ?
             WHERE user_id = ? AND id IN (${ids.map(() => '?').join(',')})
         `, [MEMORY_STATUS.reviewRequired, `source_changed:${String(reason || 'source_review_required').slice(0, 60)}`, now, Number(userId), ...ids]);
         await trx.execute(`
@@ -268,8 +269,9 @@ async function approveMemorySourceReview(userId, memoryId, input = {}, deps = {}
         throw sourceReviewError('记忆、来源类型和来源引用为必填项。', 'MEMORY_SOURCE_REVIEW_INPUT_INVALID', 400);
     }
     const run = async trx => {
+        await lockMemoryGateState(userId, trx);
         const evidence = await trx.query(`
-            SELECT e.id, e.message_id, e.source_kind, e.source_ref, m.status
+            SELECT e.id, e.message_id, e.source_kind, e.source_ref, m.status, m.review_return_status
             FROM memory_source_evidence e
             JOIN memories m ON m.id = e.memory_id AND m.user_id = e.user_id
             WHERE e.memory_id = ? AND e.user_id = ? AND e.source_kind = ? AND e.source_ref = ?
@@ -287,6 +289,10 @@ async function approveMemorySourceReview(userId, memoryId, input = {}, deps = {}
                 : null;
             if (!message) throw sourceReviewError('原始消息已不可用，不能确认该来源。', 'MEMORY_SOURCE_REVIEW_MESSAGE_UNAVAILABLE');
             content = String(message.content || '');
+        } else if (kind === 'agent_run') {
+            const run = await trx.queryOne('SELECT final_answer FROM agent_runs WHERE id=? AND user_id=? AND deleted_at IS NULL', [ref.slice('agent_run:'.length), Number(userId)]);
+            if (!run) throw sourceReviewError('来源任务已不可用。', 'MEMORY_SOURCE_REVIEW_RUN_UNAVAILABLE');
+            content = run.final_answer || '';
         } else if (Object.prototype.hasOwnProperty.call(input, 'sourceContent') || Object.prototype.hasOwnProperty.call(input, 'source_content')) {
             content = String(input.sourceContent ?? input.source_content ?? '').slice(0, 500000);
         } else {
@@ -310,14 +316,27 @@ async function approveMemorySourceReview(userId, memoryId, input = {}, deps = {}
             WHERE memory_id = ? AND user_id = ? AND review_required_at IS NOT NULL
         `, [id, Number(userId)]);
         const reviewRemaining = Number(remaining?.count || 0);
+        let activated = false;
         if (reviewRemaining === 0) {
             await bumpMemoryRevision(userId, trx);
-            await trx.execute(`
-                UPDATE memories SET status = ?, revocation_reason = '', updated_at = ?
+            let next = evidence[0].review_return_status || 'active';
+            // 待复核期间同一事实可能已由新版本接替，此时不能恢复旧值。
+            if (next === 'active') {
+                const newer = await trx.queryOne(`SELECT 1 FROM memories m JOIN memories n ON n.user_id=m.user_id
+                    AND n.id<>m.id AND n.fact_key=m.fact_key AND n.type=m.type AND n.scope=m.scope
+                    AND COALESCE(n.scope_reference,'')=COALESCE(m.scope_reference,'')
+                    AND COALESCE(n.project_id,'')=COALESCE(m.project_id,'')
+                    WHERE m.id=? AND m.user_id=? AND m.fact_key<>'' AND n.status='active'
+                      AND n.superseded_at IS NULL AND n.id IS DISTINCT FROM m.supersedes_id LIMIT 1`, [id,Number(userId)]);
+                if (newer) next = 'disabled';
+            }
+            const changed = await trx.execute(`
+                UPDATE memories SET status = ?, review_return_status='active', revocation_reason = '', updated_at = ?
                 WHERE id = ? AND user_id = ? AND status = ?
-            `, [MEMORY_STATUS.active, now, id, Number(userId), MEMORY_STATUS.reviewRequired]);
+            `, [next, now, id, Number(userId), MEMORY_STATUS.reviewRequired]);
+            activated = changed > 0 && next === MEMORY_STATUS.active;
         }
-        return { memoryId: id, reviewed, reviewRemaining, activated: reviewRemaining === 0 };
+        return { memoryId: id, reviewed, reviewRemaining, activated };
     };
     const result = deps.executor ? await run(deps.executor) : await transaction(run);
     invalidateMemoryQualityCache(userId);

@@ -23,7 +23,7 @@ async function publish({ userId, modelId, expectedVersion, checkId, requestKey, 
         if (!Number.isSafeInteger(expectedVersion) || Number(row.version) !== expectedVersion) throw biError('ANALYSIS_MODEL_VERSION_CONFLICT', '草稿已变化，请重新保存并检查。', 409);
         if (row.archived_at) throw biError('ANALYSIS_MODEL_ARCHIVED', '模型已归档，请恢复后再发布。', 409);
         const checked = await trx.queryOne("SELECT * FROM analysis_data_model_checks WHERE id=? AND model_id=? AND user_id=? AND status='passed' AND complete AND manifest_id IS NOT NULL", [checkId, modelId, userId]);
-        if (!checked || checked.semantic_hash !== row.semantic_hash || Number(checked.draft_revision) !== expectedVersion) throw biError('ANALYSIS_MODEL_CHECK_REQUIRED', '当前草稿缺少对应的完整检查，请重新检查后发布。', 409);
+        if (!checked || checked.published_version != null || checked.semantic_hash !== row.semantic_hash || Number(checked.draft_revision) !== expectedVersion) throw biError('ANALYSIS_MODEL_CHECK_REQUIRED', '当前草稿缺少对应的完整检查，请重新检查后发布。', 409);
         const report = checked.report_json;
         const origin = !row.published_version && await require('./analysis-model-origins').get(modelId, trx);
         if (origin && (!report.migrationComparison?.complete || report.migrationComparison.snapshotHash !== origin.snapshot_hash)) throw biError('ANALYSIS_MODEL_MIGRATION_CHECK_REQUIRED', '首次发布必须完成同一固定来源的旧探索对照，请选择维度与基础指标后重新检查。', 409);
@@ -59,8 +59,8 @@ async function resolveQueryManifest(trx, { modelId, publishedVersion, semanticHa
     if (!checked) throw biError('ANALYSIS_MODEL_CHECK_REQUIRED', '当前数据清单缺少完整检查，请先检查新数据。', 409);
     const manifest = await trx.queryOne('SELECT *,EXTRACT(EPOCH FROM NOW()) AS database_now FROM analysis_source_manifests WHERE id=?', [selected]);
     if (strategy.strategy !== 'historical') for (const member of manifest?.manifest_json?.members || []) if (require('../services/data-analysis/bi/source-contract').contractHash(definition, member.nodeId, sources[member.nodeId]) !== member.semanticSourceHash) throw biError('ANALYSIS_MODEL_SOURCE_SEMANTICS_CHANGED', '来源计算口径发生变化，请由维护者确认差异并重新发布。原有历史结果仍须按当前权限查看。', 409);
-    const oldest = Math.min(...(manifest?.manifest_json?.members || []).map(member => Date.parse(member.watermark.updatedAt)));
-    if (!Number.isFinite(oldest) || Number(manifest.database_now) * 1000 - oldest > maxStaleness * 1000) throw biError('ANALYSIS_MODEL_DATA_STALE', '数据已超过模型允许的陈旧时间，请检查刷新后再计算；可明确选择查看已有历史结果。', 409);
+    const times = manifest?.manifest_json?.members?.map(member => member.watermark);
+    if (require('../services/data-analysis/bi/source-metadata').dataIsStale(times, maxStaleness, Number(manifest?.database_now) * 1000)) throw biError('ANALYSIS_MODEL_DATA_STALE', '数据已超过模型允许的陈旧时间，请检查刷新后再计算；可明确选择查看已有历史结果。', 409);
     return selected;
 }
 

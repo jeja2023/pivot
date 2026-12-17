@@ -380,8 +380,8 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
         }
         const publishedOnly = req.query.view === 'published';
         if (publishedOnly) res.set('Cache-Control', 'private, no-store');
-        const data = await listAgentWorkflows(req.user, { query, publishedOnly });
-        res.json({ data, total: data.length });
+        res.json(await listAgentWorkflows(req.user, { query, publishedOnly, paginated: true,
+            page: req.query.page, limit: normalizeLimit(req.query.limit, 100, 100) }));
     }));
 
     router.get('/agents/workflows/share-options', authMiddleware, asyncHandler(async (req, res) => {
@@ -703,6 +703,8 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
             status: req.query.status,
             query: req.query.query,
             runType: req.query.runType || req.query.run_type || req.query.type,
+            workflowId: req.query.workflowId,
+            workflowDraftKey: req.query.workflowDraftKey,
             scheduleId: req.query.scheduleId || req.query.schedule_id,
             includePreview: req.query.includePreview || req.query.include_preview
         });

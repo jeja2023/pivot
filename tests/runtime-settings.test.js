@@ -49,19 +49,19 @@ test('知识库 OCR 的默认值、开关和整数上限一致，重试次数允
     }
 });
 
-test('非流式补全超时仅接受范围内的整数毫秒，环境变量缺失或非法时沿用 180 秒', () => {
-    const key = RUNTIME_SETTING_KEYS.openaiNonStreamTimeoutMs;
+test('辅助模型时限仅接受范围内整数毫秒，非法值回退至 120 秒', () => {
+    const key = RUNTIME_SETTING_KEYS.modelAuxiliaryTimeoutMs;
     const definition = RUNTIME_SETTING_DEFINITION_BY_KEY[key];
     const original = process.env[definition.env];
     try {
-        for (const value of [1000, 600000, 3600000]) {
+        for (const value of [1000, 120000, 600000]) {
             process.env[definition.env] = String(value);
             assert.deepEqual(resolveRuntimeDefault(definition), { value, env: definition.env });
             assert.equal(normalizeRuntimeSettingValue(key, value).value, value);
         }
-        for (const invalid of ['', '0', '999', '-600000', '3600001', '1234.5', '300s']) {
+        for (const invalid of ['', '0', '999', '-600000', '600001', '1234.5', '300s']) {
             process.env[definition.env] = invalid;
-            assert.deepEqual(resolveRuntimeDefault(definition), { value: 180000, env: null });
+            assert.deepEqual(resolveRuntimeDefault(definition), { value: 120000, env: null });
             assert.ok(normalizeRuntimeSettingValue(key, invalid).error);
         }
     } finally {

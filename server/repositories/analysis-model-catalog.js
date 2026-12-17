@@ -16,6 +16,7 @@ function visibleToActor(alias) {
 const visibleModels = `WITH actor AS (SELECT ?::bigint AS id,?::text AS unit), visible AS (
     SELECT ${HEADERS},m.updated_at::text AS catalog_revision_at,u.username AS owner_name,
         jsonb_build_object('nodes',COALESCE(d.definition->'nodes','[]'),'relations',COALESCE(d.definition->'relations','[]')) AS graph_json,
+        COALESCE((v.definition_json->>'maxStaleness')::bigint,86400) AS max_staleness,
         b.manifest_id,b.revision AS binding_revision,b.check_id,b.data_state,b.last_refresh_error,s.manifest_json->'members' AS members_json
     FROM analysis_data_models m CROSS JOIN actor
     LEFT JOIN users u ON u.id=m.user_id
@@ -45,6 +46,8 @@ async function page(user, options, client = { query }) {
             ) required WHERE NOT EXISTS(SELECT 1 FROM jsonb_array_elements(src.columns_json::jsonb) col WHERE col->>'key'=required.key)
                 OR (src.user_id IS DISTINCT FROM actor.id AND EXISTS(SELECT 1 FROM analysis_field_governance f WHERE f.dataset_id=src.id AND f.field_key=required.key AND f.status='active' AND f.sensitivity IN ('restricted','confidential')))))
             OR v.data_state='source_unavailable' THEN 'source_unavailable'
+        WHEN v.published_version IS NOT NULL AND (COALESCE(jsonb_array_length(v.members_json),0)=0
+            OR EXISTS(SELECT 1 FROM jsonb_array_elements(v.members_json) member WHERE COALESCE((member->'watermark'->>'updatedAt')::timestamptz,'-infinity') < NOW()-v.max_staleness*INTERVAL '1 second')) THEN 'stale'
         WHEN v.data_state='refresh_failed' THEN 'refresh_failed'
         WHEN v.data_state='pending' OR EXISTS(SELECT 1 FROM jsonb_array_elements(COALESCE(v.members_json,'[]')) member
             WHERE member->>'sourceRevision' IS DISTINCT FROM (SELECT src.source_version::text FROM jsonb_array_elements(v.graph_json->'nodes') node JOIN analysis_datasets src ON src.id=node->>'datasetId' WHERE node->>'id'=member->>'nodeId' LIMIT 1)) THEN 'pending'

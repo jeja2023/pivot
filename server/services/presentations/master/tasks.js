@@ -170,7 +170,11 @@ async function accessibleTask(user, id) {
 }
 async function get(user, id) {
     const result = await accessibleTask(user, id);
-    return result && publicResult(result.row, result.task);
+    if (!result) return result;
+    const value = publicResult(result.row, result.task);
+    const waiting = value.status === 'working' && require('../../model-request-monitor').taskQueueMessage(user, id);
+    if (waiting) value.progress = { ...value.progress, modelQueueMessage: waiting };
+    return value;
 }
 const reviewPreviews = createReviewPreviewService(accessibleTask);
 const readSnapshot = (user, id, kind) => progressSnapshots.readSnapshot(user, id, kind, accessibleTask);
@@ -320,7 +324,7 @@ async function run(id, user, deps = {}) {
         let result, prepared;
         for (let finalPass = 0; finalPass < 4; finalPass++) {
             result = state.deliveryReceipt ? { receipt: state.deliveryReceipt }
-                : await (deps.drive || (state.request.outlinePlan ? driveOutline : drive))(user, id, state, { signal, ensureCurrent, checkpoint, captureProgress }, deps.driverDeps || {});
+                : await (deps.drive || (state.request.outlinePlan ? driveOutline : drive))(user, id, state, { signal, ensureCurrent, checkpoint, captureProgress, taskId: id }, deps.driverDeps || {});
             await ensureCurrent();
             if (result.pending) {
                 await checkpoint(state, { phase: 'input_required', message: result.pending.question });
@@ -438,7 +442,8 @@ async function start(user, input, context = {}) {
         throw runtime.error('制作服务暂不支持按大纲制作，可先生成可编辑初稿。', 'PPT_MASTER_OUTLINE_ENGINE_UNAVAILABLE', 503);
     }
     const visionRequired = await ensureAccess(user, request, { forCreation: true });
-    if (!context.outlinePlan) await checkModel(user, request, { visionRequired });
+    if (!context.outlinePlan) await checkModel(user, request, { visionRequired, signal: context.signal });
+    context.signal?.throwIfAborted();
     const task = await repository.admit(user, client => { deployment.assertAccepting(); return taskStore.createToolTaskStore({ queryOne: client.queryOne, execute: client.execute }).create({ user, tenantId, toolName: repository.TOOL, inputRequest: request, ttlMs: 60 * 60 * 1000 }); }, '', context.outlinePlan?.requestKey);
     if (task.reused) return get(user, task.id);
     setImmediate(() => run(task.id, user, { driverDeps: { budget: context.budget } }).catch(error => require('../../../logger').logger.warn({ taskId: task.id, code: error.code }, '完整PPT制作任务无法登记状态')));
@@ -579,7 +584,7 @@ async function activeTask(user) {
         return task && { id: task.id, status: task.status, progress: { message: '该任务的来源已不可访问，可停止任务。' } };
     }
 }
-async function resume(user, id, input = {}) {
+async function resume(user, id, input = {}, signal) {
     const row = await repository.read(user, id), state = row?.result_json.state;
     if (row?.result_json.workspaceCleanedAt) throw runtime.error('制作工作区保留期已结束，请从已确认大纲或原材料重新制作。', 'PPT_MASTER_WORKSPACE_EXPIRED', 409);
     if (!state || active.has(id)) throw runtime.error('任务尚在执行或没有可恢复的检查点。', 'PPT_MASTER_BUSY', 409);
@@ -657,7 +662,8 @@ async function resume(user, id, input = {}) {
     }
     if (changedModel) {
         await checkModel(user, { ...state.request, modelId, previousPlan: state.previousPlan,
-            inheritedSupplements: state.userSupplements?.slice(0, state.inheritedSupplementCount || 0) }, { visionRequired: imageCoverage(state).total > 0 });
+            inheritedSupplements: state.userSupplements?.slice(0, state.inheritedSupplementCount || 0) }, { visionRequired: imageCoverage(state).total > 0, signal });
+        signal?.throwIfAborted();
     }
     const maxSteps = Number(input.maxSteps || state.request.maxSteps), tokenBudget = contract.normalizeTokenBudget(input.tokenBudget, state.request.tokenBudget);
     if (!Number.isInteger(maxSteps) || maxSteps < state.request.maxSteps || maxSteps > 160) throw runtime.error('继续轮次只能在上限内增加，不能重置累计消耗。');
@@ -751,7 +757,7 @@ async function regenerate(user, id, dependencies = {}, input = {}) {
     }
     const previousPlan = priorState?.review?.approvals?.design?.plan || priorState?.previousPlan || request.previousPlan;
     return (dependencies.start || start)(user, { ...settings, instruction, ...(sourceAssetId ? { sourceAssetId } : {}), materials },
-        { regeneratedFrom: id, inheritedSupplements: inherited.userSupplements, previousPlan });
+        { ...(dependencies.signal ? { signal: dependencies.signal } : {}), regeneratedFrom: id, inheritedSupplements: inherited.userSupplements, previousPlan });
 }
 
 module.exports = { start, startOutline, candidateSource, get, readReviewDraft, readSnapshot, ...reviewPreviews, respond, cancel, latest, recent, listDrafts, activeTask, run, resume, regenerate,

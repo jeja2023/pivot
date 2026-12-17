@@ -39,7 +39,6 @@ const {
     tryRunAgentStreaming,
     callModelText,
     resolveAgentPlanningThinking,
-    resolveAgentRequestTimeoutMs,
     recordAgentModelUsage,
     normalizeToolInput,
     chooseModel,
@@ -153,7 +152,7 @@ const {
         const maxSteps = normalizeMaxSteps(run.max_steps, run.run_mode);
         const preparedBudget = await prepareExecutionBudget(run, { updateRun, listSteps, assertRunNotCancelled, defaultTimeoutMs: AGENT_DEFAULT_TIMEOUT_MS, maxTotalRuntimeMs: deps.AGENT_MAX_TOTAL_RUNTIME_MS });
         const { deadline, executionDeadline } = preparedBudget;
-        const remainingModelRequestMs = createRemainingModelRequestMs({ deadline, executionDeadline, getPhase: () => taskBudget?.phase, resolveAgentRequestTimeoutMs });
+        const remainingModelRequestMs = createRemainingModelRequestMs({ deadline, executionDeadline, getPhase: () => taskBudget?.phase });
         taskBudget = preparedBudget.taskBudget;
         const assertRunWithinBudget = createRunBudgetGuard({ deadline, executionDeadline, taskBudget });
         taskBudgetsBySignal.set(runController.signal, taskBudget);
@@ -195,7 +194,7 @@ const {
                     hintModelId: run.model_id,
                     messages: buildPlannerMessages(run.goal, [], [], run.run_mode, {
                         ...preparation.buildPlannerContext({ chatBridge: runtimeMetadata.chatBridge, plannerChatHistory, plannerCurrentMessage,
-                            longTermMemoryContext: runtimeMetadata.chatBridge?.memoryContext, runtimeMetadata, taskWorkingState: runtimeMetadata.workingState }),
+                            longTermMemoryContext: '', runtimeMetadata, taskWorkingState: runtimeMetadata.workingState }),
                         ...parseJsonObject(run.context_config)
                     }),
                     endpointStatusGetter: getModelEndpointRuntimeStatus,
@@ -262,8 +261,8 @@ const {
         }
         const {
             longTermMemoryContext,
-            recordActualMemoryUsage,
-            recordPlannerMemoryUsage
+            recordPlannerMemoryUsage,
+            refreshMemoryMessages
         } = await resolveRunLongTermMemory({
             run,
             user,
@@ -351,7 +350,8 @@ const {
                     })
                 );
             }
-            await recordActualMemoryUsage();
+            streamingDeps.recordPlannerMemoryUsage = recordPlannerMemoryUsage;
+            streamingDeps.refreshMemoryMessages = refreshMemoryMessages;
             const streamingResult = await tryRunAgentStreaming({
                 run,
                 user,
@@ -533,7 +533,6 @@ const {
             } catch (promptAuditError) {
                 logger.warn({ runId, step, err: promptAuditError.message }, 'Agent Prompt Section 审计写入失败');
             }
-            await recordPlannerMemoryUsage(plannerMessages);
             plannerMessages.push({ role: 'system', content: taskBudget.planningHint() });
             const plannerStartedAt = Date.now();
             const plannerSpanId = await startAgentTraceSpan(runId, {
@@ -556,7 +555,9 @@ const {
                     budget: taskBudget,
                     user,
                     signal,
-                    usageRef, source: 'agent_planner',
+                    usageRef, taskId: runId, source: 'agent_planner',
+                    onProviderMessages: recordPlannerMemoryUsage,
+                    refreshMemoryMessages,
                     minMaxTokens: AGENT_ANSWER_MIN_MAX_TOKENS,
                     enableThinking: resolveAgentPlanningThinking(modelCfg),
                     timeoutMs: modelRequestTimeoutMs
@@ -584,6 +585,7 @@ const {
                     durationMs: Date.now() - plannerStartedAt,
                     contextHash: stepContext.contextHash
                 });
+                if (plannerError.code === 'MODEL_ADMIN_STOPPED') throw plannerError;
                 // 固定模型与非可恢复错误不能降级；可恢复的供应方故障最多只切换一次。
                 const failover = await executeAutomaticModelFailover({
                     routerStrategy,
@@ -769,7 +771,7 @@ const {
                 };
                 const output = await withTimeout(
                         signal => executeToolByName(plan.tool, effectivePlanInput, user, toolList, { ...toolContext, signal }),
-                    Math.min(normalizePositiveInt(run.tool_timeout_ms, AGENT_TOOL_TIMEOUT_MS, 30000, 10 * 60 * 1000), Math.max(deadline - Date.now(), 1000)),
+                    Math.min(require('../agent-dag-utils').toolExecutionTimeoutMs(progressiveExecution.approvalToolName || plan.tool, run, AGENT_TOOL_TIMEOUT_MS), Math.max(deadline - Date.now(), 1000)),
                     `执行工具：${plan.tool}`,
                     { signal: runController.signal }
                 );

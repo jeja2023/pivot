@@ -108,7 +108,9 @@
         const status = String(state.run.status || 'queued');
         if (terminal.has(status)) return state.run.statusText || labels[status];
         if (state.connection === 'unavailable') return state.highWater < 0 ? '任务进度暂时无法读取' : '暂时无法确认最新状态，正在重新连接';
-        if (terminal.has(status) || waiting.has(status) || status === 'verifying') return state.run.statusText || labels[status];
+        if (waiting.has(status)) return state.run.statusText || labels[status];
+        if (state.run.modelQueueMessage) return state.run.modelQueueMessage;
+        if (status === 'verifying') return state.run.statusText || labels[status];
         const running = records(state).reverse().find(record => record.kind === 'tool' && ['running', 'preparing'].includes(record.status));
         if (running) return `${running.status === 'preparing' ? '正在准备：' : '正在'}${running.title}`;
         return state.run.statusText || labels[status] || '正在确认任务状态';

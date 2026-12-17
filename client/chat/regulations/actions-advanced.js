@@ -229,7 +229,8 @@
                             const resp = await fetchJson(`${API}/report`, {
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
-                                body: JSON.stringify({ question: turn.question, answer: turn.answer, sources: turn.sources || [], format: safeFormat })
+                                body: JSON.stringify(turn.answerId ? { answerId: turn.answerId, format: safeFormat }
+                                    : { question: turn.question, answer: turn.answer, sources: turn.sources || [], format: safeFormat })
                             });
                             let blob;
                             let fileName;

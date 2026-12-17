@@ -28,10 +28,13 @@ async function prepareExecutionBudget(run, { updateRun, listSteps, assertRunNotC
     progress.revision = revision;
     const segmentNumber = Math.max(0, Number(metadata.autoContinuation?.count) || 0) + 1;
     const sameSegment = previous.accountingVersion === 2 && previous.segment?.number === segmentNumber && !revisionChanged;
-    const totalRuntimeSeconds = Math.min(limits.max_runtime_seconds, maxTotalRuntimeMs / 1000);
+    const noSegmentDeadline = run.timeout_ms != null && Number(run.timeout_ms) === 0;
+    const noTotalDeadline = noSegmentDeadline && config.max_runtime_seconds == null && config.maxRuntimeSeconds == null;
+    const totalRuntimeSeconds = noTotalDeadline ? Infinity : Math.min(limits.max_runtime_seconds, maxTotalRuntimeMs / 1000);
     limits.max_runtime_seconds = totalRuntimeSeconds;
     const segmentSpentMs = sameSegment ? Math.max(0, priorElapsedSeconds - (Number(previous.segment?.startElapsedSeconds) || 0)) * 1000 : 0;
-    const segmentMs = Math.min(Math.max(1, Math.max(Number(run.timeout_ms) || defaultTimeoutMs, 60000) - segmentSpentMs), Math.max(1, (totalRuntimeSeconds - priorElapsedSeconds) * 1000));
+    const segmentLimit = noSegmentDeadline ? Infinity : Math.max(Number(run.timeout_ms) || defaultTimeoutMs, 60000);
+    const segmentMs = Math.max(1, Math.min(segmentLimit - segmentSpentMs, (totalRuntimeSeconds - priorElapsedSeconds) * 1000));
     const budget = new TaskBudget(limits, { policy, counts, progress, priorElapsedSeconds, segmentNumber,
         ...(sameSegment ? { segmentStartSteps: previous.segment.startSteps, segmentStartProgress: previous.segment.startProgress, segmentStartElapsed: previous.segment.startElapsedSeconds } : {}),
         persist: async snapshot => {

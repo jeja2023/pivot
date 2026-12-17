@@ -2,6 +2,27 @@
 
 > 此文档由 `server/config/env-registry.js` 生成；请修改注册表，而不是手工编辑本文档。
 
+## PPT 制作
+
+| 环境变量 | 类型 | 默认值 | 校验 | 说明 |
+| --- | --- | --- | --- | --- |
+| `PIVOT_PPT_MASTER_PAGE_CONCURRENCY` | integer | `1` | 1–6 | 单个任务同时精排的页数，自部署模型建议从单路开始。 |
+| `PIVOT_PRESENTATION_MAX_BYTES` | integer | `8388608` | 262144–67108864 | 单份演示文稿结构化 IR 的最大字节数，限制页面、文本和内嵌表格数据，避免编辑与渲染耗尽内存。 |
+| `PIVOT_PRESENTATION_ASSET_MAX_BYTES` | integer | `20971520` | 1048576–67108864 | 单个 PPT 图片素材允许上传的最大字节数；素材仍受安全上传 MIME、真实文件头与 CAS 归属校验。 |
+| `PIVOT_PPT_MASTER_ENABLED` | boolean | `false` | true / false | 仅控制直接Docker执行兼容路径；独立服务通过SERVICE_URL启用，标准PPT创建、编辑和导出不依赖此开关。 |
+| `PIVOT_PPT_MASTER_IMAGE` | string | `` | 逗号分隔的语言标记 | 仅供直接Docker兼容路径使用的不可变仓库摘要或完整sha256镜像ID；独立服务无需填写。 |
+| `PIVOT_PPT_MASTER_SERVICE_URL` | string | `` | 逗号分隔的语言标记 | 独立PPT服务根地址的初始默认值，例如http://ppt-master:8502；admin可在模型配置页面加密保存连接，保存后立即优先于环境配置，无需挂载Docker。 |
+| `PIVOT_PPT_MASTER_SERVICE_TOKEN` | string | `` | 逗号分隔的语言标记 | 独立PPT服务访问密钥的初始默认值，与PPT_MASTER_TOKEN一致；页面保存后以加密配置为准，密钥不回显、不发送给模型。 |
+| `PIVOT_PPT_MASTER_WORKSPACE_DIR` | string | `` | 逗号分隔的语言标记 | 可选独立任务目录；Docker部署由更新工具配置为宿主机与容器内相同的绝对路径，留空沿用数据目录。 |
+| `PIVOT_PPT_MASTER_TRUSTED_MANIFEST` | string | `` | 逗号分隔的语言标记 | 可选PPT独立签名清单，由更新工具登记；与独立公钥文件同时配置，避免覆盖其他Worker信任。 |
+| `PIVOT_PPT_MASTER_SIGNING_PUBLIC_KEY_FILE` | string | `` | 逗号分隔的语言标记 | PPT独立发布公钥PEM文件；与独立签名清单同时配置，生产不保存签名私钥。 |
+
+## 模型服务
+
+| 环境变量 | 类型 | 默认值 | 校验 | 说明 |
+| --- | --- | --- | --- | --- |
+| `MODEL_AUXILIARY_TIMEOUT_MS` | integer | `120000` | 1000–600000 | 辅助模型等待时间（毫秒），用于标题、意图判断、记忆抽取、动作审查、经验提取、向量生成和能力验证。 |
+
 ## 工具发现
 
 | 环境变量 | 类型 | 默认值 | 校验 | 说明 |
@@ -101,23 +122,6 @@
 | `PIVOT_EMBED_ALLOWED_ORIGINS` | csv | `` | 逗号分隔的语言标记 | 工作流页面、媒体和 iframe 可使用的外部 Origin 白名单；留空时仅允许同源资源。 |
 | `PIVOT_SINGLE_IP_SESSION_MODE` | boolean | `true` | true / false | 同一账号仅允许一个来源 IP 的网页登录会话；新 IP 成功登录会撤销旧 IP 的访问令牌和刷新令牌。反向代理必须通过 TRUSTED_PROXY_IPS 配置可信地址。 |
 
-## PPT 制作
-
-| 环境变量 | 类型 | 默认值 | 校验 | 说明 |
-| --- | --- | --- | --- | --- |
-| `PIVOT_PRESENTATION_MAX_BYTES` | integer | `8388608` | 262144–67108864 | 单份演示文稿结构化 IR 的最大字节数，限制页面、文本和内嵌表格数据，避免编辑与渲染耗尽内存。 |
-| `PIVOT_PRESENTATION_ASSET_MAX_BYTES` | integer | `20971520` | 1048576–67108864 | 单个 PPT 图片素材允许上传的最大字节数；素材仍受安全上传 MIME、真实文件头与 CAS 归属校验。 |
-| `PIVOT_PPT_MASTER_ENABLED` | boolean | `false` | true / false | 仅控制直接Docker执行兼容路径；独立服务通过SERVICE_URL启用，标准PPT创建、编辑和导出不依赖此开关。 |
-| `PIVOT_PPT_MASTER_MODEL_PREFLIGHT_TIMEOUT_MS` | integer | `60000` | 5000–120000 | PPT 模型兼容性预检的总等待时限（毫秒），包含排队，并受平台单轮模型请求时限约束。 |
-| `PIVOT_PPT_MASTER_PAGE_CONCURRENCY` | integer | `3` | 1–6 | PPT 按大纲智能制作的单页 AI 精排并发度上限，默认 3 路。 |
-| `PIVOT_PPT_MASTER_PAGE_TIMEOUT_MS` | integer | `150000` | 30000–600000 | PPT 单页 AI 精排请求超时上限（毫秒），默认 150 秒，避免单页模型假死拖长整稿耗时。 |
-| `PIVOT_PPT_MASTER_IMAGE` | string | `` | 逗号分隔的语言标记 | 仅供直接Docker兼容路径使用的不可变仓库摘要或完整sha256镜像ID；独立服务无需填写。 |
-| `PIVOT_PPT_MASTER_SERVICE_URL` | string | `` | 逗号分隔的语言标记 | 独立PPT服务根地址的初始默认值，例如http://ppt-master:8502；admin可在模型配置页面加密保存连接，保存后立即优先于环境配置，无需挂载Docker。 |
-| `PIVOT_PPT_MASTER_SERVICE_TOKEN` | string | `` | 逗号分隔的语言标记 | 独立PPT服务访问密钥的初始默认值，与PPT_MASTER_TOKEN一致；页面保存后以加密配置为准，密钥不回显、不发送给模型。 |
-| `PIVOT_PPT_MASTER_WORKSPACE_DIR` | string | `` | 逗号分隔的语言标记 | 可选独立任务目录；Docker部署由更新工具配置为宿主机与容器内相同的绝对路径，留空沿用数据目录。 |
-| `PIVOT_PPT_MASTER_TRUSTED_MANIFEST` | string | `` | 逗号分隔的语言标记 | 可选PPT独立签名清单，由更新工具登记；与独立公钥文件同时配置，避免覆盖其他Worker信任。 |
-| `PIVOT_PPT_MASTER_SIGNING_PUBLIC_KEY_FILE` | string | `` | 逗号分隔的语言标记 | PPT独立发布公钥PEM文件；与独立签名清单同时配置，生产不保存签名私钥。 |
-
 ## 桌面交付
 
 | 环境变量 | 类型 | 默认值 | 校验 | 说明 |
@@ -136,7 +140,6 @@
 | `PIVOT_CHAT_LEGACY_AUTOMATION_ENABLED` | boolean | `false` | true / false | 兼容期回退选项。与显式通用任务开关同时启用时，恢复普通对话的历史自动派发；存量任务控制始终可用。 |
 | `PIVOT_CHAT_INTENT_MODE` | enum | `active` | active、shadow、disabled | 任务语义裁决模式。shadow 只记录建议；disabled 关闭语义调用和自动任务。 |
 | `PIVOT_CHAT_BACKGROUND_REVIEW_ENABLED` | boolean | `true` | true / false | 是否允许独立审查组件核对已知只读适配器的任务范围。不能放行策略拒绝、强制人工、写入、发送或权限变更；失败时回到原审批边界。 |
-| `PIVOT_CHAT_INTENT_TIMEOUT_MS` | integer | `30000` | 1000–120000 | 统一语义判断的总超时，包含排队；失败后仅提供文本回答，不创建任务、不调用工具或检索，不伪称实际操作或文件已完成。明确问候保留快速路径，其他请求使用同一次语义判断。 |
 | `PIVOT_CHAT_INTENT_MODEL_ID` | integer | `0` | 0–2147483647 | 专用意图判断模型 ID；0 沿用用户当前模型。可指定低延迟模型降低路由等待；必须对当前账号可见且上下文可容纳完整路由输入，否则沿用当前模型。按实际调用模型计量并校验日额度，不改变回答或任务执行模型。 |
 | `PIVOT_CHAT_INTENT_ROLLOUT_PERCENT` | integer | `100` | 0–100 | 按用户和会话稳定分桶的任务自动处理比例。设为 0 立即回退影子模式。 |
 | `PIVOT_CHAT_DIRECT_PATH_ENABLED` | boolean | `true` | true / false | 是否启用普通对话直答快路径。无资料、工具或显式范围信号时跳过决策器、偏好读取与逐条决策审计，仅保留异步聚合指标。 |
@@ -146,7 +149,6 @@
 | `PIVOT_CHAT_ROUTE_RAG_THRESHOLD` | number | `0.58` | 0–1 | 自动定向检索 Collection 所需的高置信度阈值。 |
 | `PIVOT_CHAT_ROUTE_RAG_GRAY_THRESHOLD` | number | `0.38` | 0–1 | 知识库路由的低置信度阈值；低于该值时跳过自动检索。 |
 | `PIVOT_CHAT_ROUTE_TOOL_THRESHOLD` | number | `0.34` | 0–1 | 无强规则命中时，工具候选进入 MCP Planner 的最低综合分。 |
-| `PIVOT_CHAT_ROUTE_EMBEDDING_TIMEOUT_MS` | integer | `2500` | 100–30000 | 对话路由等待 Query Embedding 的最大时长；超时后安全降级。 |
 | `PIVOT_CHAT_PROMPT_CACHE_ENABLED` | boolean | `true` | true / false | 是否在 Responses API 的兼容模型上请求会话隔离的 Prompt Cache；不支持的端点会自动重试并降级。 |
 | `PIVOT_CHAT_PROMPT_CACHE_TTL` | enum | `30m` | 30m | Responses API Prompt Cache 的最短复用时间。 |
 
@@ -169,8 +171,6 @@
 
 | 环境变量 | 类型 | 默认值 | 校验 | 说明 |
 | --- | --- | --- | --- | --- |
-| `EMBEDDING_REQUEST_TIMEOUT_MS` | integer | `30000` | 1000–600000 | 单次 Embedding HTTP 请求超时。法规交互检索仍受更短的 4 秒降级保护。 |
-| `RAG_INDEX_EMBEDDING_TIMEOUT_MS` | integer | `120000` | 1000–600000 | 后台索引单次 Embedding 请求的超时上限；不改变前台关键词检索可用性。 |
 | `RAG_EMBEDDING_MAX_CONCURRENCY` | integer | `2` | 1–16 | 进程内所有 Embedding HTTP 请求的最大并发。纯 CPU 部署建议从 1 开始测量后再提高。 |
 | `RAG_EMBEDDING_BATCH_MAX_INPUTS` | integer | `16` | 1–128 | 一次 Embedding HTTP 请求最多包含的文本数；服务端模型批次上限仍以其自身配置为准。 |
 | `RAG_EMBEDDING_BATCH_MAX_TOKENS` | integer | `12000` | 256–1000000 | 一次 Embedding HTTP 请求的估算 Token 总预算。 |
@@ -224,7 +224,6 @@
 | `PIVOT_KNOWLEDGE_WIKI_MAX_PAGES_PER_RUN` | integer | `3` | 1–10 | 单次 Wiki 编译可生成的候选页面上限；页面仍需来源校验和审核发布。 |
 | `PIVOT_KNOWLEDGE_WIKI_MAX_OUTPUT_TOKENS` | integer | `2200` | 512–8000 | 单次 Wiki 编译模型输出 Token 上限。 |
 | `PIVOT_KNOWLEDGE_WIKI_MAX_INPUT_TOKENS` | integer | `12000` | 2048–64000 | 单次 Wiki 编译可发送给模型的原始资料 Token 预算；按主题规划和来源配额裁剪。 |
-| `PIVOT_KNOWLEDGE_WIKI_TIMEOUT_MS` | integer | `120000` | 10000–600000 | 单次 Wiki 编译模型调用超时；失败时保留旧已发布页面。 |
 | `PIVOT_KNOWLEDGE_WIKI_AUTO_COMPILE` | boolean | `false` | true / false | 是否在资料变更后自动创建 Wiki 编译任务；默认关闭，先由管理员手动触发和审核。 |
 | `PIVOT_KNOWLEDGE_WIKI_REQUIRE_REVIEW` | boolean | `true` | true / false | Wiki 候选页面是否必须进入 review 后才能发布；建议生产保持 true。 |
 | `PIVOT_KNOWLEDGE_WIKI_SEARCH_LIMIT` | integer | `5` | 1–20 | 单次 Wiki 只读检索的最大页面数；原始资料仍保留独立检索与引用校验。 |

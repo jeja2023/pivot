@@ -1,5 +1,5 @@
 'use strict';
-/* global window -- 浏览器执行上下文 */
+/* global window, document -- 浏览器执行上下文 */
 
 const { test, expect } = require('@playwright/test');
 
@@ -31,7 +31,13 @@ test('应用中心可实际上传、回听、修订和导出，在窄屏提交�
     expect(login.ok()).toBeTruthy();
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')?.openAppsWorkbench));
+    await page.locator('#app').waitFor({ state: 'visible' });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ restore: false }));
+    // 模拟仍缓存上一版应用中心模板的浏览器，校验真实模板加载和控件绑定。
+    await page.locator('#transcription-view').evaluate(element => {
+        element.dataset.layoutVersion = '2';
+        element.querySelector('#transcription-term-filter')?.remove();
+    });
     await page.getByRole('button', { name: '打开音视频转写' }).click();
     const panel = page.locator('#transcription-view');
     await expect(panel).toBeVisible();
@@ -64,9 +70,12 @@ test('应用中心可实际上传、回听、修订和导出，在窄屏提交�
     await panel.getByRole('button', { name: '修订', exact: true }).click();
     await expect(panel.getByLabel('修订文字')).toHaveValue('在龙泉易区开会。');
     await panel.getByLabel('修订文字').fill('在龙泉驿区开会。');
+    page.once('dialog', dialog => dialog.dismiss());
+    await page.locator('#apps-back-btn').click();
+    await expect(panel.getByLabel('修订文字')).toHaveValue('在龙泉驿区开会。');
     await panel.getByLabel('纠错用途').selectOption('project');
-    await panel.getByLabel('原错误词').fill('龙泉易区');
-    await panel.getByLabel('正确词').fill('龙泉驿区');
+    await panel.getByLabel('原错误词', { exact: true }).fill('龙泉易区');
+    await panel.getByLabel('正确词', { exact: true }).fill('龙泉驿区');
     await panel.getByRole('button', { name: '保存修订' }).click();
     await expect(panel.getByRole('table', { name: '转写片段' })).toContainText('龙泉驿区');
     const downloading = page.waitForEvent('download');
@@ -78,11 +87,23 @@ test('应用中心可实际上传、回听、修订和导出，在窄屏提交�
     await panel.getByRole('button', { name: '返回任务' }).click();
     await panel.getByRole('button', { name: '管理纠错词表', exact: true }).click();
     await expect(panel.getByRole('table', { name: '纠错词条' })).toContainText('龙泉驿区');
+    const filter = panel.getByRole('form', { name: '筛选纠错词条' });
+    await filter.getByRole('searchbox').fill('试点项目');
+    await filter.getByLabel('词条语言').selectOption('zh-CN');
+    await filter.getByRole('button', { name: '查询' }).click();
+    await expect(panel.locator('#transcription-dict-summary')).toHaveText('0 条词条');
+    await filter.getByLabel('词条语言').selectOption('auto');
+    await filter.getByRole('button', { name: '查询' }).click();
+    await expect(panel.getByRole('table', { name: '纠错词条' })).toContainText('龙泉驿区');
     await panel.getByRole('button', { name: '返回任务' }).click();
     const jobId = await submit('新录音.wav');
     await expect(panel.getByRole('table', { name: '转写片段' })).toContainText('在龙泉驿区开会。');
 
+    await replay.click();
+    await expect.poll(() => player.evaluate(element => element.paused)).toBe(false);
+    const oldPlayer = await player.elementHandle();
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openPersonalWorkbench());
+    expect(await oldPlayer.evaluate(element => element.paused && !element.hasAttribute('src'))).toBe(true);
     await page.locator('#personal-workbench-modal [data-personal-action="open-search"]').click();
     const search = page.locator('#session-search-modal');
     await search.getByRole('tab', { name: '任务' }).click();
@@ -90,4 +111,29 @@ test('应用中心可实际上传、回听、修订和导出，在窄屏提交�
     await search.locator(`[data-global-search-job-app="transcription"][data-global-search-task-id="${jobId}"]`).click();
     await expect(panel.locator('#transcription-detail-title')).toHaveText('新录音.wav');
     await expect(panel.getByRole('table', { name: '转写片段' })).toContainText('在龙泉驿区开会。');
+    const literal = '原话 <示例> A &amp; B --> 结束';
+    await panel.getByRole('button', { name: '修订', exact: true }).click();
+    await panel.getByLabel('修订文字').fill(literal);
+    await panel.getByRole('button', { name: '保存修订' }).click();
+    await expect(panel.getByRole('table', { name: '转写片段' })).toContainText(literal);
+    const subtitle = await page.request.get(`/api/apps/transcription/jobs/${jobId}/export/vtt`);
+    expect(subtitle.ok()).toBeTruthy();
+    // 下载后的字幕由独立播放器读取，工作台本身没有字幕轨预览入口。
+    const playback = await page.context().newPage();
+    const displayed = await playback.evaluate(async body => {
+        const video = document.createElement('video');
+        const track = document.createElement('track');
+        const url = window.URL.createObjectURL(new window.Blob([body], { type: 'text/vtt' }));
+        try {
+            const loaded = new Promise((resolve, reject) => { track.onload = resolve; track.onerror = reject; });
+            track.src = url;
+            video.append(track);
+            document.body.append(video);
+            track.track.mode = 'hidden';
+            await loaded;
+            return track.track.cues[0].getCueAsHTML().textContent;
+        } finally { video.remove(); window.URL.revokeObjectURL(url); }
+    }, await subtitle.text());
+    await playback.close();
+    expect(displayed).toBe(literal);
 });

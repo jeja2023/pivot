@@ -2,14 +2,16 @@
 const { query, queryOne, transaction } = require('../db/client');
 const { error } = require('../../client/common/mindmap-document');
 const crypto = require('node:crypto');
-const RENDERER_VERSION = 'mindmap-1.2.0';
+const RENDERER_VERSION = 'mindmap-1.2.1';
 const missing = () => error('思维导图不存在或无权访问。', 'MINDMAP_NOT_FOUND', 404);
 function sharedTenantPredicate() {
     if (!require('../services/enterprise-access').isEnterpriseAccessEnabled()) return 'TRUE';
     return `(SELECT MIN(o.id) FROM team_members tm JOIN teams t ON t.id=tm.team_id AND t.status='active' JOIN organizations o ON o.id=t.organization_id AND o.status='active' WHERE tm.user_id=a.user_id AND tm.status='active')=(SELECT MIN(o.id) FROM team_members tm JOIN teams t ON t.id=tm.team_id AND t.status='active' JOIN organizations o ON o.id=t.organization_id AND o.status='active' WHERE tm.user_id=m.user_id AND tm.status='active')`;
 }
 async function owned(db, userId, id, lock = false) {
-    const row = await db.queryOne(`SELECT a.*,v.version AS current_version,w.enabled AS collaboration_enabled,w.revision AS sharing_revision,w.epoch AS collaboration_epoch,w.y_state,CASE WHEN a.user_id=? THEN 'owner' ELSE m.role END AS access_role FROM agent_artifacts a LEFT JOIN agent_artifact_versions v ON v.id=a.current_version_id LEFT JOIN mindmap_workspaces w ON w.artifact_id=a.id LEFT JOIN mindmap_members m ON m.artifact_id=a.id AND m.user_id=? AND EXISTS(SELECT 1 FROM users u WHERE u.id=m.user_id AND u.deleted_at IS NULL AND COALESCE(u.status,'active')='active') WHERE a.id=? AND (a.user_id=? OR (w.enabled=TRUE AND m.role IN ('viewer','editor') AND ${sharedTenantPredicate()})) AND a.type='mindmap' AND a.status<>'deleted' AND EXISTS(SELECT 1 FROM users u WHERE u.id=a.user_id AND u.deleted_at IS NULL AND COALESCE(u.status,'active')='active') ${lock ? 'FOR UPDATE OF a' : ''}`, [userId, userId, id, userId]);
+    // 等待原稿锁后再执行联表查询，让协作状态和新版本来自同一次读取。
+    if (lock && !await db.queryOne("SELECT id FROM agent_artifacts WHERE id=? AND type='mindmap' AND status<>'deleted' FOR UPDATE", [id])) throw missing();
+    const row = await db.queryOne(`SELECT a.*,v.version AS current_version,w.enabled AS collaboration_enabled,w.revision AS sharing_revision,w.epoch AS collaboration_epoch,w.y_state,CASE WHEN a.user_id=? THEN 'owner' ELSE m.role END AS access_role FROM agent_artifacts a LEFT JOIN agent_artifact_versions v ON v.id=a.current_version_id LEFT JOIN mindmap_workspaces w ON w.artifact_id=a.id LEFT JOIN mindmap_members m ON m.artifact_id=a.id AND m.user_id=? AND EXISTS(SELECT 1 FROM users u WHERE u.id=m.user_id AND u.deleted_at IS NULL AND COALESCE(u.status,'active')='active') WHERE a.id=? AND (a.user_id=? OR (w.enabled=TRUE AND m.role IN ('viewer','editor') AND ${sharedTenantPredicate()})) AND a.type='mindmap' AND a.status<>'deleted' AND EXISTS(SELECT 1 FROM users u WHERE u.id=a.user_id AND u.deleted_at IS NULL AND COALESCE(u.status,'active')='active')`, [userId, userId, id, userId]);
     if (!row) throw missing();
     await require('../services/data-analysis/transaction-artifact-access').assertAccess(row, { id: userId }, db);
     return row;
@@ -21,15 +23,20 @@ async function list(userId, { page, limit, search, favorite = false, tag = '', s
     const statusPredicate = scope === 'trash' ? "a.status='deleted' AND a.user_id=?" : "a.status<>'deleted'";
     if (scope === 'trash') params.splice(params.length - 1, 0, userId);
     const from = `FROM agent_artifacts a LEFT JOIN agent_artifact_versions v ON v.id=a.current_version_id LEFT JOIN mindmap_workspaces w ON w.artifact_id=a.id LEFT JOIN mindmap_members m ON m.artifact_id=a.id AND m.user_id=? LEFT JOIN mindmap_user_settings s ON s.artifact_id=a.id AND s.user_id=? WHERE (a.user_id=? OR (w.enabled=TRUE AND m.role IN ('viewer','editor') AND ${sharedTenantPredicate()})) AND EXISTS(SELECT 1 FROM users u WHERE u.id=? AND u.deleted_at IS NULL AND COALESCE(u.status,'active')='active') AND EXISTS(SELECT 1 FROM users u WHERE u.id=a.user_id AND u.deleted_at IS NULL AND COALESCE(u.status,'active')='active') AND (?<>'owned' OR a.user_id=?) AND (?<>'shared' OR a.user_id<>?) AND (?=FALSE OR s.favorite=TRUE) AND (?='' OR s.tags @> jsonb_build_array(CAST(? AS TEXT))) AND a.type='mindmap' AND ${statusPredicate} AND a.title ILIKE ?`;
-    const total = await queryOne(`SELECT COUNT(*) AS count ${from}`, params);
-    const rows = await query(`SELECT a.id,a.user_id,a.status,a.title,a.run_id,a.finance_analysis_id,a.updated_at,a.created_at,a.current_version_id,v.version AS current_version,COALESCE(s.favorite,FALSE) AS favorite,COALESCE(s.tags,'[]') AS tags,w.enabled AS collaboration_enabled,CASE WHEN a.user_id=? THEN 'owner' ELSE m.role END AS access_role ${from} ORDER BY a.updated_at DESC,a.id DESC LIMIT ? OFFSET ?`, [userId, ...params, limit, (page - 1) * limit]);
-    const visible = [];
-    for (const row of rows) {
-        try { await require('../services/data-analysis/transaction-artifact-access').assertAccess(row, { id: userId }); }
-        catch (failure) { if ([403, 404].includes(failure.status)) continue; throw failure; }
-        visible.push(row);
-    }
-    return { rows: visible, total: Number(total.count), page, limit };
+    return transaction(async db => {
+        const sources = await db.query(`SELECT DISTINCT a.finance_analysis_id ${from} AND a.finance_analysis_id IS NOT NULL`, params);
+        const allowed = [];
+        for (const source of sources) {
+            try { await require('../services/data-analysis/transaction-artifact-access').assertAccess(source, { id: userId }, db); }
+            catch (failure) { if ([403, 404].includes(failure.status)) continue; throw failure; }
+            allowed.push(source.finance_analysis_id);
+        }
+        // 未经当次复核的来源不能参与计数和排序，包括复核期间新增的资金分析。
+        const visible = `${from} AND (a.finance_analysis_id IS NULL OR a.finance_analysis_id=ANY(?::text[]))`;
+        const total = await db.queryOne(`SELECT COUNT(*) AS count ${visible}`, [...params, allowed]);
+        const rows = await db.query(`SELECT a.id,a.user_id,a.status,a.title,a.run_id,a.finance_analysis_id,a.updated_at,a.created_at,a.current_version_id,v.version AS current_version,COALESCE(s.favorite,FALSE) AS favorite,COALESCE(s.tags,'[]') AS tags,w.enabled AS collaboration_enabled,CASE WHEN a.user_id=? THEN 'owner' ELSE m.role END AS access_role ${visible} ORDER BY a.updated_at DESC,a.id DESC LIMIT ? OFFSET ?`, [userId, ...params, allowed, limit, (page - 1) * limit]);
+        return { rows, total: Number(total.count), page, limit };
+    });
 }
 async function version(userId, id, versionId) {
     await get(userId, id);

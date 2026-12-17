@@ -204,7 +204,7 @@
                         <span class="data-analysis-query-meta-count">${result.totalRowCount === undefined ? '共' : '当前预览'} <strong>${fmtNumber(total)}</strong> 条${result.totalRowCount === undefined ? '结果' : `，后台结果共 ${fmtNumber(result.totalRowCount)} 条`}${result.truncated ? '（已按结果或预览上限截断）' : ''}</span>
                         <span class="data-analysis-query-meta-page">第 ${state.queryPage} / ${pageCount} 页（每页 ${pageSize} 条）</span>
                     </div>
-                    <button id="data-analysis-query-export-btn" class="btn-secondary data-analysis-query-export-btn" type="button">导出查询结果 (CSV)</button>
+                    <button id="data-analysis-query-export-btn" class="btn-secondary data-analysis-query-export-btn" type="button">${result.jobId ? `导出后台结果（${fmtNumber(result.totalRowCount)} 行${result.jobTruncated ? '，已限行' : ''}）` : `导出当前结果（${fmtNumber(total)} 行）`} CSV</button>
                 </div>
                 <div class="data-analysis-query-table">${buildTableFromRows(result.columns || [], pageRows, startIndex)}</div>
                 <div id="data-analysis-query-pagination" class="pagination workspace-pagination data-analysis-query-pagination"></div>
@@ -225,12 +225,31 @@
         }
     }
 
-    function exportQueryResultToCsv() {
+    async function exportQueryResultToCsv() {
         if (!state.query || !state.query.columns || !state.query.rows) {
             toast('暂无查询结果可导出', 'warning');
             return;
         }
-        const columns = state.query.columns || [];
+        const current = state.query;
+        if (current.jobId) {
+            const stillCurrent = app.captureRequest('query-download');
+            await guardButton('data-analysis-query-export-btn', '导出中…', async () => {
+                const response = await apiFetch(`${API}/async-queries/${encodeURIComponent(current.jobId)}/result.csv`);
+                if (!response.ok) {
+                    const data = await response.json().catch(() => ({}));
+                    throw new Error(data.error?.message || data.error || '后台结果导出失败，请重新查询。');
+                }
+                const blob = await response.blob();
+                if (state.query !== current || !stillCurrent()) return;
+                const link = document.createElement('a');
+                link.href = URL.createObjectURL(blob);
+                link.download = current.jobTruncated ? '查询结果（已限行）.csv' : '查询结果.csv';
+                link.click();
+                URL.revokeObjectURL(link.href);
+            });
+            return;
+        }
+        const columns = current.columns || [];
         const rows = state.query.rows || [];
 
         const headerLine = columns.map(c => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',');
@@ -250,9 +269,14 @@
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
+        URL.revokeObjectURL(url);
     }
 
-    function buildSqlFromVisual() {
+    function visualLimit() {
+        return Math.min(Math.max(Math.trunc(Number(state.visualQuery?.limit) || 100), 1), 5000);
+    }
+
+    function buildSqlFromVisual({ includeLimit = true } = {}) {
         const dataset = activeDataset();
         if (!dataset) return '';
         
@@ -278,9 +302,9 @@
                     case 'ne':
                         return `${fieldExpr} <> '${escapedVal}'`;
                     case 'contains':
-                        return `${fieldExpr} LIKE '%${escapedVal}%'`;
+                        return `contains(CAST(${fieldExpr} AS VARCHAR), '${escapedVal}')`;
                     case 'not_contains':
-                        return `${fieldExpr} NOT LIKE '%${escapedVal}%'`;
+                        return `NOT contains(CAST(${fieldExpr} AS VARCHAR), '${escapedVal}')`;
                     case 'gt':
                         return `${fieldExpr} > '${escapedVal}'`;
                     case 'gte':
@@ -312,10 +336,8 @@
             sql += ` ORDER BY "${colName.replace(/"/g, '""')}" ${order}`;
         }
         
-        const limit = Number(state.visualQuery.limit) || 100;
-        const safeLimit = Math.min(Math.max(limit, 1), 5000);
-        sql += ` LIMIT ${safeLimit}`;
-        
+        if (includeLimit) sql += ` LIMIT ${visualLimit()}`;
+
         return sql;
     }
 
@@ -335,7 +357,8 @@
             }
         }
         
-        const sql = buildSqlFromVisual();
+        const sql = buildSqlFromVisual({ includeLimit: false });
+        const limit = visualLimit();
         if (!sql) {
             toast('生成查询语句失败', 'error');
             return;
@@ -346,7 +369,7 @@
             const data = await fetchJson(`${API}/datasets/${encodeURIComponent(dataset.id)}/query`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ sql })
+                body: JSON.stringify({ sql, limit })
             });
             if (!current()) return;
             state.query = data;
@@ -356,6 +379,7 @@
     }
 
     Object.assign(app, {
+        visualLimit,
         renderVisualQueryControls,
         renderVisualFilters,
         buildTable,

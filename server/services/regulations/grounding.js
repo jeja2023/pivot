@@ -82,27 +82,19 @@ function extractSourceCitations(answer) {
 
 function sourceEvidence(source) {
     const label = String(source?.label || '');
-    const text = [label, source?.contextExcerpt, source?.excerpt].filter(Boolean).join('\n');
+    const excerpt = String(source?.contextExcerpt || source?.excerpt || '');
     return {
         index: Number(source?.index),
-        text,
-        normalized: normalizeEvidenceText(text),
-        articleKeys: extractArticleKeys(text),
-        documentTitle: label.split('/')[0].trim()
+        excerpt,
+        articleKey: normalizeArticleKey(source?.articleLabel || label.split('/').at(-1)),
+        documentTitle: source?.source || label.split('/')[0].trim()
     };
 }
 
 function isReferenceGrounded(reference, evidence) {
-    const normalizedLawName = normalizeLawName(reference.lawName);
-    return evidence.some(source => {
-        const sourceLawName = normalizeLawName(source.documentTitle);
-        const lawMatches = !normalizedLawName
-            || source.normalized.includes(normalizedLawName)
-            || sourceLawName.includes(normalizedLawName)
-            || (sourceLawName && normalizedLawName.includes(sourceLawName));
-        const articleMatches = !reference.articleKey || source.articleKeys.includes(reference.articleKey);
-        return lawMatches && articleMatches;
-    });
+    const name = normalizeLawName(reference.lawName);
+    return evidence.some(source => (!name || normalizeLawName(source.documentTitle) === name)
+        && (!reference.articleKey || source.articleKey === reference.articleKey));
 }
 
 function needsClarification(question) {
@@ -156,7 +148,8 @@ function buildRegulationUnverifiedModelAnswer(rawAnswer, { hasCandidates = false
 
 function normalizeClaimSourceIds(value) {
     const source = Array.isArray(value) ? value : [value];
-    return [...new Set(source.map(item => Number.parseInt(item, 10)).filter(item => Number.isSafeInteger(item) && item > 0))].slice(0, 8);
+    if (source.length > 8 || source.some(item => !/^[1-9]\d*$/.test(String(item)))) return [];
+    return [...new Set(source.map(Number))];
 }
 
 function validateStructuredAnswer(structured, evidence) {
@@ -172,7 +165,12 @@ function validateStructuredAnswer(structured, evidence) {
         const sourceIds = normalizeClaimSourceIds(rawClaim?.sourceIds ?? rawClaim?.source_ids ?? rawClaim?.sources);
         const quote = String(rawClaim?.quote || '').trim().slice(0, 500);
         const selectedEvidence = evidence.filter(source => sourceIds.includes(source.index));
-        const quoteGrounded = quote.length >= 8 && selectedEvidence.some(source => source.normalized.includes(normalizeEvidenceText(quote)));
+        // 条号只能来自所引条文自身，正文中提到的其他条号不能充当来源。
+        const compact = value => value.replace(/\s+/g, '');
+        const quoteGrounded = normalizeEvidenceText(quote).length >= 8
+            && selectedEvidence.every(source => compact(source.excerpt).includes(compact(quote)))
+            && extractLegalReferences(text).every(ref => isReferenceGrounded(ref, selectedEvidence))
+            && extractSourceCitations(text).every(id => sourceIds.includes(id));
         if (!text || !sourceIds.length || sourceIds.some(id => !validIndexes.has(id)) || !quoteGrounded) {
             invalidClaims.push({ text, sourceIds, hasQuote: Boolean(quote) });
             continue;
@@ -181,7 +179,12 @@ function validateStructuredAnswer(structured, evidence) {
     }
     if (invalidClaims.length || (!verifiedClaims.length && !clarification)) return { accepted: false, reasonCodes: ['claim_not_grounded'], invalidClaims };
     const answerText = String(structured.answer || structured.summary || '').trim().slice(0, 4000);
-    const unsupportedAdvice = extractLegalReferences(answerText).filter(reference => !isReferenceGrounded(reference, evidence));
+    const advice = answerText || (clarification ? String(structured.clarification || '') : '');
+    const cited = evidence.filter(source => verifiedClaims.some(claim => claim.sourceIds.includes(source.index)));
+    const unsupportedAdvice = extractLegalReferences(advice).filter(reference => !isReferenceGrounded(reference, cited));
+    if (extractSourceCitations(advice).some(id => !cited.some(source => source.index === id))) {
+        return { accepted: false, reasonCodes: ['claim_not_grounded'] };
+    }
     if (unsupportedAdvice.length) {
         return {
             accepted: false,
@@ -216,7 +219,7 @@ function validateRegulationAiGrounding({ answer, sources = [], question = '' } =
                     accepted: true,
                     reasonCodes: [], citedSourceIndexes, invalidCitations: [], ungroundedReferences: [],
                     candidateCount: list.length, directCandidateCount: list.filter(source => !source?.viaLink).length,
-                    verifiedClaimCount: result.verifiedClaims.length, format: 'structured'
+                    verifiedClaimCount: result.verifiedClaims.length, claims: result.verifiedClaims, format: 'structured'
                 }
             };
         }
@@ -229,8 +232,21 @@ function validateRegulationAiGrounding({ answer, sources = [], question = '' } =
     }
     const citationIndexes = extractSourceCitations(text);
     const invalidCitations = citationIndexes.filter(index => !validIndexes.has(index));
-    const legalReferences = extractLegalReferences(text);
-    const ungroundedReferences = legalReferences.filter(reference => !isReferenceGrounded(reference, evidence)).map(reference => reference.raw);
+    // 旧格式按引用组核对，防止不同结论互换编号后仍被整段候选覆盖。
+    const ungroundedReferences = [];
+    let cursor = 0;
+    const groups = /(?:(?:\[|【)\s*(?:来源|依据|条文)?\s*\d{1,2}\s*(?:\]|】)[ \t]*)+/g;
+    for (const group of text.matchAll(groups)) {
+        const ids = extractSourceCitations(group[0]);
+        const cited = evidence.filter(source => ids.includes(source.index));
+        for (const reference of extractLegalReferences(text.slice(cursor, group.index))) {
+            if (!isReferenceGrounded(reference, cited)) ungroundedReferences.push(reference.raw);
+        }
+        cursor = group.index + group[0].length;
+    }
+    for (const reference of extractLegalReferences(text.slice(cursor))) {
+        if (cursor || !isReferenceGrounded(reference, evidence)) ungroundedReferences.push(reference.raw);
+    }
     const reasons = [];
     if (!citationIndexes.length) reasons.push('missing_source_citation');
     if (invalidCitations.length) reasons.push('invalid_source_citation');

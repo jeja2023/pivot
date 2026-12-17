@@ -1,7 +1,8 @@
 const { getBeijingTimestamp } = require('../time');
-const { callModelStreamingWithTools, recordAgentModelUsage, resolveAgentPlanningThinking, resolveAgentRequestTimeoutMs } = require('./agent-model');
+const { callModelStreamingWithTools, recordAgentModelUsage, resolveAgentPlanningThinking } = require('./agent-model');
 const { buildAgentToolSchemas } = require('./agent-tool-catalog');
-const { normalizeMaxSteps, normalizePositiveInt } = require('./agent-validators');
+const { normalizeMaxSteps } = require('./agent-validators');
+const { toolExecutionTimeoutMs } = require('./agent-dag-utils');
 const { buildAssistantToolMessage, buildToolResultMessage } = require('./streaming-tools');
 const { agentToolStepId } = require('./agent-tool-call-identity');
 const { compactToolOutputForModel, executeToolByName, findAgentToolByName } = require('./agent-tool-runtime');
@@ -350,8 +351,7 @@ async function tryRunAgentStreaming({ run, user, modelCfg, toolList, plannerTool
             require('./agent-skill-contract').assertSkillContextPreserved(chatContext, conversationForModel);
             require('./agent-goal-context').assertGoalContextPreserved(conversation, conversationForModel);
             const providerEvents = [];
-            const remainingModelMs = Math.max(planningDeadline - Date.now(), 1_000);
-            const modelRequestTimeoutMs = Math.min(resolveAgentRequestTimeoutMs(), remainingModelMs);
+            const modelRequestTimeoutMs = Math.max(planningDeadline - Date.now(), 1_000);
             try {
                 try {
                     await deps.recordAgentEvent?.({
@@ -371,7 +371,9 @@ async function tryRunAgentStreaming({ run, user, modelCfg, toolList, plannerTool
                 });
                 result = await deps.withTimeout(
                     signal => callStreamingModel(modelCfg, conversationForModel, tools, {
-                        budget: taskBudget, usageRef: streamingUsageRef, source: 'agent_planner_streaming',
+                        budget: taskBudget, usageRef: streamingUsageRef, source: 'agent_planner_streaming', taskId: runId,
+                        onProviderMessages: deps.recordPlannerMemoryUsage,
+                        refreshMemoryMessages: deps.refreshMemoryMessages,
                         temperature: 0.2,
                         enableThinking: resolveAgentPlanningThinking(modelCfg),
                         timeoutMs: modelRequestTimeoutMs,
@@ -705,7 +707,7 @@ async function tryRunAgentStreaming({ run, user, modelCfg, toolList, plannerTool
                             waitForWorkflowDelay: deps.waitForWorkflowDelay,
                             delayKey: call.name === 'workflow.delay' ? `${call.name}:stream:${step}:${call.id || 'call'}` : ''
                         }),
-                        Math.min(normalizePositiveInt(run.tool_timeout_ms, deps.agentToolTimeoutMs, 30000, 10 * 60 * 1000), Math.max(deadline - Date.now(), 1000)),
+                        Math.min(toolExecutionTimeoutMs(prepared.approvalToolName || call.name, run, deps.agentToolTimeoutMs), Math.max(deadline - Date.now(), 1000)),
                         `执行工具：${call.name}`,
                         { signal: deps.signal || null }
                     );
@@ -830,7 +832,7 @@ async function tryRunAgentStreaming({ run, user, modelCfg, toolList, plannerTool
         return { completed: false, roundsUsed, stepLimitReached: roundsUsed >= sliceEndStep };
     } catch (streamErr) {
         // 答案生成后的验收或落库失败属于收尾故障，不能误判为原生工具不兼容再规划一遍。
-        if (finalizingAnswer) throw streamErr;
+        if (finalizingAnswer || streamErr.code === 'MODEL_ADMIN_STOPPED') throw streamErr;
         if (streamErr.code === 'INSUFFICIENT_QUOTA' || require('./agent-execution-control').isExecutionControlError(streamErr)) throw streamErr;
         if (['SKILL_RESOURCE_UNAVAILABLE', 'AGENT_GOAL_CONTEXT_LIMIT', 'CONTEXT_LENGTH_EXCEEDED', 'KNOWLEDGE_SOURCE_UNAVAILABLE', 'KNOWLEDGE_SCOPE_DENIED', 'AGENT_APPROVAL_REQUIRED', 'AGENT_RUN_CANCELLED', 'AGENT_RUN_PAUSED', 'AGENT_RUN_LEASE_LOST', 'AGENT_TIMEOUT', 'AGENT_BUDGET_EXCEEDED', 'AGENT_FINALIZATION_REQUIRED', 'AGENT_NO_PROGRESS', 'TOOL_DISCOVERY_NO_PROGRESS', 'AGENT_BUDGET_PERSIST_FAILED', 'AGENT_MODEL_FIRST_RESPONSE_TIMEOUT', 'AGENT_MODEL_STREAM_IDLE'].includes(streamErr.code)) throw streamErr;
         const fallback = classifyNativeToolCallError(streamErr);

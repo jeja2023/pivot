@@ -61,7 +61,7 @@ function buildOfficialWritingMessages(params = {}) {
 
     if (mode === 'draft') {
         userLines.push(`请基于以下材料和要求，起草一篇规范的「${docType}」，包含标题、主送机关、正文、落款单位和成文日期。`);
-        userLines.push('只输出公文正文本身，不要输出任何说明。');
+        userLines.push(params.documentTitle ? '标题已单独填写，请从主送机关或正文开始，不要重复标题或附加说明。' : '只输出公文正文本身，不要输出任何说明。');
         if (title) userLines.push(`用户的公文名称/标题意图：${title}。请结合要求确定正式标题。`);
         if (requirements) userLines.push(`补充要求：${requirements}`);
         userLines.push('', '材料：', source || '【暂无材料，请基于文种结构生成规范初稿，未知信息用【待补充】标注】');
@@ -70,6 +70,7 @@ function buildOfficialWritingMessages(params = {}) {
         userLines.push('以 JSON 数组输出；无问题输出 []。每项字段：title（问题简述）、original（精确原文片段）、explanation（说明与依据）、replacement（可直接替换原文的正文，不得含修改说明；不能直接替换时为 null）、severity（高/中/低/提示）。同一原文多处出现时请包含足够上下文以唯一定位。');
         userLines.push('只输出 JSON，不要输出其它内容。');
         if (requirements) userLines.push(`额外关注：${requirements}`);
+        if (params.documentTitle) userLines.push('独立标题：' + String(params.documentTitle).trim().slice(0, 240));
         userLines.push('', '正文稿：', draft || '【暂无正文稿】');
         if (source) userLines.push('', '本篇材料/知识库引用（用于核对事实、数据、依据与正文是否一致）：', source);
     } else if (mode === 'selection') {

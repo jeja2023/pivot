@@ -6,8 +6,18 @@
     const $ = id => document.getElementById(id);
     const html = (node, value) => PivotSafeHtml.setHtml(node, value);
     const escape = value => { const element = document.createElement('span'); element.textContent = String(value ?? ''); return element.innerHTML.replace(/"/g, '&quot;').replace(/'/g, '&#39;'); };
-    const key = () => `mindmap:${window.crypto.randomUUID()}`;
+    function randomId() {
+        if (window.crypto.randomUUID) return window.crypto.randomUUID();
+        const bytes = window.crypto.getRandomValues(new Uint8Array(16));
+        bytes[6] = (bytes[6] & 15) | 64;
+        bytes[8] = (bytes[8] & 63) | 128;
+        const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, '0')).join('');
+        return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join('-');
+    }
+    const key = () => `mindmap:${randomId()}`;
     const state = { active: null, document: null, editor: null, page: 1, total: 0, rows: [], dirty: false, saving: null, pending: null, conflict: false, userId: '', loadSequence: 0, timer: null, maxTimer: null, pollTimer: null, dialogResolve: null, started: false, personalTemplates: [] };
+    let properties;
+    let libraryTools;
     let editorModule;
     let advanced;
     let outline;
@@ -48,6 +58,7 @@
     function closeDialog(result = null) {
         state.dialogSequence = (state.dialogSequence || 0) + 1;
         state.aiController?.abort(); state.aiController = null;
+        state.aiRetry = null; state.aiGenerated = null; state.aiSourceSessionId = '';
         $('mindmap-dialog').classList.add('hidden');
         const closeBtn = $('mindmap-dialog')?.querySelector('.workspace-modal-close');
         if (closeBtn) closeBtn.classList.remove('hidden');
@@ -66,22 +77,36 @@
     }
     async function keepDraft() {
         if (state.active && state.dirty && $('mindmap-local-drafts').checked) {
-            try { await drafts().write(state.userId, state.active.id, state.document, state.active.versionId); }
+            try { await drafts().write(state.userId, state.active.id, state.document, state.draftBase || state.active.versionId); }
             catch (error) { fail(error); }
         }
     }
+    function canEdit() {
+        return Boolean(state.active && !state.openingCollaboration && state.active.role !== 'viewer' && state.active.canEdit !== false && !state.accessRevoked && !state.sessionInvalid);
+    }
+    function canExport() { return canEdit() && state.active.role === 'owner' && state.active.canExport !== false; }
     function collaborationSnapshot(result) {
-        if (!state.collaboration) return;
-        if (state.editor?.editing()) { state.deferredRemote = result; return; }
+        if (!state.collaboration || result.version < state.active.version || (state.conflict && state.dirty)) return;
+        if (state.editor?.editing() || properties?.pending()) { state.deferredRemote = result; return; }
         const merged = state.collaboration.receive(result);
         state.document = merged; state.active = result; state.dirty = JSON.stringify(merged) !== JSON.stringify(result.document);
-        state.editor?.receive(merged); renderOutline(); updatePermissions();
+        state.editor?.receive(merged); renderOutline(); updatePermissions(); syncDocumentMeta();
+        if (state.dirty) void keepDraft();
         status(state.dirty ? '协作内容已合并，本地修改等待保存' : `协作已同步 · 版本 ${result.version}`);
         if (!state.dirty) void drafts().remove(state.userId, result.id).catch(fail);
         state.deferredRemote = null;
     }
     function updatePermissions() {
-        const viewer = state.openingCollaboration || state.active?.role === 'viewer' || state.accessRevoked || state.sessionInvalid;
+        const viewer = !canEdit();
+        if (viewer) stopAutoSave();
+        if (state.readOnly !== viewer) {
+            state.readOnly = viewer;
+            if ($('mindmap-outline').childElementCount) renderOutline();
+        }
+        for (const field of $('xmind-pane-style').querySelectorAll('input,select,textarea,button')) field.disabled = viewer;
+        for (const button of $('mindmap-editor').querySelectorAll('[data-mm-action="export-format"]')) button.disabled = !canExport();
+        $('xmind-export-btn').title = canExport() ? '导出思维导图' : '请另存为个人副本后导出';
+        if (!canExport()) libraryTools?.closeMenu();
         $('mindmap-access-status').textContent = state.openingCollaboration ? '正在加载协作状态…' : state.active?.collaboration ? viewer ? '共享查看 · 内容自动同步' : '协作编辑 · 独立修改自动合并' : '个人文档';
         state.editor?.readOnly(viewer);
         for (const button of $('mindmap-editor').querySelectorAll('[data-mm-command],[data-mm-action="save"],[data-mm-action="apply-node"],[data-mm-action="ai-expand"],[data-mm-action="ai-summarize"],[data-mm-action="relations"],[data-mm-action="summaries"],[data-mm-action="theme-pack"],[data-mm-action="theme-library"],[data-mm-action="fold"],[data-mm-action="unfold"]')) button.disabled = viewer;
@@ -95,29 +120,57 @@
     }
     function stopSync() { state.syncSequence = (state.syncSequence || 0) + 1; clearTimeout(state.syncTimer); clearTimeout(state.sourceTimer); state.syncTimer = null; state.realtime?.close(); state.realtime = null; state.realtimeLoading = false; state.deferredRemote = null; state.collaboration?.destroy(); state.collaboration = null; }
     async function refreshSource(manual = true) {
-        if (!state.active || state.active.role !== 'owner' || !state.document?.source?.mapping || state.sourceRequest) return;
+        if (!canEdit() || state.active.role !== 'owner' || !state.document?.source?.mapping || state.sourceRequest) return;
         if (manual) { if (!await confirm('刷新来源数据', '将按已保存的映射重新生成数据分支，并建立可回滚的新版本。是否继续？')) return; await save(); }
-        else if (state.dirty || state.saving || state.conflict || state.editor?.editing() || document.visibilityState === 'hidden') return;
+        else if (state.dirty || state.saving || state.conflict || properties.pending() || state.editor?.editing() || document.visibilityState === 'hidden') return;
         const sequence = state.syncSequence; const signature = JSON.stringify(state.document); const active = state.active;
-        state.sourceRequest = request(`/${active.id}/refresh-source`, json({ expectedVersionId: active.versionId, requestKey: key() })).then(result => {
-            if (sequence !== state.syncSequence || state.active?.id !== active.id) return;
-            if (JSON.stringify(state.document) !== signature) { state.conflict = true; $('mindmap-conflict').classList.remove('hidden'); void keepDraft(); status('数据刷新时出现本地编辑，请重载或另存副本。'); return; }
+        const submit = confirmDigest => request(`/${active.id}/refresh-source`, json({ expectedVersionId: active.versionId, requestKey: key(), manual, confirmDigest }));
+        const current = () => sequence === state.syncSequence && state.active?.id === active.id;
+        state.sourceRequest = submit().then(async result => {
+            if (!current()) return;
+            if (result.requiresConfirmation) {
+                if (!manual) {
+                    state.sourcePaused = true;
+                    status('来源有更新，已保留人工修改，请手动刷新并核对。');
+                    return;
+                }
+                const accepted = await dialog('核对刷新后的导图', `<p>刷新将替换分支、关联线、概要及分支样式。原内容会保存在历史版本中，请核对新大纲。</p><pre>${escape(result.preview)}</pre><div class="mindmap-toolbar"><button type="button" class="btn-secondary" data-mm-action="dialog-close">取消</button><button type="button" class="btn-danger" data-mm-action="dialog-confirm">确认替换</button></div>`);
+                if (!accepted || !current()) return;
+                if (JSON.stringify(state.document) !== signature || properties.pending() || state.editor?.editing()) throw new Error('预览期间导图已变化，请重新核对。');
+                result = await submit(result.generatedDigest);
+                if (!current()) return;
+                if (result.requiresConfirmation) throw new Error('来源又有更新，请重新预览。');
+            }
+            if (state.sourcePaused) { state.sourcePaused = false; startSourceRefresh(); }
+            if (result.unchanged) { if (!state.dirty && !properties.pending()) status('来源数据没有变化'); return; }
+            if (JSON.stringify(state.document) !== signature || properties.pending() || state.editor?.editing()) {
+                state.conflict = true; stopAutoSave(); $('mindmap-conflict').classList.remove('hidden');
+                properties.commit(); void keepDraft(); status('数据刷新时出现本地编辑，请重载或另存副本。'); return;
+            }
             if (state.collaboration) collaborationSnapshot(result);
             else { state.active = result; state.document = result.document; state.editor.receive(result.document); renderOutline(); updatePermissions(); }
-            status(result.unchanged ? '来源数据没有变化' : `来源数据已刷新 · 版本 ${result.version}`);
+            syncDocumentMeta(); status(`来源数据已刷新 · 版本 ${result.version}`);
         }).finally(() => { state.sourceRequest = null; });
         return state.sourceRequest;
     }
     function startSourceRefresh() {
         clearTimeout(state.sourceTimer);
-        if (state.document?.source?.refreshMode !== 'auto' || state.active?.role !== 'owner') return;
+        if (state.sourcePaused || state.document?.source?.refreshMode !== 'auto' || state.active?.role !== 'owner') return;
         const sequence = state.syncSequence;
         state.sourceTimer = setTimeout(async () => { try { await refreshSource(false); } catch (error) { status(`数据刷新失败：${error.message}`); } finally { if (sequence === state.syncSequence) startSourceRefresh(); } }, 60000);
     }
     function acceptSyncResult(result) {
-        if (result.unchanged) { state.active.role = result.role; if (result.role === 'viewer' && state.dirty) { state.conflict = true; $('mindmap-conflict').classList.remove('hidden'); void keepDraft(); } updatePermissions(); }
+        if (!result.unchanged && result.version < state.active.version) return;
+        state.active.role = result.role;
+        state.active.canEdit = result.role !== 'viewer';
+        if (result.role === 'viewer' && state.dirty) {
+            state.conflict = true;
+            $('mindmap-conflict').classList.remove('hidden');
+            void keepDraft();
+        }
+        if (result.unchanged) updatePermissions();
         else if (!result.collaboration || result.collaborationEpoch !== state.collaboration?.epoch) { state.conflict = true; state.sessionInvalid = true; $('mindmap-conflict').classList.remove('hidden'); updatePermissions(); status('协作配置已变化，请重载或另存本地副本。'); }
-        else { state.active.role = result.role; updatePermissions(); collaborationSnapshot(result); }
+        else { updatePermissions(); collaborationSnapshot(result); }
     }
     function startSync() {
         clearTimeout(state.syncTimer);
@@ -147,31 +200,51 @@
             } finally { if (state.active?.id === activeId && state.userId === userId && !state.conflict && syncSequence === state.syncSequence) startSync(); }
         }, state.syncDelay || 2000);
     }
+    function stopAutoSave() {
+        clearTimeout(state.timer); clearTimeout(state.maxTimer);
+        state.timer = state.maxTimer = null;
+    }
+    function autoEnabled() {
+        return state.editor && canEdit() && !state.conflict && $('mindmap-auto-save').checked && !$('mindmaps-view').classList.contains('hidden');
+    }
+    function scheduleAutoSave(delay = 3000) {
+        if (!autoEnabled() || !state.dirty) return;
+        const editor = state.editor;
+        const run = () => {
+            if (state.editor !== editor || !autoEnabled()) return;
+            stopAutoSave();
+            void save(true).catch(fail);
+        };
+        clearTimeout(state.timer);
+        state.timer = setTimeout(run, delay);
+        if (!state.maxTimer && delay <= 3000) state.maxTimer = setTimeout(run, 15000);
+    }
     function changed(document) {
+        if (!canEdit()) return;
         if (JSON.stringify(document) === JSON.stringify(state.document)) return;
-        if (state.collaboration && state.active?.role !== 'viewer') document = state.collaboration.edit(document);
+        if (state.collaboration && !state.conflict) document = state.collaboration.edit(document);
         if (JSON.stringify(document) === JSON.stringify(state.document)) return;
         state.document = document; state.dirty = true; $('mindmap-layout').value = document.presentation.layout; $('mindmap-theme').value = document.presentation.themeId; status('有未保存修改'); renderOutline(); void keepDraft(); syncDocumentMeta();
-        clearTimeout(state.timer);
-        if ($('mindmap-auto-save').checked && !state.conflict) {
-            state.timer = setTimeout(() => { void save().catch(fail); }, 3000);
-            if (!state.maxTimer) state.maxTimer = setTimeout(() => { state.maxTimer = null; void save().catch(fail); }, 15000);
-        }
+        state.editRevision = (state.editRevision || 0) + 1;
+        scheduleAutoSave();
     }
-    async function save() {
+    async function save(automatic = false) {
         if (!state.active) return;
+        const editor = state.editor;
         if (state.sourceRequest) await state.sourceRequest;
+        if (editor !== state.editor || (automatic && !autoEnabled())) return;
+        properties?.apply();
         if (state.editor?.composing()) {
-            clearTimeout(state.timer); state.timer = setTimeout(() => { void save().catch(fail); }, 3000);
+            scheduleAutoSave();
             throw new Error('请先完成输入法选字，再保存导图。');
         }
         state.editor?.document();
         if (state.deferredRemote && !state.editor?.editing()) collaborationSnapshot(state.deferredRemote);
-        if (state.saving) { await state.saving; if (state.dirty && !state.conflict) return save(); return; }
+        if (state.saving) { await state.saving; if (editor === state.editor && state.dirty && !state.conflict) return save(automatic); return; }
         if (!state.dirty) return state.active;
-        if (state.active.role === 'viewer' || state.accessRevoked) throw new Error('当前账号没有编辑权限，请另存副本后编辑。');
+        if (!canEdit()) throw new Error('当前账号没有编辑权限，请另存副本后编辑。');
         if (state.conflict) throw new Error('版本发生冲突，请重载服务端版本或另存副本。');
-        clearTimeout(state.timer); clearTimeout(state.maxTimer); state.maxTimer = null;
+        stopAutoSave();
         const activeId = state.active.id; const userId = state.userId;
         const serialized = JSON.stringify(state.document);
         if (!state.pending || state.pending.serialized !== serialized || state.pending.versionId !== state.active.versionId) state.pending = { serialized, versionId: state.active.versionId, requestKey: key(), ...(state.collaboration ? state.collaboration.payload() : {}) };
@@ -179,7 +252,8 @@
         status('正在保存…');
         state.saving = request(`/${encodeURIComponent(activeId)}`, { ...json({ document: JSON.parse(serialized), expectedVersionId: pending.versionId, requestKey: pending.requestKey, ...(pending.collaborationUpdate ? { collaborationUpdate: pending.collaborationUpdate, collaborationEpoch: pending.collaborationEpoch } : {}) }), method: 'PUT' }).then(async result => {
             if (state.active?.id !== activeId || state.userId !== userId) return;
-            state.active = result; state.pending = null;
+            if (state.collaboration && result.version < state.active.version) return;
+            state.active = result; state.pending = null; state.draftBase = null;
             state.dirty = JSON.stringify(state.document) !== serialized;
             if (state.collaboration) collaborationSnapshot(result);
             if (!state.dirty) await drafts().remove(userId, activeId).catch(fail);
@@ -191,55 +265,17 @@
                 await keepDraft();
                 if (error.status === 409) { state.conflict = true; $('mindmap-conflict').classList.remove('hidden'); }
                 status(error.status === 429 ? '保存过于频繁，将稍后重试；也可手动保存' : `保存失败：${error.message}`);
-                if (error.status === 429 && $('mindmap-auto-save').checked && !$('mindmaps-view').classList.contains('hidden')) state.timer = setTimeout(() => { void save().catch(fail); }, error.retryAfter * 1000);
+                if (error.status === 429) scheduleAutoSave(error.retryAfter * 1000);
             }
             throw error;
         }).finally(() => { state.saving = null; });
         await state.saving;
-        if (state.dirty && !state.conflict) return save();
+        if (editor === state.editor && state.dirty && !state.conflict) return save(automatic);
         return state.active;
     }
     const renderOutline = () => outline?.renderOutline();
     function selected(node) {
-        const palette = state.document ? schema.palette(state.document) : schema.THEMES.indigo;
-        const defaultFill = node?.id === state.document?.tree.id ? palette.root : palette.background;
-        $('mindmap-selection').textContent = node ? node.text : '请在画布或大纲中选择节点';
-        $('mindmap-node-text').value = node?.text || '';
-        const fontSize = String(node?.style.fontSize || 14);
-        if (!$('mindmap-node-size').querySelector(`option[value="${fontSize}"]`) && /^\d{2}$/.test(fontSize)) { const option = document.createElement('option'); option.value = fontSize; option.textContent = fontSize; $('mindmap-node-size').appendChild(option); }
-        $('mindmap-node-size').value = fontSize;
-        $('mindmap-node-color').value = (node?.style.color && node.style.color !== 'transparent') ? node.style.color : schema.foreground(defaultFill);
-        $('mindmap-node-fill').value = (node?.style.fillColor && node.style.fillColor !== 'transparent') ? node.style.fillColor : defaultFill;
-        $('mindmap-node-shape').value = node?.style.shape || 'roundedRectangle';
-        $('mindmap-node-bold').checked = node?.style.fontWeight === 'bold';
-        $('mindmap-node-italic').checked = node?.style.fontStyle === 'italic';
-        const styleFields = { font: ['fontFamily', 'sans-serif'], align: ['textAlign', 'center'], decoration: ['textDecoration', 'none'], border: ['borderColor', palette.line], 'border-width': ['borderWidth', 1], dash: ['borderDasharray', 'none'], line: ['lineColor', palette.line], 'line-width': ['lineWidth', 2], 'padding-x': ['paddingX', 12], 'padding-y': ['paddingY', 8] };
-        for (const [id, [key, fallback]] of Object.entries(styleFields)) {
-            const input = $(`mindmap-node-${id}`); if (!input) continue;
-            let value = node?.style[key] ?? fallback;
-            if (input.type === 'color' && value === 'transparent') value = fallback;
-            input.value = input.tagName === 'SELECT' && ![...input.options].some(option => option.value === String(value)) ? fallback : value;
-        }
-        $('mindmap-node-note').value = node?.style.note || '';
-        $('mindmap-node-link').value = node?.style.hyperlink || '';
-
-        // XMind 样式控件视觉联动
-        if ($('xmind-btn-bold')) $('xmind-btn-bold').classList.toggle('is-active', node?.style.fontWeight === 'bold');
-        if ($('xmind-btn-italic')) $('xmind-btn-italic').classList.toggle('is-active', node?.style.fontStyle === 'italic');
-        if ($('xmind-btn-strike')) $('xmind-btn-strike').classList.toggle('is-active', Boolean(node?.style.textDecoration && node.style.textDecoration !== 'none'));
-        if ($('xmind-inspector')) {
-            const currentAlign = node?.style.textAlign || 'center';
-            $('xmind-inspector').querySelectorAll('.xmind-align-btn').forEach(btn => {
-                btn.classList.toggle('is-active', btn.dataset.align === currentAlign);
-            });
-            if (node) {
-                $('xmind-prop-tab-style')?.click();
-            }
-        }
-        const hasFill = Boolean(node ? (node.style.fillColor && node.style.fillColor !== 'transparent') : true);
-        if ($('mindmap-fill-check')) $('mindmap-fill-check').checked = hasFill;
-        const hasBorder = Boolean(node ? (Number(node.style.borderWidth) > 0 && node.style.borderColor !== 'transparent') : false);
-        if ($('mindmap-border-check')) $('mindmap-border-check').checked = hasBorder;
+        properties?.selected(node);
         if ($('mindmap-outline')) {
             $('mindmap-outline').querySelectorAll('button[data-mm-node]').forEach(btn => {
                 const match = btn.dataset.mmNode === node?.id;
@@ -248,43 +284,92 @@
             });
         }
     }
-    async function open(artifactId, { recover = true } = {}) {
+    async function open(artifactId, { recover = true, discardLocal = false } = {}) {
         advanced?.stop();
-        if (state.saving) await state.saving;
-        if (state.dirty) await save();
+        const activation = state.activationSequence;
+        if (state.saving) await state.saving.catch(error => { if (state.editor && !state.conflict) throw error; });
+        if (activation !== state.activationSequence) return;
+        const resume = !discardLocal && !state.editor && state.dirty && String(artifactId) === state.active?.id;
+        const local = resume ? state.document : null;
+        if (!discardLocal && !resume && (state.dirty || properties?.pending())) {
+            if (!state.editor && $('mindmap-local-drafts').checked) {
+                await drafts().write(state.userId, state.active.id, state.document, state.draftBase || state.active.versionId);
+            } else await save();
+        }
+        if (activation !== state.activationSequence) return;
+        const revision = state.editRevision;
         const sequence = ++state.loadSequence;
-        const result = await request(`/${encodeURIComponent(artifactId)}`);
+        const result = await request(`/${encodeURIComponent(artifactId)}`).catch(error => {
+            if (!resume || sequence !== state.loadSequence) throw error;
+            state.conflict = true;
+            state.accessRevoked = [403, 404].includes(error.status);
+            state.sessionInvalid = true;
+            return state.active;
+        });
         if (sequence !== state.loadSequence) return;
+        if (state.editRevision !== revision || properties.pending()) throw new Error('打开期间有新修改，请先保存或另存副本。');
+        libraryTools.stop(); stopAutoSave();
         state.exportSequence = (state.exportSequence || 0) + 1; clearTimeout(state.pollTimer); $('mindmap-export-status').replaceChildren();
         stopSync();
-        state.editor?.destroy(); state.active = result; state.document = result.document; state.dirty = false; state.pending = null; state.conflict = false; state.accessRevoked = false; state.sessionInvalid = false;
-        $('mindmap-conflict').classList.add('hidden'); $('mindmap-library').classList.add('hidden'); $('mindmap-editor').classList.remove('hidden');
-        $('mindmap-layout').value = result.document.presentation.layout; $('mindmap-theme').value = result.document.presentation.themeId;
+        state.editor?.destroy();
+        if (resume && (state.active.versionId !== result.versionId || state.active.collaborationEpoch !== result.collaborationEpoch || result.role === 'viewer')) {
+            state.conflict = true;
+            state.draftBase ||= state.active.versionId;
+        }
+        state.active = result; state.document = local || result.document; state.sourcePaused = false; state.readOnly = null;
+        if (!resume) {
+            state.pending = null; state.draftBase = null; state.conflict = false; state.accessRevoked = false; state.sessionInvalid = false;
+        }
+        state.dirty = resume;
+        $('mindmap-conflict').classList.toggle('hidden', !state.conflict);
+        $('mindmap-library').classList.add('hidden'); $('mindmap-editor').classList.remove('hidden');
+        $('mindmap-layout').value = state.document.presentation.layout; $('mindmap-theme').value = state.document.presentation.themeId;
         state.openingCollaboration = Boolean(result.collaborationState);
-        state.editor = editorModule.mount($('mindmap-canvas'), result.document, { change: changed, select: selected, failure: fail });
+        state.editor = editorModule.mount($('mindmap-canvas'), state.document, { change: changed, select: selected, failure: fail });
         // 画布已可见时立即应用当前权限，不能等待协作模块下载后才禁用编辑。
         updatePermissions();
-        if (result.collaborationState) {
+        if (result.collaborationState && !state.conflict) {
             collaborationModule ||= await import('/chat/mindmaps/collaboration.mjs');
             if (sequence !== state.loadSequence || state.active?.id !== result.id) return;
             state.collaboration = collaborationModule.create(result);
+            if (resume && result.role !== 'viewer' && !state.conflict) state.collaboration.edit(local);
             state.editor.historyActions({ undo: () => { const document = state.collaboration.undo(); state.editor.receive(document); changed(document); }, redo: () => { const document = state.collaboration.redo(); state.editor.receive(document); changed(document); } });
         }
         state.openingCollaboration = false;
-        updatePermissions(); startSync(); startSourceRefresh();
+        updatePermissions();
+        if (!state.conflict) { startSync(); startSourceRefresh(); }
         renderOutline(); selected(null); status(`已保存 · 版本 ${result.version}`);
         syncDocumentMeta();
         syncZoom();
         sessionStorage.setItem(`pivot_mindmap_active:${state.userId}`, result.id);
-        if (recover && $('mindmap-local-drafts').checked) {
-            const draft = await drafts().read(state.userId, result.id).catch(error => { fail(error); return null; });
-            if (draft && JSON.stringify(draft.document) !== JSON.stringify(result.document)) {
-                if (await confirm('恢复本地草稿', draft.versionId === result.versionId ? '发现尚未同步的本地修改，是否恢复？' : '本地草稿与服务端版本不同。恢复后可另存副本，是否继续？')) {
-                    const checked = schema.normalize(draft.document); state.editor.replace(checked); state.document = checked; state.dirty = true; if (state.collaboration && result.role !== 'viewer') state.collaboration.edit(checked); renderOutline();
-                    if (draft.versionId !== result.versionId) { state.conflict = true; $('mindmap-conflict').classList.remove('hidden'); }
-                    status('已恢复本地草稿，尚未保存');
-                } else await drafts().remove(state.userId, result.id);
+        if (resume) {
+            status(state.conflict ? '本地修改已保留，请重载或另存副本。' : '已恢复本地修改，尚未保存');
+            scheduleAutoSave();
+        } else if (recover && $('mindmap-local-drafts').checked) {
+            const candidates = await drafts().candidates(state.userId, result.id).catch(error => { fail(error); return []; });
+            if (sequence !== state.loadSequence || state.dirty || properties.pending() || state.dialogResolve) return;
+            const available = candidates.filter(draft => JSON.stringify(draft.document) !== JSON.stringify(result.document));
+            if (!available.length) return;
+            const index = await dialog('恢复本地草稿', `<p>发现未同步的草稿。若服务端版本已变化，请恢复后另存副本。</p><label>选择草稿<select class="form-input" id="mindmap-draft-choice">${available.map((draft, i) => `<option value="${i}">${escape(new Date(draft.savedAt).toLocaleString())} · ${escape(draft.document.tree.text)} · ${draft.versionId === result.versionId ? '当前版本' : '早期版本'}</option>`).join('')}</select></label><div class="mindmap-toolbar"><button class="btn-secondary" type="button" data-mm-action="dialog-close">暂不恢复</button><button class="btn-primary" type="button" data-mm-action="draft-restore">恢复草稿</button></div>`);
+            if (index === null || sequence !== state.loadSequence || state.dirty || properties.pending()) return;
+            const draft = available[index];
+            const checked = schema.normalize(draft.document);
+            state.conflict = draft.versionId !== state.active.versionId || !canEdit();
+            state.draftBase = draft.versionId;
+            if (state.conflict) {
+                stopAutoSave();
+                stopSync();
+                state.editor.historyActions(null);
             }
+            $('mindmap-conflict').classList.toggle('hidden', !state.conflict);
+            if (state.collaboration && canEdit() && !state.conflict) state.collaboration.edit(checked);
+            state.editor.replace(checked); state.document = checked; state.dirty = true;
+            renderOutline(); syncDocumentMeta();
+            status('已恢复本地草稿，尚未保存');
+            await drafts().write(state.userId, result.id, checked, draft.versionId);
+            if (sequence !== state.loadSequence) return;
+            if (draft.key === `${location.origin}:${state.userId}:${result.id}`) await drafts().discard(draft);
+            scheduleAutoSave();
         }
     }
     function renderPagination() {
@@ -328,6 +413,7 @@
                 : `<button type="button" class="btn-secondary mm-row-btn" data-mm-open="${escape(row.id)}">${row.canEdit ? '编辑' : '查看'}</button><button type="button" class="btn-secondary mm-row-btn" data-mm-organize="${row.id}">收藏标签</button>${row.role === 'owner' ? `<button type="button" class="btn-danger mm-row-btn" data-mm-delete="${escape(row.id)}">删除</button>` : ''}`;
             return `<tr><td class="text-center">${rowIndex}</td><td>${titleHtml}</td><td class="text-center">${sourceBadge}</td><td class="text-center">${versionCell}</td><td class="text-center" title="${timeText}">${timeText}</td><td class="text-center"><div class="mm-row-actions">${actions}</div></td></tr>`;
         });
+        libraryTools.stop();
         html($('mindmap-documents'), rows.length ? rows.join('') : '<tr><td colspan="6" class="text-center mm-table-empty">暂无导图，请新建或导入。</td></tr>');
         if ($('mindmap-library-status')) $('mindmap-library-status').textContent = `共 ${result.total} 份导图`;
         if ($('mindmap-page')) $('mindmap-page').textContent = `第 ${state.page} / ${Math.max(1, Math.ceil(result.total / 20))} 页`;
@@ -335,11 +421,12 @@
         if (prevBtn) prevBtn.disabled = state.page <= 1;
         const nextBtn = $('mindmaps-view').querySelector('[data-mm-action="next"]');
         if (nextBtn) nextBtn.disabled = state.page * 20 >= result.total;
+        libraryTools.thumbnails(result.rows);
         renderPagination();
     }
     async function library() {
-        if (state.active && state.dirty) await save();
-        stopSync();
+        if (state.active && (state.dirty || properties?.pending())) await save();
+        stopAutoSave(); stopSync();
         state.exportSequence = (state.exportSequence || 0) + 1; clearTimeout(state.pollTimer);
         $('xmind-export-menu')?.classList.add('hidden');
         $('xmind-export-btn')?.setAttribute('aria-expanded', 'false');
@@ -398,6 +485,10 @@
         else { host.textContent = job.status === 'pending' ? '导出已排队…' : '正在生成导出文件…'; state.pollTimer = setTimeout(() => { void poll(jobId, sequence, userId).catch(fail); }, 2000); }
     }
     async function action(name, actionButton = state.actionButton) {
+        if (['export-menu', 'export-format', 'export'].includes(name) && !canExport()) {
+            if (await confirm('另存后导出', '共享导图需先另存为个人副本，是否创建副本并打开？')) return action('copy');
+            return;
+        }
         if (name === 'export-menu') {
             const exportMenu = $('xmind-export-menu');
             const exportBtn = $('xmind-export-btn');
@@ -412,6 +503,7 @@
         }
         if (await advanced?.action(name, actionButton)) return;
         if (await dialogs?.action(name, actionButton)) return;
+        if (name === 'draft-restore') return closeDialog(Number($('mindmap-draft-choice').value));
         if (name === 'dialog-close') return closeDialog();
         if (name === 'dialog-confirm') return closeDialog(true);
         if (name === 'save') return save();
@@ -424,44 +516,42 @@
         if (name === 'unfold') return state.editor?.fold?.(true);
         if (name === 'import') return $('mindmap-import-file').click();
         if (name === 'copy') {
-            const local = schema.normalize(state.document); local.tree.text = local.tree.text.slice(0, 116) + ' 副本';
-            // 冲突时复制本地内容，不先覆盖服务端原稿。
+            if (state.editor?.composing()) throw new Error('请先完成输入法选字，再另存副本。');
+            properties.apply();
+            state.editor?.document();
+            const editor = state.editor; const activeId = state.active.id; const userId = state.userId;
+            const revision = state.editRevision;
+            const local = schema.normalize(state.document);
+            const signature = JSON.stringify(local);
+            local.tree.text = local.tree.text.slice(0, 116).replace(/[\uD800-\uDBFF]$/, '') + ' 副本';
+            if (local.source?.mapping) local.source.refreshMode = 'manual';
             const result = await persistNew(local);
-            await drafts().remove(state.userId, state.active.id).catch(fail);
-            state.dirty = false; state.conflict = false; return open(result.id);
+            if (userId !== state.userId || state.active?.id !== activeId || editor !== state.editor) return;
+            if (revision !== state.editRevision || properties.pending() || state.editor?.editing() || JSON.stringify(state.document) !== signature) {
+                properties.commit();
+                await keepDraft();
+                status('副本已按点击时的内容创建，后续修改仍保留在原稿。');
+                return;
+            }
+            state.dirty = false; state.conflict = false;
+            stopAutoSave();
+            void drafts().remove(userId, activeId).catch(fail);
+            return open(result.id);
         }
         if (name === 'reload') {
-            if (await confirm('重载服务端版本', '本地草稿将被清除，是否重载？')) { const id = state.active.id; await drafts().remove(state.userId, id); state.dirty = false; state.conflict = false; await open(id, { recover: false }); } return;
+            if (await confirm('重载服务端版本', '本窗口的本地草稿将被清除，是否重载？')) {
+                const id = state.active.id; const userId = state.userId;
+                await open(id, { recover: false, discardLocal: true });
+                if (state.active?.id === id && userId === state.userId && !state.dirty) await drafts().remove(userId, id);
+            }
+            return;
         }
         if (name === 'fit') {
             state.editor.fit();
             setTimeout(syncZoom, 60);
             return;
         }
-        if (name === 'apply-node') {
-            const isBorderChecked = $('mindmap-border-check') ? $('mindmap-border-check').checked : true;
-            return state.editor.apply({
-                fontStyle: $('mindmap-node-italic').checked ? 'italic' : 'normal',
-                fontFamily: $('mindmap-node-font').value,
-                textAlign: $('mindmap-node-align').value,
-                textDecoration: $('mindmap-node-decoration').value,
-                borderColor: $('mindmap-node-border').value,
-                borderWidth: isBorderChecked ? (Number($('mindmap-node-border-width').value) || 1) : 0,
-                borderDasharray: $('mindmap-node-dash').value,
-                lineColor: $('mindmap-node-line').value,
-                lineWidth: Number($('mindmap-node-line-width').value),
-                paddingX: Number($('mindmap-node-padding-x').value),
-                paddingY: Number($('mindmap-node-padding-y').value),
-                text: $('mindmap-node-text').value,
-                fontSize: Number($('mindmap-node-size').value),
-                color: $('mindmap-node-color').value,
-                fillColor: $('mindmap-node-fill').value,
-                shape: $('mindmap-node-shape').value,
-                fontWeight: $('mindmap-node-bold').checked ? 'bold' : 'normal',
-                note: $('mindmap-node-note').value,
-                hyperlink: $('mindmap-node-link').value
-            });
-        }
+        if (name === 'apply-node') return properties.apply();
         if (name === 'export' || name === 'export-format') {
             const format = (name === 'export-format' ? actionButton?.dataset.format : null) || $('mindmap-export-format')?.value || 'json';
             if ($('mindmap-export-format')) $('mindmap-export-format').value = format;
@@ -470,7 +560,15 @@
             $('xmind-export-dropdown')?.classList.remove('is-open');
             const sequence = state.exportSequence = (state.exportSequence || 0) + 1; const userId = state.userId;
             clearTimeout(state.pollTimer); $('mindmap-export-status').replaceChildren(); $('mindmap-export-status').textContent = '正在提交导出任务…';
-            await save(); const result = await request(`/${state.active.id}/exports`, json({ format, versionId: state.active.versionId })); return poll(result.job.id, sequence, userId);
+            try {
+                await save();
+                if (sequence !== state.exportSequence || userId !== state.userId || !canExport()) return;
+                const result = await request(`/${state.active.id}/exports`, json({ format, versionId: state.active.versionId }));
+                if (sequence === state.exportSequence) await poll(result.job.id, sequence, userId);
+            } catch (error) {
+                if (sequence === state.exportSequence && userId === state.userId) $('mindmap-export-status').textContent = '导出未完成，请检查保存状态后重试。';
+                throw error;
+            }
         }
     }
     function bind() {
@@ -521,7 +619,10 @@
                 if (button.dataset.mmOpen) return open(button.dataset.mmOpen);
                 if (button.dataset.mmRecover) { if (await confirm('恢复导图', '恢复会生成新版本并清除之前的共享授权；版本配额已满时恢复为个人副本。是否继续？')) { const result = await request(`/${button.dataset.mmRecover}/recover`, json({})); await loadList(); if (result.recoveredAsCopy) window.Pivot.legacy.showToast?.('已恢复为个人副本，原记录仍保留在回收站。', 'success'); } return; }
                 if (button.dataset.mmOrganize) return advanced.action('organize', button);
-                if (button.dataset.mmNode) return state.editor?.selectNodeById ? state.editor.selectNodeById(button.dataset.mmNode) : state.editor?.focus?.(button.dataset.mmNode, false);
+                if (button.dataset.mmNode) {
+                    $('xmind-prop-tab-style').click();
+                    return state.editor?.selectNodeById(button.dataset.mmNode);
+                }
                 if (button.dataset.mmVersionPage) return dialogs?.versionDialog(Number(button.dataset.mmVersionPage));
                 if (button.dataset.mmRestore) {
                     const versionId = button.dataset.mmRestore;
@@ -543,6 +644,10 @@
         $('mindmap-library-scope').addEventListener('change', () => { state.page = 1; void loadList().catch(fail); });
         $('mindmap-favorites-only').addEventListener('change', () => { state.page = 1; void loadList().catch(fail); });
         $('mindmap-tag-filter').addEventListener('change', () => { state.page = 1; void loadList().catch(fail); });
+        $('mindmap-auto-save').addEventListener('change', () => {
+            stopAutoSave();
+            scheduleAutoSave();
+        });
         $('mindmap-local-drafts').addEventListener('change', async event => {
             try {
                 localStorage.setItem(`pivot_mindmap_drafts:${state.userId}`, event.target.checked ? 'on' : 'off');
@@ -565,46 +670,7 @@
             } catch (error) { fail(error); }
         });
 
-        // XMind 交互组件绑定
-        const docTitleInput = $('mindmap-doc-title');
-        if (docTitleInput) {
-            const handleTitleCommit = () => {
-                const newTitle = docTitleInput.value.trim();
-                if (!newTitle || !state.document?.tree || state.document.tree.text === newTitle) return;
-                state.document.tree.text = newTitle;
-                state.editor?.receive?.(state.document);
-                changed(state.document);
-                renderOutline();
-                if (state.editor?.selection?.() === state.document.tree.id) {
-                    selected(state.document.tree);
-                }
-            };
-            docTitleInput.addEventListener('blur', handleTitleCommit);
-            docTitleInput.addEventListener('keydown', event => {
-                if (event.key === 'Enter') {
-                    event.preventDefault();
-                    docTitleInput.blur();
-                }
-            });
-        }
-
-        const outlineToggle = $('xmind-toggle-outline');
-        const outlinePanel = $('xmind-outline-panel');
-        if (outlineToggle && outlinePanel) {
-            outlineToggle.addEventListener('click', () => {
-                const isCollapsed = outlinePanel.classList.toggle('is-collapsed');
-                outlineToggle.classList.toggle('is-active', !isCollapsed);
-            });
-        }
-
-        const inspectorToggle = $('xmind-toggle-inspector');
-        const inspector = $('xmind-inspector');
-        if (inspectorToggle && inspector) {
-            inspectorToggle.addEventListener('click', () => {
-                const isCollapsed = inspector.classList.toggle('is-collapsed');
-                inspectorToggle.classList.toggle('is-active', !isCollapsed);
-            });
-        }
+        libraryTools.bindPanels();
         const propTabStyle = $('xmind-prop-tab-style');
         const propTabCanvas = $('xmind-prop-tab-canvas');
         const paneStyle = $('xmind-pane-style');
@@ -612,12 +678,16 @@
         if (propTabStyle && propTabCanvas && paneStyle && paneCanvas) {
             propTabStyle.addEventListener('click', () => {
                 propTabStyle.classList.add('is-active');
+                propTabStyle.setAttribute('aria-selected', 'true');
+                propTabCanvas.setAttribute('aria-selected', 'false');
                 propTabCanvas.classList.remove('is-active');
                 paneStyle.classList.remove('hidden');
                 paneCanvas.classList.add('hidden');
             });
             propTabCanvas.addEventListener('click', () => {
                 propTabCanvas.classList.add('is-active');
+                propTabCanvas.setAttribute('aria-selected', 'true');
+                propTabStyle.setAttribute('aria-selected', 'false');
                 propTabStyle.classList.remove('is-active');
                 paneCanvas.classList.remove('hidden');
                 paneStyle.classList.add('hidden');
@@ -646,108 +716,9 @@
             });
         }
 
-        const boldBtn = $('xmind-btn-bold');
-        if (boldBtn) {
-            boldBtn.addEventListener('click', () => {
-                const input = $('mindmap-node-bold');
-                if (input) {
-                    input.checked = !input.checked;
-                    boldBtn.classList.toggle('is-active', input.checked);
-                    if (state.editor?.selection?.()) void action('apply-node');
-                }
-            });
-        }
-        const italicBtn = $('xmind-btn-italic');
-        if (italicBtn) {
-            italicBtn.addEventListener('click', () => {
-                const input = $('mindmap-node-italic');
-                if (input) {
-                    input.checked = !input.checked;
-                    italicBtn.classList.toggle('is-active', input.checked);
-                    if (state.editor?.selection?.()) void action('apply-node');
-                }
-            });
-        }
-        const strikeBtn = $('xmind-btn-strike');
-        if (strikeBtn) {
-            strikeBtn.addEventListener('click', () => {
-                const input = $('mindmap-node-decoration');
-                if (input) {
-                    const next = input.value === 'line-through' ? 'none' : 'line-through';
-                    input.value = next;
-                    strikeBtn.classList.toggle('is-active', next === 'line-through');
-                    if (state.editor?.selection?.()) void action('apply-node');
-                }
-            });
-        }
-        if (inspector) {
-            inspector.querySelectorAll('.xmind-align-btn').forEach(btn => {
-                btn.addEventListener('click', () => {
-                    const align = btn.dataset.align;
-                    const input = $('mindmap-node-align');
-                    if (input && align) {
-                        input.value = align;
-                        inspector.querySelectorAll('.xmind-align-btn').forEach(b => b.classList.toggle('is-active', b === btn));
-                        if (state.editor?.selection?.()) void action('apply-node');
-                    }
-                });
-            });
-        }
-
-        const autoApplyIds = [
-            'mindmap-node-shape',
-            'mindmap-node-fill',
-            'mindmap-node-border',
-            'mindmap-node-border-width',
-            'mindmap-node-dash',
-            'mindmap-node-font',
-            'mindmap-node-size',
-            'mindmap-node-color',
-            'mindmap-node-line',
-            'mindmap-node-line-width',
-            'mindmap-node-padding-x',
-            'mindmap-node-padding-y',
-            'mindmap-node-note',
-            'mindmap-node-link'
-        ];
-        autoApplyIds.forEach(id => {
-            const el = $(id);
-            if (!el) return;
-            el.addEventListener('change', () => {
-                if (id === 'mindmap-node-fill' && $('mindmap-fill-check')) $('mindmap-fill-check').checked = true;
-                if ((id === 'mindmap-node-border' || id === 'mindmap-node-dash') && $('mindmap-border-check')) $('mindmap-border-check').checked = true;
-                if (id === 'mindmap-node-border-width' && $('mindmap-border-check')) $('mindmap-border-check').checked = Number(el.value) > 0;
-                if (state.editor?.selection?.()) void action('apply-node');
-            });
-        });
-        const fillCheck = $('mindmap-fill-check');
-        if (fillCheck) {
-            fillCheck.addEventListener('change', () => {
-                if (state.editor?.selection?.()) void action('apply-node');
-            });
-        }
-        const borderCheck = $('mindmap-border-check');
-        if (borderCheck) {
-            borderCheck.addEventListener('change', () => {
-                if (borderCheck.checked && Number($('mindmap-node-border-width').value) <= 0) {
-                    $('mindmap-node-border-width').value = 1;
-                }
-                if (state.editor?.selection?.()) void action('apply-node');
-            });
-        }
-        const nodeTextInput = $('mindmap-node-text');
-        if (nodeTextInput) {
-            nodeTextInput.addEventListener('keydown', event => {
-                if (event.key === 'Enter') {
-                    event.preventDefault();
-                    if (state.editor?.selection?.()) void action('apply-node');
-                }
-            });
-        }
-
-        window.addEventListener('beforeunload', event => { if (state.dirty) { void keepDraft(); event.preventDefault(); event.returnValue = ''; } });
-        window.addEventListener('online', () => { if (state.dirty && !state.conflict && $('mindmap-auto-save').checked) void save().catch(fail); });
-        window.addEventListener('pagehide', () => { void keepDraft(); });
+        window.addEventListener('beforeunload', event => { if (state.dirty || properties.pending()) { void keepDraft(); event.preventDefault(); event.returnValue = ''; } });
+        window.addEventListener('online', () => { if (state.dirty && autoEnabled()) void save(true).catch(fail); });
+        window.addEventListener('pagehide', () => { properties.commit(); void keepDraft(); });
         window.addEventListener('keydown', event => {
             if (!$('mindmap-dialog').classList.contains('hidden')) {
                 if (event.key === 'Escape') { closeDialog(); return; }
@@ -765,13 +736,18 @@
     async function show(options = {}) {
         let activation = state.activationSequence = (state.activationSequence || 0) + 1;
         await window.Pivot.loadScriptOnce('/chat/mindmaps/drafts.js');
+        await window.Pivot.loadScriptOnce('/chat/mindmaps/inspector.js');
+        await window.Pivot.loadScriptOnce('/chat/mindmaps/library.js');
+        properties ||= window.Pivot.moduleApi('mindmaps.inspector').create({ state, canEdit, fail, status });
+        libraryTools ||= window.Pivot.moduleApi('mindmaps.library').create({ state });
         await window.Pivot.loadScriptOnce('/chat/mindmaps/advanced.js');
         await window.Pivot.loadScriptOnce('/chat/mindmaps/outline.js');
         await window.Pivot.loadScriptOnce('/chat/mindmaps/dialogs.js');
-        advanced ||= window.Pivot.moduleApi('mindmaps.advanced').create({ state, dialog, closeDialog, escape, changed, save, request, json, create, open, loadList });
-        outline ||= window.Pivot.moduleApi('mindmaps.outline').create({ state, fail });
-        dialogs ||= window.Pivot.moduleApi('mindmaps.dialogs').create({ state, dialog, closeDialog, escape, request, json, create, open, save });
+        advanced ||= window.Pivot.moduleApi('mindmaps.advanced').create({ state, dialog, closeDialog, escape, changed, save, request, json, create, open, loadList, randomId });
+        outline ||= window.Pivot.moduleApi('mindmaps.outline').create({ state, fail, canEdit });
+        dialogs ||= window.Pivot.moduleApi('mindmaps.dialogs').create({ state, dialog, closeDialog, escape, request, json, create, open, save, fail });
         editorModule ||= await import('/chat/mindmaps/editor.mjs');
+        if (activation !== state.activationSequence) return;
         const userId = String(window.Pivot.legacy.currentUser?.id || ''); if (!userId) throw new Error('请登录后打开思维导图。');
         if (state.userId && state.userId !== userId) { await logout(); activation = state.activationSequence = (state.activationSequence || 0) + 1; }
         state.userId = userId;
@@ -804,7 +780,7 @@
             }
         } else await library();
     }
-    function suspend() { state.loadSequence++; state.activationSequence = (state.activationSequence || 0) + 1; state.exportSequence = (state.exportSequence || 0) + 1; advanced?.stop(); void keepDraft(); stopSync(); clearTimeout(state.timer); clearTimeout(state.maxTimer); clearTimeout(state.pollTimer); state.maxTimer = null; state.editor?.destroy(); state.editor = null; closeDialog(); }
+    function suspend() { properties?.commit(); libraryTools?.stop(); stopAutoSave(); state.loadSequence++; state.activationSequence = (state.activationSequence || 0) + 1; state.exportSequence = (state.exportSequence || 0) + 1; advanced?.stop(); void keepDraft(); stopSync(); clearTimeout(state.pollTimer); clearTimeout(state.searchTimer); state.editor?.destroy(); state.editor = null; closeDialog(); }
     async function logout() {
         suspend(); if (state.saving) await state.saving.catch(() => {}); await drafts().clear(state.userId).catch(() => {});
         state.editor?.destroy(); state.editor = null; state.active = null; state.document = null; state.rows = []; state.dirty = false; state.pending = null; state.aiGenerated = null; state.createPending = null; state.userId = '';

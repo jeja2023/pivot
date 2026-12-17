@@ -334,7 +334,7 @@ async function runEvaluationCase(evaluationCase, { user, config, answerModel, si
         ? await retrieveWikiContext({ user, scope, queryText: evidence.plan.rewrittenQuery || evaluationCase.query,
             spaceId: config.wikiSpaceId, limit: config.wikiLimit })
         : { context: '', pages: [], citations: [] };
-    const callModel = deps.callModelTextWithBudget || callModelTextWithBudget;
+    const callModel = options => (deps.callModelTextWithBudget || callModelTextWithBudget)({ ...options, background: true });
     let answer = '';
     let grounding = null;
     let citationKeys = retrievedCitationKeys;

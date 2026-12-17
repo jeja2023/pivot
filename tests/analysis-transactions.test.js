@@ -434,7 +434,7 @@ test('共享权限收紧后，已生成报告和导图以及已热缓存的账�
         [`finance_share_${crypto.randomUUID()}`, 'test-hash']);
     const owner = await createUser();
     const viewer = await createUser();
-    let dataset, reportRun;
+    let dataset, reportRun, personal;
     try {
         dataset = await datasets.createDatasetFromRows({ user: owner, name: '共享交易流水', rows: [
             { account: '000123', peer: '000456', time: '2026-10-01 11:00:00', amount: '12300.00' }
@@ -463,6 +463,8 @@ test('共享权限收紧后，已生成报告和导图以及已热缓存的账�
         assert.ok(ir.blocks.some(block => block.type === 'table' && block.rows.some(row => row.includes('12300.00'))));
         const download = await renditions.issueDownloadToken(viewer, report.rendition_id);
         const opened = await documents.get(viewer, map.artifact_id);
+        personal = await documents.save(viewer, { tree: { id: 'root', text: '可见导图' }, requestKey: crypto.randomUUID() });
+        await execute("UPDATE agent_artifacts SET updated_at=NOW()-INTERVAL '1 day' WHERE id=?", [personal.id]);
         assert.equal(opened.title, '资金交易分析');
         await require('../server/services/data-analysis/governance').updateFieldGovernance({
             user: owner, datasetId: dataset.id, fields: [{ fieldKey: key('amount'), sensitivity: 'restricted' }]
@@ -475,6 +477,10 @@ test('共享权限收紧后，已生成报告和导图以及已热缓存的账�
         await assert.rejects(documents.get(viewer, map.artifact_id), error => error.status === 403);
         await assert.rejects(documents.snapshot(viewer, map.artifact_id, opened.versionId), error => error.status === 403);
         assert.ok(!(await documents.list(viewer)).rows.some(row => row.id === String(map.artifact_id)));
+        const visible = await documents.list(viewer, { page: 1, limit: 1 });
+        assert.equal(visible.total, 1);
+        assert.deepEqual(visible.rows.map(row => row.id), [personal.id]);
+        assert.equal((await documents.list(viewer, { page: 2, limit: 1 })).rows.length, 0);
         await datasets.updateDataset(owner, dataset.id, { scope: 'personal' });
         await assert.rejects(renditions.issueDownloadToken(viewer, report.rendition_id), error => error.status === 404);
     } finally {
@@ -483,7 +489,9 @@ test('共享权限收紧后，已生成报告和导图以及已热缓存的账�
             await execute('DELETE FROM agent_artifacts WHERE run_id=?', [reportRun.id]);
             await execute('DELETE FROM agent_runs WHERE id=?', [reportRun.id]);
         }
-        if (dataset) await datasets.softDeleteDataset(owner, dataset.id).catch(() => {});
-        await execute('DELETE FROM users WHERE id IN (?,?)', [owner.id, viewer.id]).catch(() => {});
+        if (dataset) await datasets.softDeleteDataset(owner.id, dataset.id);
+        if (personal) await execute('DELETE FROM agent_artifacts WHERE id=?', [personal.id]);
+        await execute('DELETE FROM agent_artifacts WHERE user_id=? AND finance_analysis_id IS NOT NULL', [viewer.id]);
+        await execute('DELETE FROM users WHERE id IN (?,?)', [owner.id, viewer.id]);
     }
 });

@@ -1,11 +1,12 @@
 const RUNTIME_SETTING_KEYS = Object.freeze({
+    pptPageConcurrency: 'ppt_page_concurrency',
+    modelAuxiliaryTimeoutMs: 'model_auxiliary_timeout_ms',
     maxConcurrentAiRequests: 'max_concurrent_ai_requests',
     maxAiQueueSize: 'max_ai_queue_size',
     aiQueueTimeoutMs: 'ai_queue_timeout_ms',
     modelEndpointDefaultConcurrency: 'model_endpoint_default_concurrency',
     modelEndpointQueueSize: 'model_endpoint_queue_size',
     modelEndpointQueueTimeoutMs: 'model_endpoint_queue_timeout_ms',
-    openaiNonStreamTimeoutMs: 'openai_non_stream_timeout_ms',
     agentMaxConcurrentRuns: 'agent_max_concurrent_runs',
     agentDagNodeConcurrency: 'agent_dag_node_concurrency',
     // Keep the persisted key stable for existing deployments; the semantic
@@ -65,9 +66,9 @@ const RUNTIME_SETTING_DEFINITIONS = Object.freeze([
     {
         key: RUNTIME_SETTING_KEYS.aiQueueTimeoutMs,
         prop: 'aiQueueTimeoutMs',
-        label: '全局 AI 队列超时',
+        label: '交互请求排队总时限',
         env: 'AI_QUEUE_TIMEOUT_MS',
-        defaultValue: 300000,
+        defaultValue: 900000,
         min: 1000,
         max: 24 * 60 * 60 * 1000,
         group: 'concurrency',
@@ -96,25 +97,23 @@ const RUNTIME_SETTING_DEFINITIONS = Object.freeze([
     {
         key: RUNTIME_SETTING_KEYS.modelEndpointQueueTimeoutMs,
         prop: 'modelEndpointQueueTimeoutMs',
-        label: '模型端点队列超时',
+        label: '交互请求端点排队时限',
         env: 'MODEL_ENDPOINT_QUEUE_TIMEOUT_MS',
-        defaultValue: 300000,
+        defaultValue: 900000,
         min: 1000,
         max: 24 * 60 * 60 * 1000,
         group: 'concurrency',
         unit: 'ms'
     },
     {
-        key: RUNTIME_SETTING_KEYS.openaiNonStreamTimeoutMs,
-        prop: 'openaiNonStreamTimeoutMs',
-        label: 'OpenAI 兼容接口非流式超时',
-        env: 'OPENAI_NON_STREAM_TIMEOUT_MS',
-        defaultValue: 180_000,
-        min: 1_000,
-        max: 3_600_000,
-        strictInteger: true,
-        group: 'concurrency',
-        unit: 'ms'
+        prop: 'pptPageConcurrency', key: RUNTIME_SETTING_KEYS.pptPageConcurrency, group: 'concurrency',
+        label: 'PPT 精排并发数', env: 'PIVOT_PPT_MASTER_PAGE_CONCURRENCY', defaultValue: 1, min: 1, max: 6, strictInteger: true,
+        hint: '单个任务同时精排的页数。自部署模型建议从 1 路开始，避免多页同时等待同一端点。'
+    },
+    {
+        prop: 'modelAuxiliaryTimeoutMs', key: RUNTIME_SETTING_KEYS.modelAuxiliaryTimeoutMs, group: 'concurrency',
+        label: '辅助模型等待时间', unit: 'ms', env: 'MODEL_AUXILIARY_TIMEOUT_MS', defaultValue: 120000, min: 1000, max: 600000, strictInteger: true,
+        hint: '仅限标题、意图判断、记忆抽取、动作审查、经验提取、向量生成和模型能力验证。不会中断正文生成或 PPT 精排。'
     },
     {
         key: RUNTIME_SETTING_KEYS.agentMaxConcurrentRuns,

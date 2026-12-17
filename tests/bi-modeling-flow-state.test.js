@@ -91,3 +91,50 @@ test('上游字段变更清除下游推断缓存，空选择与聚合自动列�
     assert.equal(m.inferNodeColumns('agg')[0], 'amount_求和');
     assert.equal(m.inferNodeColumns('select').length, 0);
 });
+
+test('宽表自动接线和手动接线展示与配置完全一致，提交中不引用旧任务状态', async () => {
+    const pending = deferred();
+    const { m } = view(() => pending.promise);
+    for (const n of [60, 61, 120]) for (const fromDrag of [false, true]) {
+        m.columns = () => Array.from({ length: n }, (_, i) => ({ key: 'c_' + i, name: '字段' + i }));
+        m.state.selectedNodeId = 'fact';
+        const op = m.addFlowOperator('select', { fromDrag });
+        if (fromDrag) m.connectFlowEdge('fact', op.id);
+        assert.equal(op.config.columns.length, n);
+        assert.equal((m.renderOperatorInspector(op, true).match(/ checked/g) || []).length, n);
+    }
+    m.state.nodeJob = job('succeeded');
+    const submitting = m.runNodePreview('filter');
+    const markup = m.renderPreviewDock();
+    assert.match(markup, /正在提交/);
+    assert.doesNotMatch(markup, /任务已完成/);
+    pending.resolve({ job: job('succeeded') });
+    await submitting;
+});
+
+test('编辑后迟到的检查不能恢复通过状态，刷新报告单独显示', async () => {
+    const read = deferred();
+    const { m } = view(url => url.endsWith('old') ? read.promise : Promise.resolve({ check: { id: 'p', status: 'passed', publishedVersion: 1 } }));
+    const polling = m.pollCheck('old');
+    m.changed();
+    read.resolve({ check: { id: 'old', draftRevision: 2, status: 'passed' } });
+    await polling;
+    assert.equal(m.state.check, null);
+    await m.pollCheck('p', true);
+    assert.equal(m.state.refreshCheck.id, 'p');
+    assert.equal(m.state.check, null);
+});
+
+test('节点历史迟到只更新工具栏按钮，保留正在填写的试算表单', async () => {
+    const { m, document } = view(async () => ({ jobs: [job('succeeded')] }));
+    const hidden = new Set(['hidden']);
+    document.getElementById = id => id === 'modeling-node-jobs-button' ? { classList: {
+        toggle(name, value) { if (value) hidden.add(name); else hidden.delete(name); }
+    } } : null;
+    m.render = () => assert.fail('历史返回不应重建整个编辑器');
+    m.state.drawerOpen = true;
+    m.state.drawerMode = 'trial';
+    await m.loadNodeJobs();
+    assert.equal(hidden.has('hidden'), false);
+    assert.equal(m.state.nodeJobs[0].id, 'job');
+});

@@ -101,6 +101,10 @@ async function applyMemoryIntent(user, input = {}) {
         if (sourceMessageIds.some(id => !allowed.has(id))) throw intentError('记忆只能引用当前账号在该会话中的有效用户消息。', 'MEMORY_SOURCE_FORBIDDEN', 403);
     }
     const preview = await previewMemoryIntent(user, text, { memoryId: selectedId, sessionId: input.sessionId, projectId: input.projectId });
+    if (intent.action !== 'remember' && (input.memoryId != null || input.memory_id != null)
+        && !preview.candidates.some(item => item.id === selectedId)) {
+        throw intentError('选中的记忆已变化，请重新预览。', 'MEMORY_INTENT_TARGET_CHANGED', 409);
+    }
     if (!preview.canConfirm) throw intentError('没有找到可确认的记忆，请先调整描述。', 'MEMORY_INTENT_TARGET_NOT_FOUND', 404);
     if (intent.action === 'remember') {
         const created = await upsertMemory(user.id, {
@@ -118,13 +122,13 @@ async function applyMemoryIntent(user, input = {}) {
         || (preview.candidates.length === 1 ? preview.candidates[0] : null);
     if (!candidate) throw intentError('请从当前账号的候选记忆中选择一条。', 'MEMORY_INTENT_SELECTION_REQUIRED', 422);
     if (intent.action === 'forget') {
-        const changed = await softDeleteMemory(user.id, candidate.id, { reason: 'user_forget' });
+        const changed = await softDeleteMemory(user.id, candidate.id, { reason: 'user_forget', requireActive: true });
         if (!changed) throw intentError('记忆已不存在或无权操作。', 'MEMORY_INTENT_TARGET_NOT_FOUND', 404);
         return { action: intent.action, memoryId: candidate.id, message: '已忘记这条记忆，并会抑制同一来源的自动重建。' };
     }
-    const memory = await updateMemory(user.id, candidate.id, { content: intent.content }, { user });
+    const memory = await updateMemory(user.id, candidate.id, { content: intent.content }, { user, requireActive: true });
     if (!memory) throw intentError('记忆已不存在或无权操作。', 'MEMORY_INTENT_TARGET_NOT_FOUND', 404);
-    return { action: intent.action, memory, memoryId: candidate.id, message: '已更正这条记忆，下一次任务会使用新内容。' };
+    return { action: intent.action, memory, memoryId: memory.id, message: '已更正这条记忆，下一次任务会使用新内容。' };
 }
 
 module.exports = { applyMemoryIntent, previewMemoryIntent };

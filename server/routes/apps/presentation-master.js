@@ -6,7 +6,7 @@ const runtime = require('../../services/presentations/master/runtime');
 const { checkModel } = require('../../services/presentations/master/model-preflight');
 const { MAX_INPUT_FILE_BYTES } = require('../../services/presentations/master/input-snapshots');
 
-function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler, writeLog, runAiRequest }) {
+function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler, writeLog, runAiRequest, requestAbortSignal }) {
     router.get('/apps/presentations/template-catalog', authMiddleware, asyncHandler(async (req, res) => res.json(await require('../../services/presentations/presentation-template-catalog').list(req.user))));
     router.get('/apps/presentations/template-catalog/:id/preview', authMiddleware, asyncHandler(async (req, res) => {
         const preview = await require('../../services/presentations/presentation-catalog-preview').preview(req.user, req.params.id, req.query);
@@ -29,10 +29,10 @@ function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler
         }
         const productionProfile = require('../../services/presentations/presentation-production-profile').fromRequest(req.body || {});
         res.json({ compatibility: await checkModel(req.user, { modelId, operation, profile, template, title, instruction, pageCount, productionProfile },
-            { visionRequired: visionRequired === true }) });
+            { visionRequired: visionRequired === true, signal: requestAbortSignal(req, res).signal }) });
     }));
     router.post('/apps/presentations/master/tasks', authMiddleware, asyncHandler(async (req, res) => {
-        const task = await tasks.start(req.user, req.body || {});
+        const task = await tasks.start(req.user, req.body || {}, { signal: requestAbortSignal(req, res).signal });
         writeLog(req, '创建完整PPT制作任务', `任务: ${task.id}`); res.status(202).json({ task });
     }));
     router.post('/apps/presentations/master/outlines/preview', authMiddleware, asyncHandler(async (req, res) => {
@@ -133,9 +133,9 @@ function registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler
         res.status(201).json({ presentation });
     }));
     router.post('/apps/presentations/master/tasks/:taskId/respond', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await tasks.respond(req.user, req.params.taskId, req.body) })));
-    router.post('/apps/presentations/master/tasks/:taskId/resume', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await tasks.resume(req.user, req.params.taskId, req.body || {}) })));
+    router.post('/apps/presentations/master/tasks/:taskId/resume', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await tasks.resume(req.user, req.params.taskId, req.body || {}, requestAbortSignal(req, res).signal) })));
     router.post('/apps/presentations/master/tasks/:taskId/regenerate', authMiddleware, asyncHandler(async (req, res) => {
-        const task = await tasks.regenerate(req.user, req.params.taskId, undefined, req.body || {});
+        const task = await tasks.regenerate(req.user, req.params.taskId, { signal: requestAbortSignal(req, res).signal }, req.body || {});
         writeLog(req, '重新生成整份PPT', `任务: ${task.id}`);
         res.status(202).json({ task });
     }));

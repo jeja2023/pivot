@@ -39,7 +39,7 @@ const { getAgentGovernanceStatus } = require('../services/agent-governance-statu
 const { listCapabilityPackages } = require('../services/capability-market');
 const { parseSkillManifest } = require('../services/agent-skills');
 const {
-    getAgentLearningOverview, getAgentLearningSettings, learnAgentRun,
+    getAgentLearningOverview, getAgentLearningSettings, getLearningJobForUser, learnAgentRun,
     listAgentLearningJobs, updateAgentLearningSettings
 } = require('../services/agent-learning');
 const { listKnowledgeCollections } = require('../services/rag-documents');
@@ -117,6 +117,12 @@ function createAgentControlPlaneRouter({ authMiddleware, logAction, automationLi
     }));
     router.get('/agents/learning/jobs', authMiddleware, asyncHandler(async (req, res) => {
         res.json({ success: true, data: await listAgentLearningJobs(req.user, { limit: req.query.limit }) });
+    }));
+    router.get('/agents/learning/jobs/:id', authMiddleware, asyncHandler(async (req, res) => {
+        const data = await getLearningJobForUser(req.user, req.params.id);
+        if (!data) return res.status(404).json({ error: '学习任务不存在或不可访问。' });
+        res.set('Cache-Control', 'private, no-store');
+        return res.json({ data });
     }));
     router.get('/agents/learning/settings', authMiddleware, asyncHandler(async (req, res) => {
         res.json({ success: true, settings: await getAgentLearningSettings(req.user.id) });
@@ -570,9 +576,13 @@ function createAgentControlPlaneRouter({ authMiddleware, logAction, automationLi
         res.status(201).json({ success: true, proposal });
     }));
     router.post('/agents/runs/:id/learn', authMiddleware, asyncHandler(async (req, res) => {
-        const result = await learnAgentRun(req.user, req.params.id, { kind: req.body?.kind, title: req.body?.title, runNow: req.body?.runNow !== false });
+        const result = await learnAgentRun(req.user, req.params.id, { kind: req.body?.kind, title: req.body?.title, runNow: req.body?.runNow !== false, background: req.headers?.prefer === 'respond-async' });
         if (!result.scheduled && result.reason === 'run_not_found') return res.status(404).json({ error: '任务不存在或无权学习。' });
-        writeLog(req, '从 Agent 任务学习个人经验', `任务ID: ${req.params.id}，学习任务: ${result.job?.id || result.job?.id || '-'}`);
+        writeLog(req, '从 Agent 任务学习个人经验', `任务ID: ${req.params.id}，学习任务: ${result.job?.id || '-'}`);
+        if (req.headers?.prefer === 'respond-async' && result.job) {
+            const job = await getLearningJobForUser(req.user, result.job.id);
+            return res.status(202).json({ success: true, scheduled: true, job });
+        }
         res.status(202).json({ success: true, ...result });
     }));
     return router;

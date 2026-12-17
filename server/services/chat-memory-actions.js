@@ -1,7 +1,6 @@
 'use strict';
 
 const { applyMemoryIntent, previewMemoryIntent } = require('./agent-memory-intents');
-const { getMemoryPolicy } = require('./memory-governance');
 const { isLongTermMemoryEnabled, listMemories, updateMemory } = require('./long-term-memory');
 const { responsePreferenceKey, splitResponsePreference } = require('./long-term-memory/memory-candidate-policy');
 
@@ -18,8 +17,7 @@ function normalizeChatMemoryRequest(prompt) {
 async function handleChatMemoryRequest({ prompt, user, sessionId, userMessageId, projectId = `session:${sessionId}` }, deps = {}) {
     const normalized = normalizeChatMemoryRequest(prompt);
     const forget = /^(?:请)?(?:忘记|不要再用|不再记住)/.test(normalized.text);
-    const policy = await (deps.getMemoryPolicy || getMemoryPolicy)(user.id);
-    if (!forget && (!policy.autoCapture || !await (deps.isLongTermMemoryEnabled || isLongTermMemoryEnabled)(user.id))) {
+    if (!forget && !await (deps.isLongTermMemoryEnabled || isLongTermMemoryEnabled)(user.id)) {
         return { content: '本轮会按你的要求调整。长期记忆目前已关闭，这次仅在当前对话中使用。', stored: false };
     }
     const scopeLabel = normalized.scope === 'session' ? '当前会话' : '当前项目';

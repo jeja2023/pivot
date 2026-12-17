@@ -27,14 +27,14 @@ async function execute(input, user, context) {
     const service = require('./official-writing-documents');
     const document = await service.getOfficialWritingDocument(user, id).catch(error => {
         if (error.code === 'OFFICIAL_WRITING_DOCUMENT_NOT_FOUND') return service.saveOfficialWritingDocument(user, id, { title, manualTitle: true, version: 0,
-            state: { schemaVersion: 2, docType: input.docType, draft } });
+            state: { schemaVersion: 2, docType: input.docType, draft, meta: { documentTitle: title } } });
         throw error;
     });
     const { createOrUpdateRunArtifact } = require('./agent-artifacts');
     const artifact = await createOrUpdateRunArtifact({ runId: run.id, user, type: `official_${key}`, title, content: JSON.stringify({ documentId: id }), note: '对话公文初稿' });
     const blocks = document.state.draft.split(/\r?\n/u).map(value => value.trim()).filter(Boolean).map(text => ({ type: 'paragraph', text }));
     const result = await require('./agent-tools-artifacts').executeArtifactTool('artifact.render', { artifactId: artifact.id, format: 'docx',
-        ir: { ir_version: '1', doc_type: 'official_document', meta: { title: document.title, layout: 'plain' }, blocks } }, user, context);
+        ir: { ir_version: '1', doc_type: 'official_document', meta: { title: document.state.meta.documentTitle || document.title, layout: 'plain' }, blocks } }, user, context);
     return { ...result, documentId: id, text: '公文初稿和 DOCX 已保存，可在公文写作应用继续核对、编辑和排版。' };
 }
 

@@ -39,8 +39,19 @@ test('从旧探索真实页面创建正式草稿、固定来源对照、发布�
     await form.locator('[name="modeling_migrationGrain"]').selectOption('c_1');
     await form.locator('[name="modeling_grainDescription"]').fill('每行一条订单');
     await form.locator('[name="modeling_businessOwner"]').fill('订单业务人'); await form.locator('[name="modeling_maintenanceContact"]').fill('模型维护人');
+    let releaseDetail;
+    const gate = new Promise(resolve => { releaseDetail = resolve; });
+    await page.route('**/apps/data-analysis/models/*', async route => {
+        if (route.request().method() === 'GET') await gate;
+        await route.continue();
+    });
     await form.locator('[name="modeling_confirmMigration"]').check(); await form.locator('[type="submit"]').click();
-    await expect(page.locator('#modeling-title')).toHaveText('迁移正式订单');
+    try {
+        await expect(page.locator('#modeling-title')).toHaveText('正在加载模型', { timeout: 20000 });
+        await expect(page.locator('[data-modeling-action="check"]')).toBeDisabled();
+        await expect(page.locator('#modeling-content')).toContainText('正在加载模型定义');
+    } finally { releaseDetail(); }
+    await expect(page.locator('#modeling-title')).toHaveText('迁移正式订单', { timeout: 20000 });
     await page.locator('[data-modeling-action="check"]').click();
     await expect(page.locator('#modeling-dialog-title')).toHaveText('检查与旧探索对照');
     await form.locator('[name="modeling_comparisonDimensions"]').selectOption({ label: 'migration-orders · 部门' });

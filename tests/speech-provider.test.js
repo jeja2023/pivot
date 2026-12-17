@@ -90,6 +90,27 @@ test('健康检查报告实际加载状态，未配置与禁用不会冒充服�
     env.PIVOT_SERVER_VOICE_ENABLED = 'true'; env.PIVOT_VOICE_ENDPOINT = ''; assert.equal((await service.capabilities()).available, false);
 });
 
+test('本地引擎只提供复核建议，文件网关区分临时不可用与永久配置错误', async () => {
+    const env = { PIVOT_VOICE_PROVIDER: 'local', PIVOT_VOICE_ENDPOINT: 'http://speech/transcribe' };
+    let status = 503;
+    const service = createSpeechService({ read: read(env), fileConfig: cfg => cfg,
+        localService: { capabilities: async () => ({ available: true, languages: ['zh-CN'] }) },
+        checkEndpoint: async () => ({ internal: true }),
+        probe: async () => {
+            if (status) throw Object.assign(new Error('网关不可用'), { response: { status } });
+            return {};
+        }
+    });
+    const caps = () => service.capabilities({ forFile: true });
+    assert.equal((await caps()).supportsHotwords, false);
+    env.PIVOT_VOICE_PROVIDER = 'gateway';
+    assert.equal((await caps()).retryable, true);
+    status = 401;
+    assert.equal((await caps()).retryable, false);
+    status = 0;
+    assert.equal((await caps()).supportsHotwords, true);
+});
+
 test('文件专用语音网关支持自动语言，并隔离公网策略、聊天流式配置和熔断', async () => {
     const env = {
         PIVOT_VOICE_PROVIDER: 'gateway', PIVOT_VOICE_ENDPOINT: 'http://live/transcribe',

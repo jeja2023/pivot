@@ -43,7 +43,7 @@ function assertImageWithinLimit(size, maxImageBytes) {
 }
 
 function getTimeoutMs(options = {}) {
-    const value = Number.parseInt(options.timeoutMs || process.env.DOCUMENT_PROCESSING_OCR_TIMEOUT_MS || process.env.OCR_SERVICE_TIMEOUT_MS || '120000', 10);
+    const value = Number.parseInt(options.timeoutMs || getAppSettingValue(DOCUMENT_PROCESSING_SETTING_KEYS.ocrTimeoutMs) || process.env.DOCUMENT_PROCESSING_OCR_TIMEOUT_MS || process.env.OCR_SERVICE_TIMEOUT_MS || '120000', 10);
     return Math.min(Math.max(Number.isFinite(value) ? value : 120000, 5000), 600000);
 }
 

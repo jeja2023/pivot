@@ -87,7 +87,7 @@
         return button;
     }
 
-    async function load(options) {
+    async function load(options, page = 1) {
         const state = { options, ownerId: owner() };
         active = state;
         const current = () => active === state && picker.open && state.ownerId === owner();
@@ -95,14 +95,14 @@
         setCount('');
         setStatus('正在读取已发布工作流…', 'loading');
         try {
-            const query = new URLSearchParams({ view: 'published', query: input.value.trim() });
+            const query = new URLSearchParams({ view: 'published', query: input.value.trim(), page });
             const response = await window.Pivot.legacy.apiFetch(`/api/agents/workflows?${query}`);
             const payload = await response.json();
             if (!current()) return;
             if (!response.ok) throw new Error(payload.error || '工作流列表加载失败，请重试。');
             const list = Array.isArray(payload.data) ? payload.data : [];
             if (list.length) {
-                setCount(`共 ${list.length} 个已发布工作流`);
+                setCount(`共 ${payload.total ?? list.length} 个已发布工作流`);
                 if (options.source) setStatus(`待带入的来源：${options.source.name}`, 'source');
                 else setStatus('');
             } else {
@@ -116,6 +116,14 @@
             }
             for (const workflow of list) {
                 items.append(buildWorkflowCard(workflow, state, options, current));
+            }
+            if (payload.total > payload.limit) {
+                const pager = document.createElement('div');
+                pager.className = 'workspace-pagination';
+                items.append(pager);
+                window.Pivot.legacy.renderWorkspacePagination?.(pager, {
+                    total: payload.total, limit: payload.limit, page, onPageChange: next => load(options, next)
+                });
             }
         } catch (error) {
             if (current()) {

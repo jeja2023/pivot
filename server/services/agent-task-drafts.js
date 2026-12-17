@@ -120,7 +120,7 @@ function buildTaskDraftPlan({ goal, title, modelId, modelCfg = {}, maxTokenBudge
             modelId: String(modelId || ''),
             maxSteps: 20,
             maxTokenBudget: maxTokenBudget ?? resolveModelTaskTokenBudget(modelCfg),
-            timeoutMs: 600000,
+            timeoutMs: 0,
             retryLimit: 1,
             toolPolicy: 'builtin_only',
             approvalPolicy: 'safe_mcp_auto'
@@ -376,7 +376,7 @@ async function startTaskDraft(user, draftId, input = {}, { createAgentRun, ...ov
             maxSteps: Number(policy.maxSteps || 20),
             maxTokenBudget: Number(policy.maxTokenBudget ?? plan?.budget?.maxTokenBudget ?? 60000),
             budgetConfig: { max_tokens_total: Number(policy.maxTokenBudget ?? plan?.budget?.maxTokenBudget ?? 60000) },
-            timeoutMs: Number(policy.timeoutMs || 600000),
+            timeoutMs: Number(policy.timeoutMs ?? plan?.budget?.timeoutMs ?? 0),
             retryLimit: Number(policy.retryLimit || 1),
             toolPolicy: policy.toolPolicy || 'builtin_only',
             approvalPolicy: policy.approvalPolicy || 'safe_mcp_auto',

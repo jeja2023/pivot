@@ -58,6 +58,7 @@ function prepareRecords(rows, config, { forIndex = false } = {}) {
     const counts = { source: rows.length, accepted: 0, invalid: 0, duplicates: 0, cancelled: 0, outsideScope: 0, internalTransfers: 0, reversals: 0 }; const currencyCodes = new Set();
     const currentRules = config.version >= 3;
     if (currentRules) Object.assign(counts, { conflictRows: 0, balanceWarnings: 0, dateOnly: 0 });
+    if (config.duplicatePolicy === 'exclude-id') counts.missingTransactionId = 0;
     const normalizeStatement = config.version >= 2;
     const scientificAccount = /^[+-]?\d+(?:\.\d+)?e[+-]\d+$/i;
     const readAmount = normalizeStatement ? money.parseStatement : money.parse;
@@ -100,6 +101,7 @@ function prepareRecords(rows, config, { forIndex = false } = {}) {
             const row = { sourceRow: rowNumber, account, counterpartyAccount, counterpartyName, currency, time, amount, balance, dateOnly };
             if (forIndex) row.hour = new Date(Math.floor(time) + config.timezoneOffsetMinutes * 60000).getUTCHours();
             else Object.assign(row, periods(time, config.timezoneOffsetMinutes));
+            if (config.duplicatePolicy === 'exclude-id' && !field('transactionId')) counts.missingTransactionId++;
             const identity = config.duplicatePolicy === 'exclude-id' && field('transactionId') ? JSON.stringify([account, currency, field('transactionId')]) : config.duplicatePolicy === 'exclude-exact' ? JSON.stringify(Object.fromEntries(Object.entries(raw).filter(([key]) => key !== 'source_row'))) : '';
             const fingerprint = identity ? JSON.stringify([time, amount.toString(), counterpartyAccount, counterpartyName]) : '';
             if (!forIndex) {

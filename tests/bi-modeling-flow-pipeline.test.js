@@ -148,7 +148,8 @@ test('内置算子、函数计算、自定义 SQL 与节点到节点实时预览
     assert.equal(Number(sqlPreview.rows[0]['达标笔数']), 2);
     assert.ok(sqlPreview.steps.length >= 5);
 
-    // 物化节点输出为标准受控数据集
+    // 未接入的半成品允许单独留在画布上，不能拦截其他分支物化。
+    saved.flowGraph.nodes.push({ id: 'later', kind: 'formula', config: { fields: [{ name: '待填', expression: '' }] } });
     const materialized = await executeNode({
         user,
         modelId: model.id,

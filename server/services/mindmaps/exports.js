@@ -13,6 +13,17 @@ async function create(user, artifactId, input = {}) {
     return publicJob(result);
 }
 async function get(user, jobId) { return publicJob(await repository.job(user.id, String(jobId))); }
+async function waitForJob(user, job, signal) {
+    const deadline = Date.now() + 65000;
+    const { setTimeout: delay } = require('node:timers/promises');
+    while (['pending', 'processing'].includes(job.status) && Date.now() < deadline) {
+        signal?.throwIfAborted();
+        if (job.status === 'pending') schedule();
+        await delay(Math.min(1000, Math.max(1, deadline - Date.now())), undefined, { signal });
+        job = await get(user, job.id);
+    }
+    return job;
+}
 async function execute(job) {
     const user = { id: job.user_id };
     const snapshot = await documents.snapshot(user, job.artifact_id, job.version_id);
@@ -41,4 +52,4 @@ async function runBatch({ shouldStop }) {
 }
 const runner = createQueueRunner(runBatch);
 const { schedule, drain, start, stop } = runner;
-module.exports = { create, get, drain, start, stop };
+module.exports = { create, get, waitForJob, drain, start, stop };

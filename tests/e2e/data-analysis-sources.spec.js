@@ -124,3 +124,66 @@ test('来源控件移动后保留模型搜索、分页、选择与统一口径�
         calls: ['modeling', { id: 'published-source', options: { force: true } }, 'render'], queryMode: 'published'
     });
 });
+
+test('数据分析完整比对、图表导出和可视化限行与原始记录一致', async ({ page }) => {
+    test.setTimeout(150000);
+    test.skip(process.env.PIVOT_E2E_ISOLATED !== 'true', '需要隔离测试环境');
+    const XLSX = require('@e965/xlsx');
+    await openAnalysis(page);
+    const upload = async (name, header, row) => {
+        const text = [header, ...Array.from({ length: 150 }, (_, i) => row(i))].join('\n');
+        const response = page.waitForResponse(item => item.url().endsWith('/api/apps/data-analysis/datasets') && item.request().method() === 'POST');
+        await page.locator('#data-analysis-file').setInputFiles({ name: name + '.csv', mimeType: 'text/csv', buffer: Buffer.from(text) });
+        expect((await response).ok()).toBeTruthy();
+        await expect(page.locator('#data-analysis-dataset-table-body')).toContainText(name, { timeout: 30000 });
+        await expect(page.locator('.data-analysis-panel')).not.toHaveClass(/is-busy/, { timeout: 30000 });
+    };
+    const select = (id, value) => page.locator('#data-analysis-' + id).selectOption(value);
+    const click = id => page.locator('#data-analysis-' + id).click();
+    const download = async id => {
+        const pending = page.waitForEvent('download', { timeout: 30000 });
+        await click(id);
+        return fs.readFile(await (await pending).path());
+    };
+    await upload('复核左表', '编号,地区,金额', i => `D${i},华东,${i}`);
+    await upload('复核右表', '编号,金额,地区', i => `D${i},${i < 120 ? i + 1 : i},华东`);
+    await page.locator('[data-data-analysis-tab="compare"]').click();
+    await select('compare-left', { label: '复核左表' });
+    await select('compare-right', { label: '复核右表' });
+    await select('compare-left-key', 'c_1');
+    await select('compare-right-key', 'c_1');
+    await select('compare-field', 'c_3');
+    await expect(page.locator('#data-analysis-compare-right-field')).toHaveValue('c_2');
+    await click('run-compare');
+    await expect(page.locator('#data-analysis-compare-result')).toContainText('字段差异 (120)', { timeout: 30000 });
+    await page.locator('[data-compare-type="changed"] button').click();
+    await expect(page.locator('#data-analysis-compare-modal-content tbody tr')).toHaveCount(100);
+    await page.locator('#data-analysis-compare-pagination').getByRole('button', { name: '下一页' }).click({ timeout: 10000 });
+    await expect(page.locator('#data-analysis-compare-modal-content tbody tr')).toHaveCount(20, { timeout: 30000 });
+    await click('compare-modal-close');
+    const book = XLSX.read(await download('compare-export-btn'), { type: 'buffer' });
+    expect(XLSX.utils.sheet_to_json(book.Sheets['差异项'])).toHaveLength(120);
+    expect((await download('compare-csv')).toString('utf8').split('\n').filter(line => line.includes('差异项'))).toHaveLength(120);
+    await page.locator('[data-data-analysis-tab="chart"]').click();
+    await select('chart-dataset', { label: '复核左表' });
+    await expect.poll(() => page.evaluate(() => Boolean(window.Pivot.legacy.PivotDataAnalysis.state.summary)), { timeout: 15000 }).toBe(true);
+    await select('chart-x', 'c_2');
+    await select('chart-y', 'c_3');
+    await select('chart-aggregation', 'sum');
+    await click('build-chart');
+    expect((await download('chart-data-csv')).toString('utf8')).toContain('"华东","11175"');
+    await page.locator('[data-data-analysis-tab="query"]').click();
+    await select('query-dataset', { label: '复核左表' });
+    await expect.poll(() => page.evaluate(() => Boolean(window.Pivot.legacy.PivotDataAnalysis.state.summary)), { timeout: 15000 }).toBe(true);
+    await page.locator('#data-analysis-query-visual-limit').fill('150');
+    await click('run-query-visual');
+    await expect(page.locator('.data-analysis-query-meta-count')).toContainText('150', { timeout: 30000 });
+    expect((await download('query-export-btn')).toString('utf8').trim().split('\n')).toHaveLength(151);
+    await click('query-mode-sql');
+    await page.locator('#data-analysis-query-sql').fill('SELECT * FROM data');
+    await click('run-query-async');
+    await page.locator('[data-analysis-async-query-open]').first().click({ timeout: 45000 });
+    await expect(page.locator('#data-analysis-query-export-btn')).toContainText('后台结果（150 行）');
+    await expect(page.locator('.data-analysis-query-meta-count')).toContainText('预览 100');
+    expect((await download('query-export-btn')).toString('utf8').trim().split('\n')).toHaveLength(151);
+});

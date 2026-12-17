@@ -227,6 +227,7 @@
 
             function getGovernanceWorklistConfig(scope) {
                 const key = String(scope || '');
+                if (key && ns.governanceScopeConfig && ['expired', 'conflict', 'source', 'unreliable'].includes(key)) return ns.governanceScopeConfig(key);
                 return {
                     metadata: { title: '元数据待审核法规', description: '补齐法规层级、权威来源等字段后确认元数据审核状态。' },
                     maintainer: { title: '缺少维护人法规', description: '为每份法规指派明确维护人，形成后续维护责任链。' },
@@ -303,6 +304,7 @@
                         const adminActions = document.getElementById('regulations-detail-admin-actions');
                         const formsHost = document.getElementById('regulations-detail-forms');
                         const docBadge = document.getElementById('regulations-detail-doc-badge');
+                        ns.syncReader?.(detail);
                         if (!detail?.document) {
                             detailPanel?.classList.remove('regulations-metadata-review-mode');
                             PivotSafeHtml.setHtml(target, '<div class="regulations-placeholder">请选择法规文档查看正文。</div>');
@@ -403,15 +405,7 @@
                             </div>
                         ` : '';
                         // 分条渲染：每条带 regulation-article-{id} 锚点，便于引用图/废止/AI依据精确跳转
-                        // 单条「全文」时退化为整篇展示
-                        const isWhole = articles.length === 1 && (articles[0].article_label === '全文' || !articles[0].article_label);
-                        let bodyHtml;
-                        if (isWhole) {
-                            bodyHtml = `<article id="regulation-article-${esc(articles[0].id)}" class="regulations-original-document">
-                                <div class="regulations-article-body">${renderRichText(articles[0].content || '')}</div>
-                            </article>`;
-                        } else {
-                            bodyHtml = articles.map(article => {
+                        const bodyHtml = articles.map(article => {
                                 const content = String(article.content || '').trim();
                                 if (!content) return '';
                                 const label = cleanDisplayTitle(article.article_label || '', '');
@@ -447,18 +441,19 @@
                                     </article>
                                 `;
                             }).filter(Boolean).join('');
-                        }
                         const reviewEvidenceHeader = metadataReviewMode ? `
                             <div class="regulations-review-evidence-head">
                                 <div><strong>法规原文</strong><span>审核依据</span></div>
                                 <small>核对原文后再确认标题、层级、发布机构、效力日期与权威来源。</small>
                             </div>
                         ` : '';
+                        const earlier = detail.articleOffset > 0
+                            ? `<button type="button" class="btn-secondary" data-reader-offset="${Math.max(0, detail.articleOffset - 50)}">上一页条文</button>` : '';
                         const moreArticles = detail.articlesTruncated && articles.length
-                            ? `<button type="button" class="btn-secondary regulations-load-more-articles" data-regulation-load-more="${esc(doc.id)}" data-regulation-load-more-offset="${articles.length}">加载更多条文</button>`
+                            ? `<button type="button" class="btn-secondary regulations-load-more-articles" data-regulation-load-more="${esc(doc.id)}" data-regulation-load-more-offset="${Number(detail.articleOffset || 0) + articles.length}">加载更多条文</button>`
                             : '';
                         PivotSafeHtml.setHtml(target, bodyHtml
-                            ? `${reviewEvidenceHeader}${indexNotice}${supersedeBanner}${bodyHtml}${moreArticles}`
+                            ? `${reviewEvidenceHeader}${indexNotice}${supersedeBanner}${earlier}${bodyHtml}${moreArticles}`
                             : `${reviewEvidenceHeader}${indexNotice}${supersedeBanner}<div class="regulations-empty compact">${esc(title)} 暂无可查看的法规原文</div>`);
                         if (metadataReviewMode) {
                             target.scrollTop = Math.max(0, Number(state.metadataReviewEvidenceScrollTop) || 0);

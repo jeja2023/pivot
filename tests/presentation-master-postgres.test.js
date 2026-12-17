@@ -83,7 +83,7 @@ test('同一大纲并发提交去重，取消或失败后可新建，副本不�
     } finally { for (const id of ids) await execute('DELETE FROM tool_tasks WHERE id=? AND user_id=?', [id, user.id]); }
 });
 
-test('活跃检查点和心跳延长到期时间，超过执行上限或租约过期时不能延长', { skip: !process.env.DATABASE_URL }, async () => {
+test('有效租约持续续期且不受旧执行上限影响，过期或失去租约后不能续期', { skip: !process.env.DATABASE_URL }, async () => {
     const user = await queryOne('SELECT * FROM users ORDER BY id LIMIT 1');
     const task = await taskStore.create({ user, toolName: repository.TOOL, ttlMs: 600000 });
     const lease = crypto.randomUUID(), state = { request: { presentationId: '' }, steps: 31 };
@@ -93,26 +93,29 @@ test('活跃检查点和心跳延长到期时间，超过执行上限或租约�
         assert.ok(await repository.renew(user, task.id, lease));
         const renewed = await repository.read(user, task.id);
         assert.ok(Date.parse(renewed.expires_at) > Date.now() + 55 * 60000);
-        assert.ok(renewed.result_json._runDeadline > Date.now() / 1000 + 7.9 * 3600);
+        assert.equal(renewed.result_json._runDeadline, undefined);
         await execute(`UPDATE tool_tasks SET expires_at=NOW()+INTERVAL '10 minutes',
-            result_json=result_json||jsonb_build_object('_runDeadline', extract(epoch from NOW()+INTERVAL '40 minutes')) WHERE id=?`, [task.id]);
+            result_json=result_json||jsonb_build_object('_runDeadline', extract(epoch from NOW()-INTERVAL '1 hour')) WHERE id=?`, [task.id]);
         assert.ok(await repository.save(user, task.id, lease, state, { phase: 'authoring' }));
         const saved = await repository.read(user, task.id);
-        const { expiry_epoch: expires } = await queryOne('SELECT extract(epoch from expires_at) AS expiry_epoch FROM tool_tasks WHERE id=?', [task.id]);
-        assert.equal(Number(expires), saved.result_json._runDeadline);
+        assert.ok(Date.parse(saved.expires_at) > Date.now() + 55 * 60000);
+        assert.equal(saved.result_json._runDeadline, undefined);
         assert.equal(saved.result_json.state.steps, 31);
         await execute("UPDATE tool_tasks SET result_json=result_json||jsonb_build_object('_leaseUntil',extract(epoch from NOW())-1) WHERE id=?", [task.id]);
         assert.equal(await repository.renew(user, task.id, lease), null);
         assert.equal(await repository.save(user, task.id, lease, state, {}), null);
         const nextLease = crypto.randomUUID();
         assert.ok(await repository.claim(user, task.id, nextLease));
-        assert.equal((await repository.read(user, task.id)).result_json._runDeadline, saved.result_json._runDeadline);
+        assert.equal((await repository.read(user, task.id)).result_json._runDeadline, undefined);
         await execute("UPDATE tool_tasks SET expires_at=NOW()-INTERVAL '1 second' WHERE id=?", [task.id]);
         assert.equal(await repository.renew(user, task.id, nextLease), null);
         assert.equal((await taskStore.getForUser(task.id, user)).status, 'expired');
         assert.ok(await repository.resume(user, task.id, state));
         assert.ok(await repository.claim(user, task.id, lease));
-        assert.ok((await repository.read(user, task.id)).result_json._runDeadline > saved.result_json._runDeadline);
+        const resumed = await repository.read(user, task.id);
+        assert.equal(resumed.result_json._runDeadline, undefined);
+        assert.equal(resumed.result_json._lease, lease);
+        assert.ok(Date.parse(resumed.expires_at) > Date.now() + 55 * 60000);
     } finally { await execute('DELETE FROM tool_tasks WHERE id=? AND user_id=?', [task.id, user.id]); }
 });
 

@@ -109,6 +109,25 @@ test('导图后台下载触发时不误关导出下拉菜单，进行中的同�
         await downloadButton.click();
         await redownload;
         assert.equal(tokenRequests, 3);
+        for (const width of [600, 390, 320]) {
+            await page.setViewportSize({ width, height: 900 });
+            for (const [toggle, panel] of [['#xmind-toggle-outline', '#xmind-outline-panel'], ['#xmind-toggle-inspector', '#xmind-inspector']]) {
+                await page.locator(toggle).click();
+                await page.locator(panel).waitFor({ state: 'visible' });
+                await page.locator(toggle).click();
+                await page.locator(panel).waitFor({ state: 'hidden' });
+            }
+            await page.locator('#xmind-export-btn').click();
+            const items = page.locator('#xmind-export-menu [data-format]');
+            assert.equal(await items.count(), 8);
+            assert.ok(await items.evaluateAll(buttons => buttons.every(button => {
+                const bounds = button.getBoundingClientRect();
+                return button.contains(document.elementFromPoint(bounds.left + bounds.width / 2, bounds.top + bounds.height / 2));
+            })));
+            const narrowDownload = page.waitForEvent('download');
+            await items.first().click();
+            assert.match((await narrowDownload).suggestedFilename(), /\.json$/);
+        }
     } finally {
         await browser.close();
         server.closeAllConnections();

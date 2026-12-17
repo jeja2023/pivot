@@ -24,15 +24,12 @@ const {
 // 用 DuckDB 直接把 parquet COPY 成临时 CSV（带表头），再以流式方式在前面补 UTF-8 BOM
 // \u5199\u5165\u6700\u7EC8\u6587\u4EF6\uFF0C\u5168\u7A0B\u5E38\u91CF\u5185\u5B58\uFF0C\u907F\u514D\u628A\u6574\u8868\u884C\u8F7D\u5165 JS \u540E\u518D\u62FC\u5B57\u7B26\u4E32\u3002
 async function duckCopyToCsv(parquetPath, columns, targetPath) {
-    const selectList = columns.length
-        ? columns.map(column => `${sqlIdent(column.key)} AS ${sqlIdent(column.name)}`).join(', ')
-        : '*';
-    const sql = `
-        COPY (
-            SELECT ${selectList}
-            FROM read_parquet(${sqlLiteral(parquetPath)})
-        ) TO ${sqlLiteral(targetPath)} (FORMAT CSV, HEADER, DELIMITER ',')
-    `;
+    const selectList = columns.map(column => `${sqlIdent(column.key)} AS ${sqlIdent(column.name)}`).join(', ');
+    return copySelectCsv(`SELECT ${selectList} FROM read_parquet(${sqlLiteral(parquetPath)})`, targetPath);
+}
+
+async function copySelectCsv(select, targetPath) {
+    const sql = `COPY (${select}) TO ${sqlLiteral(targetPath)} (FORMAT CSV, HEADER, DELIMITER ',')`;
     const { instance, connection } = await createDuckConnection();
     try {
         await connection.run(sql);
@@ -79,6 +76,7 @@ async function duckWriteXlsx(parquetPath, columns, targetPath, displayName) {
     for (;;) {
         const page = await parquetToRows(parquetPath, { limit: pageSize, offset });
         if (!page.length) break;
+        if (offset + page.length > 1048575) throw Object.assign(new Error('数据超过 Excel 单表行数上限，请改用 CSV。'), { status: 422 });
         // parquet 列以 c_N 为键（createParquetFromRows），表头用显示名、取值用 key。
         page.forEach(record => {
             aoa.push(columns.length ? columns.map(column => record[column.key] ?? '') : Object.values(record));
@@ -92,6 +90,25 @@ async function duckWriteXlsx(parquetPath, columns, targetPath, displayName) {
     XLSX.utils.book_append_sheet(workbook, sheet, sheetName);
     await fs.promises.writeFile(targetPath, XLSX.write(workbook, { type: 'buffer', bookType: 'xlsx' }));
     return aoa.length - (columns.length ? 1 : 0);
+}
+
+async function withQueryCsv(userId, source, deliver) {
+    return withSelectCsv(userId, `SELECT * FROM read_parquet(${sqlLiteral(source)})`, deliver);
+}
+
+async function withSelectCsv(userId, select, deliver) {
+    await ensureAnalysisDirs();
+    const raw = resolveInside(tempRoot, `${analysisId('query')}.csv`);
+    const file = resolveInside(tempRoot, `${analysisId('query')}.csv`);
+    try {
+        await withAnalysisSlot(async () => {
+            await copySelectCsv(select, raw);
+            await prependBomStream(raw, file);
+        }, { userId });
+        return await deliver(file);
+    } finally {
+        await Promise.all([bestEffortRemove(raw), bestEffortRemove(file)]);
+    }
 }
 
 const EXPORT_FORMATS = {
@@ -114,6 +131,9 @@ async function exportDataset(userId, datasetId, format = 'csv') {
     // 共享数据集导出只能包含调用者获授权的字段，机密/受限字段不会被导出到临时文件。
     const columns = await require('./governance').getAccessibleDatasetColumns(actor, row);
     if (!columns.length) throw Object.assign(new Error('当前共享权限没有可导出字段，请联系数据集所有者。'), { status: 403, code: 'ANALYSIS_FIELD_ACCESS_DENIED' });
+    if (fmt === 'xlsx' && Number(row.row_count) > 1048575) {
+        throw Object.assign(new Error('单张 Excel 表最多容纳 1,048,575 条数据，请使用 CSV 或 Parquet 导出。'), { status: 422 });
+    }
     const { parquetPath } = getDatasetPaths(row);
     const exportDir = resolveInside(exportRoot, String(actor.id));
     await fs.promises.mkdir(exportDir, { recursive: true });
@@ -154,5 +174,7 @@ async function exportDatasetCsv(userId, datasetId) {
 
 module.exports = {
     exportDataset,
-    exportDatasetCsv
+    exportDatasetCsv,
+    withQueryCsv,
+    withSelectCsv
 };

@@ -1,8 +1,10 @@
+const { modelQueueStage } = require('./model-request-monitor');
 const { query } = require('../db/client');
 const { logger } = require('../logger');
 const { getBeijingTimestamp } = require('../time');
 const { assertSafeModelRuntimeUrl, createSafeModelHttpAgents } = require('./model-adapter');
-const { ConcurrencySemaphore, ConcurrencyLimitError } = require('./concurrency');
+const { localModelTimeout } = require('./model-timeouts');
+const { aiSemaphore, ConcurrencySemaphore, ConcurrencyLimitError } = require('./concurrency');
 const { parsePositiveInt } = require('../number');
 const { getModelEndpointRuntimeConfig } = require('./runtime-settings');
 const { safeJsonGet } = require('./safe-http-client');
@@ -280,8 +282,14 @@ function assertEndpointCircuitClosed(runtime) {
 }
 
 async function acquireModelSlot(modelCfg, options = {}) {
+    modelQueueStage(options.signal, 'endpoint');
     const runtime = ensureRuntime(modelCfg);
     assertEndpointCircuitClosed(runtime);
+    // 共享端点等待与单模型等待共用一段排队时限，避免分层后成倍累加。
+    if (!options.waitForSignal || !options.signal) {
+        const deadline = Math.min(options.deadline ?? Infinity, Date.now() + runtime.semaphore.queueTimeoutMs);
+        if (Number.isFinite(deadline)) options = { ...options, deadline };
+    }
 
     const modelKey = normalizeModelRuntimeKey(modelCfg);
     const candidateModelEntry = runtime.modelSemaphores.get(modelKey);
@@ -303,6 +311,7 @@ async function acquireModelSlot(modelCfg, options = {}) {
         await runtime.semaphore.acquire(options);
     }
 
+    modelQueueStage(options.signal, 'preparing');
     runtime.requestCount += 1;
     let released = false;
     return () => {
@@ -325,12 +334,56 @@ function recordModelSuccess(modelCfg, latencyMs) {
     runtime.lastSuccessAt = getBeijingTimestamp();
 }
 
-function recordModelFailure(modelCfg, err, { signal = null } = {}) {
+// 交互请求的总排队预算从第一次申请全局名额开始，切换队列时不重新计时。
+async function acquireModelCapacity(modelCfg, { signal, timeoutMs, queueClass = 'interactive', onQueued } = {}) {
+    const waitForSignal = Boolean(signal) && (queueClass === 'background' || queueClass === 'auxiliary');
+    const budget = Math.min(waitForSignal ? Infinity : aiSemaphore.queueTimeoutMs, timeoutMs > 0 ? timeoutMs : Infinity);
+    const options = { signal, waitForSignal, deadline: Number.isFinite(budget) ? Date.now() + budget : null };
+    let globalAcquired = false, releaseEndpoint;
+    const releaseGlobal = () => {
+        if (!globalAcquired) return;
+        globalAcquired = false;
+        aiSemaphore.release();
+    };
+    const releaseCapacity = () => {
+        releaseEndpoint?.();
+        releaseEndpoint = null;
+        releaseGlobal();
+    };
+    const acquireGlobal = async () => {
+        modelQueueStage(signal, 'global');
+        await aiSemaphore.acquire({ ...options, onQueued: info => onQueued?.('global', info) });
+        globalAcquired = true;
+        signal?.throwIfAborted();
+    };
+    try {
+        await acquireGlobal();
+        releaseEndpoint = await acquireModelSlot(modelCfg, { ...options, onQueued(info) {
+            // 慢端点可能需要长期等待。排队时归还全局名额，让其他端点仍能接纳请求。
+            releaseGlobal();
+            onQueued?.('endpoint', info);
+        } });
+        if (!globalAcquired) {
+            await acquireGlobal();
+            assertEndpointCircuitClosed(ensureRuntime(modelCfg));
+            modelQueueStage(signal, 'preparing');
+        }
+        signal?.throwIfAborted();
+        return releaseCapacity;
+    } catch (error) {
+        releaseCapacity();
+        throw error;
+    }
+}
+
+function recordModelFailure(modelCfg, err, { signal = null, callerTimeoutMs = null } = {}) {
     // 用户取消、调用方短时限和本地准入失败都没有证明上游模型不可用。
     // 熔断拒绝也不能反过来计为故障，否则会不断重开熔断并嵌套错误文案。
-    if (signal?.aborted) return;
+    if (signal?.aborted || (callerTimeoutMs > 0 && localModelTimeout(err, callerTimeoutMs))) return;
+    const status = Number(err?.response?.status);
+    if (status >= 400 && status < 500 && ![408, 429].includes(status)) return;
     const code = String(err?.code || '');
-    if (['ERR_CANCELED', 'ABORT_ERR', 'REQUEST_ABORTED', 'AI_ENDPOINT_CIRCUIT_OPEN', 'AI_QUEUE_FULL', 'AI_QUEUE_TIMEOUT',
+    if (['MODEL_ADMIN_STOPPED', 'ERR_CANCELED', 'ABORT_ERR', 'REQUEST_ABORTED', 'AI_ENDPOINT_CIRCUIT_OPEN', 'AI_QUEUE_FULL', 'AI_QUEUE_TIMEOUT',
         'AI_OVERLOADED', 'CHAT_INTENT_TIMEOUT', 'CONTEXT_LENGTH_EXCEEDED', 'AGENT_BUDGET_EXCEEDED',
         'AGENT_RUN_CANCELLED', 'AGENT_RUN_PAUSED', 'INSUFFICIENT_QUOTA', 'QUOTA_EXCEEDED',
         'MODEL_USAGE_RECOVERING', 'MODEL_USAGE_SNAPSHOT_BUSY', 'CRITICAL_WRITE_UNAVAILABLE'].includes(code)) return;
@@ -496,6 +549,7 @@ module.exports = {
     acquireModelSlot,
     recordModelSuccess,
     recordModelFailure,
+    acquireModelCapacity,
     refreshAllEndpointMonitors,
     startModelEndpointMonitor,
     getModelEndpointRuntimeStatus,

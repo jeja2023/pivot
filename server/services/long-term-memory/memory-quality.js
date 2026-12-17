@@ -127,8 +127,9 @@ async function getMemoryMergeSuggestions(userId, options = {}) {
 
     const byType = new Map();
     for (const f of features) {
-        if (!byType.has(f.type)) byType.set(f.type, []);
-        byType.get(f.type).push(f);
+        const group = JSON.stringify([f.type, f.raw.scope, f.raw.scope_reference || '', f.raw.project_id || '']);
+        if (!byType.has(group)) byType.set(group, []);
+        byType.get(group).push(f);
     }
 
     for (const group of byType.values()) {

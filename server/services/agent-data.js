@@ -1,5 +1,5 @@
 const { transaction } = require('../db/client');
-const { exportMemories, cancelMemoryExtractionJobs, setLongTermMemoryEnabled } = require('./long-term-memory');
+const { exportMemories, setLongTermMemoryEnabled } = require('./long-term-memory');
 const { getAgentProfile } = require('./agent-profile');
 const { listAgentFeedback } = require('./agent-feedback');
 const { listEvolutionProposals } = require('./agent-evolution');
@@ -24,10 +24,20 @@ async function exportAgentPersonalData(user) {
 async function deleteAgentPersonalData(user, _options = {}) {
     const now = getBeijingTimestamp();
     const result = {};
-    // 删除前递增记忆修订号，避免已运行的抽取任务在事务提交后重新写回记录。
-    await setLongTermMemoryEnabled(user.id, false);
-    result.memoryJobsCancelled = await cancelMemoryExtractionJobs(user.id, { reason: 'PERSONAL_DATA_DELETED' });
     await transaction(async trx => {
+        // 修订号与停用标记必须保留，旧任务即使在重新开启后也不能写回。
+        const pending = await trx.queryOne("SELECT COUNT(*) AS n FROM memory_extraction_jobs WHERE user_id = ? AND status IN ('queued','running')", [user.id]);
+        await setLongTermMemoryEnabled(user.id, false, trx);
+        result.memoryJobsCancelled = Number(pending.n);
+        result.memorySnapshots = await trx.execute(`
+            UPDATE agent_runs SET metadata = (metadata #- '{chatBridge,memoryContext}'
+                #- '{chatBridge,memoryUsageReasons}') - 'memoryUsage' - 'agentProfileContext'
+            WHERE user_id = ? AND (metadata->'chatBridge'->'memoryContext' IS NOT NULL
+                OR metadata->'chatBridge'->'memoryUsageReasons' IS NOT NULL
+                OR metadata->'memoryUsage' IS NOT NULL OR metadata->'agentProfileContext' IS NOT NULL)
+        `, [user.id]);
+        result.memoryPolicies = await trx.execute('DELETE FROM agent_memory_policy_versions WHERE user_id = ?', [user.id]);
+        result.memoryPeriods = await trx.execute('DELETE FROM memory_quality_periods WHERE user_id = ?', [user.id]);
         // 此接口是明确的个人数据擦除请求。它不同于普通“忘记”操作，会移除
         // 私有正文、来源、抑制项、使用事件和评测数据，而不是仅保留软删除标记。
         result.memoryUsageEvents = await trx.execute('DELETE FROM memory_usage_events WHERE user_id = ?', [user.id]);
@@ -52,9 +62,10 @@ async function deleteAgentPersonalData(user, _options = {}) {
         }
         result.memorySettings = await trx.execute(`
             DELETE FROM user_settings
-            WHERE user_id = ? AND key IN ('long_term_memory_enabled', 'long_term_memory_revision', 'agent_memory_policy')
+            WHERE user_id = ? AND key = 'agent_memory_policy'
         `, [user.id]);
     });
+    require('./long-term-memory/memory-quality').invalidateMemoryQualityCache(user.id);
     return { deletedAt: now, ...result };
 }
 

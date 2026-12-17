@@ -1,8 +1,8 @@
+const { trackModelRequest, adminStop } = require('./model-request-monitor');
 const { estimateTokens } = require('../llm');
 const { recordModelTokenUsage } = require('./models');
-const { aiSemaphore } = require('./concurrency');
 const {
-    acquireModelSlot,
+    acquireModelCapacity,
     recordModelFailure,
     recordModelSuccess
 } = require('./model-runtime');
@@ -31,8 +31,8 @@ function rejectsJsonObject(error) {
  * 非流式文本模型调用的公共实现。数据分析、文档审查等后台任务都复用这里，
  * 确保上下文预算、并发槽位、模型端点和用量记录保持一致。
  */
-async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai', maxTokens = null, maxOutputTokensCap = 0,
-    temperature = 0.2, signal = null, timeout = 180000, jsonObject = false, allowVideo = false }) {
+async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai', taskId, background = false, maxTokens = null, maxOutputTokensCap = 0,
+    temperature = 0.2, signal = null, jsonObject = false, allowVideo = false }) {
     if (!modelCfg || modelCfg.secret_error) {
         throw new Error(modelCfg?.secret_error || '未找到可用模型。');
     }
@@ -45,15 +45,15 @@ async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai'
         : messages;
     const fitted = fitMessagesToContextBudget(orderedInputMessages, modelCfg, { maxOutputTokens: outputTokens });
     const payloadMessages = shouldDisableThinking(modelCfg) ? applyNoThinkSoftSwitch(fitted.messages) : fitted.messages;
-    let endpointRelease = null;
-    let globalAcquired = false;
+    const monitored = trackModelRequest(modelCfg, { user, signal, source, taskId, background });
+    signal = monitored.signal;
+    let releaseCapacity;
+    let providerPending = false;
     let releaseQuota = () => {};
     const startedAt = Date.now();
     try {
-        await aiSemaphore.acquire({ signal });
-        globalAcquired = true;
+        releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass });
         releaseQuota = await ensureModelQuota(user, modelCfg, payloadMessages, outputTokens, { signal });
-        endpointRelease = await acquireModelSlot(modelCfg, { signal });
         const request = {
             modelCfg,
             user,
@@ -69,24 +69,23 @@ async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai'
             headers: buildModelHeaders(modelCfg),
             stream: false,
             allowVideo,
-            signal,
-            timeout
+            beforeProviderRequest: () => { providerPending = true; },
+            signal
         };
         let jsonObjectAccepted = jsonObject;
         if (jsonObject) request.data.response_format = { type: 'json_object' };
         let response;
-        const requestStartedAt = Date.now();
         try {
             response = await forwardChatCompletion(request);
         } catch (error) {
             if (!jsonObject || !rejectsJsonObject(error)) throw error;
             signal?.throwIfAborted();
-            const remaining = timeout - (Date.now() - requestStartedAt);
-            if (remaining <= 0) throw error;
+            providerPending = false;
             jsonObjectAccepted = false;
             const { response_format: _responseFormat, ...data } = request.data;
-            response = await forwardChatCompletion({ ...request, data, timeout: remaining });
+            response = await forwardChatCompletion({ ...request, data });
         }
+        providerPending = false;
         const content = extractCompletionContent(response.data);
         recordSlowModelResponse(modelCfg, Date.now() - startedAt, { source });
         const inputTokens = response.data?.usage?.prompt_tokens
@@ -102,14 +101,15 @@ async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai'
         const finishReason = String(response.data?.choices?.[0]?.finish_reason || '');
         return { content, usage, contextBudget: fitted.metadata, finishReason, truncated: finishReason === 'length', jsonObjectAccepted };
     } catch (err) {
-        if (endpointRelease) recordModelFailure(modelCfg,
+        if (adminStop(signal)) throw signal.reason;
+        if (providerPending) recordModelFailure(modelCfg,
             allowVideo && err.response ? { code: err.code, response: { status: err.response.status }, message: '模型视频验证请求失败' } : err,
             { signal });
         throw err;
     } finally {
+        monitored.finish();
         releaseQuota();
-        if (endpointRelease) endpointRelease();
-        if (globalAcquired) aiSemaphore.release();
+        releaseCapacity?.();
     }
 }
 

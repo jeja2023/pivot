@@ -1,3 +1,4 @@
+const { createHash } = require('node:crypto');
 const { query, queryOne, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 
@@ -27,7 +28,11 @@ async function saveExportArtifact(user, clientId, expectedVersion) {
         if (!document) return { missing: true };
         if (Number(document.version) !== expectedVersion) return { conflict: true };
         const parsed = JSON.parse(document.state);
-        const content = JSON.stringify({ documentId: clientId, draft: parsed.draft || '', source: parsed.source || '', meta: parsed.meta || {} });
+        const attachments = (parsed.attachments || []).map(item => ({
+            name: item.name, digest: createHash('sha256').update(item.content || '').digest('hex')
+        }));
+        const content = JSON.stringify({ documentId: clientId, documentVersion: expectedVersion, title: document.title,
+            draft: parsed.draft || '', source: parsed.source || '', meta: parsed.meta || {}, attachments });
         let artifact = document.artifact_id ? await trx.queryOne(`SELECT id, content FROM agent_artifacts
             WHERE id = ? AND user_id = ? AND run_id IS NULL AND type = 'official_writing' FOR UPDATE`, [document.artifact_id, user.id]) : null;
         const now = getBeijingTimestamp();

@@ -8,6 +8,27 @@ function sample() {
     document.presentation.nodes.a = { note: '第一行\n第二行', color: '#123456', expanded: false, hyperlink: 'https://example.invalid/reference' };
     document.relations = [{ from: 'a', to: 'b', text: '联系' }]; return document;
 }
+test('接近容量的原生备份和超过三万字符的 Markdown 都能回读', async () => {
+    const renderer = require('../server/services/mindmaps/renderer');
+    const document = schema.normalize({ id: 'root', text: '总览', children: Array.from({ length: 4999 }, (_, i) => ({ id: 'n' + i, text: '项目实施要点' + i })) });
+    document.presentation.nodes = Object.fromEntries(document.tree.children.map(node => [node.id, { note: '注'.repeat(242) }]));
+    document.relations.push({ from: 'n1', to: 'n2', text: '关联' });
+    document.summaries.push({ id: 'summary', parentId: 'root', start: 0, end: 1, text: '概要' });
+    assert.ok(Buffer.byteLength(JSON.stringify(document, null, 2)) > schema.LIMITS.bytes);
+    const json = (await renderer.render(document, 'json')).buffer.toString();
+    assert.deepEqual(await formats.importDocument({ format: 'json', content: json }), schema.normalize(document));
+    const markdown = (await renderer.render(document, 'md')).buffer.toString();
+    assert.ok(markdown.length > 30000);
+    assert.equal(schema.markdown(await formats.importDocument({ format: 'markdown', content: markdown })), markdown);
+    assert.throws(() => schema.parseMarkdown(markdown + '- 超限\n'), /节点/);
+});
+test('聊天 SVG 长父分支与短叶节点同层不会重叠', () => {
+    const svg = require('../server/services/mindmap').mindmapSvg({ id: 'root', text: '总览',
+        children: [1, 2, 3].map(i => ({ id: 'p' + i, text: '甲'.repeat(100), children: [{ id: 'c' + i, text: '短' }] })) });
+    const boxes = [...svg.matchAll(/depth-1" data-node-id="p\d">\s*<rect x="[\d.]+" y="([\d.]+)" width="[\d.]+" height="([\d.]+)"/g)];
+    assert.equal(boxes.length, 3);
+    for (let i = 1; i < boxes.length; i++) assert.ok(Number(boxes[i - 1][1]) + Number(boxes[i - 1][2]) <= Number(boxes[i][1]));
+});
 test('OPML 和 FreeMind 受限交换可往返，XML 外部实体与非法树明确拒绝', async () => {
     for (const format of ['opml', 'mm']) {
         const source = formats.exportXml(sample(), format);

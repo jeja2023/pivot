@@ -221,17 +221,36 @@ function renderAgentWorkflowLibrary() {
     updateAgentWorkflowRunUi();
 }
 
-async function loadAgentWorkflows() {
+const workflowListState = { page: 1, limit: 100, total: 0, published: 0, ids: null, query: '' };
+
+async function loadAgentWorkflows(page = workflowListState.page, query = workflowListState.query) {
     const select = document.getElementById('agent-workflow-select');
     if (!select) return;
     const requestId = ++agentWorkflowsLoadSequence;
     try {
-        const res = await apiFetch(`${API_BASE}/agents/workflows`, { cache: 'no-store' });
+        const owner = window.Pivot.legacy.currentUser?.id;
+        const params = new URLSearchParams({ page, limit: workflowListState.limit, query: query.trim() });
+        const suffix = page === 1 && !query.trim() ? '' : `?${params}`;
+        const res = await apiFetch(`${API_BASE}/agents/workflows${suffix}`, { cache: 'no-store' });
         const data = await res.json().catch(() => ({}));
         if (requestId !== agentWorkflowsLoadSequence) return false;
         if (!res.ok) throw new Error(data.error || '已保存工作流加载失败');
-        agentWorkflowsCache = data.data || [];
+        const items = data.data || [];
+        if (owner !== window.Pivot.legacy.currentUser?.id) return false;
+        const total = data.total ?? items.length;
+        if (!items.length && page > 1) return loadAgentWorkflows(Math.max(1, Math.ceil(total / workflowListState.limit)), query);
+        const ids = new Set(items.map(item => String(item.id)));
+        const active = String(activeAgentWorkflowId || '');
+        if (active && !ids.has(active)) {
+            const current = await apiFetch(`${API_BASE}/agents/workflows/${encodeURIComponent(active)}/editor-context`);
+            const detail = await current.json();
+            if (requestId !== agentWorkflowsLoadSequence || owner !== window.Pivot.legacy.currentUser?.id) return false;
+            if (current.ok && detail.workflow) items.push(detail.workflow);
+        }
+        Object.assign(workflowListState, { page, query, total, ids, published: data.publishedCount ?? items.filter(item => item.published_version).length });
+        agentWorkflowsCache = items;
         await window.Pivot.moduleApi('agent.workflowExperience')?.refreshPreferences?.();
+        if (requestId !== agentWorkflowsLoadSequence || owner !== window.Pivot.legacy.currentUser?.id) return false;
         renderAgentWorkflowLibrary();
         window.Pivot.moduleApi('agent.automation').renderAssetCenter?.();
     } catch (e) {

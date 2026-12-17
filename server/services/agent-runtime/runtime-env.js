@@ -49,7 +49,7 @@ function withTimeout(operation, timeoutMs, label = 'operation', options = {}) {
             controller.abort(reason);
             finish(reject)(reason);
         };
-        const timer = setTimeout(() => {
+        const timer = safeTimeout === Infinity ? null : setTimeout(() => {
             const err = new Error(`${label}执行超时`);
             err.code = timeoutCode;
             abortReason = err;

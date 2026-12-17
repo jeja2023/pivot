@@ -299,7 +299,7 @@ async function listKnowledgeTags(user, { collectionId = null } = {}) {
     }));
 }
 
-async function createKnowledgeDocumentFromUpload({ userId, file, collectionId = null, tags = [], prepareSourceImport = null }) {
+async function createKnowledgeDocumentFromUpload({ userId, file, collectionId = null, tags = [], prepareSourceImport = null, recordDelivery = null }) {
     const now = getBeijingTimestamp();
     const resolvedCollectionId = await resolveKnowledgeCollectionId({ userId, collectionId, strict: !prepareSourceImport });
     const row = await queryOne(`
@@ -318,6 +318,7 @@ async function createKnowledgeDocumentFromUpload({ userId, file, collectionId = 
         const product = await transaction(async trx => {
             await trx.execute(`UPDATE knowledge_docs SET source_path = ?, source_size = ?, source_hash = ?, updated_at = ?
                 WHERE id = ? AND user_id = ?`, [savedFile.sourcePath, savedFile.sourceSize, savedFile.sourceHash || '', getBeijingTimestamp(), docId, userId]);
+            if (recordDelivery) await recordDelivery(trx, { documentId: docId, collectionId: resolvedCollectionId });
             return prepareSourceImport ? prepareSourceImport(trx, { docId, collectionId: resolvedCollectionId, ...savedFile }) : null;
         });
         if (!prepareSourceImport) await getOrCreateProductDocumentForLegacy({ legacyDocId: docId, userId });

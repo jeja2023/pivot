@@ -24,7 +24,7 @@
     height: 100%;
     width: 100%;
     overflow-y: auto;
-    padding: 18px 28px 20px;
+    padding: 18px 24px 20px;
     background: var(--bg-side);
 }
 
@@ -74,10 +74,6 @@ body.dark-mode .apps-workbench-state[data-state="error"],
     align-items: center;
     gap: 8px;
     flex: 0 0 auto;
-}
-
-.apps-workspace-modal:has(.apps-home-view.hidden) #apps-published-workflows {
-    display: none;
 }
 
 .apps-workspace-actions .btn-secondary {

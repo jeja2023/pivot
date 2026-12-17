@@ -24,7 +24,7 @@ export function mount(container, document, { change, select, failure }) {
     const palette = () => schema.palette(current);
     const config = () => ({ backgroundColor: palette().background, lineColor: palette().line, textAlign: 'center', root: { fillColor: palette().root, color: schema.foreground(palette().root), textAlign: 'center', ...palette().styles?.root }, second: { fillColor: palette().background, color: schema.foreground(palette().background), textAlign: 'center', ...palette().styles?.second }, node: { fillColor: palette().background, color: schema.foreground(palette().background), textAlign: 'center', ...palette().styles?.node } });
     const native = schema.toEngine(current);
-    const map = new MindMap({ el: container, data: native.root, layout: native.layout, themeConfig: config(), addHistoryTime: 100, enableFreeDrag: false, enableAutoEnterTextEditWhenKeydown: false, customHyperlinkJump: link => { if (/^https?:\/\//i.test(link)) window.open(link, '_blank', 'noopener,noreferrer'); }, beforeShortcutRun: key => { if (['Control+z', 'Control+y'].includes(key)) { command(key.endsWith('+z') ? 'BACK' : 'FORWARD'); return true; } return false; }, customCheckEnableShortcut: event => !event.isComposing && event.keyCode !== 229 && map.keyCommand.defaultEnableCheck(event), errorHandler: () => { if (!destroyed) failure(new Error('画布操作失败，请保存草稿后重新打开。')); } });
+    const map = new MindMap({ el: container, data: native.root, layout: native.layout, themeConfig: config(), addHistoryTime: 100, enableFreeDrag: false, enableAutoEnterTextEditWhenKeydown: false, customHyperlinkJump: link => { if (/^https?:\/\//i.test(link)) window.open(link, '_blank', 'noopener,noreferrer'); }, beforeShortcutRun: key => { if (readonly || presenting) return true; if (['Control+z', 'Control+y'].includes(key)) { command(key.endsWith('+z') ? 'BACK' : 'FORWARD'); return true; } return false; }, customCheckEnableShortcut: event => !event.isComposing && event.keyCode !== 229 && map.keyCommand.defaultEnableCheck(event), errorHandler: () => { if (!destroyed) failure(new Error('画布操作失败，请保存草稿后重新打开。')); } });
 
     function ensureNodePatched(node) {
         const proto = Object.getPrototypeOf(node);
@@ -148,7 +148,7 @@ export function mount(container, document, { change, select, failure }) {
     window.addEventListener('compositionstart', compositionStart);
     window.addEventListener('compositionend', compositionEnd);
     function commit() {
-        if (suppressed || destroyed || presenting) return;
+        if (suppressed || destroyed || presenting || readonly) return;
         try {
             const next = schema.fromEngine(map.getData(true), current);
             const editing = map.renderer.textEdit;
@@ -230,7 +230,7 @@ export function mount(container, document, { change, select, failure }) {
     return {
         document: () => { map.renderer.textEdit.hideEditTextBox(); composing = false; commit(); return current; },
         composing: () => Boolean(composing && map.renderer.textEdit.isShowTextEdit()),
-        editing: () => map.renderer.textEdit.isShowTextEdit() || presenting || Boolean(globalThis.document.activeElement?.matches('input,textarea,select') && container.closest('.mindmap-workbench')?.querySelector('.mindmap-properties')?.contains(globalThis.document.activeElement)),
+        editing: () => map.renderer.textEdit.isShowTextEdit() || presenting || Boolean(globalThis.document.activeElement?.matches('input,textarea,select') && container.closest('.mindmap-workbench')?.contains(globalThis.document.activeElement)),
         readOnly(value) { readonly = value; map.setMode(value || presenting ? 'readonly' : 'edit'); },
         historyActions(actions) { historyActions = actions; },
         receive(document) { replace(document); },
@@ -292,9 +292,18 @@ export function mount(container, document, { change, select, failure }) {
             if (readonly) throw schema.error('当前导图只有查看权限。');
             if (!selected) throw schema.error('请先选择一个节点。');
             const next = schema.normalize(current); const id = selected.getData('uid');
-            (function visit(node) { if (node.id === id) node.text = text; node.children.forEach(visit); })(next.tree);
-            next.presentation.nodes[id] = { ...next.presentation.nodes[id], ...style }; schema.normalize(next);
-            map.execCommand('SET_NODE_TEXT', selected, text, false); map.execCommand('SET_NODE_DATA', selected, { ...style, richText: false }); map.render(); commit();
+            if (text !== undefined) (function visit(node) { if (node.id === id) node.text = text; node.children.forEach(visit); })(next.tree);
+            const attributes = { ...next.presentation.nodes[id], ...style };
+            if (style.fillColor === null) delete attributes.fillColor;
+            next.presentation.nodes[id] = attributes;
+            schema.normalize(next);
+            if (style.fillColor === null) {
+                delete selected.nodeData.data.fillColor;
+                delete style.fillColor;
+            }
+            if (text !== undefined) map.execCommand('SET_NODE_TEXT', selected, text, false);
+            map.execCommand('SET_NODE_DATA', selected, { ...style, richText: false });
+            map.render(); commit();
         },
         fold(expand, nodeId = '') {
             if (readonly) throw schema.error('当前导图只有查看权限。');

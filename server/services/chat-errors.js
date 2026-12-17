@@ -180,10 +180,10 @@ function normalizeChatError({ error, detail, statusCode, code } = {}) {
     if (/MODEL_STREAM_MAX_DURATION/i.test(combinedText)) {
         title = '对话生成超过最大时长上限';
         finalCode = finalCode || 'MODEL_STREAM_MAX_DURATION';
-        detailText = '本次流式生成持续时间超过系统设定的最大总时长上限，已自动中止以释放并发资源。\n\n💡 建议解决方案：可精简问题拆分生成，或由管理员适当调高 MODEL_STREAM_MAX_DURATION_MS。';
+        detailText = '历史记录显示生成达到当时的时长上限。请在当前版本重试，若仍中断，请核对调用方、模型服务和网关日志。';
         return { title, detailText, statusCode: finalStatusCode, code: finalCode, retryable: true };
     }
-    if (/ECONNABORTED|timeout of \d+ms exceeded|MODEL_STREAM_IDLE_TIMEOUT/i.test(combinedText)) {
+    if (/ECONNABORTED|timeout of \d+ms exceeded|模型未在 [\d.]+ 秒内|MODEL_STREAM_IDLE_TIMEOUT/i.test(combinedText)) {
         title = '模型响应超时';
         finalCode = finalCode || 'UPSTREAM_TIMEOUT';
         detailText = '等待上游模型返回数据超过超时限制。\n\n💡 建议解决方案：请稍后重试，或精简上下文/改用响应更快的模型。';

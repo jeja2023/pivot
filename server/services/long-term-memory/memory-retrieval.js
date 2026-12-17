@@ -12,8 +12,8 @@ const {
 function parseEmbedding(raw) {
     if (!raw) return null;
     try {
-        const vector = JSON.parse(raw);
-        return Array.isArray(vector) ? vector.map(Number).filter(Number.isFinite) : null;
+        const vector = Array.isArray(raw) ? raw : JSON.parse(raw);
+        return Array.isArray(vector) && vector.length && vector.every(Number.isFinite) ? vector : null;
     } catch (_err) {
         return null;
     }
@@ -104,7 +104,8 @@ function rankIndependentMemoryCandidates(rows = [], query = '', queryVector = nu
                 : lexical >= 0.5 ? '与当前任务关键词高度匹配' : '结合语义和关键词相关性排序'
         };
     }).filter(memory => memory.relevance >= minRelevance)
-        .sort((left, right) => right.score - left.score || right.relevance - left.relevance || Number(right.id) - Number(left.id))
+        .sort((left, right) => Number(Boolean(right.__defaultPreference)) - Number(Boolean(left.__defaultPreference))
+            || right.score - left.score || right.relevance - left.relevance || Number(right.id) - Number(left.id))
         .slice(0, resultLimit);
 }
 

@@ -4,8 +4,7 @@ const { createHash } = require('node:crypto');
 const sharp = require('sharp');
 const { error } = require('./runtime');
 const { getRunnableModelForUserAsync, modelSupportsVision } = require('../../models');
-const { callModelJson, recordAgentModelUsage, AGENT_MODEL_REQUEST_TIMEOUT_MS } = require('../../agent-model');
-const { readTypedEnv } = require('../../../config/env-registry');
+const { callModelJson, recordAgentModelUsage } = require('../../agent-model');
 const { initialMessages, hostGuidance } = require('./host-protocol');
 const { prepareRevisionSources } = require('./user-supplements');
 const { runtimeTemplate } = require('../presentation-template-catalog');
@@ -24,8 +23,8 @@ async function sendCompatibilityProbe(user, model, vision, deps = {}) {
     const invoke = deps.callModel || callModelJson;
     const reserveQuota = deps.reserveQuota || ensureModelQuota;
     const recordUsage = deps.recordUsage || recordAgentModelUsage;
-    const timeoutMs = Math.min(readTypedEnv('PIVOT_PPT_MASTER_MODEL_PREFLIGHT_TIMEOUT_MS'), AGENT_MODEL_REQUEST_TIMEOUT_MS);
-    const signal = AbortSignal.timeout(timeoutMs);
+    const signal = deps.signal || new AbortController().signal;
+    signal.throwIfAborted();
     const prompt = `这是不含业务资料的 PPT 模型兼容性预检。只输出 JSON 对象，result 写 "${marker}"。`
         + (vision ? 'color 填图片主色，选项为红、绿、蓝。' : '');
     let content = prompt;
@@ -41,7 +40,7 @@ async function sendCompatibilityProbe(user, model, vision, deps = {}) {
         try {
             releaseQuotaReservation = await reserveQuota(user, model, messages, 512, { signal, inputEstimate: estimateMessagesTokens(messages) });
             const probeOpts = withJsonFormat => ({
-                user, signal, maxTokens: 512, timeoutMs, firstResponseTimeoutMs: timeoutMs, enableThinking: false,
+                user, signal, monitorSource: 'ppt_master_preflight', maxTokens: 512, enableThinking: false,
                 temperature: 0, usageRef, quotaManaged: true,
                 ...(withJsonFormat ? { responseFormat: { type: 'json_object' } } : {})
             });
@@ -56,8 +55,10 @@ async function sendCompatibilityProbe(user, model, vision, deps = {}) {
                 }
             }
         } catch (cause) {
-            if (signal.aborted || ['ECONNABORTED', 'ETIMEDOUT', 'AGENT_MODEL_FIRST_RESPONSE_TIMEOUT'].includes(cause?.code) || cause?.response?.status === 504) {
-                throw error(`模型预检等待超时（本次上限 ${Math.ceil(timeoutMs / 1000)} 秒）。请检查排队和模型响应时间后重试。`,
+            signal.throwIfAborted();
+            if (cause?.code === 'MODEL_ADMIN_STOPPED') throw cause;
+            if (['ECONNABORTED', 'ETIMEDOUT', 'AGENT_MODEL_FIRST_RESPONSE_TIMEOUT'].includes(cause?.code) || cause?.response?.status === 504) {
+                throw error('预检连接超时，请核对模型服务和上游网关后重试。',
                     'PPT_MASTER_MODEL_PREFLIGHT_TIMEOUT', 504);
             }
             if (['AI_ENDPOINT_CIRCUIT_OPEN', 'AI_QUEUE_TIMEOUT', 'AI_QUEUE_FULL', 'INSUFFICIENT_QUOTA'].includes(cause?.code)) throw cause;
@@ -75,7 +76,7 @@ async function sendCompatibilityProbe(user, model, vision, deps = {}) {
     }
 }
 
-async function checkModel(user, request, { visionRequired = false, probeModel = sendCompatibilityProbe, loadModel = getRunnableModelForUserAsync } = {}) {
+async function checkModel(user, request, { visionRequired = false, signal, probeModel = sendCompatibilityProbe, loadModel = getRunnableModelForUserAsync } = {}) {
     const operation = request?.operation || 'generate', profile = request?.profile || 'default';
     const modelId = request?.modelId;
     const mode = operation === 'generate' && ['default', 'quick', 'beautify', 'image_to_pptx'].includes(profile)
@@ -105,13 +106,37 @@ async function checkModel(user, request, { visionRequired = false, probeModel = 
     }
     const key = createHash('sha256').update(JSON.stringify([user.id, model.id, model.model_name, model.url, model.api_key, model.supports_vision,
         limits.contextWindow, limits.configuredInputLimit, limits.outputLimit, vision])).digest('hex');
-    if (probeModel !== sendCompatibilityProbe) await probeModel(user, model, vision);
+    signal?.throwIfAborted();
+    if (probeModel !== sendCompatibilityProbe) await probeModel(user, model, vision, { signal });
     else if ((successful.get(key) || 0) <= Date.now()) {
-        if (!probing.has(key)) probing.set(key, sendCompatibilityProbe(user, model, vision).then(() => {
-            if (successful.size >= 128) successful.delete(successful.keys().next().value);
-            successful.set(key, Date.now() + TTL_MS);
-        }).finally(() => probing.delete(key)));
-        await probing.get(key);
+        let pending = probing.get(key);
+        if (!pending) {
+            const controller = new AbortController();
+            pending = { controller, subscribers: 0 };
+            probing.set(key, pending);
+            pending.promise = sendCompatibilityProbe(user, model, vision, { signal: controller.signal }).then(() => {
+                if (controller.signal.aborted) return;
+                if (successful.size >= 128) successful.delete(successful.keys().next().value);
+                successful.set(key, Date.now() + TTL_MS);
+            }).finally(() => { if (probing.get(key) === pending) probing.delete(key); });
+        }
+        // 并发创建共享同一次预检，最后一个等待者离开时才取消模型请求。
+        pending.subscribers++;
+        let cancel;
+        try {
+            if (!signal) await pending.promise;
+            else await Promise.race([pending.promise, new Promise((_, reject) => {
+                cancel = () => reject(signal.reason);
+                signal.addEventListener('abort', cancel, { once: true });
+                if (signal.aborted) cancel();
+            })]);
+        } finally {
+            if (cancel) signal.removeEventListener('abort', cancel);
+            if (--pending.subscribers === 0 && probing.get(key) === pending) {
+                probing.delete(key);
+                pending.controller.abort();
+            }
+        }
     }
     return { contextWindow: limits.contextWindow, inputBudget: limits.inputBudget, outputLimit: limits.outputLimit, vision };
 }

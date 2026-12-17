@@ -2,7 +2,7 @@
 
 const { setTimeout: delay } = require('node:timers/promises');
 const runtime = require('./runtime');
-const { readTypedEnv } = require('../../../config/env-registry');
+const { getRuntimeSettingValue, RUNTIME_SETTING_KEYS } = require('../../runtime-settings');
 const { sha256 } = require('../presentation-evidence');
 const { canonicalJson } = require('../../canonical-json');
 const { runtimeTemplate } = require('../presentation-template-catalog');
@@ -28,7 +28,6 @@ const { readInterruptedPage } = require('./outline-page-recovery');
 
 const ATTEMPTS_PER_RUN = 3;
 const AI_WINDOW_ATTEMPTS = 4;
-const DEFAULT_AI_PAGE_CONCURRENCY = 3;
 const PROGRESS_SNAPSHOT_INTERVAL = 3;
 const MAX_ATTEMPTS = ATTEMPTS_PER_RUN * 2;
 const MAX_AI_ATTEMPTS = AI_WINDOW_ATTEMPTS * 2;
@@ -39,8 +38,7 @@ const legacyUnconfirmedText = /^\s*(?:页面包含已确认大纲之外的文字
 
 function resolvePageConcurrency(requested) {
     if (Number.isInteger(requested) && requested >= 1) return Math.min(6, requested);
-    const configured = Number(readTypedEnv('PIVOT_PPT_MASTER_PAGE_CONCURRENCY')) || DEFAULT_AI_PAGE_CONCURRENCY;
-    return Math.max(1, Math.min(6, configured));
+    return getRuntimeSettingValue(RUNTIME_SETTING_KEYS.pptPageConcurrency);
 }
 
 function addTiming(state, key, deltaMs) {

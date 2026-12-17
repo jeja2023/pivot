@@ -7,7 +7,7 @@ const path = require('node:path');
 const { chromium } = require('@playwright/test');
 const { RUNTIME_SETTING_DEFINITIONS } = require('../server/services/runtime-settings-defs');
 
-async function openSettings(t) {
+async function openSettings(t, stored = {}) {
     const browser = await chromium.launch();
     t.after(() => browser.close());
     const page = await browser.newPage({ viewport: { width: 1440, height: 960 } });
@@ -31,6 +31,7 @@ async function openSettings(t) {
         doc.querySelectorAll('.admin-only, #admin-container').forEach(el => el.classList.remove('hidden'));
         doc.getElementById('tab-global-params').classList.add('active');
         doc.getElementById('admin-container').style.height = '100vh';
+        doc.getElementById('admin-container').setAttribute('aria-hidden', 'false');
         window.editable = true;
         window.isSuperAdminUser = () => window.editable;
         window.isAdminUser = () => true;
@@ -46,7 +47,7 @@ async function openSettings(t) {
             }
             return window.Response.json({ runtimeConfig: { items } });
         };
-    }, RUNTIME_SETTING_DEFINITIONS.map(item => ({ ...item, value: item.defaultValue })));
+    }, RUNTIME_SETTING_DEFINITIONS.map(item => ({ ...item, value: stored[item.key] ?? item.defaultValue })));
     for (const file of ['admin', 'admin-settings-events', 'admin-settings', 'admin-runtime-settings', 'workspace-settings-scale',
         'admin-stealth', 'admin-skill-signing']) {
         await page.addScriptTag({ path: path.join(root, 'chat', file + '.js') });
@@ -73,7 +74,8 @@ test('全局参数只提交跨分类实际变更，保留精度并保护草稿',
         RUNTIME_SETTING_DEFINITIONS.map(item => item.key).sort());
     assert.equal(await field('context_reserved_output_tokens').inputValue(), '2048');
     assert.equal(await field('upload_attachment_max_bytes').inputValue(), '64');
-    assert.equal(await field('ai_queue_timeout_ms').inputValue(), '300');
+    assert.equal(await field('ai_queue_timeout_ms').inputValue(), '900');
+    assert.equal(await field('model_endpoint_queue_timeout_ms').inputValue(), '900');
     assert.equal(await save.isDisabled(), true);
     await concurrency.fill('2');
     await save.click();
@@ -118,20 +120,23 @@ test('全局参数只提交跨分类实际变更，保留精度并保护草稿',
     assert.equal(await concurrency.inputValue(), '2');
 });
 
-test('非流式接口超时按秒编辑并按毫秒单独保存', async t => {
+test('模型推理无倒计时设置，管理员仅维护辅助时限和 PPT 并发', async t => {
     const page = await openSettings(t);
-    await page.locator('#runtime-search').fill('非流式');
-    const timeout = page.getByLabel('OpenAI 兼容接口非流式超时', { exact: true });
+    const timeout = page.getByLabel('辅助模型等待时间', { exact: true });
     const save = page.locator('#runtime-settings-page-save');
-    assert.equal(await timeout.inputValue(), '180');
+    assert.equal(await page.locator('#runtime-long-inference, [data-runtime-key="ppt_page_timeout_ms"], [data-runtime-key="openai_non_stream_timeout_ms"]').count(), 0);
+    assert.equal(await timeout.inputValue(), '120');
     await timeout.fill('0');
     assert.equal(await timeout.getAttribute('aria-invalid'), 'true');
     assert.equal(await save.isDisabled(), true);
-    await timeout.fill('600');
+    await timeout.fill('180');
+    await page.setViewportSize({ width: 390, height: 844 });
+    const concurrency = page.getByLabel('PPT 精排并发数', { exact: true });
+    assert.equal(await concurrency.inputValue(), '1');
+    await concurrency.fill('2');
     await save.click();
     await page.waitForFunction(() => !window.Pivot.moduleApi('settings.runtime').isDirty());
-    assert.deepEqual(await page.evaluate(() => window.saves), [{ openai_non_stream_timeout_ms: 600000 }]);
-    assert.equal(await timeout.inputValue(), '600');
+    assert.deepEqual(await page.evaluate(() => window.saves), [{ model_auxiliary_timeout_ms: 180000, ppt_page_concurrency: 2 }]);
 });
 
 test('知识库 OCR 参数支持关闭自动续处理、零重试和越界校验', async t => {

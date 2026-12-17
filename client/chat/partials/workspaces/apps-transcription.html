@@ -1,4 +1,4 @@
-<div id="transcription-view" class="transcription-view hidden" data-layout-version="2">
+<div id="transcription-view" class="transcription-view hidden" data-layout-version="3">
     <section id="transcription-list" class="doc-tool-layout transcription-list-layout" aria-label="音视频转写任务">
         <aside class="workspace-panel doc-tool-sidebar transcription-sidebar" aria-label="新建转写任务配置">
             <div class="transcription-sidebar-head">
@@ -192,6 +192,13 @@
             </div>
             <span id="transcription-dict-summary" class="transcription-summary-tag">0 条词条</span>
         </div>
+        <form id="transcription-term-filter" class="workspace-toolbar transcription-detail-toolbar" aria-label="筛选纠错词条">
+            <input class="form-input transcription-search-input" type="search" name="search" maxlength="120" aria-label="搜索项目、原错误词或正确词" placeholder="搜索项目、原错误词或正确词">
+            <select class="form-input transcription-status-select" name="language" aria-label="词条语言">
+                <option value="">全部语言</option><option value="auto">自动识别</option><option value="zh-CN">中文</option><option value="yue-HK">粤语</option>
+            </select>
+            <button type="submit" class="btn-secondary">查询</button>
+        </form>
         <div class="table-container workspace-table-wrap transcription-table-wrap">
             <table class="data-table compact-table doc-tool-table transcription-dict-table" aria-label="纠错词条">
                 <thead>
@@ -207,5 +214,6 @@
                 <tbody id="transcription-terms"></tbody>
             </table>
         </div>
+        <div id="transcription-term-pages" class="workspace-pagination transcription-pagination"></div>
     </section>
 </div>

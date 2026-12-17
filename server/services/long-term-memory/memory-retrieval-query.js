@@ -20,6 +20,9 @@ const { isGeneralResponsePreference, responsePreferenceKey } = require('./memory
 
 const MEMORY_RETRIEVAL_MIN_RELEVANCE = readTypedEnv('LONG_TERM_MEMORY_MIN_RELEVANCE');
 
+const currentEvidence = `(superseded_at IS NULL OR superseded_at > NOW())
+    AND NOT EXISTS (SELECT 1 FROM memory_source_evidence e WHERE e.memory_id = memories.id AND e.review_required_at IS NOT NULL)`;
+
 function buildMemoryScopeFilter(options = {}) {
     const sessionId = normalizeScopeReference(options.sessionId || options.session_id);
     const projectId = normalizeScopeReference(options.projectId || options.project_id);
@@ -33,7 +36,7 @@ function buildMemoryScopeFilter(options = {}) {
         scopeWhere.push("(scope = 'project' AND (project_id = ? OR scope_reference = ?))");
         scopeParams.push(projectId, projectId);
     }
-    return { scopeSql: `(${scopeWhere.join(' OR ')})`, scopeParams };
+    return { scopeSql: `(${scopeWhere.join(' OR ')}) AND ${currentEvidence}`, scopeParams };
 }
 
 function memoryCandidateLimit(limit) {
@@ -124,6 +127,20 @@ async function selectDenseMemoryCandidates(userId, queryVector, now, scopeFilter
     }
 }
 
+async function currentMemoryRows(userId, ids, scopeFilter) {
+    return query(`SELECT * FROM memories WHERE user_id=? AND status='active' AND id=ANY(?::bigint[])
+        AND (expires_at IS NULL OR expires_at > NOW()) AND (valid_from IS NULL OR valid_from <= NOW())
+        AND ${scopeFilter.scopeSql}`, [Number(userId), ids, ...scopeFilter.scopeParams]);
+}
+
+async function memoryMatchesCurrent(userId, matches, options) {
+    if (!matches?.length) return true;
+    const live = await currentMemoryRows(userId, matches.map(item => item.id), buildMemoryScopeFilter(options));
+    const allowed = await filterMemoriesForRetrieval(userId, live);
+    return await isLongTermMemoryEnabled(userId) && matches.every(item => allowed.some(row =>
+        Number(row.id) === Number(item.id) && item.content === row.content && item.scope === row.scope));
+}
+
 async function prepareMemoryCandidates(userId, queryText, options) {
     const normalizedQuery = String(queryText || '').trim();
     if (!normalizedQuery || options.signal?.aborted || !(await isLongTermMemoryEnabled(userId)) || options.signal?.aborted) return null;
@@ -144,7 +161,10 @@ async function prepareMemoryCandidates(userId, queryText, options) {
     const lexical = Promise.all([
         selectLexicalMemoryCandidates(userId, normalizedQuery, now, scopeFilter, candidateLimit),
         // 语言、篇幅和格式偏好适用于普通问题，即使问题未重复偏好关键词。
-        selectLexicalMemoryCandidates(userId, '回答 回复 输出 中文 英文 语言 简洁 简短 详细 要点 列表 表格 结论 response answer concise verbose', now, scopeFilter, 24)
+        query(`SELECT id,content,scope,scope_reference,project_id,type,updated_at FROM memories
+            WHERE user_id=? AND status='active' AND type='preference'
+              AND (expires_at IS NULL OR expires_at > ?) AND (valid_from IS NULL OR valid_from <= ?)
+              AND ${scopeFilter.scopeSql} ORDER BY id DESC`, [Number(userId), now, now, ...scopeFilter.scopeParams])
             .then(rows => rows.filter(isGeneralResponsePreference)
                 .map(row => ({ ...row, __lexical: keywordScore(row, normalizedQuery), __defaultPreference: true })))
     ]).then(value => ({ value }), error => ({ error }));
@@ -182,17 +202,21 @@ async function rankPreparedMemoryCandidates(userId, prepared, options) {
         if (!Number.isSafeInteger(id) || id <= 0) continue;
         merged.set(id, { ...(merged.get(id) || {}), ...row, id });
     }
+    if (!merged.size || options.signal?.aborted) return [];
+    // 词法预取可能早于用户的撤回或纠正。仅允许此刻仍可用、正文未变的候选进入模型。
+    const live = await currentMemoryRows(userId, [...merged.keys()], scopeFilter);
+    const allowed = await filterMemoriesForRetrieval(userId, live.filter(row => merged.get(Number(row.id))?.content === row.content));
+    if (!allowed.length || options.signal?.aborted || !(await isLongTermMemoryEnabled(userId))) return [];
+    const priorities = { session: 3, project: 2, user: 1, global: 1 };
     const preferenceKeys = new Set();
-    const unique = [...merged.values()].sort((left, right) => Number(right.id) - Number(left.id)).filter(row => {
-        const dimension = row.type === 'preference' && responsePreferenceKey(row.content);
-        if (!dimension) return true;
-        const key = `${row.scope}:${row.scope_reference || ''}:${row.project_id || ''}:${dimension}`;
-        if (preferenceKeys.has(key)) return false;
-        preferenceKeys.add(key);
-        return true;
-    });
-    const rows = await filterMemoriesForRetrieval(userId, unique);
-    if (!rows.length || options.signal?.aborted || !(await isLongTermMemoryEnabled(userId))) return [];
+    const rows = allowed.sort((a,b) => (priorities[b.scope] || 0) - (priorities[a.scope] || 0) || Number(b.id) - Number(a.id))
+        .filter(row => {
+            const dimension = row.type === 'preference' && responsePreferenceKey(row.content);
+            if (!dimension) return true;
+            if (preferenceKeys.has(dimension)) return false;
+            preferenceKeys.add(dimension);
+            return true;
+        }).map(row => ({ ...merged.get(Number(row.id)), ...row }));
     const ranked = rankIndependentMemoryCandidates(rows, normalizedQuery, queryVector, {
         limit,
         candidateLimit,
@@ -224,6 +248,7 @@ function prepareChatMemoryLookup(userId, queryText, options) {
 }
 
 module.exports = {
+    memoryMatchesCurrent,
     retrieveLongTermMemories,
     prepareChatMemoryLookup
 };

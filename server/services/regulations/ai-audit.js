@@ -42,7 +42,7 @@ async function recordRegulationAiAnswer({ userId, documentId = null, question, a
         uid,
         normalizeRegulationId(documentId),
         trimAuditText(question, 4000),
-        trimAuditText(answer, 16000),
+        trimAuditText(answer, 32000),
         trimAuditText(modelName, 320),
         trimAuditText(contextSnapshot, 24000),
         JSON.stringify(normalizeAuditSources(sources)),
@@ -125,4 +125,14 @@ async function getRegulationAiQualityMetrics({ userId = null, documentId = null,
     };
 }
 
-module.exports = { getRegulationAiQualityMetrics, listRegulationAiAnswerLogs, recordRegulationAiAnswer };
+async function getRegulationReportSnapshot(userId, answerId) {
+    return queryOne(`SELECT question, answer, sources_json AS sources, usage_json->'grounding' AS grounding
+        FROM regulation_ai_answer_logs WHERE user_id = ? AND id = ?`, [userId, normalizeRegulationId(answerId)]);
+}
+
+module.exports = {
+    getRegulationReportSnapshot,
+    getRegulationAiQualityMetrics,
+    listRegulationAiAnswerLogs,
+    recordRegulationAiAnswer
+};

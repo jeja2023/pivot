@@ -24,7 +24,7 @@ function createSpeechService({ localService, read = readSpeechSetting, transcrib
         const base = { maxSeconds: 20, audioRetention: 'none', serverPreferred: cfg.kind !== 'local', provider: cfg.kind,
             thirdPartyForwarding: false, recognitionMode: 'utterance', capture: { endSilenceMs: read('PIVOT_VOICE_END_SILENCE_MS') } };
         if (!read('PIVOT_SERVER_VOICE_ENABLED')) return { ...base, available: false, languages: [], reason: '管理员已关闭服务器语音识别。' };
-        if (cfg.kind === 'local') return { ...base, ...await localService.capabilities() };
+        if (cfg.kind === 'local') return { ...base, ...await localService.capabilities(), supportsHotwords: false };
         if (cfg.kind === 'embedded') {
             if (embedded.status().state !== 'ready') {
                 embedded.ensureReady().catch(() => {});
@@ -53,9 +53,16 @@ function createSpeechService({ localService, read = readSpeechSetting, transcrib
             const languages = ['zh-CN', ...(forFile && cfg.kind === 'gateway'
                 ? (health?.fileLanguages || []).filter(language => ['auto', 'yue-HK'].includes(language)) : [])];
             return { ...base, thirdPartyForwarding: !options.internal, available: Date.now() >= circuit.until, readiness: health ? 'ready' : 'configured', languages,
+                supportsHotwords: true, retryable: Date.now() < circuit.until,
                 streaming: health?.streaming === true && Boolean(cfg.streamEndpoint),
                 reason: Date.now() < circuit.until ? '语音服务暂时熔断，请稍后重试。' : '' };
-        } catch (_) { return { ...base, available: false, languages: [], reason: '语音服务尚未就绪，或连接、凭据和地址策略校验失败，请联系管理员。' }; }
+        } catch (error) {
+            const status = error.response?.status;
+            const retryable = status ? status === 429 || status >= 500
+                : ['VOICE_PROVIDER_UNAVAILABLE', 'ECONNABORTED', 'ETIMEDOUT', 'ECONNREFUSED', 'ECONNRESET', 'EAI_AGAIN'].includes(error.code);
+            return { ...base, available: false, languages: [], retryable,
+                reason: '语音服务尚未就绪，或连接、凭据和地址策略校验失败，请联系管理员。' };
+        }
     }
 
     async function transcribe(user, input, { signal, fileHotwords = null } = {}) {
@@ -73,7 +80,8 @@ function createSpeechService({ localService, read = readSpeechSetting, transcrib
             const selected = config(forFile);
             if (forFile) {
                 const supported = await capabilities({ forFile: true });
-                if (!supported.available) throw speechError(supported.reason, 'VOICE_ENGINE_UNAVAILABLE', 503);
+                if (!supported.available) throw speechError(supported.reason,
+                    supported.readiness === 'starting' || supported.retryable ? 'VOICE_BUSY' : 'VOICE_ENGINE_UNAVAILABLE', 503);
                 if (!supported.languages.includes(language)) throw speechError('当前语音引擎不支持任务所选语言。', 'VOICE_LANGUAGE_INVALID');
             } else if (selected.kind !== 'local' && language.toLowerCase() !== 'zh-cn') {
                 throw speechError('当前统一语音服务仅启用中文识别，请使用中文语言设置。', 'VOICE_LANGUAGE_INVALID');
@@ -90,7 +98,7 @@ function createSpeechService({ localService, read = readSpeechSetting, transcrib
             const requestSignal = AbortSignal.any([configurationSignal, controller.signal]);
             try {
                 if (cfg.kind !== 'local' && (!cfg.endpoint || cfg.kind !== 'gateway' && !cfg.model)) throw speechError('语音服务配置不完整，请联系管理员。', 'VOICE_PROVIDER_CONFIG', 503);
-                const result = cfg.kind === 'local' ? await localService.transcribe(user, input, { signal: requestSignal })
+                const result = cfg.kind === 'local' ? await localService.transcribe(user, input, { signal: requestSignal, timeoutMs: cfg.timeoutMs })
                     : await transcribeProvider({ audio, language, config: cfg, signal: requestSignal });
                 if (requestSignal.aborted) throw speechError('语音识别已取消或超时，请重新录制。', 'VOICE_ABORTED', 499);
                 circuit.failures = 0;

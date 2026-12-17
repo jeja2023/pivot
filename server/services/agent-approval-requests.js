@@ -40,7 +40,6 @@ const callbacks = {
     insertStep: null,
     listSteps: null,
     setRunMetadata: null,
-    upsertDagNode: null,
     createAgentNotification: null,
     enqueueAgentRun: null,
     getAgentRunTitle: run => run?.title || run?.goal || run?.id || ''
@@ -96,18 +95,38 @@ async function updateRunRecord(runId, fields = {}) {
     await execute(`UPDATE agent_runs SET ${set} WHERE id = ?`, [...entries.map(([, value]) => value), runId]);
 }
 
-async function updateRunRecordCas(runId, expectedStatuses, fields = {}) {
+async function updateRunRecordCas(runId, expectedStatuses, fields = {}, options = {}) {
     if (typeof callbacks.updateRunCas === 'function') {
-        return await callbacks.updateRunCas(runId, expectedStatuses, fields);
+        return await callbacks.updateRunCas(runId, expectedStatuses, fields, options);
     }
     const statuses = Array.isArray(expectedStatuses) ? expectedStatuses : [expectedStatuses];
     const entries = Object.entries(fields);
     if (!entries.length || !statuses.length) return 0;
     const set = entries.map(([key]) => `${key} = ?`).join(', ');
     const placeholders = statuses.map(() => '?').join(', ');
-    return await execute(`UPDATE agent_runs SET ${set} WHERE id = ? AND status IN (${placeholders})`, [
-        ...entries.map(([, value]) => value), runId, ...statuses
-    ]);
+    return require('../db/client').transaction(async trx => {
+        const count = await trx.execute(`UPDATE agent_runs SET ${set} WHERE id = ? AND status IN (${placeholders})`,
+            [...entries.map(([, value]) => value), runId, ...statuses]);
+        if (count) await options.onTransition?.(trx);
+        return count;
+    });
+}
+
+// 领取决定时同时比较运行状态和请求修订。重复回调只读取已提交结果。
+async function finishPendingRequest(row, write, fields, expected = ['awaiting_approval']) {
+    let updated;
+    const changed = await updateRunRecordCas(row.run_id, expected, fields, {
+        onTransition: async trx => {
+            if (!await write(trx.execute)) throw invalid('等待请求已变化，请刷新后重新确认。', 409);
+            updated = await trx.queryOne('SELECT * FROM agent_approval_requests WHERE id = ?', [row.id]);
+            const output = fields.status === 'queued'
+                ? (row.request_type === 'delay' ? buildDelayOutput(updated) : buildApprovalOutput(updated, 'approved'))
+                : { status: updated.status, approved: false, requestId: row.id };
+            await maybeCompleteDagNode(updated, output, trx.execute, fields.error_message);
+        }
+    });
+    if (!changed && (await getRequestById(row.id))?.status === 'pending') throw invalid('任务已不在等待状态，请刷新后重试。', 409);
+    return updated;
 }
 
 function hashToken(token) {
@@ -194,9 +213,8 @@ async function updateRunToAwaiting(runId, errorMessage = '') {
     await updateRunRecord(runId, {
         status: 'awaiting_approval',
         error_message: errorMessage,
+        // 等待中的执行器仍需收尾，由队列在退出后释放租约，防止快速审批抢先再次认领。
         last_heartbeat_at: now,
-        locked_by: null,
-        lock_expires_at: null,
         updated_at: now
     });
 }
@@ -253,7 +271,7 @@ async function insertStep(runId, data = {}) {
 
 function throwAwaiting(message, requestId) {
     const err = new Error(message);
-    err.code = 'AGENT_RUN_AWAITING_APPROVAL';
+    err.code = 'AGENT_APPROVAL_REQUIRED';
     err.requestId = requestId;
     throw err;
 }
@@ -307,48 +325,18 @@ async function persistWorkflowDelay(runId, key, value) {
     }));
 }
 
-async function maybeCompleteDagNode(row, output) {
+async function maybeCompleteDagNode(row, output, write, message = '') {
     if (!row.node_key || isSubworkflowScopedKey(row.node_key)) return;
-    if (typeof callbacks.upsertDagNode === 'function') {
-        await callbacks.upsertDagNode(
-            row.run_id,
-            { id: row.node_key, title: row.title || row.node_key, tool: row.request_type === 'delay' ? 'workflow.delay' : 'workflow.approval' },
-            {
-                status: 'completed',
-                output,
-                errorMessage: '',
-                startedAt: row.started_at || getBeijingTimestamp(),
-                completedAt: getBeijingTimestamp()
-            }
-        );
-        return;
-    }
-    await execute(`
+    // 更新既有节点的等待结果，保留原输入、契约和依赖关系。
+    await write(`
         UPDATE agent_dag_nodes
-        SET status = 'completed',
-            output = ?,
-            error_message = '',
-            completed_at = ?
+        SET status = ?, output = ?, error_message = ?, completed_at = ?
         WHERE run_id = ? AND node_key = ?
-    `, [JSON.stringify(output), getBeijingTimestamp(), row.run_id, row.node_key]);
+    `, [message ? 'error' : 'completed', JSON.stringify(output), message, getBeijingTimestamp(), row.run_id, row.node_key]);
 }
 
 async function markDagNodeWaiting(row, output) {
     if (!row.node_key || isSubworkflowScopedKey(row.node_key)) return;
-    if (typeof callbacks.upsertDagNode === 'function') {
-        await callbacks.upsertDagNode(
-            row.run_id,
-            { id: row.node_key, title: row.title || row.node_key, tool: row.request_type === 'delay' ? 'workflow.delay' : 'workflow.approval' },
-            {
-                status: 'waiting_approval',
-                output,
-                errorMessage: '',
-                startedAt: row.started_at || getBeijingTimestamp(),
-                completedAt: null
-            }
-        );
-        return;
-    }
     await execute(`
         UPDATE agent_dag_nodes
         SET status = 'waiting_approval',
@@ -493,7 +481,7 @@ async function createApprovalRequest({ run, user, node, input, key }) {
             status, current_level, required_levels, levels_json, decisions_json, input_json,
             callback_token_hash, callback_token_hint, callback_nonce, callback_credential_slug, callback_requirement_key, callback_signature_required,
             timeout_action, expires_at, created_at, updated_at
-        ) VALUES (?, ?, ?, 'approval', ?, ?, ?, ?, ?, 'pending', 1, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        ) VALUES (?, ?, ?, 'approval', ?, ?, ?, ?, ?, 'pending', 1, ?, ?, '[]', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(id) DO NOTHING
         `, params: [
         requestId,
@@ -572,9 +560,9 @@ async function waitForWorkflowApproval({ run, user, node, input = {}, key = '' }
             requiredLevels: row.required_levels || 1
         }
     });
-    await updateRunToAwaiting(run.id, 'Waiting for workflow approval.');
+    await updateRunToAwaiting(run.id, '正在等待工作流审批。');
     if (shouldNotify) await notifyApprovers(row, token);
-    throwAwaiting('Workflow approval is pending.', row.id);
+    throwAwaiting('工作流正在等待审批。', row.id);
 }
 
 async function createDelayRequest({ run, node, input, key }) {
@@ -614,27 +602,18 @@ async function createDelayRequest({ run, node, input, key }) {
 
 async function completeDelayRequest(row, { enqueue = true } = {}) {
     const now = getBeijingTimestamp();
-    const changes = await execute(`
+    const write = runQuery => runQuery(`
         UPDATE agent_approval_requests
         SET status = 'completed', decided_at = ?, updated_at = ?
         WHERE id = ? AND status = 'pending' AND updated_at IS NOT DISTINCT FROM ?
     `, [now, now, row.id, row.updated_at]);
-    if (!changes) return buildDelayOutput((await getRequestById(row.id)) || row);
-    const updated = (await getRequestById(row.id)) || row;
+    const updated = enqueue ? await finishPendingRequest(row, write, {
+        status: 'queued', error_message: '', updated_at: now
+    }) : (await write(execute) ? await getRequestById(row.id) : null);
+    if (!updated) return buildDelayOutput((await getRequestById(row.id)) || row);
     const output = buildDelayOutput(updated);
-    if (enqueue) {
-        const runChanged = await updateRunRecordCas(row.run_id, ['awaiting_approval'], {
-            status: 'queued',
-            error_message: '',
-            locked_by: null,
-            lock_expires_at: null,
-            updated_at: now
-        });
-        if (!runChanged) throw invalid('Workflow run is no longer awaiting this delay.', 409);
-    }
     await persistWorkflowDelay(row.run_id, row.approval_key, { status: 'completed', requestId: row.id, output });
     await refreshRunResumeContext(row.run_id);
-    await maybeCompleteDagNode(updated, output);
     await insertStep(row.run_id, {
         type: 'control',
         title: 'Workflow delay completed',
@@ -682,8 +661,8 @@ async function waitForWorkflowDelay({ run, node, input = {}, key = '' }) {
             expiresAt: row.expires_at || ''
         }
     });
-    await updateRunToAwaiting(run.id, 'Waiting for workflow delay.');
-    throwAwaiting('Workflow delay is pending.', row.id);
+    await updateRunToAwaiting(run.id, '正在等待工作流延时结束。');
+    throwAwaiting('工作流正在等待延时结束。', row.id);
 }
 
 async function applyApprovalDecision(row, actor, approve = true, comment = '', options = {}) {
@@ -715,23 +694,16 @@ async function applyApprovalDecision(row, actor, approve = true, comment = '', o
         decidedAt: now
     });
     if (!approve) {
-        const changes = await execute(`
+        const updated = await finishPendingRequest(row, runQuery => runQuery(`
             UPDATE agent_approval_requests
             SET status = 'rejected', decisions_json = ?, decided_at = ?, decided_by = ?, updated_at = ?,
                 callback_token_hash = NULL, callback_nonce = ''
             WHERE id = ? AND status = 'pending' AND updated_at IS NOT DISTINCT FROM ? AND COALESCE(decisions_json, '[]') = COALESCE(?, '[]')
-        `, [JSON.stringify(decisions), now, actor?.id || null, now, row.id, row.updated_at, row.decisions_json]);
-        if (!changes) return formatRequest(await getRequestById(row.id), actor);
-        const runChanged = await updateRunRecordCas(row.run_id, ['awaiting_approval', 'running'], {
-            status: 'cancelled',
-            error_message: 'Workflow approval rejected.',
-            cancelled_at: now,
-            completed_at: now,
-            locked_by: null,
-            lock_expires_at: null,
-            updated_at: now
-        });
-        if (!runChanged) throw invalid('Workflow run is no longer awaiting this approval.', 409);
+        `, [JSON.stringify(decisions), now, actor?.id || null, now, row.id, row.updated_at, row.decisions_json]), {
+            status: 'cancelled', error_message: '工作流审批已拒绝。', cancelled_at: now, completed_at: now,
+            locked_by: null, lock_expires_at: null, updated_at: now
+        }, ['awaiting_approval', 'running']);
+        if (!updated) return formatRequest(await getRequestById(row.id), actor);
         await persistWorkflowApproval(row.run_id, row.approval_key, { status: 'rejected', requestId: row.id });
         await insertStep(row.run_id, {
             type: 'approval',
@@ -774,26 +746,18 @@ async function applyApprovalDecision(row, actor, approve = true, comment = '', o
         return formatRequest(updated, actor);
     }
 
-    const changes = await execute(`
+    const updated = await finishPendingRequest(row, runQuery => runQuery(`
         UPDATE agent_approval_requests
         SET status = 'approved', decisions_json = ?, decided_at = ?, decided_by = ?, updated_at = ?,
             callback_token_hash = NULL, callback_nonce = ''
         WHERE id = ? AND status = 'pending' AND current_level = ? AND updated_at IS NOT DISTINCT FROM ? AND COALESCE(decisions_json, '[]') = COALESCE(?, '[]')
-    `, [JSON.stringify(decisions), now, actor?.id || null, now, row.id, current, row.updated_at, row.decisions_json]);
-    if (!changes) return formatRequest(await getRequestById(row.id), actor);
-    const updated = await getRequestById(row.id);
-    const output = buildApprovalOutput(updated, 'approved');
-    const runChanged = await updateRunRecordCas(row.run_id, ['awaiting_approval'], {
-        status: 'queued',
-        error_message: '',
-        locked_by: null,
-        lock_expires_at: null,
-        updated_at: now
+    `, [JSON.stringify(decisions), now, actor?.id || null, now, row.id, current, row.updated_at, row.decisions_json]), {
+        status: 'queued', error_message: '', updated_at: now
     });
-    if (!runChanged) throw invalid('Workflow run is no longer awaiting this approval.', 409);
+    if (!updated) return formatRequest(await getRequestById(row.id), actor);
+    const output = buildApprovalOutput(updated, 'approved');
     await persistWorkflowApproval(row.run_id, row.approval_key, { status: 'approved', requestId: row.id, output });
     await refreshRunResumeContext(row.run_id);
-    await maybeCompleteDagNode(updated, output);
     await insertStep(row.run_id, {
         type: 'approval',
         title: 'Workflow approval approved',
@@ -872,22 +836,15 @@ async function expireApprovalRequest(row) {
         return await applyApprovalDecision(row, { username: 'timeout' }, true, '', { system: true, reason: 'timeout' });
     }
     const now = getBeijingTimestamp();
-    const changes = await execute(`
+    const updated = await finishPendingRequest(row, runQuery => runQuery(`
         UPDATE agent_approval_requests
         SET status = 'expired', decided_at = ?, updated_at = ?, callback_token_hash = NULL, callback_nonce = ''
         WHERE id = ? AND status = 'pending' AND updated_at IS NOT DISTINCT FROM ?
-    `, [now, now, row.id, row.updated_at]);
-    if (!changes) return formatRequest(await getRequestById(row.id));
-    const runChanged = await updateRunRecordCas(row.run_id, ['awaiting_approval'], {
-        status: 'cancelled',
-        error_message: 'Workflow approval timed out.',
-        cancelled_at: now,
-        completed_at: now,
-        locked_by: null,
-        lock_expires_at: null,
-        updated_at: now
+    `, [now, now, row.id, row.updated_at]), {
+        status: 'cancelled', error_message: '工作流审批已超时。', cancelled_at: now, completed_at: now,
+        locked_by: null, lock_expires_at: null, updated_at: now
     });
-    if (!runChanged) throw invalid('Workflow run is no longer awaiting this approval.', 409);
+    if (!updated) return formatRequest(await getRequestById(row.id));
     await persistWorkflowApproval(row.run_id, row.approval_key, { status: 'expired', requestId: row.id });
     await insertStep(row.run_id, {
         type: 'approval',
@@ -912,7 +869,7 @@ async function runApprovalTimeouts(limit = 50) {
     for (const row of rows) {
         try {
             const run = await getRun(row.run_id);
-            if (!run || ['cancelled', 'deleted', 'completed', 'completed_with_errors', 'error'].includes(run.status)) {
+            if (!run || ['cancelled', 'deleted', 'completed', 'completed_with_errors', 'partial', 'failed', 'error'].includes(run.status)) {
                 await execute("UPDATE agent_approval_requests SET status = 'cancelled', updated_at = ? WHERE id = ? AND status = 'pending'", [
                     getBeijingTimestamp(), row.id
                 ]);

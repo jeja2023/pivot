@@ -6,6 +6,7 @@ const { contentText, normalizeMemoryContent, normalizeScopeReference } = require
 function memoryUserText(value) {
     const text = contentText(value).split(/\n---\s*\n【参考文档/)[0]
         .replace(/```[\s\S]*?(?:```|$)/g, '')
+        .replace(/“[^”]*”|「[^」]*」|『[^』]*』|"[^"\n]*"|\x60[^\x60\n]+\x60/gu, '')
         .split('\n').filter(line => !/^\s*>/.test(line)).join('\n').trim();
     return /(?:不要|别|无需|不必)(?:长期)?(?:记住|保存|存储)|do not (?:remember|store)/i.test(text) ? '' : text;
 }
@@ -41,8 +42,24 @@ function inferCandidateScope(type, evidence, context = {}) {
         : { scope: 'session', scopeReference: sessionId, projectId: '' };
 }
 
+function positivePreferenceText(content) {
+    return String(content || '').replace(/(?:不再|不要|不用|不使用|不喜欢|不希望|不想|不能|不必|无需|请勿|别用|别再|禁止|避免|切勿|never\b|not\b|avoid\b|don't\b)[^，。；,;！？\n]*?(?=而是|改为|改用|[，。；,;！？\n]|$)/gi, '');
+}
+
+// 摘录必须由完整来源支持。对于能确定的互斥属性，拒绝反向或凭空新增的值。
+function supportsPreference(content, evidence) {
+    const wanted = positivePreferenceText(content);
+    const source = positivePreferenceText(evidence);
+    const dimensions = [/英文|英语|english/i, /中文|汉语|chinese/i, /简洁|简短|精简|简明|concise|brief/i,
+        /详细|详尽|细致|detail|verbose/i, /表格|table/i, /要点|列表|bullet|list/i];
+    return dimensions.every(pattern => !pattern.test(wanted) || pattern.test(source));
+}
+
 function applyAutomaticCandidatePolicy(candidate, evidence, context = {}) {
     const content = normalizeMemoryContent(candidate.content);
+    const source = context.scopeEvidence || evidence;
+    if (candidate.type !== 'episode' && isTemporaryInstruction(source)) return null;
+    if (candidate.type === 'preference' && (!supportsPreference(content, evidence) || !supportsPreference(content, source))) return null;
     if (/[？?]|(?:假设|例如|比如)|\b(?:what if|for example)\b/i.test(evidence)) return null;
     if (/(?:不要|别|无需|不必)(?:长期)?(?:记住|保存|存储)|do not (?:remember|store)/i.test(evidence)) return null;
     if (candidate.type !== 'episode' && isTemporaryInstruction(evidence)) return null;
@@ -54,7 +71,7 @@ function applyAutomaticCandidatePolicy(candidate, evidence, context = {}) {
 }
 
 function isGeneralResponsePreference(memory = {}) {
-    return memory.type === 'preference' && ['user', 'global'].includes(memory.scope)
+    return memory.type === 'preference'
         && (responsePreferenceKey(memory.content).startsWith('preference:answer:'));
 }
 
@@ -90,4 +107,4 @@ function shouldIgnoreStaleCandidate(existing, candidate = {}, origin = '') {
     return current <= previous || (!previous && existing.origin === 'explicit');
 }
 
-module.exports = { memoryUserText, isTemporaryInstruction, responsePreferenceKey, applyAutomaticCandidatePolicy, isGeneralResponsePreference, shouldIgnoreStaleCandidate, splitResponsePreference, dedupeAutomaticCandidates };
+module.exports = { positivePreferenceText, memoryUserText, isTemporaryInstruction, responsePreferenceKey, applyAutomaticCandidatePolicy, isGeneralResponsePreference, shouldIgnoreStaleCandidate, splitResponsePreference, dedupeAutomaticCandidates };

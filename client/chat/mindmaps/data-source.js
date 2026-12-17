@@ -4,19 +4,20 @@
         const { dialog, closeDialog, request, json, escape } = context;
         const $ = id => document.getElementById(id);
         let sources = [];
-        let selected;
+        let selected; let fieldsState;
         let preview;
         let generation = 0;
 
         return {
-            stop() { generation++; sources = []; selected = null; preview = null; },
+            stop() { generation++; sources = []; selected = null; fieldsState = null; preview = null; },
             async action(name) {
                 const current = ++generation;
                 const dialogSequence = context.state.dialogSequence;
 
                 if (name === 'dataset-mapping') {
-                    sources = (await request('/data-sources')).rows;
+                    const response = await request('/data-sources');
                     if (current !== generation || context.state.dialogSequence !== dialogSequence) return true;
+                    selected = null; fieldsState = null; preview = null; sources = response.rows;
                     const hasSources = sources.length > 0;
                     const modalHtml = `
 <div class="mm-modal-form mm-dataset-modal">
@@ -77,7 +78,8 @@
                 }
 
                 if (name === 'dataset-configure') {
-                    selected = sources.find(source => source.id === $('mindmap-source-dataset').value);
+                    const picker = $('mindmap-source-dataset');
+                    if (picker) selected = sources.find(source => source.id === picker.value);
                     if (!selected) throw new Error('请选择有效数据集。');
                     const fields = selected.columns.map(field => `<option value="${escape(field.key)}">${escape(field.name)}</option>`).join('');
                     const modalHtml = `
@@ -87,7 +89,7 @@
             <circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>
         </svg>
         <div class="mm-config-notice-text">
-            维度按从上到下的顺序生成层级。自动刷新会在当前导图打开时每分钟检查来源，并替换生成的分支，请使用副本进行独立创作。
+            维度按从上到下的顺序生成层级。自动刷新每分钟检查来源。遇到人工修改时会暂停更新，请手动核对。另存的副本默认关闭自动刷新。
         </div>
     </div>
 
@@ -228,11 +230,17 @@
     </div>
 </div>`;
                     void dialog('配置数据层级', modalHtml, { hideClose: true });
+                    if (fieldsState) {
+                        fieldsState.levels.forEach((key, index) => { $(`mindmap-source-level-${index + 1}`).value = key; });
+                        for (const field of ['aggregation', 'metric', 'limit']) $(`mindmap-source-${field}`).value = fieldsState.mapping[field];
+                        $('mindmap-source-auto').checked = fieldsState.auto;
+                    }
                     return true;
                 }
 
                 if (name === 'dataset-preview') {
-                    const dimensions = [1, 2, 3, 4, 5].map(index => $(`mindmap-source-level-${index}`).value).filter(Boolean);
+                    const levels = [1, 2, 3, 4, 5].map(index => $(`mindmap-source-level-${index}`).value);
+                    const dimensions = levels.filter(Boolean);
                     const input = {
                         datasetId: selected.id,
                         mapping: {
@@ -243,8 +251,10 @@
                         },
                         refreshMode: $('mindmap-source-auto').checked ? 'auto' : 'manual'
                     };
-                    preview = (await request('/from-dataset', json(input))).document;
+                    fieldsState = { levels, mapping: input.mapping, auto: input.refreshMode === 'auto' };
+                    const result = await request('/from-dataset', json(input));
                     if (current !== generation || context.state.dialogSequence !== dialogSequence) return true;
+                    preview = result.document;
                     const modalHtml = `
 <div class="mm-modal-form mm-dataset-preview-modal">
     <div class="mm-config-notice">

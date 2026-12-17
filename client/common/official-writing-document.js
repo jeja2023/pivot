@@ -8,7 +8,7 @@
     'use strict';
     const TYPES = ['通知', '请示', '报告', '函', '会议纪要', '通报', '意见', '其他公文'];
     const STANDARDS = ['通用公文规范', '党政机关公文格式', '会议纪要规范', '单位内部规范'];
-    const META_FIELDS = ['secrecy', 'urgency', 'issuer', 'issueNumber', 'cc', 'printer', 'printDate', 'issuingOrg', 'signoff', 'issuedAt', 'titleBreaks'];
+    const META_FIELDS = ['documentTitle', 'secrecy', 'urgency', 'issuer', 'issueNumber', 'cc', 'printer', 'printDate', 'issuingOrg', 'signoff', 'issuedAt', 'titleBreaks'];
     const STANDARD_VERSION = '2026-11-04';
     const MAX_STATE_BYTES = 4 * 1024 * 1024;
     const HISTORY_BYTES = 2 * 1024 * 1024;
@@ -39,6 +39,33 @@
         if (year < 1000 || date.getUTCFullYear() !== year || date.getUTCMonth() !== month - 1 || date.getUTCDate() !== day) return '';
         return `${match[1]}-${String(month).padStart(2, '0')}-${String(day).padStart(2, '0')}`;
     }
+    function normalizeReferences(values) {
+        return (Array.isArray(values) ? values : []).filter(value => value && typeof value === 'object').slice(0, 100).map(value => ({
+            id: text(value.id).slice(0, 160), documentId: String(value.documentId || '').slice(0, 160), chunkId: String(value.chunkId || '').slice(0, 160),
+            source: text(value.source).slice(0, 250), version: String(value.version || '').slice(0, 100), page: String(value.page || '').slice(0, 500),
+            citationKey: text(value.citationKey).slice(0, 180), sourceStatus: text(value.sourceStatus), checkedAt: text(value.checkedAt),
+            reviewNote: text(value.reviewNote).slice(0, 500), reviewConfirmed: value.reviewConfirmed === true,
+            content: text(value.content), addedAt: text(value.addedAt), digest: digest(text(value.content))
+        }));
+    }
+    // 历史中的来源只记录材料池内的定位，避免每份快照再次复制整份材料。
+    function referenceSnapshot(state) {
+        const source = text(state.source);
+        return normalizeReferences(state.references).map(({ content, ...ref }) => {
+            const offset = source.indexOf(content);
+            return offset < 0 ? { ...ref, content } : { ...ref, offset, length: content.length };
+        });
+    }
+    function restoreReferences(version, source) {
+        const refs = Array.isArray(version?.references) ? version.references : [];
+        return normalizeReferences(refs.map(ref => {
+            if (!ref || typeof ref !== 'object') return null;
+            const content = Number.isSafeInteger(ref.offset) && ref.offset >= 0 && Number.isSafeInteger(ref.length) && ref.length > 0
+                ? source.slice(ref.offset, ref.offset + ref.length) : text(ref.content);
+            if (!content || (ref.digest && ref.digest !== digest(content))) return null;
+            return { ...ref, content, sourceStatus: '', checkedAt: '' };
+        }));
+    }
     function normalizeHistory(state, source) {
         const oldPool = object(source.materialVersions);
         const pool = {};
@@ -54,7 +81,8 @@
             const entry = object(value);
             const material = typeof entry.source === 'string' ? entry.source : oldPool[text(entry.sourceRef)];
             return { id: text(entry.id), name: text(entry.name).slice(0, 120), stage: text(entry.stage),
-                draft: text(entry.draft), sourceRef: reference(material), createdAt: text(entry.createdAt) };
+                draft: text(entry.draft), sourceRef: reference(material), createdAt: text(entry.createdAt),
+                ...(Array.isArray(entry.references) ? { references: entry.references.slice(0, 100) } : {}) };
         };
         state.versions = (Array.isArray(source.versions) ? source.versions : []).filter(value => value && typeof value === 'object').slice(0, 20).map(normalizeEntry);
         state.autoSaves = (Array.isArray(source.autoSaves) ? source.autoSaves : []).filter(value => value && typeof value === 'object').slice(0, 8).map(normalizeEntry);
@@ -76,6 +104,7 @@
         const source = object(value);
         const state = {
             schemaVersion: 2,
+            ...(text(source.clearedHistoryDigest) ? { clearedHistoryDigest: source.clearedHistoryDigest.slice(0, 64) } : {}),
             docType: TYPES.includes(source.docType) ? source.docType : '通知',
             mode: ['draft', 'polish', 'rewrite_section', 'review'].includes(source.mode) ? source.mode : 'draft',
             standard: STANDARDS.includes(source.standard) ? source.standard : '通用公文规范',
@@ -89,12 +118,7 @@
             imports: (Array.isArray(source.imports) ? source.imports : []).filter(value => value && typeof value === 'object').slice(0, 20).map(value => ({
                 id: String(value.id || ''), name: text(value.name).slice(0, 250), status: text(value.status), error: text(value.error).slice(0, 500)
             })),
-            references: (Array.isArray(source.references) ? source.references : []).filter(value => value && typeof value === 'object').slice(0, 100).map(value => ({
-                id: text(value.id).slice(0, 160), documentId: String(value.documentId || '').slice(0, 160), chunkId: String(value.chunkId || '').slice(0, 160),
-                source: text(value.source).slice(0, 250), version: String(value.version || '').slice(0, 100), page: String(value.page || '').slice(0, 50),
-                citationKey: text(value.citationKey).slice(0, 180), sourceStatus: text(value.sourceStatus), checkedAt: text(value.checkedAt),
-                content: text(value.content), addedAt: text(value.addedAt), digest: digest(text(value.content))
-            })),
+            references: normalizeReferences(source.references),
             comments: (Array.isArray(source.comments) ? source.comments : []).filter(value => value && typeof value === 'object').slice(0, 200).map(value => ({
                 id: text(value.id), target: value.target === 'source' ? 'source' : 'draft', anchor: text(value.anchor), text: text(value.text), createdAt: text(value.createdAt)
             })),
@@ -112,21 +136,28 @@
         }
         return state;
     }
+    function reviewDigest(state) {
+        return digest(JSON.stringify([state.draft, state.source, state.docType, state.standard, state.requirements, state.meta?.documentTitle || '',
+            (state.comments || []).map(comment => [comment.target, comment.anchor, comment.text])]));
+    }
+    function isReviewed(state) {
+        return state.review?.status === 'complete' && state.review.inputDigest === reviewDigest(state);
+    }
     function summary(value) {
         const state = object(value);
         const draft = text(state.draft), meta = normalizeMeta(state.meta);
         const pendingSuggestions = (state.suggestions || []).filter(item => item && (!item.status || item.status === 'pending')).length;
-        const keys = [draft, state.source, state.docType, meta.issuedAt, pendingSuggestions, state.review?.status, state.review?.digest];
+        const reviewed = isReviewed(state);
+        const keys = [draft, state.source, state.docType, meta.issuedAt, pendingSuggestions, reviewed];
         const cached = summaries.get(state);
         if (cached && keys.every((key, index) => key === cached.keys[index])) return cached.value;
         const draftCount = count(draft), sourceCount = count(state.source);
         const issues = [];
         if (/【[^】]+】/.test(draft)) issues.push('存在待补充内容');
         if (draftCount && !isoDate(meta.issuedAt) && !/\d{4}年\d{1,2}月\d{1,2}日|\d{4}[.-]\d{1,2}[.-]\d{1,2}/.test(draft)) issues.push('成文日期待核对');
-        const reviewed = state.review?.status === 'complete' && state.review.digest === digest(draft);
         const status = !draftCount ? (sourceCount ? '可起草' : '待起草')
             : issues.length || pendingSuggestions ? '待核对' : reviewed ? '已审校' : '已起草';
-        const result = { docType: state.docType || '通知', draftCount, sourceCount, pendingSuggestions, issues, status, reviewed };
+        const result = { docType: state.docType || '通知', draftCount, sourceCount, pendingSuggestions, issues, status, reviewed, reviewInputVersion: 2 };
         summaries.set(state, { keys, value: result });
         return result;
     }
@@ -161,5 +192,5 @@
         const contextual = matches.filter(match => match.contextual);
         return contextual.length === 1 ? contextual[0] : null;
     }
-    return { TYPES, STANDARDS, STANDARD_VERSION, MAX_STATE_BYTES, HISTORY_BYTES, bytes, count, digest, isoDate, normalizeMeta, normalize, summary, anchor, locate };
+    return { TYPES, STANDARDS, STANDARD_VERSION, MAX_STATE_BYTES, HISTORY_BYTES, bytes, count, digest, isoDate, normalizeMeta, normalize, summary, anchor, locate, referenceSnapshot, restoreReferences, reviewDigest, isReviewed };
 });

@@ -11,8 +11,8 @@
     };
     const lifecycle = model => ({ draft: '草稿', published: '已有发布版本', archived: '已归档' }[model.lifecycle] || '关联探索');
     const lifecycleTone = model => model.modelKind === 'exploration' ? 'info' : ({ draft: 'warning', published: 'success', archived: 'muted' }[model.lifecycle] || 'muted');
-    const availabilityLabel = availability => ({ available: '可用', pending: '有新数据待检查', source_unavailable: '来源不可用', refresh_failed: '刷新失败' }[availability] || '未检查');
-    const availabilityTone = availability => ({ available: 'success', pending: 'warning', source_unavailable: 'danger', refresh_failed: 'danger' }[availability] || 'muted');
+    const availabilityLabel = availability => ({ available: '可用', stale: '数据已超期', pending: '有新数据待检查', source_unavailable: '来源不可用', refresh_failed: '刷新失败' }[availability] || '未检查');
+    const availabilityTone = availability => ({ available: 'success', stale: 'warning', pending: 'warning', source_unavailable: 'danger', refresh_failed: 'danger' }[availability] || 'muted');
     const badge = (text, tone = 'muted') => `<span class="modeling-badge is-${tone}">${esc(text)}</span>`;
 
     function mount() {
@@ -26,7 +26,7 @@
                         <input id="modeling-search" class="form-input modeling-search-input" maxlength="120" type="search" placeholder="搜索模型名称或用途说明…" aria-label="搜索模型名称或用途">
                         <select id="modeling-ownership" class="form-input modeling-filter-select" aria-label="按归属筛选"><option value="all">归属：全部可见</option><option value="mine">归属：我创建的</option><option value="shared">归属：共享给我</option></select>
                         <select id="modeling-lifecycle" class="form-input modeling-filter-select" aria-label="按生命周期筛选"><option value="all">状态：全部类型</option><option value="draft">状态：草稿</option><option value="published">状态：已发布</option><option value="archived">状态：已归档</option><option value="exploration">状态：关联探索</option></select>
-                        <select id="modeling-availability" class="form-input modeling-filter-select" aria-label="按数据状态筛选"><option value="all">数据：全部状态</option><option value="available">数据：可用</option><option value="pending">数据：有新数据待检查</option><option value="source_unavailable">数据：来源不可用</option><option value="refresh_failed">数据：刷新失败</option></select>
+                        <select id="modeling-availability" class="form-input modeling-filter-select" aria-label="按数据状态筛选"><option value="all">数据：全部状态</option><option value="available">数据：可用</option><option value="pending">数据：有新数据待检查</option><option value="stale">数据：已超期</option><option value="source_unavailable">数据：来源不可用</option><option value="refresh_failed">数据：刷新失败</option></select>
                     </div>
                     <div class="modeling-bar-actions">
                         ${button('goto-analysis', '数据分析工作台')}
@@ -322,6 +322,7 @@
 
     function quality() {
         const check = state.check;
+        const refresh = state.refreshCheck;
         const statusLabel = check ? (({ queued: '排队中', running: '检查中…', passed: '完整检查通过', failed: '检查未通过（存在阻断项）', incomplete: '检查未完成', cancelled: '已取消' })[check.status] || check.status) : '待执行检查';
         const statusTone = !check ? 'muted' : check.status === 'passed' ? 'success' : ['queued', 'running'].includes(check.status) ? 'info' : 'danger';
         const issues = [
@@ -332,7 +333,7 @@
         return `<div class="modeling-card">
                 <div class="modeling-card-header">
                     <div>
-                        <div class="modeling-title-inline"><h5>发布前质量检查</h5>${badge(statusLabel, statusTone)}</div>
+                        <div class="modeling-title-inline">${refresh ? `<div class="modeling-notice" role="status">发布 v${esc(refresh.publishedVersion)} 数据刷新 · ${esc(({ queued: '排队中', running: '检查中', passed: '已通过', failed: '检查失败', incomplete: '未完成', cancelled: '已取消' })[refresh.status] || '状态未知')}${(refresh.report?.blockers || []).map(issue => `<p>${esc(issue.message)}</p>`).join('')}</div>` : ''}<h5>发布前质量检查</h5>${badge(statusLabel, statusTone)}</div>
                         <span class="text-muted">${check ? `${esc(check.complete ? '已完成全量主键、关联基数与指标口径校验' : '尚未完成全量校验')}${check.manifestId ? ` · 清单 ${esc(check.manifestId)}` : ''}` : '修改草稿后点击“立即检查”，自动保存并校验主键唯一性与关联匹配率。'}</span>
                     </div>
                     <div class="modeling-bar-actions">
@@ -459,6 +460,15 @@
         </div>`;
     }
 
+    function rangeNotice(result, shown = result?.rows?.length || 0, hidden = false) {
+        if (!result) return '';
+        const partial = result.coverage !== 'full';
+        const coverage = ({ full: '完整', partial: '部分', incremental: '增量', unknown: '未知' })[result.coverage] || '未知';
+        const limited = hidden || result.truncated || Number(result.groupCount || result.displayedRows) > shown;
+        const dates = (result.dataTimes || []).map(time => time.updatedAt).filter(Boolean);
+        return `<div class="modeling-notice ${partial || result.stale ? 'is-warning' : 'is-info'}" role="status">来源覆盖${coverage}${partial ? '，仅汇总当前可用数据' : ''}。${limited ? '总计包含未展示分组。' : '总计覆盖当前筛选范围。'}${result.stale ? '来源已超期，当前显示历史快照。' : ''}${result.computedAt ? `原计算时间 ${esc(result.computedAt)}。` : ''}${dates.length ? `来源截止 ${esc(dates.join('、'))}` : ''}</div>`;
+    }
+
     function cacheNotice(result) {
         if (!result?.cache?.hit) return '';
         return `<div class="modeling-notice is-info" role="status">复用相同数据与口径的已验证结果，原计算时间：${esc(result.cache.computedAt || '未记录')}。本次已按当前权限核对。</div>`;
@@ -484,14 +494,13 @@
         const definition = run.executionKind === 'model_trial' ? state.draft : state.analysisDefinition || state.draft;
         const label = id => definition?.dimensions.find(item => item.id === id)?.name || definition?.metrics.find(item => item.id === id)?.name || id;
         const formatValue = metric => metric?.value === null ? ({ mixed_currency: '不同币种不可合计', zero_denominator: '分母为零', no_valid_values: '无有效值' })[metric.nullReason] || '无有效值' : `${metric?.value ?? ''}${metric?.currency ? ` ${metric.currency}` : ''}`;
-        const row = (record, total = false) => `<tr${total ? ' class="modeling-total-row"' : ''}>${dimensions.map((id, index) => `<td>${total ? (index === 0 ? '<strong>总计</strong>' : '') : esc(record.members[id]?.unmatched ? '未匹配' : record.members[id]?.label ?? '空值')}</td>`).join('')}${metrics.map(id => `<td class="modeling-num-cell">${esc(formatValue(record.values[id]))}</td>`).join('')}</tr>`;
+        const row = (record, total = false) => `<tr${total ? ' class="modeling-total-row"' : ''}>${dimensions.map((id, index) => `<td>${total ? (index === 0 ? '<strong>总计</strong>' : '') : esc(record.members[id]?.unmatched ? '未匹配' : record.members[id]?.label ?? definition?.dimensions.find(item => item.id === id)?.nullLabel ?? '空值')}</td>`).join('')}${metrics.map(id => `<td class="modeling-num-cell">${esc(formatValue(record.values[id]))}</td>`).join('')}</tr>`;
         const page = state.resultPage?.runId === run.id ? state.resultPage : null;
         const rows = page?.rows || (result?.rows || []).slice(0, 100);
         html(target, `<div class="modeling-result-head">
                 <div class="modeling-result-meta">
                     ${badge(result?.trial ? '草稿试算结果' : `正式版本 v${run.publishedVersion}`, result?.trial ? 'warning' : 'success')}
-                    <span>共 ${esc(result?.groupCount || '0')} 个分组 · ${result?.truncated ? '总计包含未展示分组' : '总计覆盖全部过滤结果'}</span>
-                    <span class="text-muted">来源截止：${esc((result?.dataTimes || []).map(item => `${nodeName(item.nodeId)} ${item.updatedAt}`).join('；') || '—')}</span>
+                    <span>共 ${esc(result?.groupCount || '0')} 个分组，本页 ${rows.length} 个</span>
                 </div>
                 <div class="modeling-bar-actions">
                     ${button('chart-result', '生成图表')}
@@ -500,7 +509,7 @@
                 </div>
             </div>
             ${cacheNotice(result)}
-            ${run.stale ? '<div class="modeling-notice is-warning" role="status">当前显示历史快照结果，请留意来源数据更新时间。</div>' : ''}
+            ${rangeNotice(result, rows.length)}
             ${table([...dimensions.map(label), ...metrics.map(label)], [...rows.map(record => row(record)), ...(dimensions.length && result?.total ? [row(result.total, true)] : [])])}
             <div class="workspace-pagination">${button('result-first-page', '第一页')}${page?.nextCursor || !page && (result?.rows?.length > 100 || result?.displayedRows > 100) ? button('result-next-page', '下一页') : ''}</div>
             <div id="modeling-consumer-result" class="modeling-consumer-box"></div>`);
@@ -536,6 +545,17 @@
         }
 
         const content = byId('modeling-content');
+        const waiting = state.detailLoading || Boolean(state.detailError);
+        for (const btn of byId('modeling-editor').querySelectorAll('[data-modeling-action]')) {
+            if (!['back', 'goto-analysis-editor'].includes(btn.dataset.modelingAction)) btn.disabled = Boolean(waiting || !state.draft && !['analyze', 'versions'].includes(btn.dataset.modelingAction));
+        }
+        if (waiting) {
+            byId('modeling-version').textContent = '';
+            byId('modeling-status').textContent = state.detailLoading ? '加载中' : '加载失败';
+            html(content, state.detailLoading ? '<p role="status">正在加载模型定义和来源…</p>'
+                : `<div role="alert">${esc(state.detailError)} ${button('retry-detail', '重新加载')}</div>`);
+            return;
+        }
         if (!state.draft && !state.analysisDefinition) {
             html(content, '<div class="modeling-card"><div class="modeling-notice is-danger">当前模型的底层来源数据集不可用或无访问权限，请联系模型维护者核查数据集权限。</div></div>');
             return;
@@ -565,5 +585,5 @@
         m.renderMigrationReport?.();
     }
 
-    Object.assign(m, { mount, render, renderList, renderSaveState, renderRun, updateFieldSearchDom, fieldName, nodeName, fieldTypeLabel, button, badge, html, cacheNotice });
+    Object.assign(m, { mount, render, renderList, renderSaveState, renderRun, updateFieldSearchDom, fieldName, nodeName, fieldTypeLabel, button, badge, html, cacheNotice, rangeNotice });
 })();

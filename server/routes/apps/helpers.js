@@ -1,3 +1,4 @@
+const { trackModelRequest, modelDataReceived, adminStop } = require('../../services/model-request-monitor');
 const { getAccessibleModelAsync } = require('../../services/models');
 const {
     extractCompletionContent,
@@ -64,11 +65,9 @@ async function resolveAppsModel(requestedModel, user) {
 
 const { estimateTokens } = require('../../llm');
 const { getModelDailyUsageAsync, recordModelTokenUsage } = require('../../services/models');
-const { aiSemaphore } = require('../../services/concurrency');
-const { acquireModelSlot, recordModelSuccess, recordModelFailure } = require('../../services/model-runtime');
+const { acquireModelCapacity, recordModelSuccess, recordModelFailure } = require('../../services/model-runtime');
 const { createSseEventParser, createStreamAccumulator } = require('../../streaming');
 const { createSseResponseWriter } = require('../../services/sse-response');
-const { createStreamIdleWatchdog } = require('../../services/stream-idle-watchdog');
 const { buildChatCompletionsUrl, buildModelHeaders } = require('../../services/model-adapter');
 const { forwardChatCompletion } = require('../../services/model-forwarder');
 const { normalizeTokenUsage } = require('../../services/token-accounting');
@@ -91,6 +90,44 @@ async function applyCompletionTransform(transformCompletion, content, metadata) 
         metadata: { ...metadata, ...(transformed.metadata && typeof transformed.metadata === 'object' ? transformed.metadata : {}) },
         extraPayload: transformed.extraPayload && typeof transformed.extraPayload === 'object' ? transformed.extraPayload : null
     };
+}
+
+// 先监听取消，再排队。请求体读取完成也可能触发 req.close，只有回复未完成时断连才取消推理。
+function createAppModelRequest(req, res, modelCfg, source) {
+    const controller = new AbortController();
+    const monitored = trackModelRequest(modelCfg, { signal: controller.signal, user: req.user, source: source || 'application' });
+    const { signal } = monitored;
+    let releaseCapacity;
+    const release = () => {
+        monitored.finish();
+        req.removeListener?.('aborted', onDisconnect);
+        res.removeListener?.('close', onDisconnect);
+        releaseCapacity?.();
+    };
+    const onDisconnect = () => {
+        if (!res.writableFinished) controller.abort();
+        release();
+    };
+    req.once?.('aborted', onDisconnect);
+    res.once?.('close', onDisconnect);
+    if (req.aborted || res.destroyed) onDisconnect();
+
+    async function acquire() {
+        releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass });
+        signal.throwIfAborted();
+    }
+
+    function stopped(sse) {
+        const reason = adminStop(signal);
+        if (!reason) return false;
+        if (req.operationAudit) req.operationAudit.reason = reason.code;
+        if (res.destroyed || res.writableEnded) return true;
+        const payload = { error: { code: reason.code, message: reason.message, type: 'request_stopped' } };
+        if (!res.headersSent) res.status(409).json(payload);
+        else { sse?.writeData(payload); res.end(); }
+        return true;
+    }
+    return { signal, acquire, release, stopped };
 }
 
 async function runAppsAiCompletion({ req, res, logAction, source, auditAction, messages, maxTokens = 1200, temperature = 0.35, stream = false, extraPayload = null, onComplete = null, transformCompletion = null }) {
@@ -137,32 +174,12 @@ async function runAppsAiCompletion({ req, res, logAction, source, auditAction, m
 
     logAction(req, auditAction, `模型: ${modelCfg.name}`);
 
-    try {
-        await aiSemaphore.acquire();
-    } catch (e) {
-        return res.status(e.statusCode || 503).json({
-            error: { message: e.message || 'Model service is busy. Please retry later.', type: 'server_overloaded', code: e.code || 'AI_OVERLOADED' }
-        });
-    }
-    let endpointRelease = null;
-    let released = false;
-    const abortController = new AbortController();
-    const releaseSlots = () => {
-        if (released) return;
-        released = true;
-        if (endpointRelease) endpointRelease();
-        aiSemaphore.release();
-    };
-    const onClientDisconnect = () => {
-        try { abortController.abort(); } catch (_e) {}
-        releaseSlots();
-    };
-    if (typeof req.once === 'function') req.once('aborted', onClientDisconnect);
-    if (typeof res.once === 'function') res.once('close', onClientDisconnect);
+    const { signal, acquire, release: releaseSlots, stopped } = createAppModelRequest(req, res, modelCfg, source);
+    let providerPending = false;
     const requestStartedAt = Date.now();
     const upstreamPayloadMessages = shouldDisableThinking(modelCfg) ? applyNoThinkSoftSwitch(upstreamMessages) : upstreamMessages;
     try {
-        endpointRelease = await acquireModelSlot(modelCfg);
+        await acquire();
         const response = await forwardChatCompletion({
             modelCfg,
             user: req.user,
@@ -177,8 +194,10 @@ async function runAppsAiCompletion({ req, res, logAction, source, auditAction, m
             },
             headers: buildModelHeaders(modelCfg),
             stream,
-            signal: abortController.signal
+            signal,
+            beforeProviderRequest: () => { providerPending = true; }
         });
+        providerPending = false;
 
         if (stream) {
             const sse = createSseResponseWriter(res);
@@ -189,86 +208,69 @@ async function runAppsAiCompletion({ req, res, logAction, source, auditAction, m
             }
             const accumulator = createStreamAccumulator();
             const parser = createSseEventParser({ onData(p) { accumulator.pushPayload(p); } });
-            // 上游发完响应头再静默挂住时 axios 的 timeout 已失效（只覆盖到响应头），
-            // 没有看门狗则 aiSemaphore 与端点许可会被永久持有，只能重启进程释放。
-            let streamIdleAborted = false;
-            const streamIdleWatchdog = createStreamIdleWatchdog({
-                onIdle: (idleMs) => {
-                    streamIdleAborted = true;
-                    const idleError = new Error(`上游流式响应空闲超过 ${Math.round(idleMs / 1000)} 秒`);
-                    idleError.code = 'MODEL_STREAM_IDLE_TIMEOUT';
-                    logger.error({ model: modelCfg.name, source, idleMs }, '应用中心 AI 流式上游长时间无数据，已主动中止');
-                    recordModelFailure(modelCfg, idleError, { signal: abortController.signal });
-                    try { response.data?.destroy?.(); } catch (_) {}
-                    try { abortController.abort(); } catch (_) {}
-                    if (!res.writableEnded) {
-                        sse.writeData({ error: { message: idleError.message, code: idleError.code, type: 'upstream_timeout' } });
-                        res.end();
-                    }
-                    releaseSlots();
-                }
-            });
+            response.data.once('close', releaseSlots);
             const mustVerifyBeforeDelivery = typeof transformCompletion === 'function';
             response.data.on('data', chunk => {
-                streamIdleWatchdog.touch();
+                modelDataReceived(signal);
                 parser.write(chunk);
                 // 受法规依据核验保护的回答必须在完成后统一交付。否则上游模型可能先
                 // 输出一个无法被后续校验撤回的虚构法条，造成短暂但真实的错误展示。
                 if (!mustVerifyBeforeDelivery) sse.writeRaw(chunk);
             });
             response.data.on('end', async () => {
-                streamIdleWatchdog.stop();
-                parser.end();
-                accumulator.finish();
-                const totalContent = accumulator.getContent();
-                const apiUsage = accumulator.getUsage();
-                const usage = normalizeTokenUsage({
-                    inputTokens: apiUsage?.prompt_tokens || estimateTokens(JSON.stringify(upstreamMessages)),
-                    outputTokens: apiUsage?.completion_tokens || estimateTokens(totalContent),
-                    totalTokens: apiUsage?.total_tokens
-                });
-                await recordModelTokenUsage(userId, modelCfg.id, usage.totalTokens, source, usage.inputTokens, usage.outputTokens);
-                recordModelSuccess(modelCfg, Date.now() - requestStartedAt);
-                let completion;
+                if (signal.aborted) return;
                 try {
-                    completion = await applyCompletionTransform(transformCompletion, totalContent, { model: modelCfg.model_name, usage });
-                } catch (transformError) {
-                    logger.error({ err: transformError.message, model: modelCfg.name, source }, '应用中心 AI 完成结果核验失败');
-                    if (!res.writableEnded) {
-                        sse.writeData({ error: { message: '回答依据核验失败，未展示未经核验的内容。', type: 'grounding_verification_error', code: 'AI_GROUNDING_VERIFICATION_FAILED' } });
+                    parser.end();
+                    accumulator.finish();
+                    const totalContent = accumulator.getContent();
+                    const apiUsage = accumulator.getUsage();
+                    const usage = normalizeTokenUsage({
+                        inputTokens: apiUsage?.prompt_tokens || estimateTokens(JSON.stringify(upstreamMessages)),
+                        outputTokens: apiUsage?.completion_tokens || estimateTokens(totalContent),
+                        totalTokens: apiUsage?.total_tokens
+                    });
+                    await recordModelTokenUsage(userId, modelCfg.id, usage.totalTokens, source, usage.inputTokens, usage.outputTokens);
+                    recordModelSuccess(modelCfg, Date.now() - requestStartedAt);
+                    let completion;
+                    try {
+                        completion = await applyCompletionTransform(transformCompletion, totalContent, { model: modelCfg.model_name, usage });
+                    } catch (transformError) {
+                        logger.error({ err: transformError.message, model: modelCfg.name, source }, '应用中心 AI 完成结果核验失败');
+                        if (!res.writableEnded) {
+                            sse.writeData({ error: { message: '回答依据核验失败，未展示未经核验的内容。', type: 'grounding_verification_error', code: 'AI_GROUNDING_VERIFICATION_FAILED' } });
+                            sse.writeData('[DONE]');
+                            res.end();
+                        }
+                        return;
+                    }
+                    if (mustVerifyBeforeDelivery && !res.writableEnded) {
+                        if (completion.extraPayload) sse.writeData({ type: 'apps.completion', ...completion.extraPayload });
+                        if (completion.content) sse.writeData({ choices: [{ delta: { content: completion.content } }] });
                         sse.writeData('[DONE]');
+                    }
+                    if (typeof onComplete === 'function') {
+                        Promise.resolve(onComplete(completion.content, completion.metadata)).catch(err => logger.warn({ err: err.message, source }, '保存应用中心 AI 结果失败'));
+                    }
+                    if (!res.writableEnded) res.end();
+                } catch (error) {
+                    logger.error({ code: error.code, source }, '应用模型结果未能完成结算');
+                    if (sse.isWritable()) {
+                        sse.writeData({ error: { message: '模型结果未能确认，请刷新后重试。', code: 'MODEL_USAGE_UNCONFIRMED' } });
                         res.end();
                     }
-                    releaseSlots();
-                    return;
-                }
-                if (mustVerifyBeforeDelivery && !res.writableEnded) {
-                    if (completion.extraPayload) sse.writeData({ type: 'apps.completion', ...completion.extraPayload });
-                    if (completion.content) sse.writeData({ choices: [{ delta: { content: completion.content } }] });
-                    sse.writeData('[DONE]');
-                }
-                if (typeof onComplete === 'function') {
-                    Promise.resolve(onComplete(completion.content, completion.metadata)).catch(err => logger.warn({ err: err.message, source }, '保存应用中心 AI 结果失败'));
-                }
-                if (!res.writableEnded) res.end();
-                releaseSlots();
+                } finally { releaseSlots(); }
             });
             response.data.on('error', err => {
-                streamIdleWatchdog.stop();
-                // 空闲看门狗已经中止上游并回过错误帧，这里不再重复处理
-                if (streamIdleAborted) {
+                // 已取消的流不再重复发送错误。
+                if (signal.aborted) {
+                    stopped(sse);
                     releaseSlots();
                     return;
                 }
                 logger.error({ err: err.message, model: modelCfg.name, source }, '应用中心 AI 流式转发中断');
-                recordModelFailure(modelCfg, err, { signal: abortController.signal });
+                recordModelFailure(modelCfg, err, { signal });
                 if (!res.writableEnded) res.end();
                 releaseSlots();
-            });
-            req.on('close', () => {
-                streamIdleWatchdog.stop();
-                if (response.data && typeof response.data.destroy === 'function') response.data.destroy();
-                onClientDisconnect();
             });
             return undefined;
         }
@@ -297,23 +299,27 @@ async function runAppsAiCompletion({ req, res, logAction, source, auditAction, m
         });
     } catch (e) {
         releaseSlots();
-        if (abortController.signal.aborted || e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED') {
+        if (stopped()) return;
+        if (signal.aborted || res.destroyed || e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED') {
             if (!res.headersSent && !res.writableEnded) {
                 return res.status(499).json({ error: { message: '客户端请求已取消。', type: 'client_closed_request' } });
             }
             return undefined;
         }
         let errorMsg = e.response?.data?.error?.message || e.message;
-        const status = e.response?.status || 500;
+        const status = e.response?.status || e.statusCode || 500;
+        if (!providerPending && e.statusCode) {
+            return res.status(status).json({ error: { message: e.message, type: 'server_overloaded', code: e.code } });
+        }
         if (status === 524 || String(errorMsg).includes('524')) {
             errorMsg = `上游 AI 模型服务网关响应超时（HTTP 524，等待超过 2 分钟未返回数据）。这通常是由于当前第三方模型提供商（${modelCfg?.name || '当前模型'}）排队严重或服务器过载导致。建议在弹窗右上角切换其他可用模型后重试。`;
-        } else if (status === 504 || e.code === 'ECONNABORTED' || String(errorMsg).includes('timeout')) {
+        } else if ((status === 504 || e.code === 'ECONNABORTED' || String(errorMsg).includes('timeout'))) {
             errorMsg = `上游 AI 模型服务连接超时。建议在弹窗右上角切换其他可用模型后重试。`;
         } else if (status === 502 || status === 503) {
             errorMsg = `上游 AI 模型服务暂时不可用（HTTP ${status}）。建议切换其他模型后重试。`;
         }
         logger.error({ err: errorMsg, model: modelCfg.name, source }, '应用中心 AI 调用失败');
-        recordModelFailure(modelCfg, e, { signal: abortController.signal });
+        if (providerPending) recordModelFailure(modelCfg, e, { signal });
         if (!res.headersSent) {
             return res.status(status).json({ error: { message: errorMsg, type: 'api_error' } });
         }
@@ -333,5 +339,6 @@ module.exports = {
     buildThinkingControlPayload,
     resolveOfficialWritingModel,
     resolveAppsModel,
+    createAppModelRequest,
     runAppsAiCompletion
 };

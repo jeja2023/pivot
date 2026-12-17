@@ -138,104 +138,227 @@ test('音视频转写应用卡片图标与公文写作区分且拥有独立配�
     }
 });
 
+async function openWorkbench(browser) {
+    const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+    await page.setContent(buildWorkbenchHtml());
+
+    await page.evaluate(scriptText => {
+        const modules = {};
+        const now = new Date('2026-12-09T10:30:00+08:00').toISOString();
+        const mockJobs = [
+            { id: 'job-1', filename: '2026年度工作部署会议录音.m4a', project: '年度会议', status: 'completed', processed: 18, total: 18, updatedAt: now },
+            { id: 'job-2', filename: '项目复盘访谈实录_粤语版.mp4', project: '项目复盘', status: 'partial', processed: 9, total: 12, updatedAt: now }
+        ];
+        const mockJobDetail = {
+            id: 'job-1',
+            filename: '2026年度工作部署会议录音.m4a',
+            project: '年度会议',
+            status: 'completed',
+            processed: 18,
+            total: 18,
+            durationMs: 1842000,
+            failed: 0,
+            review: 1,
+            preview: true,
+            ready: true
+        };
+        const mockSegments = [
+            {
+                ordinal: 1,
+                startMs: 12000,
+                endMs: 28500,
+                state: 'ready',
+                text: '各位同事上午好，今天我们重点同步一下第四季度重点任务的推进节奏。',
+                originalText: '各位同事上午好，今天我们重点同步一下第四季度重点任务的推进节奏。',
+                reviewNeeded: false,
+                revision: 1,
+                suggestions: []
+            },
+            {
+                ordinal: 2,
+                startMs: 28500,
+                endMs: 49000,
+                state: 'ready',
+                text: '请各部门在下周三前完成匹沃系统的数据核对并提交汇总表。',
+                originalText: '请各部门在下周三前完成匹沃系统的数据核对并提交汇总表。',
+                reviewNeeded: true,
+                revision: 0,
+                suggestions: [{ wrong: '匹沃', correct: 'Pivot', project: '年度会议', shared: false }]
+            }
+        ];
+        const mockTerms = [
+            { id: 'term-1', wrong: '匹沃', correct: 'Pivot', project: '年度会议', language: 'zh-CN', status: 'personal' },
+            { id: 'term-2', wrong: '纪要表', correct: '会议纪要', project: '', language: 'zh-CN', status: 'shared' }
+        ];
+
+        window.Pivot = {
+            legacy: {
+                currentUser: { id: 'user-1' },
+                showToast() {},
+                renderWorkspacePagination(el) { if (el) el.replaceChildren(); }
+            },
+            exposeModule(name, api) { modules[name] = api; },
+            moduleApi(name) {
+                if (name === 'workspaces.apps') {
+                    return {
+                        setStoredAppsActiveApp() {},
+                        setAppsTitle(title, desc) {
+                            document.getElementById('apps-workspace-title').textContent = title;
+                            document.getElementById('apps-workspace-desc').textContent = desc;
+                        }
+                    };
+                }
+                return modules[name];
+            },
+            api: {
+                async fetch(url) {
+                    let payload = {};
+                    if (url.includes('/capabilities')) {
+                        payload = { available: true, languages: ['auto', 'zh-CN', 'yue-HK'], canReview: true };
+                    } else if (url.includes('/jobs/job-1/segments')) {
+                        payload = { segments: mockSegments, total: mockSegments.length, limit: 20, page: 1 };
+                    } else if (url.includes('/jobs/job-1')) {
+                        payload = { job: mockJobDetail };
+                    } else if (url.includes('/jobs?')) {
+                        payload = { jobs: mockJobs, total: mockJobs.length, limit: 20, page: 1 };
+                    } else if (url.includes('/dictionary?')) {
+                        payload = { terms: mockTerms };
+                    }
+                    return { ok: true, async json() { return payload; } };
+                }
+            }
+        };
+        new Function(scriptText)();
+    }, transcriptionJs);
+
+    await page.evaluate(() => window.Pivot.moduleApi('apps.transcription').open());
+    await page.waitForSelector('#transcription-jobs tr');
+    return page;
+}
+
+test('转写上传仅提交一次，列表刷新与上传回包不覆盖详情快照，详情失败可原地重试', async t => {
+    const browser = await launchBrowser();
+    t.after(() => browser.close());
+    const page = await openWorkbench(browser);
+    await page.evaluate(() => {
+        const original = window.Pivot.api.fetch;
+        const state = window.testState = { posts: 0 };
+        window.Pivot.api.fetch = async (url, options) => {
+            if (options?.method === 'POST') {
+                state.posts++;
+                state.filename = options.body.get('file').name;
+                await new Promise(resolve => { state.upload = resolve; });
+            }
+            if (url.includes('segments?')) {
+                if (state.fail) throw new Error('模拟连接失败');
+                if (!state.details) await new Promise(resolve => { state.details = resolve; });
+                const data = await (await original(url)).json();
+                data.job = { id: 'job-1', filename: '同一快照.wav', status: 'completed', ready: 2, processed: 2, total: 2 };
+                return { ok: true, json: async () => data };
+            }
+            return original(url, options);
+        };
+    });
+    const action = name => page.locator(`button[data-transcription-action="${name}"]:visible`).first();
+    await page.locator('#transcription-file-input').setInputFiles({ name: '测试.wav', mimeType: 'audio/wav', buffer: Buffer.from('音频') });
+    await page.locator('#transcription-submit').click();
+    await page.waitForFunction(() => Boolean(window.testState.upload));
+    await action('refresh').click();
+    assert.equal(await page.locator('#transcription-submit').isDisabled(), true);
+    assert.equal(await page.locator('#transcription-file-input').isDisabled(), true);
+    await page.evaluate(() => document.getElementById('transcription-upload').requestSubmit());
+    await action('open').click();
+    await page.waitForFunction(() => Boolean(window.testState.details));
+    await page.evaluate(() => window.testState.upload());
+    await page.waitForFunction(() => !document.getElementById('transcription-submit').disabled);
+    assert.deepEqual(await page.evaluate(() => [window.testState.posts, window.testState.filename]), [1, '测试.wav']);
+    await page.evaluate(() => window.testState.details());
+    await page.waitForSelector('#transcription-segments tr', { timeout: 3000 });
+    assert.equal(await page.locator('#transcription-detail-title').textContent(), '同一快照.wav');
+    await action('list').click();
+    await page.evaluate(() => { window.testState.fail = true; });
+    await action('open').click();
+    await page.waitForSelector('#transcription-job-status .is-danger');
+    assert.equal(await action('export').isDisabled(), true);
+    await page.evaluate(() => { window.testState.fail = false; });
+    await action('refresh-detail').click();
+    await page.waitForSelector('#transcription-segments tr', { timeout: 3000 });
+    assert.equal(await action('export').isEnabled(), true);
+});
+
+test('保存时锁定整份转写修订，失败保留输入，用户取消离开有效，强制挂起清空', async t => {
+    const browser = await launchBrowser();
+    t.after(() => browser.close());
+    const page = await openWorkbench(browser);
+    await page.evaluate(() => {
+        const original = window.Pivot.api.fetch;
+        window.Pivot.api.fetch = async (url, options) => {
+            if (options?.method === 'PATCH') {
+                await new Promise(resolve => { window.finishSave = resolve; });
+                return { ok: false, json: async () => ({ error: '修订冲突' }) };
+            }
+            return original(url, options);
+        };
+    });
+    await page.locator('#transcription-jobs [data-transcription-action="open"]').first().click();
+    await page.locator('#transcription-segments [data-transcription-action="edit"]').first().click();
+    const field = page.getByLabel('修订文字');
+    await field.fill('保留这份草稿');
+    await page.getByRole('button', { name: '保存修订' }).click();
+    await page.waitForFunction(() => Boolean(window.finishSave));
+    assert.equal(await field.isDisabled(), true);
+    assert.equal(await page.getByLabel('纠错用途').isDisabled(), true);
+    assert.equal(await page.evaluate(() => window.Pivot.moduleApi('apps.transcription').leave()), false);
+    await page.evaluate(() => window.finishSave());
+    await page.waitForSelector('#transcription-edit textarea:enabled');
+    page.once('dialog', dialog => dialog.dismiss());
+    assert.equal(await page.evaluate(() => window.Pivot.moduleApi('apps.transcription').leave()), false);
+    assert.equal(await field.inputValue(), '保留这份草稿');
+    await page.evaluate(() => window.Pivot.moduleApi('apps.transcription').suspend());
+    assert.equal(await field.inputValue(), '');
+});
+
+test('管理员可切到共享词条末页并撤销最后一项，空末页自动回退', async t => {
+    const browser = await launchBrowser();
+    t.after(() => browser.close());
+    const page = await openWorkbench(browser);
+    await page.evaluate(() => {
+        const original = window.Pivot.api.fetch;
+        let total = 261;
+        window.Pivot.legacy.renderWorkspacePagination = (el, options) => {
+            if (el.id === 'transcription-term-pages') window.termPage = options;
+        };
+        window.Pivot.api.fetch = async (url, options) => {
+            if (url.endsWith('/dictionary/261/review') && JSON.parse(options.body).decision === 'disabled') {
+                total--;
+                return { ok: true };
+            }
+            if (!url.includes('shared=true')) return original(url, options);
+            const pageNumber = Number(new window.URL(url, 'http://localhost').searchParams.get('page'));
+            const terms = Array.from({ length: Math.min(20, Math.max(0, total - (pageNumber - 1) * 20)) }, (_, i) => ({
+                id: (pageNumber - 1) * 20 + i + 1, wrong: '原词', correct: '新词', project: '项目', language: 'zh-CN', status: 'shared'
+            }));
+            return { ok: true, json: async () => ({ terms, total, page: pageNumber, limit: 20 }) };
+        };
+    });
+    await page.locator('.transcription-dict-entry-btn').click();
+    await page.locator('#transcription-shared-button').click();
+    await page.waitForFunction(() => window.termPage?.total === 261);
+    await page.evaluate(() => window.termPage.onPageChange(14));
+    await page.waitForFunction(() => window.termPage.page === 14);
+    const buttons = page.locator('#transcription-terms button');
+    page.once('dialog', dialog => dialog.accept());
+    await buttons.last().click();
+    await page.waitForFunction(() => window.termPage.total === 260 && window.termPage.page === 13);
+    assert.equal(await buttons.count(), 20);
+    assert.equal(await buttons.last().getAttribute('data-value'), '260');
+});
+
 test('音视频转写工作台全高布局、控件对齐、三视图切换、暗色模式与窄屏适配', async () => {
     const browser = await launchBrowser();
     const shotDir = process.env.TRANSCRIPTION_SHOT_DIR || '';
     try {
-        const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-        await page.setContent(buildWorkbenchHtml());
-
-        await page.evaluate(scriptText => {
-            const modules = {};
-            const now = new Date('2026-12-09T10:30:00+08:00').toISOString();
-            const mockJobs = [
-                { id: 'job-1', filename: '2026年度工作部署会议录音.m4a', project: '年度会议', status: 'completed', processed: 18, total: 18, updatedAt: now },
-                { id: 'job-2', filename: '项目复盘访谈实录_粤语版.mp4', project: '项目复盘', status: 'partial', processed: 9, total: 12, updatedAt: now }
-            ];
-            const mockJobDetail = {
-                id: 'job-1',
-                filename: '2026年度工作部署会议录音.m4a',
-                project: '年度会议',
-                status: 'completed',
-                processed: 18,
-                total: 18,
-                durationMs: 1842000,
-                failed: 0,
-                review: 1,
-                preview: true,
-                ready: true
-            };
-            const mockSegments = [
-                {
-                    ordinal: 1,
-                    startMs: 12000,
-                    endMs: 28500,
-                    state: 'ready',
-                    text: '各位同事上午好，今天我们重点同步一下第四季度重点任务的推进节奏。',
-                    originalText: '各位同事上午好，今天我们重点同步一下第四季度重点任务的推进节奏。',
-                    reviewNeeded: false,
-                    revision: 1,
-                    suggestions: []
-                },
-                {
-                    ordinal: 2,
-                    startMs: 28500,
-                    endMs: 49000,
-                    state: 'ready',
-                    text: '请各部门在下周三前完成匹沃系统的数据核对并提交汇总表。',
-                    originalText: '请各部门在下周三前完成匹沃系统的数据核对并提交汇总表。',
-                    reviewNeeded: true,
-                    revision: 0,
-                    suggestions: [{ wrong: '匹沃', correct: 'Pivot', project: '年度会议', shared: false }]
-                }
-            ];
-            const mockTerms = [
-                { id: 'term-1', wrong: '匹沃', correct: 'Pivot', project: '年度会议', language: 'zh-CN', status: 'personal' },
-                { id: 'term-2', wrong: '纪要表', correct: '会议纪要', project: '', language: 'zh-CN', status: 'shared' }
-            ];
-
-            window.Pivot = {
-                legacy: {
-                    currentUser: { id: 'user-1' },
-                    showToast() {},
-                    renderWorkspacePagination(el) { if (el) el.replaceChildren(); }
-                },
-                exposeModule(name, api) { modules[name] = api; },
-                moduleApi(name) {
-                    if (name === 'workspaces.apps') {
-                        return {
-                            setStoredAppsActiveApp() {},
-                            setAppsTitle(title, desc) {
-                                document.getElementById('apps-workspace-title').textContent = title;
-                                document.getElementById('apps-workspace-desc').textContent = desc;
-                            }
-                        };
-                    }
-                    return modules[name];
-                },
-                api: {
-                    async fetch(url) {
-                        let payload = {};
-                        if (url.includes('/capabilities')) {
-                            payload = { available: true, languages: ['auto', 'zh-CN', 'yue-HK'], canReview: true };
-                        } else if (url.includes('/jobs/job-1/segments')) {
-                            payload = { segments: mockSegments, total: mockSegments.length, limit: 20, page: 1 };
-                        } else if (url.includes('/jobs/job-1')) {
-                            payload = { job: mockJobDetail };
-                        } else if (url.includes('/jobs?')) {
-                            payload = { jobs: mockJobs, total: mockJobs.length, limit: 20, page: 1 };
-                        } else if (url.includes('/dictionary?')) {
-                            payload = { terms: mockTerms };
-                        }
-                        return { ok: true, async json() { return payload; } };
-                    }
-                }
-            };
-            new Function(scriptText)();
-        }, transcriptionJs);
-
-        await page.evaluate(() => window.Pivot.moduleApi('apps.transcription').open());
-        await page.waitForSelector('#transcription-jobs tr');
+        const page = await openWorkbench(browser);
 
         const listMetrics = await page.evaluate(() => {
             const viewRect = document.getElementById('transcription-view').getBoundingClientRect();
@@ -408,7 +531,7 @@ test('生产环境缓存旧版转写模板时自动自愈升级为新版双栏�
         const html = buildWorkbenchHtml().replace(transcriptionHtml, legacyMarkup);
         await page.setContent(html);
 
-        await page.evaluate(scriptText => {
+        await page.evaluate(({ scriptText, templateHtml }) => {
             const modules = {};
             window.Pivot = {
                 html: {
@@ -438,6 +561,7 @@ test('生产环境缓存旧版转写模板时自动自愈升级为新版双栏�
                 },
                 api: {
                     async fetch(url) {
+                        if (url === '/chat/partials/workspaces/apps-transcription.html') return { ok: true, text: async () => templateHtml };
                         const payload = url.includes('/capabilities')
                             ? { available: true, languages: ['auto', 'zh-CN', 'yue-HK'], canReview: false }
                             : { jobs: [], total: 0, limit: 20, page: 1 };
@@ -446,7 +570,7 @@ test('生产环境缓存旧版转写模板时自动自愈升级为新版双栏�
                 }
             };
             new Function(scriptText)();
-        }, transcriptionJs);
+        }, { scriptText: transcriptionJs, templateHtml: transcriptionHtml });
 
         await page.evaluate(() => window.Pivot.moduleApi('apps.transcription').open());
         await page.waitForSelector('.transcription-empty-state');
@@ -466,7 +590,7 @@ test('生产环境缓存旧版转写模板时自动自愈升级为新版双栏�
             };
         });
 
-        assert.equal(upgraded.layoutVersion, '2');
+        assert.equal(upgraded.layoutVersion, '3');
         assert.equal(upgraded.hasDropzone, true);
         assert.equal(upgraded.thCount, 6);
         assert.equal(upgraded.twoColumns, true, '旧版缓存模板应被自动升级为左右双栏布局');

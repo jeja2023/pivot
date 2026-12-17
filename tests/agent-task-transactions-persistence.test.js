@@ -415,6 +415,26 @@ test('persisted transaction creates compensation records and requires all compen
     }
 });
 
+test('显式时间预算耗尽时并发收尾只推进一次部分验收，不提交副作用', async () => {
+    const { run, user } = await createRun('partial-timeout');
+    try {
+        const transaction = await createTaskTransaction({ run, user, taskContract: {} });
+        await transitionTaskTransaction(transaction.id, user, 'executing');
+        const metadata = { taskTransactionId: transaction.id };
+        await patchRunMetadata(run.id, metadata);
+        const finish = () => verifyAndRecordTaskOutcome({
+            runId: run.id, run: { ...run, metadata }, user, partial: true,
+            reason: '任务已达到明确指定的时间预算。', answer: '已保留部分结果。', observations: [],
+            setRunMetadata: (id, patch) => patchRunMetadata(id, patch)
+        });
+        const reports = await Promise.all([finish(), finish()]);
+        for (const report of reports) assert.equal(report.taskTransaction.status, 'partial');
+        assert.equal((await getTaskTransactionForUser(transaction.id, user)).status, 'partial');
+    } finally {
+        await execute('DELETE FROM agent_runs WHERE id = ?', [run.id]);
+    }
+});
+
 test('independent verification automatically commits only an effect-free transaction', async () => {
     const { run, user } = await createRun('verification');
     try {

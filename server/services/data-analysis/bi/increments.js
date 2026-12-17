@@ -43,7 +43,15 @@ async function appendDatasetVersion({ user, datasetId, file, input = {}, fault }
         const original = path.join(root, `input${ext}`);
         await fs.copyFile(await objects.verify(inputObject), original);
         const ingest = await ingestUpload({ stagingDir: root, datasetDir: root, file: { ...file, path: original }, ext });
-        if (columns.length !== ingest.columns.length || columns.some((column, index) => column.key !== ingest.columns[index]?.key)) throw biError('ANALYSIS_INCREMENTAL_SCHEMA_MISMATCH', '增量字段数量或顺序与当前数据集不一致，请先统一字段。', 409);
+        // c_1 等内部键按位置生成，不能作为两份文件的业务列身份。
+        const header = column => String(column.sourceKey ?? column.name ?? '').trim();
+        const expected = columns.map(header), incoming = ingest.columns.map(header);
+        if (columns.length !== ingest.columns.length || columns.length !== Number(ingest.sourceColumnCount)
+            || new Set(expected).size !== columns.length || new Set(incoming).size !== incoming.length
+            || columns.some((column, index) => column.key !== ingest.columns[index].key || !expected[index]
+                || expected[index].length > 80 || expected[index] !== incoming[index])) {
+            throw biError('ANALYSIS_INCREMENTAL_SCHEMA_MISMATCH', '追加文件表头必须与原表名称、数量和顺序一致，不能含空白、重名或超过八十字的字段。请核对后重新上传。', 409);
+        }
         const output = path.join(root, 'merged.parquet'), rowCount = Number(dataset.row_count) + Number(ingest.rowCount);
         const { instance, connection } = await createDuckConnection();
         try {

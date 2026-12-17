@@ -8,28 +8,30 @@
     const toast = (...args) => app.toast(...args);
     const guardButton = (...args) => app.guardButton(...args);
 
-    // 将数据比对结果导出为差异 Excel (含相同项、仅在A表、仅在B表和差异项，空白除外)
-    async function exportCompareToExcel() {
+    // 只提交已经核对过的来源、字段及版本，服务端重算完整文件。
+    async function exportCompareToExcel(format = 'xlsx') {
         const result = state.compare;
         if (!result) return;
-        
+        const current = app.captureRequest('compare-download');
         try {
-            setBusy(true, '正在生成比对结果Excel...');
+            setBusy(true, '正在生成完整比对结果…');
             const res = await apiFetch(`${API}/compare/export`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(result)
+                body: JSON.stringify({ config: result.config, format })
             });
-            if (!res.ok) throw new Error('导出失败');
+            if (!res.ok) throw new Error((await res.json().catch(() => ({}))).error || '导出失败');
             const blob = await res.blob();
+            if (state.compare !== result || !current()) return;
             const url = URL.createObjectURL(blob);
             const link = document.createElement('a');
             link.href = url;
-            link.setAttribute('download', `数据比对差异结果-${Date.now()}.xlsx`);
+            link.setAttribute('download', `数据比对差异结果-${Date.now()}.${format}`);
             link.style.visibility = 'hidden';
             document.body.appendChild(link);
             link.click();
             document.body.removeChild(link);
+            URL.revokeObjectURL(url);
         } catch (e) {
             toast(e && e.message ? e.message : '导出失败', 'error');
         } finally {
@@ -51,14 +53,16 @@
             return;
         }
         await guardButton('data-analysis-run-compare', '比对中…', async () => {
-            const current = app.captureRequest('compare', () => ['data-analysis-compare-left', 'data-analysis-compare-right', 'data-analysis-compare-left-key', 'data-analysis-compare-right-key', 'data-analysis-compare-field'].map(id => document.getElementById(id)?.value || '').join('\0'));
+            const current = app.captureRequest('compare', () => ['data-analysis-compare-left', 'data-analysis-compare-right', 'data-analysis-compare-left-key', 'data-analysis-compare-right-key', 'data-analysis-compare-field', 'data-analysis-compare-right-field'].map(id => document.getElementById(id)?.value || '').join('\0'));
             const payload = {
                 leftDatasetId: leftId,
                 rightDatasetId: rightId,
                 leftKey: leftKey,
                 rightKey: rightKey,
-                compareField: document.getElementById('data-analysis-compare-field')?.value || ''
+                compareField: document.getElementById('data-analysis-compare-field')?.value || '',
+                rightCompareField: document.getElementById('data-analysis-compare-right-field')?.value || ''
             };
+            if (payload.compareField && !payload.rightCompareField) return toast('请选择右侧对应字段。', 'warning');
             const data = await fetchJson(`${API}/compare`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -79,15 +83,17 @@
         }
         const result = state.compare;
         PivotSafeHtml.setHtml(box, `
-            <div style="display: flex; justify-content: flex-end; margin: 12px 10px 6px;">
-                <button id="data-analysis-compare-export-btn" class="btn-secondary" type="button" style="height: 30px; padding: 0 12px; border-radius: 6px; font-size: 0.8rem; font-weight: 700; border: 1px solid rgba(148, 163, 184, 0.3); cursor: pointer;">导出结果</button>
+            <div class="data-analysis-inline-actions">
+                <span>共同主键 ${fmtNumber(result.matched)} 项。每类预览前 30 项，点击查看分页明细。</span>
+                ${result.excelAvailable ? '<button id="data-analysis-compare-export-btn" class="btn-secondary" type="button">导出完整 Excel</button>' : ''}
+                <button id="data-analysis-compare-csv" class="btn-secondary" type="button">导出完整 CSV</button>
             </div>
             ${renderDuplicateKeys(result)}
             <div class="data-analysis-compare-lists">
-                ${renderCompareList(`相同项 (${fmtNumber(result.matched)})`, result.matchedKeys || [], 'matched')}
-                ${renderCompareList(`仅左侧存在 (${fmtNumber(result.onlyLeft?.length || 0)})`, result.onlyLeft, 'onlyLeft')}
-                ${renderCompareList(`仅右侧存在 (${fmtNumber(result.onlyRight?.length || 0)})`, result.onlyRight, 'onlyRight')}
-                ${renderChangedList(`字段差异 (${fmtNumber(result.changed?.length || 0)})`, result.changed)}
+                ${renderCompareList(`相同项 (${fmtNumber(result.counts.matchedKeys)})`, result.matchedKeys || [], 'matched')}
+                ${renderCompareList(`仅左侧存在 (${fmtNumber(result.counts.onlyLeft)})`, result.onlyLeft, 'onlyLeft')}
+                ${renderCompareList(`仅右侧存在 (${fmtNumber(result.counts.onlyRight)})`, result.onlyRight, 'onlyRight')}
+                ${renderChangedList(`字段差异 (${fmtNumber(result.counts.changed)})`, result.changed)}
             </div>
         `);
     }
@@ -101,8 +107,8 @@
             <div class="data-analysis-compare-warning">
                 <strong>主键存在重复值，已按主键聚合后比对</strong>
                 <div>
-                    ${left.length ? `<section><em>左侧重复</em>${renderItems(left)}</section>` : ''}
-                    ${right.length ? `<section><em>右侧重复</em>${renderItems(right)}</section>` : ''}
+                    ${left.length ? `<section><button type="button" class="btn-secondary" data-compare-type="duplicateLeft">左侧重复 (${fmtNumber(result.counts.duplicateLeft)})</button>${renderItems(left)}</section>` : ''}
+                    ${right.length ? `<section><button type="button" class="btn-secondary" data-compare-type="duplicateRight">右侧重复 (${fmtNumber(result.counts.duplicateRight)})</button>${renderItems(right)}</section>` : ''}
                 </div>
             </div>
         `;
@@ -111,7 +117,7 @@
     function renderCompareList(title, rows = [], type = '') {
         return `
             <section data-compare-type="${esc(type)}">
-                <strong>${esc(title)}</strong>
+                <button type="button" class="btn-secondary">${esc(title)}</button>
                 <div>${rows.slice(0, 30).map(row => `<span>${esc(row.key)}</span>`).join('') || '<em>无</em>'}</div>
             </section>
         `;
@@ -120,7 +126,7 @@
     function renderChangedList(title, rows = []) {
         return `
             <section data-compare-type="changed">
-                <strong>${esc(title)}</strong>
+                <button type="button" class="btn-secondary">${esc(title)}</button>
                 <div>${rows.slice(0, 30).map(row => `
                     <span>${esc(row.key)}：${esc(row.leftValue)} → ${esc(row.rightValue)}</span>
                 `).join('') || '<em>无</em>'}</div>
@@ -128,50 +134,37 @@
         `;
     }
 
-    function showCompareDetailModal(type) {
+    function showCompareDetailModal(type, result = state.compare) {
         const modal = document.getElementById('data-analysis-compare-modal');
         const titleEl = document.getElementById('data-analysis-compare-modal-title');
         const contentEl = document.getElementById('data-analysis-compare-modal-content');
         if (!modal || !titleEl || !contentEl || !state.compare) return;
 
-        const result = state.compare;
-        let title = '';
-        let htmlContent = '';
-
-        if (type === 'matched') {
-            title = `相同项明细 (${result.matched})`;
-            const list = result.matchedKeys || [];
-            htmlContent = list.map(item => `<div class="compare-modal-item">${esc(item.key)}</div>`).join('') || '<div class="compare-modal-empty">无数据</div>';
-        } else if (type === 'onlyLeft') {
-            title = `仅左侧存在明细 (${result.onlyLeft?.length || 0})`;
-            const list = result.onlyLeft || [];
-            htmlContent = list.map(item => `<div class="compare-modal-item">${esc(item.key)}</div>`).join('') || '<div class="compare-modal-empty">无数据</div>';
-        } else if (type === 'onlyRight') {
-            title = `仅右侧存在明细 (${result.onlyRight?.length || 0})`;
-            const list = result.onlyRight || [];
-            htmlContent = list.map(item => `<div class="compare-modal-item">${esc(item.key)}</div>`).join('') || '<div class="compare-modal-empty">无数据</div>';
-        } else if (type === 'changed') {
-            title = `字段差异明细 (${result.changed?.length || 0})`;
-            const list = result.changed || [];
-            const compareField = result.compareField || '对比字段';
-            htmlContent = `
-                <table class="data-table compact-table data-analysis-result-table" style="width: 100%; table-layout: fixed; margin: 0;">
-                    <thead>
-                        <tr><th style="width: 40%; text-align: left;">主键</th><th style="width: 30%; text-align: left;">左侧值 (${esc(compareField)})</th><th style="width: 30%; text-align: left;">右侧值 (${esc(compareField)})</th></tr>
-                    </thead>
-                    <tbody>
-                        ${list.map(item => `
-                            <tr>
-                                <td style="word-break: break-all; text-align: left;"><strong>${esc(item.key)}</strong></td>
-                                <td style="color: #dc2626; font-weight: 700; word-break: break-all; text-align: left;">${esc(item.leftValue)}</td>
-                                <td style="color: #16a34a; font-weight: 700; word-break: break-all; text-align: left;">${esc(item.rightValue)}</td>
-                            </tr>
-                        `).join('') || '<tr><td colspan="3" style="text-align: center;">无差异</td></tr>'}
-                    </tbody>
-                </table>
-            `;
-        }
-
+        const initial = state.compare;
+        const section = type === 'matched' ? 'matchedKeys' : type;
+        const total = result.counts[section];
+        const list = result[section] || [];
+        const names = { matched: '相同项', onlyLeft: '仅左侧存在', onlyRight: '仅右侧存在', changed: '字段差异', duplicateLeft: '左表重复键', duplicateRight: '右表重复键' };
+        const title = `${names[type]}明细 (${fmtNumber(total)})`;
+        const headings = type === 'changed' ? ['主键', `左侧值（${result.compareField}）`, `右侧值（${result.rightCompareField}）`]
+            : type.startsWith('duplicate') ? ['主键', '出现次数'] : ['主键'];
+        const htmlContent = list.length ? `<div class="table-container"><table class="data-table compact-table">
+            <thead><tr>${headings.map(label => `<th>${esc(label)}</th>`).join('')}</tr></thead>
+            <tbody>${list.map(item => `<tr><td>${esc(item.key)}</td>${type === 'changed'
+                ? `<td>${esc(item.leftValue)}</td><td>${esc(item.rightValue)}</td>` : item.count ? `<td>${fmtNumber(item.count)}</td>` : ''}</tr>`).join('')}</tbody>
+            </table></div>` : '<div class="compare-modal-empty">无数据</div>';
+        const pager = document.getElementById('data-analysis-compare-pagination');
+        const current = app.captureRequest('compare-page');
+        if (pager) window.Pivot.legacy.renderWorkspacePagination?.(pager, {
+            total, page: result.page, limit: result.pageSize,
+            onPageChange: async page => {
+                try {
+                    const data = await fetchJson(`${API}/compare`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ ...initial.config, page }) });
+                    if (current() && initial === state.compare && !modal.classList.contains('hidden')) showCompareDetailModal(type, data);
+                } catch (error) { if (current()) toast(error.message, 'error'); }
+            }
+        });
         titleEl.textContent = title;
         PivotSafeHtml.setHtml(contentEl, htmlContent);
         modal.classList.remove('hidden');

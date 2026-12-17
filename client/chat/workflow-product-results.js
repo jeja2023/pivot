@@ -4,11 +4,16 @@
     let timer = null;
     let sequence = 0;
     let resultReturnFocus = null;
+    let allowOpen = false;
+    let historyRequest = null;
+    let historyScope = '';
+    let historyPage = 0;
+    let hasOlder = false;
     const sessions = new Map();
     const bridge = () => window.Pivot?.moduleApi?.('agent.workflowBridge') || {};
     const escape = text => window.Pivot?.legacy?.PivotSafeHtml?.escapeHtml?.(String(text ?? '')) ?? String(text ?? '');
     const parse = value => { if (value && typeof value === 'object') return value; try { return JSON.parse(value || '{}'); } catch (_) { return {}; } };
-    const statusNames = { queued: '已排队', running: '运行中', executing: '执行中', observing: '观察中', diagnosing: '诊断中', replanning: '重新规划', resuming: '恢复中', planning: '规划中', needs_input: '需要补充', awaiting_commit: '等待提交', paused: '已暂停', waiting_approval: '等待审批', partial: '部分完成', completed: '已完成', error: '失败', cancelled: '已取消', completed_with_errors: '部分完成', waiting_delay: '等待延时', verifying: '正在验收' };
+    const statusNames = { queued: '已排队', running: '运行中', executing: '执行中', observing: '观察中', diagnosing: '诊断中', replanning: '重新规划', resuming: '恢复中', planning: '规划中', needs_input: '需要补充', awaiting_commit: '等待提交', paused: '已暂停', awaiting_approval: '等待审批', approval_required: '等待审批', waiting_approval: '等待审批', partial: '部分完成', completed: '已完成', error: '失败', cancelled: '已取消', completed_with_errors: '部分完成', waiting_delay: '等待延时', verifying: '正在验收' };
 
     function getStatusSvg(status, size = 14) {
         const s = size;
@@ -57,6 +62,8 @@
             case 'debug':
                 return '▶';
             case 'queued':
+            case 'awaiting_approval':
+            case 'approval_required':
             case 'waiting_approval':
             case 'waiting_delay':
                 return '⏱';
@@ -128,26 +135,39 @@
                 html = allItems.map(([id, item]) => `<option value="${escape(id)}" ${id === selectedKey ? 'selected' : ''}>${escape(formatOptionLabel(id, item))}</option>`).join('');
             }
         }
+        if (historyPage > 1) html += '<option value="history:newer">上一页运行记录</option>';
+        if (hasOlder) html += '<option value="history:older">下一页运行记录</option>';
         return html;
     }
 
-    let loadingHistory = false;
-    async function loadHistory(workflowId, workflowName, currentKey) {
-        if (loadingHistory || !bridge()?.request) return;
-        loadingHistory = true;
+    function currentScope() {
+        const id = bridge().current?.()?.id;
+        const key = window.Pivot.moduleApi('agent.workflowDrafts')?.current?.()?.key;
+        return id ? 'workflowId=' + encodeURIComponent(id) : key ? 'workflowDraftKey=' + encodeURIComponent(key) : '';
+    }
+
+    async function loadHistory(currentKey, page = 1) {
+        const scope = currentScope();
+        if (!scope || !bridge().request || historyRequest || (scope === historyScope && page === historyPage)) return;
+        const owner = bridge().userId?.();
+        const ticket = {};
+        historyRequest = ticket;
         try {
-            const response = await bridge().request('/agents/runs?includePreview=true&runType=workflow&limit=30');
+            const response = await bridge().request(`/agents/runs?includePreview=true&runType=workflow&limit=30&page=${page}&${scope}`);
             if (!response?.ok) return;
             const result = await response.json();
+            if (ticket !== historyRequest || owner !== bridge().userId?.() || scope !== currentScope()) return;
+            historyScope = scope;
+            historyPage = page;
+            hasOlder = page * 30 < Number(result.total || 0);
+            for (const [id, item] of sessions) if (item.isHistoryStub && id !== activeRun) sessions.delete(id);
             const runs = result?.data || [];
             let added = 0;
             runs.forEach(candidate => {
                 const meta = parse(candidate.metadata);
-                const candWfId = meta.workflowId || meta.workflowEditorId;
-                const candWfName = meta.workflowName;
-                const matches = (workflowId && candWfId && String(candWfId) === String(workflowId)) ||
-                    (workflowName && (candWfName === workflowName || candidate.title?.includes(workflowName)));
-                if (!matches) return;
+                const id = meta.workflowId || meta.workflowEditorId;
+                if (scope !== (id ? 'workflowId=' + encodeURIComponent(id) :
+                    'workflowDraftKey=' + encodeURIComponent(meta.workflowDraftKey || ''))) return;
                 if (!sessions.has(candidate.id)) {
                     let src = '工作流运行';
                     if (meta.workflowRunSource === 'preview' || candidate.title?.startsWith('预览运行')) {
@@ -181,7 +201,7 @@
         } catch (_) {
             /* 历史记录获取异常不阻断当前运行结果呈现 */
         } finally {
-            loadingHistory = false;
+            if (historyRequest === ticket) historyRequest = null;
         }
     }
 
@@ -295,6 +315,11 @@
         [...panel.querySelectorAll('details')].forEach((item, index) => { item.open = disclosure[index] || false; });
         panel.querySelector('[data-result-history]')?.addEventListener('change', async event => {
             const val = event.target.value;
+            if (val === 'history:newer' || val === 'history:older') {
+                event.target.value = key;
+                await loadHistory(key, historyPage + (val === 'history:older' ? 1 : -1));
+                return;
+            }
             const saved = sessions.get(val);
             if (!saved) return;
             if (saved.run) void watch(saved.run, saved.source);
@@ -309,11 +334,17 @@
             if (!core) return;
             const currentSpec = bridge().spec?.() || {};
             const currentInputs = bridge().inputs?.() || {};
-            core.setDagNodeTestContext(currentSpec, currentInputs);
             const issue = reuseIssue(run, currentSpec, currentInputs);
             const toastFn = window.Pivot?.legacy?.showToast || (typeof showToast === 'function' ? showToast : null);
 
             const completedNodes = (nodes || []).filter(node => node.status === 'completed' && node.output !== undefined);
+            const mismatch = issue || (completedNodes.some(node => node.output?.__partial || node.output?.structuredContent?.__partial ||
+                node.output_complete === false || node.output?.outputComplete === false) ? '历史结果不完整，请重新测试。' : '');
+            if (mismatch) {
+                window.Pivot.moduleApi('agent.workflowExperience')?.status?.(mismatch, 'warning');
+                toastFn?.(mismatch, 'warning');
+                return;
+            }
             if (!completedNodes.length) {
                 const msg = '当前运行结果中没有已完成的步骤输出可供复用。';
                 window.Pivot?.moduleApi?.('agent.workflowExperience')?.status?.(msg, 'warning');
@@ -321,6 +352,7 @@
                 return;
             }
 
+            core.setDagNodeTestContext(currentSpec, currentInputs);
             completedNodes.forEach(node => {
                 const key = node.node_key || node.id;
                 core.setDagNodeTestOutput(key, { output: node.output, source: 'history', expiresAt: Date.now() + 900000, runId: run?.id });
@@ -341,15 +373,9 @@
                 }, 2500);
             }
 
-            if (issue) {
-                const warnMsg = `已将 ${completedNodes.length} 个节点结果注入草稿用于调试（提示：${issue}）`;
-                window.Pivot?.moduleApi?.('agent.workflowExperience')?.status?.(warnMsg, 'warning');
-                if (toastFn) toastFn(warnMsg, 'info');
-            } else {
-                const successMsg = `已成功将 ${completedNodes.length} 个节点的历史运行结果注入当前草稿用于调试！`;
-                window.Pivot?.moduleApi?.('agent.workflowExperience')?.status?.(successMsg);
-                if (toastFn) toastFn(successMsg, 'success');
-            }
+            const successMsg = `已将 ${completedNodes.length} 个节点的历史结果用于当前草稿调试。`;
+            window.Pivot.moduleApi('agent.workflowExperience')?.status?.(successMsg);
+            toastFn?.(successMsg, 'success');
         });
         panel.querySelector('[data-result-retry]')?.addEventListener('click', async event => {
             if (!run) return;
@@ -375,17 +401,12 @@
             });
         }
 
-        const meta = parse(run?.metadata);
-        const curWf = bridge()?.current?.();
-        const curDraft = window.Pivot?.moduleApi?.('agent.workflowDrafts')?.current?.();
-        const wfId = curWf?.id || curDraft?.workflow_id || meta?.workflowId || meta?.workflowEditorId;
-        const wfName = curWf?.name || curDraft?.name || meta?.workflowName;
-        if (wfId || wfName) {
-            void loadHistory(wfId, wfName, key);
-        }
+        void loadHistory(key, historyPage || 1);
     }
     async function watch(run, source = '试运行草稿', { openModal = true } = {}) {
         stop(); activeRun = run.id;
+        allowOpen = openModal;
+        const owner = bridge().userId?.();
         const key = window.Pivot?.moduleApi?.('agent.workflowDrafts')?.current?.()?.key;
         try { if (key && bridge()?.userId) sessionStorage.setItem(`pivot.workflow.run.${bridge().userId()}.${key}`, JSON.stringify({ id: run.id, source })); } catch (_) { /* 无存储时仍可从运行历史恢复。 */ }
         const currentSequence = sequence;
@@ -394,23 +415,27 @@
             try {
                 const response = await bridge().request(`/agents/runs/${encodeURIComponent(activeRun)}`);
                 const detail = await response.json();
-                if (currentSequence !== sequence) return;
+                if (currentSequence !== sequence || owner !== bridge().userId?.()) return;
                 if (!response.ok) throw new Error(detail.error || '读取运行结果失败，可重试。');
                 const current = detail.run;
+                const delayed = current.status === 'awaiting_approval' && parse(current.metadata).pendingWorkflowDelay;
+                const displayed = delayed ? { ...current, status: 'waiting_delay' } : current;
                 const deliveries = (detail.dagNodes || []).filter(node => node.tool_name === 'workflow.output' && node.status === 'completed' && node.output !== undefined);
                 const output = deliveries.length ? { workflowDeliveries: deliveries.map(node => ({ title: node.title || node.node_key, output: node.output })) } : current.final_answer || undefined;
-                const inFlight = ['queued', 'running', 'planning', 'executing', 'observing', 'diagnosing', 'replanning', 'resuming', 'verifying', 'waiting_delay'].includes(current.status);
-                const shouldOpen = openModal || inFlight;
-                render({ title: '运行结果', source, output, input: parse(current.metadata).dagInputs, nodes: detail.dagNodes || [], run: current, error: current.error_message, openModal: shouldOpen });
-                if (inFlight) timer = setTimeout(poll, 1400);
-            } catch (error) { if (currentSequence === sequence) render({ title: '运行结果', source, error: error.message, run, openModal }); }
+                const inFlight = ['queued', 'running', 'planning', 'executing', 'observing', 'diagnosing', 'replanning', 'resuming', 'verifying', 'waiting_delay', 'awaiting_approval', 'approval_required', 'waiting_approval'].includes(current.status);
+                const shouldOpen = allowOpen;
+                render({ title: '运行结果', source, output, input: parse(current.metadata).dagInputs, nodes: detail.dagNodes || [], run: displayed, error: current.error_message, openModal: shouldOpen });
+                if (inFlight) timer = setTimeout(poll, current.status.includes('approval') ? 6000 : 1400);
+            } catch (error) { if (currentSequence === sequence && owner === bridge().userId?.()) render({ title: '运行结果', source, error: error.message, run, openModal: allowOpen }); }
         };
         await poll();
     }
-    function stop() { sequence += 1; clearTimeout(timer); }
+    function stop() { sequence += 1; clearTimeout(timer); historyRequest = null; }
     function nodeResult(node, data) { stop(); render({ title: `${node.title || node.id} · 测试结果`, source: '实际节点测试 · 当前草稿', output: data.output, input: data.resolvedInput }); }
     function reset() {
-        stop(); sessions.clear();
+        stop(); sessions.clear(); activeRun = null;
+        historyScope = ''; historyPage = 0; hasOlder = false;
+        document.getElementById('workflow-product-results')?.replaceChildren();
         close({ restoreFocus: false });
         const canvasViewBtn = document.getElementById('agent-dag-canvas-view-results');
         if (canvasViewBtn) canvasViewBtn.hidden = true;
@@ -418,6 +443,7 @@
     function open() {
         const panel = document.getElementById('workflow-product-results');
         if (!panel) return;
+        allowOpen = true;
         if (!panel.innerHTML.trim() && sessions.size > 0) {
             const first = sessions.values().next().value;
             if (first?.run) {
@@ -432,15 +458,12 @@
             if (panel.hidden) resultReturnFocus = document.activeElement;
             panel.hidden = false;
             panel.querySelector('.workflow-product-results-close')?.focus();
-            const curWf = bridge()?.current?.();
-            const curDraft = window.Pivot?.moduleApi?.('agent.workflowDrafts')?.current?.();
-            const wfId = curWf?.id || curDraft?.workflow_id;
-            const wfName = curWf?.name || curDraft?.name;
-            if (wfId || wfName) void loadHistory(wfId, wfName, activeRun);
+            void loadHistory(activeRun, historyPage || 1);
         }
     }
     function close({ restoreFocus = true } = {}) {
         const panel = document.getElementById('workflow-product-results');
+        allowOpen = false;
         if (panel) panel.hidden = true;
         if (restoreFocus && resultReturnFocus?.isConnected) resultReturnFocus.focus();
         resultReturnFocus = null;
@@ -450,10 +473,7 @@
             const uid = bridge()?.userId?.();
             const saved = uid ? JSON.parse(sessionStorage.getItem(`pivot.workflow.run.${uid}.${key}`) || 'null') : null;
             if (saved?.id) await watch({ id: saved.id }, saved.source, { openModal: false });
-            else {
-                const wfId = key.replace(/^(workflow-|new-)/, '');
-                if (wfId && !Number.isNaN(Number(wfId))) void loadHistory(wfId, '', '');
-            }
+            else void loadHistory('');
         } catch (_) { /* 无效记录不会阻断草稿。 */ }
     }
     window.Pivot.registerModule('agent.workflowResults', { watch, stop, reset, restore, render, valueHtml, nodeResult, reuseIssue, open, close });

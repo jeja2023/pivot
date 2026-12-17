@@ -284,3 +284,40 @@ test('公文真实导出预览、PDF 与 DOCX 下载保留发文要素且复用�
     const detail = await (await page.request.get(`/api/agents/artifacts/${latest.artifactId}/versions`)).json();
     expect(detail.versions || detail.data).toHaveLength(1);
 });
+
+test('公文仅修改附件、重命名和原样重导分别对应可追溯版本，旧窗口不能删除新稿', async ({ page }) => {
+    const headers = await login(page);
+    const url = '/api/apps/official-writing/documents/versions-' + Date.now();
+    const save = async (version, title, content) => {
+        const response = await page.request.put(url, { headers, data: { version, title, manualTitle: true, state: {
+            schemaVersion: 2, draft: '公文标题\n正文。', attachments: [{ id: 'one', name: '附件', content }]
+        } } });
+        expect(response.ok(), await response.text()).toBeTruthy();
+        return (await response.json()).document.version;
+    };
+    const bind = async version => {
+        const response = await page.request.post(url + '/export-artifact', { headers, data: { version } });
+        expect(response.ok(), await response.text()).toBeTruthy();
+        return (await response.json()).artifactId;
+    };
+    const first = await save(0, '原名称', '甲');
+    const id = await bind(first);
+    const next = await save(first, '原名称', '乙');
+    expect(await bind(next)).toBe(id);
+    const latest = await save(next, '新名称', '乙');
+    expect(await bind(latest)).toBe(id);
+    expect(await bind(latest)).toBe(id);
+    for (const data of [{}, { version: first }]) {
+        const response = await page.request.delete(url, { headers, data });
+        expect(response.status()).toBe(409);
+    }
+    const history = await (await page.request.get('/api/agents/artifacts/' + id + '/versions')).json();
+    expect(history.artifact.title).toBe('新名称');
+    expect(history.versions).toHaveLength(3);
+    const snapshots = history.versions.map(row => JSON.parse(row.content));
+    expect(snapshots.map(row => row.documentVersion)).toEqual([latest, next, first]);
+    expect(snapshots[1].attachments[0].digest).not.toBe(snapshots[2].attachments[0].digest);
+    expect((await page.request.get(url)).ok()).toBeTruthy();
+    expect((await page.request.delete(url, { headers, data: { version: latest } })).ok()).toBeTruthy();
+    expect((await page.request.get(url)).status()).toBe(404);
+});

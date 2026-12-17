@@ -1,3 +1,4 @@
+const { auxiliaryTimeoutMs } = require('./model-timeouts');
 const crypto = require('node:crypto');
 const { readTypedEnv } = require('../config/env-registry');
 
@@ -20,7 +21,7 @@ function getChatAutoRouteConfig(env = process.env) {
         ragThreshold,
         ragGrayThreshold,
         toolThreshold: readTypedEnv('PIVOT_CHAT_ROUTE_TOOL_THRESHOLD', env),
-        embeddingTimeoutMs: readTypedEnv('PIVOT_CHAT_ROUTE_EMBEDDING_TIMEOUT_MS', env),
+        embeddingTimeoutMs: env === process.env ? auxiliaryTimeoutMs() : readTypedEnv('MODEL_AUXILIARY_TIMEOUT_MS', env),
         promptCacheEnabled: readTypedEnv('PIVOT_CHAT_PROMPT_CACHE_ENABLED', env),
         promptCacheTtl: readTypedEnv('PIVOT_CHAT_PROMPT_CACHE_TTL', env)
     };
@@ -29,7 +30,7 @@ function getChatAutoRouteConfig(env = process.env) {
 function getChatIntentConfig(overrides = {}) {
     return {
         mode: readTypedEnv('PIVOT_CHAT_INTENT_MODE'),
-        timeoutMs: readTypedEnv('PIVOT_CHAT_INTENT_TIMEOUT_MS'),
+        timeoutMs: auxiliaryTimeoutMs(),
         rolloutPercent: readTypedEnv('PIVOT_CHAT_INTENT_ROLLOUT_PERCENT'),
         ...overrides
     };

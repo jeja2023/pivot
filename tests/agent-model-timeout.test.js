@@ -4,17 +4,25 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const test = require('node:test');
-const {
-    AGENT_MODEL_REQUEST_TIMEOUT_MS,
-    resolveAgentPlanningThinking,
-    resolveAgentRequestTimeoutMs
-} = require('../server/services/agent-model');
+const { resolveAgentPlanningThinking } = require('../server/services/agent-model');
 
-test('Agent 模型请求时限独立配置且不再固定为 180 秒', () => {
-    assert.ok(AGENT_MODEL_REQUEST_TIMEOUT_MS >= 30_000);
-    assert.equal(resolveAgentRequestTimeoutMs({ timeoutMs: 45_000 }), 45_000);
-    assert.equal(resolveAgentRequestTimeoutMs({ timeoutMs: 0 }), AGENT_MODEL_REQUEST_TIMEOUT_MS);
-    assert.equal(resolveAgentRequestTimeoutMs({ timeoutMs: 9_000_000 }), 60 * 60 * 1000);
+test('无运行时限的新任务不会安排超时器，主动停止仍能立即取消', async () => {
+    const { withTimeout } = require('../server/services/agent-runtime/runtime-env');
+    const { createRunDeadlineTimer } = require('../server/services/agent-runtime/run-budget-guard');
+    const { prepareExecutionBudget } = require('../server/services/agent-runtime/execution-budget');
+    const run = { id: 'long', timeout_ms: 0, budget_config: {}, usage_stats: { elapsed_seconds: 86401 } };
+    const result = await prepareExecutionBudget(run, { listSteps: async () => [] });
+    assert.equal(result.deadline, Infinity);
+    assert.equal(result.executionDeadline, Infinity);
+    result.taskBudget.assertCanRequestModel();
+    const runController = new AbortController();
+    assert.equal(createRunDeadlineTimer({ deadline: result.deadline, runController }), null);
+    const pending = withTimeout(() => new Promise(() => {}), Infinity, '长任务', { signal: runController.signal });
+    await new Promise(resolve => setTimeout(resolve, 30));
+    runController.abort(new Error('用户停止'));
+    await assert.rejects(pending, /用户停止/);
+    const bounded = await prepareExecutionBudget({ ...run, usage_stats: {}, budget_config: { max_runtime_seconds: 120 } }, { listSteps: async () => [] });
+    assert.ok(bounded.deadline - Date.now() <= 120000);
 });
 
 test('工具规划默认关闭思维链，最终回答仍可沿用模型的思考配置', () => {

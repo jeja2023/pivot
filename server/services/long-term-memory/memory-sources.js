@@ -82,7 +82,7 @@ async function getMemorySource(userId, memoryId) {
 
 async function revokeMemoriesForSource(userId, options = {}, deps = {}) {
     const sessionId = normalizeScopeReference(options.sessionId || options.session_id);
-    const messageIds = normalizeSourceMessageIds(options.messageIds || options.message_ids);
+    const messageIds = normalizeSourceMessageIds(options.messageIds || options.message_ids, Infinity);
     const sourceKind = String(options.sourceKind || options.source_kind || '').trim().slice(0, 24);
     const sourceRef = String(options.sourceRef || options.source_ref || '').trim().slice(0, 255);
     const hasSourceReference = Boolean(sourceKind && sourceRef);
@@ -94,8 +94,8 @@ async function revokeMemoriesForSource(userId, options = {}, deps = {}) {
         params.push(sessionId);
     }
     if (messageIds.length) {
-        where.push(`e.message_id IN (${messageIds.map(() => '?').join(',')})`);
-        params.push(...messageIds);
+        where.push('e.message_id = ANY(?::bigint[])');
+        params.push(messageIds);
     }
     if (hasSourceReference) {
         where.push('e.source_kind = ?', 'e.source_ref = ?');
@@ -107,16 +107,18 @@ async function revokeMemoriesForSource(userId, options = {}, deps = {}) {
     const run = async trx => {
         // 先推进写入栅栏，避免删除前已校验来源的抽取任务在本次查询之后提交。
         await bumpMemoryRevision(userId, trx);
+        // 兼容早期只记录来源会话、没有运行证据的学习结果。
+        const legacy = sessionId && !messageIds.length && !hasSourceReference;
         const related = await trx.query(`
             SELECT m.*
             FROM memories m
-            WHERE m.id IN (
+            WHERE (m.id IN (
                 SELECT e.memory_id FROM memory_source_evidence e
                 WHERE ${where.join(' AND ')}
-            )
+            ) OR (?::boolean AND m.origin = 'learning' AND m.source_session_id = ?))
               AND m.user_id = ? AND m.status != ?
             FOR UPDATE
-        `, [...params, Number(userId), MEMORY_STATUS.deleted]);
+        `, [...params, Boolean(legacy), sessionId, Number(userId), MEMORY_STATUS.deleted]);
         if (related.length === 0) return { revoked: 0, evidenceRemoved: 0 };
         const now = getBeijingTimestamp();
         let revoked = 0;
@@ -133,8 +135,8 @@ async function revokeMemoriesForSource(userId, options = {}, deps = {}) {
                 removalParams.push(sessionId);
             }
             if (messageIds.length) {
-                removalWhere.push(`message_id IN (${messageIds.map(() => '?').join(',')})`);
-                removalParams.push(...messageIds);
+                removalWhere.push('message_id = ANY(?::bigint[])');
+                removalParams.push(messageIds);
             }
             if (hasSourceReference) {
                 removalWhere.push('source_kind = ?', 'source_ref = ?');
@@ -145,10 +147,11 @@ async function revokeMemoriesForSource(userId, options = {}, deps = {}) {
                 SELECT session_id, message_id FROM memory_source_evidence
                 WHERE memory_id = ? AND user_id = ? ORDER BY id ASC
             `, [memory.id, Number(userId)]);
-            const remainingIds = remaining.map(item => Number(item.message_id)).filter(Number.isSafeInteger).slice(-20);
+            const remainingIds = remaining.map(item => Number(item.message_id)).filter(id => Number.isSafeInteger(id) && id > 0).slice(-20);
             const remainingSession = remaining.find(item => item.session_id)?.session_id || null;
             const automatic = [MEMORY_ORIGINS.automatic, MEMORY_ORIGINS.learning].includes(normalizeMemoryOrigin(memory.origin));
-            if (before.length > 0 && remaining.length === 0 && automatic) {
+            if (remaining.length === 0 && automatic) {
+                await require('./memory-versions').cancelReplacement(trx, memory);
                 await trx.execute(`
                     UPDATE memories
                     SET status = ?, revoked_at = ?, revocation_reason = ?, source_session_id = NULL,
@@ -174,6 +177,7 @@ async function revokeMemoriesForSource(userId, options = {}, deps = {}) {
                 await trx.execute(`
                     UPDATE memories
                     SET source_session_id = ?, source_message_ids = ?,
+                        review_return_status = CASE WHEN status IN ('disabled','pending') THEN status ELSE review_return_status END,
                         status = ?,
                         revocation_reason = ?,
                         updated_at = ?

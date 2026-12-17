@@ -1,15 +1,15 @@
 const {
     query,
-    queryOne,
     normalizeRegulationId,
     normalizeRegulationSummary
 } = require('./shared');
 const {
     getRegulationDocumentById,
+    findRegulationVersionEffectiveOn,
     listRegulationCategoryFolders,
     listRegulationVersions
 } = require('./catalog');
-const { searchRegulationArticlesHybrid } = require('./search');
+const { searchRegulationArticlesHybrid, buildArticleFilters, searchUnavailable } = require('./search');
 const { buildRegulationEvidenceExcerpt } = require('./evidence');
 const { buildRegulationAiQueryPlan, normalizeArticleIds, regulationAiLimits } = require('./ai-planning');
 
@@ -123,7 +123,7 @@ const REGULATION_RELATION_LABELS = {
 };
 
 // 沿引用边扩展命中条文：把直接命中条文所引用、以及引用它们的关联条文补进候选
-async function expandRegulationMatchesByLinks(matches, { limit = 4, includeArchived = false } = {}) {
+async function expandRegulationMatchesByLinks(matches, { limit = 4, ...scope } = {}) {
     const baseIds = matches.map(m => Number(m.article_id)).filter(Boolean);
     if (!baseIds.length) return [];
     const seen = new Set(baseIds);
@@ -141,6 +141,9 @@ async function expandRegulationMatchesByLinks(matches, { limit = 4, includeArchi
           AND l.version_id = sa.version_id
           AND COALESCE(l.review_status, 'auto') = 'approved'
           AND COALESCE(l.confidence, 0) >= 0.8
+          AND (l.target_version_id IS NULL OR l.target_version_id = ta.version_id)
+        ORDER BY l.confidence DESC, l.id
+        LIMIT 600
     `, [...baseIds, ...baseIds]);
 
     // 收集关联条文 id 及其与命中条文的关系说明
@@ -155,9 +158,10 @@ async function expandRegulationMatchesByLinks(matches, { limit = 4, includeArchi
         }
     });
 
-    const relatedIds = [...relatedInfo.keys()].slice(0, Math.max(0, limit));
+    const relatedIds = [...relatedInfo.keys()].slice(0, 300);
     if (!relatedIds.length) return [];
     const relPlaceholders = relatedIds.map(() => '?').join(',');
+    const { filters, params } = buildArticleFilters(scope);
     const rows = await query(`
         SELECT
             d.id AS document_id, d.title AS document_title, d.category, d.issuing_body,
@@ -168,9 +172,9 @@ async function expandRegulationMatchesByLinks(matches, { limit = 4, includeArchi
         FROM regulation_articles a
         JOIN regulation_documents d ON d.id = a.document_id
         JOIN regulation_versions v ON v.id = a.version_id
-        WHERE a.id IN (${relPlaceholders}) AND a.version_id = d.current_version_id
-          AND d.deleted_at IS NULL${includeArchived ? '' : " AND d.status <> 'archived'"}
-    `, relatedIds);
+        WHERE a.id IN (${relPlaceholders}) AND ${filters.join(' AND ')}
+        ORDER BY a.id LIMIT ?
+    `, [...relatedIds, ...params, Math.max(0, limit)]);
 
     return rows.map(row => ({
         ...row,
@@ -216,25 +220,12 @@ function selectDiverseEvidenceCandidates(candidates, { limit = 10, selectedArtic
     return result;
 }
 
-async function getSelectedRegulationArticles(articleIds, { documentId = null, versionId = null, includeArchived = false, effectiveOnly = false } = {}) {
+async function getSelectedRegulationArticles(articleIds, scope) {
     const ids = normalizeArticleIds(articleIds);
     if (!ids.length) return [];
-    const clauses = [`a.id IN (${ids.map(() => '?').join(',')})`, 'd.deleted_at IS NULL'];
-    const params = [...ids];
-    const docId = normalizeRegulationId(documentId);
-    const version = normalizeRegulationId(versionId);
-    if (!includeArchived) clauses.push("d.status <> 'archived'");
-    if (effectiveOnly && !version) clauses.push("v.effect_status = 'effective' AND COALESCE(v.review_status, 'pending') = 'approved' AND (v.effective_from IS NULL OR v.effective_from <= CURRENT_DATE) AND (v.effective_to IS NULL OR v.effective_to >= CURRENT_DATE)");
-    if (docId) {
-        clauses.push('d.id = ?');
-        params.push(docId);
-    }
-    if (version) {
-        clauses.push('a.version_id = ?');
-        params.push(version);
-    } else {
-        clauses.push('a.version_id = d.current_version_id');
-    }
+    const { filters: clauses, params } = buildArticleFilters(scope);
+    clauses.push(`a.id IN (${ids.map(() => '?').join(',')})`);
+    params.push(...ids);
     const rows = await query(`
         SELECT d.id AS document_id, d.title AS document_title, d.category, d.issuing_body, d.jurisdiction,
                d.summary AS document_summary, d.status AS document_status,
@@ -380,44 +371,35 @@ async function buildRegulationAiContext({
     const aiLimits = regulationAiLimits();
     const selectedArticleIds = normalizeArticleIds(articleIds);
     let effectiveVersionId = normalizeRegulationId(versionId);
-    if (!effectiveVersionId && documentId && plan.effectiveAt) {
-        const effectiveVersion = await queryOne(`
-            SELECT id
-            FROM regulation_versions
-            WHERE document_id = ?
-              AND effective_from IS NOT NULL
-              AND effective_from <= ?
-              AND (effective_to IS NULL OR effective_to >= ?)
-              AND effect_status = 'effective'
-              AND COALESCE(review_status, 'pending') = 'approved'
-            ORDER BY effective_from DESC, id DESC
-            LIMIT 1
-        `, [normalizeRegulationId(documentId), plan.effectiveAt, plan.effectiveAt]);
-        effectiveVersionId = normalizeRegulationId(effectiveVersion?.id);
+    if (documentId && plan.effectiveAt && !restrictToSelected && !selectedArticleIds.length && effectiveOnly) {
+        const applicable = await findRegulationVersionEffectiveOn(documentId, plan.effectiveAt);
+        if (applicable && effectiveVersionId && effectiveVersionId !== applicable.id) {
+            throw Object.assign(new Error('当前版本与问题中的适用日期不符，请在法规原文中切换至对应日期。'), { statusCode: 409 });
+        }
+        effectiveVersionId = applicable?.id || effectiveVersionId;
     }
-    const selectedRows = await getSelectedRegulationArticles(selectedArticleIds, { documentId, versionId: effectiveVersionId, includeArchived, effectiveOnly });
-    const retrievalResults = restrictToSelected && selectedRows.length
+    const scope = { documentId, versionId: effectiveVersionId, includeArchived, effectiveOnly, effectiveAt: plan.effectiveAt,
+        category, issuingBody, jurisdiction, status };
+    const selectedRows = await getSelectedRegulationArticles(selectedArticleIds, scope);
+    if (restrictToSelected && (!selectedRows.length || selectedRows.length !== selectedArticleIds.length
+        || !Array.isArray(articleIds) || articleIds.length !== selectedArticleIds.length || selectedRows.length > 20)) {
+        throw Object.assign(new Error('所选条文不可用、已过期或超过 20 条，请重新选择或解除固定范围。'), { statusCode: 409 });
+    }
+    const retrievalResults = restrictToSelected
         ? []
         : await Promise.allSettled(plan.retrievalQueries.map(queryText => searchRegulationArticlesHybrid({
-            query: queryText,
-            documentId,
-            versionId: effectiveVersionId,
-            category,
-            issuingBody,
-            jurisdiction,
-            status,
-            userId,
-            limit: Math.min(Math.max(Number(candidateLimit) || 120, 20), 150),
-            includeArchived,
-            effectiveOnly,
-            effectiveAt: plan.effectiveAt || effectiveAt
+            ...scope, query: queryText, userId,
+            limit: Math.min(Math.max(Number(candidateLimit) || 120, 20), 150)
         })));
     const retrieved = retrievalResults
         .filter(result => result.status === 'fulfilled')
         .map(result => result.value);
+    if (retrievalResults.length && !retrieved.length && !selectedRows.length) throw searchUnavailable();
     const candidates = mergeAiRetrievalCandidates([selectedRows, ...retrieved], selectedArticleIds);
-    const matches = selectDiverseEvidenceCandidates(candidates, { limit: Math.min(Math.max(Number(limit) || aiLimits.evidenceLimit, 1), 20), selectedArticleIds });
-    const related = expandLinks ? await expandRegulationMatchesByLinks(matches, { limit: Math.min(Math.max(Number(relatedLimit) || aiLimits.relatedLimit, 0), 8), includeArchived }) : [];
+    const matches = selectDiverseEvidenceCandidates(candidates, { limit: Math.min(Math.max(Number(limit) || aiLimits.evidenceLimit, selectedRows.length, 1), 20), selectedArticleIds });
+    const related = expandLinks && !restrictToSelected ? await expandRegulationMatchesByLinks(matches, {
+        ...scope, limit: Math.min(Math.max(Number(relatedLimit) || aiLimits.relatedLimit, 0), 8)
+    }) : [];
     const all = [...matches, ...related];
 
     const sources = all.map((match, index) => ({
@@ -425,6 +407,7 @@ async function buildRegulationAiContext({
         documentId: match.document_id,
         versionId: match.version_id,
         articleId: match.article_id,
+        articleLabel: match.article_label,
         label: `${match.document_title}${match.version_label ? ` / ${match.version_label}` : ''} / ${match.article_label}${match.article_title ? ` ${match.article_title}` : ''}`,
         headingPath: match.heading_path || '',
         pageStart: Number(match.page_start) || null,
@@ -480,7 +463,7 @@ async function buildRegulationAiContext({
             retrievalErrorCount: retrievalResults.filter(result => result.status === 'rejected').length,
             followUpResolved: plan.followUpResolved,
             effectiveAt: plan.effectiveAt || '',
-            effectiveVersionId: effectiveVersionId || null
+            effectiveVersionId: effectiveVersionId || (documentId ? matches[0]?.version_id : null) || null
         }
     };
 }

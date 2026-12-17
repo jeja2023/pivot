@@ -93,7 +93,7 @@ async function getOcrCapabilities({ includeServiceUrl = false } = {}) {
         protocolVersion: '1',
         modes: { [OCR_MODES.VL]: { configured: vl.configured === true, available: vl.available === true } },
         input: {
-            formats: ['pdf', 'png', 'jpg', 'jpeg', 'webp', 'bmp'],
+            formats: ['pdf', 'ofd', 'png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'],
             languages: ['ch', 'en', 'mixed'],
             maxImageBytes: http.getMaxImageBytes()
         },

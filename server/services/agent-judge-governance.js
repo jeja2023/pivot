@@ -237,11 +237,35 @@ async function runJudgesForEvaluation(evalRunId, user, profileIds = [], deps = {
     if (profiles.some(profile => subjectModels.has(profile.modelId))) {
         throw judgeError('裁判模型必须独立于被评测模型。', 'AGENT_JUDGE_MODEL_NOT_INDEPENDENT', 409);
     }
+    const evaluate = context => evaluateJudges(evalRunId, user, evaluation, profiles, subjectModels, { ...deps, ...context });
+    if (deps.background) {
+        const task = await require('./model-check-tasks').startModelCheck(user, 'agent.judge_check', evalRunId, async context => {
+            const outcome = await evaluate(context);
+            return { failedCount: outcome.results.filter(item => item.status === 'error').length };
+        });
+        return { task };
+    }
+    return evaluate();
+}
+
+async function ensureJudgeCurrent(user, profile, deps) {
+    await deps.ensureCurrent?.();
+    if (!deps.background) return;
+    const actor = await require('../auth').getUserById(user.id);
+    if (!actor || actor.status === 'disabled' || actor.role !== user.role || actor.unit !== user.unit) {
+        throw judgeError('评测权限已变更。');
+    }
+    const current = await getJudgeProfile(profile.id, actor, { activeOnly: true });
+    if (!require('node:util').isDeepStrictEqual(current, profile)) throw judgeError('裁判配置已变更，请重新检查。');
+}
+
+async function evaluateJudges(evalRunId, user, evaluation, profiles, subjectModels, deps) {
     const modelGetter = deps.getRunnableModelForUserAsync || getRunnableModelForUserAsync;
     const invoke = deps.callModelText || callModelText;
     const results = [];
     for (const evaluationResult of evaluation.results || []) {
         for (const profile of profiles) {
+            await ensureJudgeCurrent(user, profile, deps);
             const { payload, digest } = safeJudgePayload(evaluationResult, profile);
             const now = getBeijingTimestamp();
             let verdict = null;
@@ -250,13 +274,14 @@ async function runJudgesForEvaluation(evalRunId, user, profileIds = [], deps = {
                 const model = await modelGetter(profile.modelId, user);
                 if (!model) throw judgeError('裁判模型不可用。', 'AGENT_JUDGE_MODEL_UNAVAILABLE', 409);
                 const output = await invoke(model, buildJudgeMessages(payload, profile), {
-                    user, temperature: profile.config.temperature, maxTokens: profile.config.maxTokens,
+                    user, taskId: evalRunId, monitorSource: 'agent_judge', signal: deps.signal, temperature: profile.config.temperature, maxTokens: profile.config.maxTokens,
                     responseFormat: { type: 'json_object' }
                 });
                 verdict = parseJudgeJson(output);
             } catch (caught) {
                 error = caught;
             }
+            await ensureJudgeCurrent(user, profile, deps);
             const row = await queryOne(`
                 INSERT INTO agent_judge_results (eval_run_id, eval_result_id, judge_profile_id, subject_model_id, input_digest, verdict, decision, score, confidence, status, error_code, error_message, created_at, completed_at)
                 VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?, ?, ?)

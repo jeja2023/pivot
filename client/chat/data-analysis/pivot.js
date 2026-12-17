@@ -209,9 +209,9 @@
 
     function pivotPercent(cellValue, row, col, result, mode) {
         if (!isAdditiveAggregation(result)) return null;
-        if (mode === 'row') return row.total ? Number(cellValue) / Number(row.total) : 0;
-        if (mode === 'column') return result.colTotals?.[col] ? Number(cellValue) / Number(result.colTotals[col]) : 0;
-        if (mode === 'total') return result.grandTotal ? Number(cellValue) / Number(result.grandTotal) : 0;
+        if (mode === 'row') return row.total ? Number(cellValue) / Number(row.total) : null;
+        if (mode === 'column') return result.colTotals?.[col] ? Number(cellValue) / Number(result.colTotals[col]) : null;
+        if (mode === 'total') return result.grandTotal ? Number(cellValue) / Number(result.grandTotal) : null;
         return null;
     }
 
@@ -230,7 +230,7 @@
         const pctHtml = pct === null ? '' : `<span class="data-analysis-pivot-percent">${formatPercent(pct)}</span>`;
         const zeroClass = isZero ? ' class="data-analysis-pivot-cell-zero"' : '';
         const displayVal = isZero ? '<span class="data-analysis-pivot-zero">-</span>' : formatMetric(cellValue, result.aggregation);
-        return `<td${cellHeatStyle(cellValue, result)}${zeroClass}><span class="data-analysis-pivot-cell-value">${displayVal}</span>${pctHtml}</td>`;
+        return `<td data-csv-value="${esc(num)}"${cellHeatStyle(cellValue, result)}${zeroClass}><span class="data-analysis-pivot-cell-value">${displayVal}</span>${pctHtml}</td>`;
     }
 
     function buildTopList(items = [], aggregation = 'sum', emptyText = '暂无数据') {
@@ -266,7 +266,7 @@
         const totalLabel = result.totalLabel || (isAdditiveAggregation(result) ? '合计' : (result.aggregationLabel || '结果'));
         const valueName = result.aggregation === 'count' ? '记录数' : (result.valueField?.name || '数值');
         const showShare = isAdditiveAggregation(result);
-        const head = `<tr><th class="pivot-th-corner">${esc(result.rowField?.name || '行')}${result.colField ? ` / ${esc(result.colField.name)}` : ''}</th>${cols.map(col => `<th>${esc(col)}</th>`).join('')}<th>${esc(totalLabel)}</th>${showShare ? '<th>占比</th>' : ''}</tr>`;
+        const head = `<tr><th class="pivot-th-corner">${esc(result.rowField?.name || '行')}${result.colField ? ` / ${esc(result.colField.name)}` : ''}</th>${cols.map(col => `<th>${esc(col)}</th>`).join('')}<th>${esc(totalLabel)}</th>${showShare ? '<th>占净合计比</th>' : ''}</tr>`;
         const body = rows.map(row => `
             <tr>
                 <th class="pivot-row-th" title="${esc(row.label)}"><span class="pivot-row-text" title="${esc(row.label)}">${esc(row.label)}</span></th>
@@ -280,7 +280,7 @@
                 <th class="pivot-row-th"><span class="pivot-row-text">${esc(totalLabel)}</span></th>
                 ${cols.map(col => `<td>${formatMetric(result.colTotals?.[col] || 0, result.aggregation)}</td>`).join('')}
                 <td class="data-analysis-pivot-total">${formatMetric(result.grandTotal || 0, result.aggregation)}</td>
-                ${showShare ? '<td>100%</td>' : ''}
+                ${showShare ? `<td>${result.grandTotal ? '100%' : '—'}</td>` : ''}
             </tr>
         `;
         const truncateText = result.truncated
@@ -313,7 +313,7 @@
                 </table>
             </div>
             <div class="data-analysis-pivot-actions">
-                <span>${esc(SORT_LABELS[result.display?.sortBy] || '按指标降序')}；空值显示为「${esc(result.display?.emptyLabel || '(空值)')}」。</span>
+                <span>${esc(SORT_LABELS[result.display?.sortBy] || '按指标降序')}；空值标签为「${esc(result.display?.emptyLabel || '(空值)')}」，同名时单独标记缺失项。</span>
             </div>
         `);
     }

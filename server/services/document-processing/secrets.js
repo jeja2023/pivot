@@ -14,17 +14,17 @@ function toExpiryTimestamp() {
     return getBeijingTimestamp(new Date(Date.now() + SECRET_TTL_MS));
 }
 
-async function storeJobSecret({ userId, jobId, purpose = 'source_password', value }) {
+async function storeJobSecret({ userId, jobId, purpose = 'source_password', value, db = { execute } }) {
     const plain = String(value || '');
     if (!plain) return false;
     const secretPurpose = String(purpose || 'source_password').slice(0, 80);
     const id = crypto.randomUUID();
-    await execute(`
+    await db.execute(`
         UPDATE document_job_secrets
         SET deleted_at = ?
         WHERE user_id = ? AND job_id = ? AND secret_purpose = ? AND deleted_at IS NULL
     `, [getBeijingTimestamp(), userId, jobId, secretPurpose]);
-    await execute(`
+    await db.execute(`
         INSERT INTO document_job_secrets (id, user_id, job_id, secret_purpose, encrypted_value, expires_at, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)
     `, [id, userId, jobId, secretPurpose, encryptSecret(plain, secretContext(jobId, secretPurpose)), toExpiryTimestamp(), getBeijingTimestamp()]);

@@ -74,7 +74,7 @@ test('公文状态统一显示占位风险、审校快照与有效日期', () =>
     const state = model.normalize({ draft: '关于工作的通知\n【待补充】', meta: { issuedAt: '2026-11-04' } });
     assert.equal(model.summary(state).status, '待核对');
     state.draft = '关于工作的通知\n正文';
-    state.review = { status: 'complete', digest: model.digest(state.draft) };
+    state.review = { status: 'complete', inputDigest: model.reviewDigest(state) };
     assert.equal(model.summary(state).status, '已审校');
     state.draft += '有更新';
     assert.equal(model.summary(state).status, '已起草');
@@ -306,7 +306,7 @@ test('公文保存路由按审计策略分层记录日志，并在删除时清�
         assert.equal(saveAuditor.getTrackedCount(), 1);
         // 5. 删除 -> 记 删除公文写作草稿 并清理节流窗口
         const r5 = await invoke('DELETE /apps/official-writing/documents/:clientId', {
-            user: { id: 9 }, params: { clientId: 'doc-route' }
+            body: { version: 3 }, user: { id: 9 }, params: { clientId: 'doc-route' }
         });
         assert.equal(r5.statusCode, 200);
         assert.equal(saveAuditor.getTrackedCount(), 0);
@@ -322,4 +322,32 @@ test('公文保存路由按审计策略分层记录日志，并在删除时清�
         if (originalRoutes) require.cache[routesPath] = originalRoutes;
         else delete require.cache[routesPath];
     }
+});
+
+test('审校摘要随模型输入失效，旧式正文摘要不会继续宣称已审校', () => {
+    const state = model.normalize({ draft: '正文', source: '旧版材料', comments: [{ text: '已核对' }] });
+    state.review = { status: 'complete', inputDigest: model.reviewDigest(state) };
+    for (const change of [{ docType: '函' }, { standard: '党政机关公文格式' }, { requirements: '重点核对金额' },
+        { comments: [] }, { meta: { documentTitle: '独立标题' } }, { source: '新材料' }, { draft: '新正文' }]) {
+        assert.equal(model.summary({ ...state, ...change }).reviewed, false);
+    }
+    const { toPublicDocument } = require('../server/services/official-writing-documents');
+    const old = toPublicDocument({ client_id: 'chatdoc_legacy', title: '旧对话稿', state: '{"draft":"各部门："}' });
+    assert.equal(old.state.meta.documentTitle, '旧对话稿');
+    assert.equal(toPublicDocument({ client_id: 'legacy', summary: { reviewed: true, status: '已审校' } }).summary.reviewed, false);
+    assert.equal(toPublicDocument({ client_id: 'legacy', state: '{"draft":"标题"}' }).state.meta.documentTitle, '');
+});
+
+test('版本来源只记录定位并复核内容摘要，旧快照不沿用当前来源', () => {
+    const ref = { id: 'rag-7', content: '片段原文', page: '3', sourceStatus: 'current', checkedAt: '2026-12-15' };
+    const source = '材料正文：片段原文';
+    const references = model.referenceSnapshot({ source, references: [ref] });
+    assert.equal(references[0].content, undefined);
+    const [restored] = model.restoreReferences({ references }, source);
+    assert.equal(restored.content, ref.content);
+    assert.equal(restored.page, '3');
+    assert.equal(restored.sourceStatus, '');
+    assert.equal(restored.checkedAt, '');
+    assert.deepEqual(model.restoreReferences({ references }, '材料正文：其他片段'), []);
+    assert.deepEqual(model.restoreReferences({}, source), []);
 });

@@ -174,6 +174,11 @@ document.getElementById('memory-evaluation-case-form')?.addEventListener('submit
         const payload = {
             name: document.getElementById('memory-evaluation-name')?.value,
             query: document.getElementById('memory-evaluation-query')?.value,
+            expectsNoMemory: document.getElementById('memory-evaluation-empty')?.checked === true,
+            scope: {
+                sessionId: document.getElementById('memory-evaluation-session')?.value,
+                projectId: document.getElementById('memory-evaluation-project')?.value
+            },
             expectedMemoryIds: callSettingsMemoryAction('parseMemoryEvaluationIds', document.getElementById('memory-evaluation-expected')?.value),
             forbiddenMemoryIds: callSettingsMemoryAction('parseMemoryEvaluationIds', document.getElementById('memory-evaluation-forbidden')?.value)
         };
@@ -256,12 +261,14 @@ document.getElementById('memory-select-all')?.addEventListener('change', (event)
             const result = await callSettingsMemoryAction('bulkUpdateMemoryStatus', ids, status);
             const reviewSkipped = Number(result?.reviewRequiredIds?.length || 0);
             const missingSkipped = Number(result?.sourceEvidenceMissingIds?.length || 0);
-            const skipped = reviewSkipped + missingSkipped;
+            const conflicts = Number(result?.conflictIds?.length || 0);
+            const skipped = reviewSkipped + missingSkipped + conflicts;
             const detail = [
+                conflicts ? `${conflicts} 条版本已失效` : '',
                 reviewSkipped ? `${reviewSkipped} 条来源待复核` : '',
                 missingSkipped ? `${missingSkipped} 条来源已失效` : ''
             ].filter(Boolean).join('，');
-            showToast(skipped ? `${success}；${detail}记忆未被恢复` : success, skipped ? 'warning' : 'success');
+            showToast(skipped ? `${success}；${detail}，已跳过` : success, skipped ? 'warning' : 'success');
             await callSettingsMemoryAction('loadMemories');
         } catch (error) {
             showToast(error.message || err, 'error');

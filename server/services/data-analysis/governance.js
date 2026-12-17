@@ -630,16 +630,14 @@ async function executeDashboardItem(owner, item) {
     return await require('./chart-summary').buildChart(owner.id, item.datasetId, config);
 }
 
-async function refreshDashboard({ user, dashboardId, scheduleId = null }) {
+async function refreshDashboard({ user, dashboardId, scheduleId = null, nextRunAt = null }) {
     const { row, dashboard } = await getDashboard(user, dashboardId, { write: true });
     const owner = await resolveAnalysisUser(row.user_id);
     if (!owner || owner.status !== 'active' || owner.deleted_at) throw invalid('仪表盘所属账号已失效，刷新与计划运行已停止。', 409);
     const runId = analysisId('refresh');
     const now = sharedTimestamp();
-    await execute(`
-        INSERT INTO analysis_refresh_runs (id, schedule_id, dashboard_id, user_id, status, created_at, updated_at, started_at)
-        VALUES (?, ?, ?, ?, 'running', ?, ?, ?)
-    `, [runId, scheduleId, row.id, owner.id, now, now, now]);
+    const consumers = require('../../repositories/analysis-model-consumers');
+    await consumers.beginRefresh({ runId, scheduleId, dashboardId: row.id, userId: owner.id, nextRunAt });
     try {
         const results = [];
         for (const item of dashboard.items || []) {
@@ -658,6 +656,9 @@ async function refreshDashboard({ user, dashboardId, scheduleId = null }) {
                 results.push({ itemId: item.id, title: item.title, status: 'failed', error: String(error?.message || '项目刷新失败').slice(0, 500) });
             }
         }
+        // 告警关联的是数据集，独立于模型组件的异步结算。仅执行当前看板自己的规则。
+        const rules = await query("SELECT * FROM analysis_alert_rules WHERE user_id=? AND dashboard_id=? AND status='active' ORDER BY id", [owner.id, row.id]);
+        const alerts = await evaluateRules(owner, rules);
         const pending = results.some(item => ['queued', 'running', 'retry_wait', 'cancelling'].includes(item.status));
         const failed = results.filter(item => ['failed', 'cancelled'].includes(item.status)).length;
         const status = pending ? 'running' : failed ? (failed === results.length ? 'failed' : 'partial_success') : 'succeeded';
@@ -665,10 +666,22 @@ async function refreshDashboard({ user, dashboardId, scheduleId = null }) {
         await transaction(async trx => {
             await trx.execute('UPDATE analysis_dashboards SET last_snapshot_json = ?::jsonb, last_refreshed_at = ?, updated_at = ? WHERE id = ?', [JSON.stringify(snapshot), now, now, row.id]);
             await trx.execute(`UPDATE analysis_refresh_runs SET status = ?, result_json = ?::jsonb, completed_at = ?, updated_at = ? WHERE id = ?`, [status, JSON.stringify(snapshot), pending ? null : now, now, runId]);
+            if (scheduleId) await consumers.finishSchedule(trx, runId, status);
         });
-        return { runId, dashboardId: row.id, status, snapshot };
+        // 快速任务可能在组件关联写入前就完成，提交后再核对一次，和工作进程共用行锁。
+        if (pending) {
+            const item = results.find(entry => entry.sourceType === 'model');
+            await transaction(trx => consumers.settleRefreshRuns(trx, { id: item.runId, user_id: owner.id, model_id: dashboard.items.find(entry => entry.id === item.itemId)?.modelId }));
+            const latest = await queryOne('SELECT status,result_json FROM analysis_refresh_runs WHERE id=?', [runId]);
+            if (latest) return { runId, dashboardId: row.id, status: latest.status, snapshot: latest.result_json, alerts };
+        }
+        return { runId, dashboardId: row.id, status, snapshot, alerts };
     } catch (error) {
-        await execute(`UPDATE analysis_refresh_runs SET status = 'failed', error_message = ?, completed_at = ?, updated_at = ? WHERE id = ?`, [String(error?.message || '仪表盘刷新失败').slice(0, 1000), sharedTimestamp(), sharedTimestamp(), runId]);
+        await transaction(async trx => {
+            await trx.execute(`UPDATE analysis_refresh_runs SET status='failed',error_message=?,completed_at=NOW(),updated_at=NOW() WHERE id=? AND status='running'`, [String(error?.message || '仪表盘刷新失败').slice(0, 1000), runId]);
+            if (scheduleId) await consumers.finishSchedule(trx, runId, 'failed');
+        });
+        if (scheduleId) error.refreshRunId = runId;
         throw error;
     }
 }
@@ -762,13 +775,17 @@ async function evaluateMetric(user, datasetId, config = {}) {
 async function saveAlertRule({ user, body = {}, alertId = '' }) {
     const datasetId = String((body.datasetId ?? body.dataset_id) || '').trim();
     if (!datasetId) throw invalid('请选择告警数据集。');
-    await getDatasetForUser(user, datasetId, { write: true });
+    const dataset = await getDatasetForUser(user, datasetId, { write: true });
     const name = boundedText(body.name, 120);
     if (!name) throw invalid('告警名称不能为空。');
     const operator = ALERT_OPERATORS.has(String(body.operator || 'gt')) ? String(body.operator || 'gt') : 'gt';
     const threshold = Number(body.threshold);
-    if (!Number.isFinite(threshold)) throw invalid('告警阈值必须是数值。');
+    if (!Number.isFinite(threshold) || !String(body.threshold ?? '').trim()) throw invalid('告警阈值必须是数值。');
     const metricConfig = normalizeConfig(body.metricConfig ?? body.metric_config ?? {});
+    const aggregation = String(metricConfig.aggregation || 'count').toLowerCase();
+    if (!['sum', 'avg', 'min', 'max', 'count'].includes(aggregation)) throw invalid('请选择有效的告警聚合方式。');
+    const key = metricConfig.fieldKey ?? metricConfig.field_key;
+    if (aggregation !== 'count' && !parseJson(dataset.columns_json, []).some(column => column.key === key)) throw invalid('请为该告警选择有效的监控字段。');
     const cooldownMinutes = Math.min(Math.max(Number.parseInt(body.cooldownMinutes ?? body.cooldown_minutes, 10) || 60, 1), 7 * 24 * 60);
     const dashboardId = String((body.dashboardId ?? body.dashboard_id) || '').trim();
     if (dashboardId) await getDashboard(user, dashboardId, { write: true, includeItems: false });
@@ -823,17 +840,23 @@ function compareAlert(value, operator, threshold) {
 
 async function evaluateAlertRulesForDataset(user, datasetId) {
     const rows = await query('SELECT * FROM analysis_alert_rules WHERE user_id = ? AND dataset_id = ? AND status = \'active\' ORDER BY updated_at ASC', [user.id, datasetId]);
+    return evaluateRules(user, rows);
+}
+
+async function evaluateRules(user, rows) {
     const now = Date.now();
     const triggered = [];
     for (const row of rows) {
         const alert = alertRecord(row);
-        const value = Number((await evaluateMetric(user, datasetId, alert.metricConfig)).value);
+        const value = Number((await evaluateMetric(user, alert.datasetId, alert.metricConfig)).value);
         const lastTime = row.last_triggered_at ? Date.parse(row.last_triggered_at) : 0;
         const eligible = !lastTime || now - lastTime >= alert.cooldownMinutes * 60 * 1000;
         const fired = Number.isFinite(value) && compareAlert(value, alert.operator, alert.threshold) && eligible;
         const timestamp = sharedTimestamp();
-        await execute(`UPDATE analysis_alert_rules SET last_value = ?, last_triggered_at = CASE WHEN ? THEN ? ELSE last_triggered_at END, updated_at = ? WHERE id = ?`, [value, fired, timestamp, timestamp, alert.id]);
-        if (fired) triggered.push({ ...alert, value, triggeredAt: timestamp });
+        const saved = await execute(`UPDATE analysis_alert_rules SET last_value = ?, last_triggered_at = CASE WHEN ? THEN ? ELSE last_triggered_at END,
+            updated_at = ? WHERE id = ? AND user_id = ? AND status = 'active' AND last_triggered_at IS NOT DISTINCT FROM ?`,
+        [value, fired, timestamp, timestamp, alert.id, user.id, row.last_triggered_at ?? null]);
+        if (saved && fired) triggered.push({ ...alert, value, triggeredAt: timestamp });
     }
     return triggered;
 }
@@ -847,9 +870,11 @@ async function refreshSchedule(schedule) {
     const now = new Date();
     const next = nextScheduleTime(schedule.frequency, schedule.cron_expression, schedule.interval_minutes, now);
     try {
-        const result = schedule.dashboard_id
-            ? await refreshDashboard({ user: owner, dashboardId: schedule.dashboard_id, scheduleId: schedule.id })
-            : { datasetId: schedule.dataset_id, alerts: await evaluateAlertRulesForDataset(owner, schedule.dataset_id) };
+        if (schedule.dashboard_id) {
+            const result = await refreshDashboard({ user: owner, dashboardId: schedule.dashboard_id, scheduleId: schedule.id, nextRunAt: next });
+            return { id: schedule.id, status: result.status, result };
+        }
+        const result = { datasetId: schedule.dataset_id, alerts: await evaluateAlertRulesForDataset(owner, schedule.dataset_id) };
         const status = result.status || 'succeeded';
         const incomplete = status !== 'succeeded';
         await execute(`
@@ -859,6 +884,7 @@ async function refreshSchedule(schedule) {
         `, [next, sharedTimestamp(), status, incomplete ? '部分或全部项目刷新失败，请查看仪表盘结果。' : '', incomplete, sharedTimestamp(), schedule.id]);
         return { id: schedule.id, status, result };
     } catch (error) {
+        if (error.refreshRunId || error.code === 'ANALYSIS_MODEL_SCHEDULE_CHANGED') return { id: schedule.id, status: 'failed', error: String(error?.message || '刷新失败') };
         await execute(`
             UPDATE analysis_refresh_schedules
             SET next_run_at = ?, last_run_at = ?, last_status = 'failed', last_error = ?, failure_count = failure_count + 1, updated_at = ?

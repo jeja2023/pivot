@@ -17,7 +17,7 @@ require.cache[forwarderPath].exports = { forwardChatCompletion: async input => {
     return { data: { choices: [{ message: { content: '受控回答' } }], usage: { prompt_tokens: 1, completion_tokens: 1, total_tokens: 2 } } };
 } };
 require(runtimePath);
-require.cache[runtimePath].exports = { acquireModelSlot: async () => () => {}, recordModelFailure() {}, recordModelSuccess() {} };
+require.cache[runtimePath].exports = { acquireModelCapacity: async () => () => {}, recordModelFailure() {}, recordModelSuccess() {} };
 delete require.cache[require.resolve('../server/services/model-text-call')];
 const { callModelTextWithBudget } = require('../server/services/model-text-call');
 const { getInflightQuota } = require('../server/services/model-daily-quota');

@@ -1,5 +1,6 @@
-const { setUserSettingAsync } = require('./user-settings');
-const { query, queryOne, execute } = require('../db/client');
+const { refreshUserSettingsCacheForUser } = require('./user-settings');
+const { bumpMemoryRevision } = require('./long-term-memory/memory-gate');
+const { query, queryOne, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { hasSensitiveContent, hasUnsafeMemoryInstruction, normalizeMemoryType } = require('./long-term-memory/memory-utils');
 
@@ -43,15 +44,23 @@ async function getMemoryPolicy(userId) {
 }
 
 async function updateMemoryPolicy(userId, patch = {}) {
-    const current = await getMemoryPolicy(userId);
-    const policy = parsePolicy({ ...current, ...(patch || {}) });
-    await setUserSettingAsync(userId, MEMORY_POLICY_KEY, JSON.stringify(policy));
-    const now = getBeijingTimestamp();
-    const version = Number(current.version || 1) + 1;
-    try {
-        await execute('INSERT INTO agent_memory_policy_versions (user_id, version, policy_json, effective_at, changed_fields, created_at) VALUES (?, ?, ?, ?, ?, ?)', [Number(userId), version, JSON.stringify(policy), now, JSON.stringify(Object.keys(patch || {}).slice(0, 32)), now]);
-    } catch (_) {}
-    return { ...policy, version, effectiveAt: now };
+    const saved = await transaction(async trx => {
+        await bumpMemoryRevision(userId, trx);
+        const current = await trx.queryOne('SELECT value FROM user_settings WHERE user_id = ? AND key = ?', [Number(userId), MEMORY_POLICY_KEY]);
+        const policy = parsePolicy({ ...parsePolicy(current?.value), ...patch });
+        const now = getBeijingTimestamp();
+        await trx.execute(`INSERT INTO user_settings (user_id,key,value,updated_at) VALUES (?,?,?,?)
+            ON CONFLICT(user_id,key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at`,
+        [Number(userId), MEMORY_POLICY_KEY, JSON.stringify(policy), now]);
+        const row = await trx.queryOne(`INSERT INTO agent_memory_policy_versions
+            (user_id,version,policy_json,effective_at,changed_fields,created_at)
+            SELECT ?, COALESCE(MAX(version),1)+1, ?, ?, ?, ? FROM agent_memory_policy_versions
+            WHERE user_id = ? RETURNING version`,
+        [Number(userId), JSON.stringify(policy), now, JSON.stringify(Object.keys(patch || {}).slice(0, 32)), now, Number(userId)]);
+        return { ...policy, version: Number(row.version), effectiveAt: now };
+    });
+    await refreshUserSettingsCacheForUser(userId);
+    return saved;
 }
 
 async function listMemoryPolicyVersions(userId, limit = 24) {
@@ -111,7 +120,7 @@ async function resolveMemoryGovernance(userId, input = {}, options = {}) {
 
 async function filterMemoriesForRetrieval(userId, rows = []) {
     const policy = await getMemoryPolicy(userId);
-    return (Array.isArray(rows) ? rows : []).filter(row => !policy.blockedCategories.includes(classifyMemory({ type: row.type, category: row.governance_class, content: row.content })) && !(row.sensitive === true || row.sensitive === 1));
+    return (Array.isArray(rows) ? rows : []).filter(row => (row.origin === 'explicit' || !policy.blockedCategories.includes(classifyMemory({ type: row.type, category: row.governance_class, content: row.content }))) && !(row.sensitive === true || row.sensitive === 1));
 }
 
 function buildMemoryGovernanceContext(policyValue) {

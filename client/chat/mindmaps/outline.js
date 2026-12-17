@@ -4,7 +4,7 @@
     const $ = id => document.getElementById(id);
 
     function create(context) {
-        const { state, fail } = context;
+        const { state, fail, canEdit } = context;
 
         function updateOutlineNodeText(nodeId, newText) {
             const trimmed = (newText || '').trim();
@@ -33,13 +33,13 @@
         }
 
         function startOutlineInlineEdit(button, node) {
-            if (!button || !button.isConnected) return;
+            if (!canEdit() || !button?.isConnected) return;
             const parent = button.parentElement;
             if (!parent || parent.querySelector('.xmind-outline-input')) return;
 
             const originalText = node.text;
-            const input = document.createElement('input');
-            input.type = 'text';
+            const input = document.createElement('textarea');
+            input.rows = Math.min(5, originalText.split('\n').length);
             input.className = 'xmind-outline-input';
             input.value = originalText;
             input.maxLength = schema.LIMITS?.text || 120;
@@ -51,15 +51,16 @@
                 committed = true;
                 input.remove();
                 button.style.display = '';
-                if (saveValue && input.value.trim() && input.value.trim() !== originalText) {
-                    updateOutlineNodeText(node.id, input.value.trim());
+                if (canEdit() && saveValue && input.value.trim() && input.value.trim() !== originalText) {
+                    try { updateOutlineNodeText(node.id, input.value.trim()); } catch (error) { fail(error); }
                 } else {
                     button.focus();
                 }
             };
 
             input.addEventListener('keydown', event => {
-                if (event.key === 'Enter') {
+                if (event.isComposing) return;
+                if (event.key === 'Enter' && !event.shiftKey) {
                     event.preventDefault();
                     event.stopPropagation();
                     finish(true);
@@ -88,7 +89,7 @@
                 const button = document.createElement('button');
                 button.type = 'button';
                 button.className = 'xmind-outline-node-btn';
-                button.title = `${node.text} (双击直接修改名称)`;
+                button.title = canEdit() ? `${node.text} (双击直接修改名称)` : node.text;
                 button.dataset.mmNode = node.id;
                 if (node.id === selectedId) button.classList.add('is-active');
 
@@ -97,6 +98,17 @@
                 textSpan.textContent = node.text;
                 button.appendChild(textSpan);
 
+                if (canEdit()) addEditing(button, node);
+                item.appendChild(button);
+                if (node.children.length) {
+                    const list = document.createElement('ul');
+                    list.setAttribute('role', 'group');
+                    node.children.forEach(child => visit(child, list));
+                    item.appendChild(list);
+                }
+                parent.appendChild(item);
+            }
+            function addEditing(button, node) {
                 const editIcon = document.createElement('span');
                 editIcon.className = 'xmind-outline-edit-icon';
                 editIcon.title = '编辑名称';
@@ -122,14 +134,6 @@
                     }
                 });
 
-                item.appendChild(button);
-                if (node.children && node.children.length) {
-                    const list = document.createElement('ul');
-                    list.setAttribute('role', 'group');
-                    node.children.forEach(child => visit(child, list));
-                    item.appendChild(list);
-                }
-                parent.appendChild(item);
             }
             if (state.document?.tree) {
                 const list = document.createElement('ul');

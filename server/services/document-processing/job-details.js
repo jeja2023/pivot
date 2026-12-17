@@ -1,6 +1,8 @@
 'use strict';
 
+const { getScopedSession } = require('../../db/scoped-session');
 const { query, queryOne } = require('../../db/client');
+const { LruCache } = require('../../cache');
 
 function createDocumentJobDetails(deps) {
     const {
@@ -9,8 +11,9 @@ function createDocumentJobDetails(deps) {
         serializeBlock, serializeFile, serializeJob, serializeOutput, serializePage
     } = deps;
 
-    function allowedActions(job) {
+    function allowedActions(job, userId) {
         const status = job?.status || '';
+        if (Number(job.user_id) !== Number(userId)) return { view: true, cancel: false, retry: false, reprocess: false, download: false, delete: false };
         return {
             view: Boolean(job),
             cancel: [JOB_STATUSES.QUEUED, JOB_STATUSES.PROCESSING].includes(status),
@@ -21,6 +24,8 @@ function createDocumentJobDetails(deps) {
         };
     }
 
+    const preflights = new LruCache({ max: 256, ttlMs: 60000 });
+
     async function getJobPreflight(job, file) {
         const config = parseJson(job?.config_json, {});
         const password = await getJobPassword({ userId: job.user_id, jobId: job.id });
@@ -28,7 +33,15 @@ function createDocumentJobDetails(deps) {
         const files = [];
         for (const sourceId of sourceIds.slice(0, 20)) {
             const source = await getDocumentFileForUser(sourceId, job.user_id);
-            if (source) files.push(await preflightPdfFile(source, { maxPages: config.maxToolPages || 300, password, userId: job.user_id }));
+            if (!source) continue;
+            const maxPages = config.maxToolPages || 300;
+            const key = [job.user_id, source.id, source.sha256, maxPages].join(':');
+            let summary = !password && source.sha256 && preflights.get(key);
+            if (!summary) {
+                summary = await preflightPdfFile(source, { maxPages, password, userId: job.user_id });
+                if (!password && source.sha256 && summary.supported && !summary.encrypted) preflights.set(key, summary);
+            }
+            files.push(summary);
         }
         return { operation: config.operation || '', mode: config.mode || 'single', files, totalPages: files.reduce((sum, source) => sum + Number(source.pageCount || 0), 0), warnings: files.flatMap(source => source.warnings || []) };
     }
@@ -37,16 +50,34 @@ function createDocumentJobDetails(deps) {
         const job = await canAccessDocumentJob({ userId, jobId, sourceModule });
         if (!job) return null;
         const file = await getDocumentFileForUser(job.file_id, job.user_id);
-        const [pages, blocks, outputs, reviews, items] = await Promise.all([getPages(job.id), getBlocks(job.id), getOutputs(job.id), getReviews(job.id), getJobItems(job.id)]);
+        const readers = [getPages, getBlocks, getOutputs, getReviews, getJobItems];
+        const results = [];
+        if (getScopedSession()) {
+            for (const read of readers) results.push(await read(job.id));
+        } else results.push(...await Promise.all(readers.map(read => read(job.id))));
+        const [pages, blocks, outputs, reviews, items] = results;
+        const preflight = job.source_module === 'pdf_tools' ? await getJobPreflight(job, file) : null;
+        const byFile = new Map(preflight?.files.map(source => [Number(source.fileId), source.originalName]) || []);
+        const previousItems = parseJson(job.result_json, {}).items || [];
         return {
-            job: { ...serializeJob(job), allowedActions: allowedActions(job), isOwner: Number(job.user_id) === Number(userId) },
+            job: { ...serializeJob(job), allowedActions: allowedActions(job, userId), isOwner: Number(job.user_id) === Number(userId) },
             file: serializeFile(file),
             pages: pages.map(serializePage),
             blocks: blocks.map(serializeBlock),
             outputs: outputs.map(serializeOutput),
-            items: items.map(row => ({ id: row.id, fileId: row.file_id, itemOrder: Number(row.item_order || 0), status: row.status || '', progress: Number(row.progress || 0), errorCode: row.error_code || '', errorMessage: row.error_message || '', result: parseJson(row.result_json, {}) })),
+            items: items.map(row => {
+                const result = parseJson(row.result_json, {});
+                const previous = previousItems.find(item => Number(item.fileId) === Number(row.file_id));
+                return {
+                    id: row.id, fileId: row.file_id, itemOrder: Number(row.item_order || 0), status: row.status || '',
+                    originalName: result.originalName || previous?.originalName || byFile.get(Number(row.file_id)) || '',
+                    progress: Number(row.progress || 0), errorCode: row.error_code || '', errorMessage: row.error_message || '',
+                    emptyTextPages: result.emptyTextPages || previous?.emptyTextPages || [],
+                    ocrPages: result.ocrPages || previous?.ocrPages || [], ocrFailures: result.ocrFailures || [], result
+                };
+            }),
             reviews: reviews.map(row => ({ id: row.id, pageId: row.page_id, reviewStatus: row.review_status, revisedText: row.revised_text, lowConfidenceConfirmed: Boolean(row.low_confidence_confirmed), reviewedAt: row.reviewed_at, updatedAt: row.updated_at })),
-            preflight: job.source_module === 'pdf_tools' ? await getJobPreflight(job, file) : null
+            preflight
         };
     }
 
@@ -66,7 +97,7 @@ function createDocumentJobDetails(deps) {
             ? await query(`SELECT * FROM document_ocr_blocks WHERE page_id = ANY(?) ORDER BY page_number ASC, sort_order ASC, id ASC`, [pageIds])
             : [];
         return {
-            job: { ...serializeJob(job), allowedActions: allowedActions(job), isOwner: Number(job.user_id) === Number(userId) },
+            job: { ...serializeJob(job), allowedActions: allowedActions(job, userId), isOwner: Number(job.user_id) === Number(userId) },
             data: pages.map(serializePage),
             blocks: blocks.map(serializeBlock),
             total,

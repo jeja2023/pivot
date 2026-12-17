@@ -5,6 +5,9 @@
     const VL_MODE = 'document_vl';
     const state = {
         jobs: [],
+        listRequestId: 0,
+        scope: 'mine',
+        feedback: null,
         detail: null,
         activeJobId: '',
         activePageId: '',
@@ -56,7 +59,7 @@
         const res = await apiFetch(url, options);
         const data = await res.clone().json().catch(() => ({}));
         if (!res.ok) {
-            throw new Error(data?.error?.message || data?.error || data?.message || `请求失败（${res.status}）`);
+            throw Object.assign(new Error(data?.error?.message || data?.error || data?.message || `请求失败（${res.status}）`), { status: res.status });
         }
         return data;
     }
@@ -108,7 +111,7 @@
     }
 
     function reviewForPage(pageId) {
-        return (state.detail?.reviews || []).find(item => String(item.pageId) === String(pageId)) || null;
+        return (state.detail?.pages || []).find(item => String(item.id) === String(pageId))?.result?.humanVerified === true;
     }
 
     const reviewViews = window.Pivot.legacy.PivotOcrReviewViews?.create({
@@ -129,7 +132,9 @@
         loadDetail,
         loadJobs,
         closeDetailPanel,
-        submitUpload
+        renderEngines,
+        draftForPage,
+        vlMode: VL_MODE
     });
     if (!ocrActions) throw new Error('文字识别动作模块未加载，请刷新页面后重试。');
 
@@ -218,6 +223,8 @@
                             </div>
                         </div>
                         <div class="ocr-toolbar-actions">
+                            <button type="button" class="btn-secondary ocr-engine-admin-only hidden" data-ocr-feedback-list>纠错审核</button>
+                            <select id="ocr-scope" class="form-input" aria-label="任务归属"><option value="mine">我的任务</option><option value="assigned">分派给我</option></select>
                             <div class="ocr-filter-pill-control">
                                 <label class="ocr-filter-pill-prefix" for="ocr-status-filter">
                                     <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
@@ -316,6 +323,14 @@
             alertBox.classList.add('hidden');
             return;
         }
+        const engine = state.capabilities?.engine;
+        if (!canViewOcrEngineConfig()) {
+            const missing = state.capabilities === null;
+            alertBox.classList.toggle('hidden', !missing && engine?.available !== false);
+            alertBox.querySelector('strong').textContent = missing ? '识别服务状态未知' : '普通 OCR 服务暂不可用';
+            document.getElementById('ocr-service-alert-desc').textContent = '请刷新服务状态或联系管理员。文本型 PDF 可直接抽取。';
+            return;
+        }
         const entries = Object.entries(state.engines || {});
         if (!entries.length) {
             alertBox.classList.add('hidden');
@@ -334,6 +349,7 @@
     }
 
     function renderOcrRowActions(item) {
+        if (item.isOwner === false) return '<button class="btn-secondary doc-tool-row-action" type="button" data-ocr-job-open="' + esc(item.id) + '">复核</button>';
         const canCancel = item.allowedActions?.cancel === true || item.status === 'queued' || item.status === 'processing' || item.status === 'pending';
         return [
             '<button class="btn-secondary doc-tool-row-action" type="button" data-ocr-job-open="' + esc(item.id) + '">查看</button>',
@@ -347,11 +363,39 @@
     }
 
     function openDetailPanel() {
+        if (isDetailPanelOpen()) return;
         document.getElementById('ocr-detail-panel')?.classList.remove('hidden');
+        document.querySelector('#ocr-view .ocr-layout').inert = true;
+        document.querySelector('[data-ocr-close-detail]')?.focus();
     }
 
     function closeDetailPanel() {
+        const feedback = state.feedback;
+        state.feedback = null;
+        state.detailRequestId++;
         document.getElementById('ocr-detail-panel')?.classList.add('hidden');
+        document.querySelector('#ocr-view .ocr-layout').inert = false;
+        reviewViews.clearRegion();
+        const target = feedback ? document.querySelector('.ocr-toolbar-actions [data-ocr-feedback-list]')
+            : document.querySelector('[data-ocr-job-open="' + state.activeJobId + '"]');
+        (target || document.getElementById('ocr-refresh-btn'))?.focus();
+        if (feedback) renderDetail();
+    }
+
+    function confirmClose() {
+        if (!state.feedback && Object.values(state.drafts).some(d => d.jobId === state.activeJobId)
+            && !window.confirm('有未保存的复核修改，关闭后将在本次会话中保留草稿。仍要关闭吗？')) return;
+        closeDetailPanel();
+    }
+
+    async function loadFeedback(id = '') {
+        if (!canManageOcrSettings()) return;
+        const request = ++state.detailRequestId;
+        const data = await requestJson(API + '/admin/feedback' + (id ? '/' + encodeURIComponent(id) : ''));
+        if (request !== state.detailRequestId || !canManageOcrSettings()) return;
+        state.feedback = data;
+        renderDetail();
+        openDetailPanel();
     }
 
     function setDetailHeader(detail) {
@@ -437,6 +481,12 @@
     function renderDetail() {
         const box = document.getElementById('ocr-detail');
         if (!box) return;
+        if (state.feedback) {
+            document.getElementById('ocr-detail-title').textContent = '文字识别纠错审核';
+            document.getElementById('ocr-detail-subtitle').textContent = '仅处理已授权的纠错反馈';
+            html.setHtml(box, reviewViews.feedbackView(state.feedback));
+            return;
+        }
         const detail = state.detail;
         if (!detail?.job) {
             setDetailHeader(null);
@@ -449,12 +499,16 @@
         const page = activePage();
         const review = page ? reviewForPage(page.id) : null;
         const draft = page ? draftForPage(page.id) : null;
-        const text = draft?.text ?? review?.revisedText ?? page?.text ?? '';
+        const text = draft?.text ?? page?.text ?? '';
+        const owner = job.isOwner !== false;
+        const stable = ['succeeded', 'needs_review', 'partial_success', 'failed'].includes(job.status);
+        const canSave = stable && page && !['pending','processing'].includes(page.processingState);
+        const hasDraft = Object.values(state.drafts).some(d => d.jobId === String(job.id));
         const coverage = reviewViews.coverageSummary(job);
-        const canCancel = job.allowedActions?.cancel === true || ['queued', 'processing', 'pending'].includes(job.status);
-        const canRetry = job.allowedActions?.retry === true || ['failed', 'partial_success', 'cancelled'].includes(job.status);
-        const canDelete = job.allowedActions?.delete !== false && !['queued', 'processing'].includes(job.status);
-        const hasOutputs = (detail.outputs || []).length > 0 || (detail.pages || []).some(p => (p.text || '').trim()) || ['succeeded', 'partial_success', 'needs_review'].includes(job.status);
+        const canCancel = owner && (job.allowedActions?.cancel === true || ['queued', 'processing', 'pending'].includes(job.status));
+        const canRetry = owner && (job.allowedActions?.retry === true || ['failed', 'partial_success', 'cancelled'].includes(job.status));
+        const canDelete = owner && job.allowedActions?.delete !== false && !['queued', 'processing'].includes(job.status);
+        const hasOutputs = owner && ['succeeded', 'partial_success', 'needs_review'].includes(job.status);
         html.setHtml(box, `
             <section class="ocr-detail-head">
                 <div>
@@ -508,17 +562,18 @@
                             </div>
                         </details>
                     ` : ''}
-                    ${job.isOwner ? `<button class="btn-secondary ${state.isReviewerPanelOpen ? 'is-active' : ''}" type="button" data-ocr-open-reviewers="${esc(job.id)}">分派复核</button>` : ''}
-                    ${!job.isOwner && job.status === 'needs_review' ? `<button class="btn-secondary" type="button" data-ocr-complete-review="${esc(job.id)}">完成我的复核</button>` : ''}
+                    ${job.isOwner && job.coverageComplete && ['needs_review', 'succeeded'].includes(job.status) ? `<button class="btn-secondary ${state.isReviewerPanelOpen ? 'is-active' : ''}" type="button" data-ocr-open-reviewers="${esc(job.id)}">分派复核</button>` : ''}
+                    ${job.isOwner === false && job.status === 'needs_review' ? `<button class="btn-secondary" type="button" data-ocr-complete-review="${esc(job.id)}">完成我的复核</button>` : ''}
                     ${state.regionSelection?.pageId === String(page?.id || '') ? `<button class="btn-secondary" type="button" data-ocr-recognize-region="${esc(page.id)}">识别选区</button>` : ''}
-                    ${canRetry ? `<button class="btn-secondary" type="button" data-ocr-job-retry="${esc(job.id)}">重试</button>` : ''}
+                    ${canRetry && (job.config?.requiresPassword || /密码|加密/.test(job.errorMessage || '')) ? '<input class="form-input" id="ocr-retry-password" type="password" autocomplete="off" aria-label="重试所需 PDF 密码" placeholder="请重新输入 PDF 密码">' : ''}
+                    ${canRetry ? `<button class="btn-secondary" type="button" data-ocr-job-retry="${esc(job.id)}">${job.status === 'needs_review' ? '重新识别为新任务' : '重试'}</button>` : ''}
                     ${canCancel ? `<button class="btn-secondary" type="button" data-ocr-job-cancel="${esc(job.id)}">取消</button>` : ''}
                     ${canDelete ? `<button class="btn-danger-outline" type="button" data-ocr-job-delete="${esc(job.id)}">删除</button>` : ''}
                 </div>
             </section>
             <section class="ocr-output-strip">${renderOutputs(detail.outputs || [])}</section>
             <section id="ocr-field-result" class="ocr-field-result hidden" aria-live="polite"></section>
-            ${state.regionCandidate ? `<section class="ocr-region-result"><strong>区域识别候选</strong><p>${esc(state.regionCandidate.text || '未识别到文字')}</p><span>${state.regionCandidate.confidence === null || state.regionCandidate.confidence === undefined ? '置信度未知' : `置信度 ${Math.round(state.regionCandidate.confidence * 100)}%`} · 请人工确认后复制到正文。</span></section>` : ''}
+            ${state.regionCandidate && String(state.regionCandidate.pageId) === String(page?.id) && Number(state.regionCandidate.contentRevision) === Number(page?.contentRevision) ? `<section class="ocr-region-result"><strong>区域识别候选</strong><p>${esc(state.regionCandidate.text || '未识别到文字')}</p><span>${state.regionCandidate.confidence === null || state.regionCandidate.confidence === undefined ? '置信度未知' : `置信度 ${Math.round(state.regionCandidate.confidence * 100)}%`} · 请人工确认后复制到正文。</span></section>` : ''}
             ${reviewViews.renderReviewerPanel(job)}
             <section class="ocr-review-grid">
                 <aside class="ocr-page-list">${reviewViews.renderPageList(detail.pages || [])}</aside>
@@ -531,14 +586,16 @@
                         <strong>${page ? `第 ${page.pageNumber} 页文本` : '页面文本'}</strong>
                         <span>${page?.textLength || 0} 字</span>
                     </div>
-                    ${(page?.result?.issues || []).length ? `<div class="ocr-issue-summary">待核问题：${esc((page.result.issues || []).map(issue => issue.message || issue.type).slice(0, 3).join('；'))}</div>` : ''}
+                    ${!vlJob && page?.result?.errorMessage ? `<div class="ocr-issue-summary" role="alert">${esc(page.result.errorMessage)}，可重试或核对原件后手工补录。</div>` : ''}
+                    ${hasDraft ? reviewViews.draftNotice(page, draft, job) : ''}
+                    ${page?.ocrStatus !== 'reviewed' && (page?.result?.issues || []).length ? `<div class="ocr-issue-summary">待核问题：${esc((page.result.issues || []).map(issue => issue.message || issue.type).slice(0, 3).join('；'))}</div>` : ''}
                     <textarea id="ocr-review-text" class="form-input ocr-review-textarea" spellcheck="false" data-ocr-review-page="${page ? esc(page.id) : ''}">${esc(text)}</textarea>
                     <div class="ocr-review-actions">
                         <label class="ocr-confirm-low">
-                            <input id="ocr-low-confidence-confirm" type="checkbox" ${(draft?.lowConfidenceConfirmed ?? review?.lowConfidenceConfirmed) ? 'checked' : ''}>
+                            <input id="ocr-low-confidence-confirm" type="checkbox" ${(draft?.lowConfidenceConfirmed ?? review) ? 'checked' : ''}>
                             <span>低置信度已确认</span>
                         </label>
-                        <button class="btn-primary" type="button" data-ocr-page-save="${page ? esc(page.id) : ''}" ${page ? '' : 'disabled'}>保存复核</button>
+                        <button class="btn-primary" type="button" data-ocr-page-save="${page ? esc(page.id) : ''}" ${canSave ? '' : 'disabled'}>保存复核</button>
                         <button class="btn-secondary" type="button" data-ocr-submit-feedback="${page ? esc(page.id) : ''}" ${page ? '' : 'disabled'}>授权提交纠错反馈</button>
                     </div>
                     <div class="ocr-block-list">${page ? reviewViews.renderBlocks(page.id) : ''}</div>
@@ -593,10 +650,13 @@
             const data = await requestJson(`${API}/capabilities`);
             state.capabilities = data.capabilities || null;
             ocrActions.renderModes(VL_MODE);
-            const limit = Number(state.capabilities?.limits?.maxOcrPages || 0);
+            renderEngines();
+            const limits = state.capabilities?.limits || {};
+            const limit = Math.min(Number(limits.maxOcrPages || 0), Number(limits.maxRenderPages || limits.maxOcrPages || 0));
             const input = document.getElementById('ocr-pages-input');
             if (input && limit) {
                 input.max = String(limit);
+                input.defaultValue = String(Math.min(limit, 10));
                 if (Number(input.value || 0) > limit) input.value = String(limit);
             }
             const hint = document.getElementById('ocr-capability-hint');
@@ -604,27 +664,35 @@
             return state.capabilities;
         } catch (error) {
             state.capabilities = null;
+            renderEngines();
             ocrActions.renderModes(VL_MODE);
             return null;
         }
     }
 
     async function loadJobs({ keepActive = true } = {}) {
-        const params = new URLSearchParams({ page: String(state.page), limit: String(state.limit) });
+        const listId = ++state.listRequestId;
+        const params = new URLSearchParams({ page: String(state.page), limit: String(state.limit), scope: state.scope });
         if (state.status) params.set('status', state.status);
         const data = await requestJson(`${API}/jobs?${params.toString()}`);
+        if (listId !== state.listRequestId || state.owner !== String(window.Pivot.legacy.currentUser?.id || '')) return;
         state.jobs = Array.isArray(data.data) ? data.data : [];
         state.total = Number(data.total || 0);
         state.queue = data.queue || null;
-        if (!keepActive || !state.jobs.some(item => String(item.id) === String(state.activeJobId))) {
+        if (!keepActive && !isDetailPanelOpen()) {
             state.activeJobId = '';
             state.activePageId = '';
             state.detail = null;
-            state.drafts = {};
         }
         renderJobs();
-        if (state.activeJobId && isDetailPanelOpen()) await loadDetail(state.activeJobId, { silent: true, openPanel: false });
-        else renderDetail();
+        if (state.feedback) return;
+        if (state.activeJobId && isDetailPanelOpen()) {
+            const row = state.jobs.find(job => String(job.id) === state.activeJobId);
+            const active = state.detail?.job;
+            if (!row || !active || row.status !== active.status || row.contentRevision !== active.contentRevision || row.updatedAt !== active.updatedAt) {
+                await loadDetail(state.activeJobId, { silent: true, openPanel: false });
+            }
+        }
     }
 
     async function loadDetail(jobId, { silent = false, openPanel = true } = {}) {
@@ -634,178 +702,44 @@
             !silent && openPanel ? { headers: { 'X-Pivot-App-View': 'detail' } } : {});
         if (requestId !== state.detailRequestId) return null;
         if (String(state.activeJobId || '') && String(state.activeJobId) !== String(data.job?.id || jobId)) {
-            state.drafts = {};
+            reviewViews.clearRegion();
             state.isReviewerPanelOpen = false;
             state.reviewCandidates = [];
             state.reviewPanelInfo = null;
         }
+        if (state.detail?.job?.contentRevision !== data.job?.contentRevision) reviewViews.clearRegion();
+        if (state.owner !== String(window.Pivot.legacy.currentUser?.id || '')) return null;
         state.detail = data;
         state.activeJobId = String(data.job?.id || jobId);
         if (!data.pages?.some(page => String(page.id) === String(state.activePageId))) {
             state.activePageId = data.pages?.[0]?.id ? String(data.pages[0].id) : '';
         }
         render();
-        if (openPanel) openDetailPanel();
+        if (openPanel && !silent) openDetailPanel();
         if (!silent) toast('任务详情已更新');
         return data;
     }
 
-    async function submitUpload(form, suppliedFiles = null, { ocrMode } = {}) {
-        const inputFiles = Array.from(document.getElementById('ocr-file-input')?.files || []);
-        const files = suppliedFiles ? Array.from(suppliedFiles) : (inputFiles.length ? inputFiles : Array.from(state.handoffFiles || []));
-        if (!files.length) {
-            toast('请选择文件', 'warning');
-            return;
-        }
-        const data = new FormData(form);
-        data.delete('files');
-        files.forEach(file => data.append('files', file));
-        const mode = ocrMode || document.getElementById('ocr-mode-select')?.value || 'text';
-        data.set('ocrMode', mode);
-        data.set('language', document.getElementById('ocr-language-select')?.value || 'ch');
-        data.set('dpi', document.getElementById('ocr-dpi-input')?.value || '220');
-        data.set('maxRenderPages', document.getElementById('ocr-pages-input')?.value || '10');
-        data.set('maxOcrPages', document.getElementById('ocr-pages-input')?.value || '10');
-        data.set('pages', document.getElementById('ocr-pages-range-input')?.value || '');
-        data.set('password', document.getElementById('ocr-password-input')?.value || '');
-        const btn = document.getElementById('ocr-submit-btn');
-        const text = btn?.textContent || '';
-        if (btn) {
-            btn.disabled = true;
-            btn.textContent = '创建中';
-        }
-        try {
-            const preflight = await requestJson(`${API}/preflight`, { method: 'POST', body: data });
-            const rejected = Number(preflight.preflight?.rejected || 0);
-            if (rejected) {
-                const message = (preflight.preflight?.files || []).flatMap(item => item.warnings || []).join('；') || '部分文件未通过预检。';
-                throw new Error(message);
-            }
-            const warnings = (preflight.preflight?.files || []).flatMap(item => item.warnings || []);
-            if (warnings.length && typeof window.confirm === 'function' && !window.confirm(`${warnings.join('\n')}\n\n是否继续创建任务？`)) return;
-            const created = await requestJson(`${API}/jobs`, { method: 'POST', body: data });
-            state.activeJobId = String(created.job?.id || '');
-            state.activePageId = '';
-            form.reset();
-            ocrActions.clearHandoff?.({ keepReturn: true });
-            ocrActions.renderModes(VL_MODE);
-            renderEngines();
-            document.getElementById('ocr-dpi-input').value = '220';
-            document.getElementById('ocr-pages-input').value = '10';
-            const label = mode === VL_MODE ? '文档解析（VL）' : '文字识别';
-            toast(created.batch ? `已创建 ${created.batch.acceptedFiles} 个${label}任务` : `${label}任务已创建`, 'success');
-            await loadJobs({ keepActive: true });
-        } finally {
-            if (btn) {
-                btn.disabled = false;
-                btn.textContent = text;
-            }
-        }
-    }
-
-    function currentJobText() {
-        const pages = Array.isArray(state.detail?.pages) ? state.detail.pages : [];
-        return pages.map((page, index) => {
-            const text = String(page.text || '').trim();
-            if (!text) return '';
-            return ['[\u7b2c ' + Number(page.pageNumber || index + 1) + ' \u9875]', text].join('\n');
-        }).filter(Boolean).join('\n\n').trim();
-    }
-
-    function appendToChatInput(text) {
-        const input = document.getElementById('user-input') || document.querySelector('textarea[name="message"], textarea.chat-input');
-        if (!input) return false;
-        const prefix = input.value && !input.value.endsWith('\n') ? '\n\n' : '';
-        input.value = String(input.value || '') + prefix + text;
-        input.dispatchEvent(new Event('input', { bubbles: true }));
-        input.focus();
-        return true;
-    }
-
-    async function copyText(text) {
-        try {
-            if (navigator.clipboard?.writeText) {
-                await navigator.clipboard.writeText(text);
-                return true;
-            }
-        } catch (_error) {}
-        return false;
-    }
-
-    function appendToOfficialWritingMaterial(text) {
-        const textarea = typeof getOfficialWritingTextarea === 'function'
-            ? getOfficialWritingTextarea('source')
-            : document.getElementById('official-writing-source');
-        if (textarea) {
-            const prefix = textarea.value && !textarea.value.endsWith('\n') ? '\n\n' : '';
-            textarea.value = String(textarea.value || '') + prefix + text;
-            textarea.dispatchEvent(new Event('input', { bubbles: true }));
-            return true;
-        }
-        return false;
-    }
-
-    async function shareResult(target) {
-        if (!state.activeJobId) return;
-        const text = currentJobText();
-        if (!text) {
-            toast('\u6682\u65e0\u53ef\u5206\u53d1\u7684 OCR \u6587\u672c', 'warning');
-            return;
-        }
-        if (target === 'chat') {
-            const context = await requestJson(`${API}/jobs/${encodeURIComponent(state.activeJobId)}/context`);
-            const contextText = String(context.context?.text || text);
-            if (appendToChatInput(contextText)) { toast('\u5df2\u653e\u5165\u804a\u5929\u8f93\u5165\u6846\uff0c\u5df2\u4fdd\u7559\u4efb\u52a1\u548c\u9875\u7801\u6765\u6e90', 'success'); void ocrActions.returnToChat?.(); }
-            else {
-                const copied = await copyText(contextText);
-                toast(copied ? '\u672a\u627e\u5230\u804a\u5929\u8f93\u5165\u6846\uff0c\u5df2\u590d\u5236\u5e26\u6765\u6e90\u7684\u6587\u672c' : '\u672a\u627e\u5230\u804a\u5929\u8f93\u5165\u6846\uff0c\u8bf7\u624b\u52a8\u590d\u5236\u6587\u672c', 'warning');
-            }
-            return;
-        }
-        if (target === 'official-writing') {
-            const direct = appendToOfficialWritingMaterial(text);
-            const copied = direct ? false : await copyText(text);
-            if (direct) toast('\u5df2\u5199\u5165\u516c\u6587\u6750\u6599', 'success');
-            else if (copied) toast('\u672a\u6253\u5f00\u516c\u6587\u6750\u6599\uff0c\u5df2\u590d\u5236\u6587\u672c', 'warning');
-            else toast('\u672a\u6253\u5f00\u516c\u6587\u6750\u6599\uff0c\u4e5f\u65e0\u6cd5\u81ea\u52a8\u590d\u5236\uff0c\u8bf7\u624b\u52a8\u590d\u5236\u6587\u672c', 'warning');
-            return;
-        }
-        const data = await requestJson(API + '/jobs/' + encodeURIComponent(state.activeJobId) + '/share', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ target })
-        });
-        const share = data.share || {};
-        if (share.target === 'knowledge') toast('\u5df2\u5206\u53d1\u5230\u77e5\u8bc6\u5e93', 'success');
-        else if (share.target === 'regulations') toast('\u5df2\u5206\u53d1\u5230\u6cd5\u89c4\u5e93', 'success');
-        else toast('\u5206\u53d1\u5df2\u5b8c\u6210', 'success');
-    }
-
-    async function saveReview(pageId) {
-        if (!pageId) return;
-        const revisedText = document.getElementById('ocr-review-text')?.value || '';
-        const lowConfidenceConfirmed = document.getElementById('ocr-low-confidence-confirm')?.checked === true;
-        await requestJson(`${API}/pages/${encodeURIComponent(pageId)}/review`, {
-            method: 'PUT',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ revisedText, lowConfidenceConfirmed, reviewStatus: 'reviewed', expectedRevision: state.detail?.job?.contentRevision })
-        });
-        delete state.drafts[String(pageId)];
-        toast('复核已保存', 'success');
-        await loadDetail(state.activeJobId, { silent: true });
-    }
-
-
     function bindEvents(view) {
         if (view.dataset.bound === '1') return;
         view.dataset.bound = '1';
+        document.addEventListener('keydown', event => {
+            if (view.closest('.hidden, [hidden], [aria-hidden="true"]') || (event.target !== document.body && !view.contains(event.target))) return;
+            reviewViews.dialogKeys(event, document.getElementById('ocr-detail-panel'), confirmClose);
+        });
         view.addEventListener('submit', event => {
             if (event.target?.id !== 'ocr-upload-form') return;
             event.preventDefault();
-            submitUpload(event.target).catch(e => toast(e.message || '创建任务失败', 'error'));
+            ocrActions.submitUpload(event.target).catch(e => toast(e.message || '创建任务失败', 'error'));
         });
         view.addEventListener('change', event => {
             if (event.target?.id === 'ocr-file-input' && event.target.files?.length) ocrActions.clearHandoff?.();
+            if (event.target?.id === 'ocr-low-confidence-confirm') reviewViews.updateDraft();
+            if (event.target?.id === 'ocr-scope') {
+                state.scope = event.target.value;
+                state.page = 1;
+                loadJobs({ keepActive: false }).catch(e => toast(e.message, 'error'));
+            }
             if (event.target?.id === 'ocr-status-filter') {
                 state.status = event.target.value;
                 state.page = 1;
@@ -821,10 +755,7 @@
         });
         view.addEventListener('input', event => {
             if (event.target?.id !== 'ocr-review-text') return;
-            const pageId = event.target.dataset.ocrReviewPage || state.activePageId;
-            if (!pageId) return;
-            const previous = draftForPage(pageId) || {};
-            state.drafts[String(pageId)] = { ...previous, text: event.target.value, lowConfidenceConfirmed: document.getElementById('ocr-low-confidence-confirm')?.checked === true };
+            reviewViews.updateDraft();
         });
         ocrActions.bindRegionPointerEvents(view);
         view.addEventListener('paste', event => {
@@ -833,7 +764,7 @@
             const form = document.getElementById('ocr-upload-form');
             if (!form) return;
             event.preventDefault();
-            submitUpload(form, files).catch(error => toast(error.message || '粘贴图片识别失败', 'error'));
+            ocrActions.submitUpload(form, files).catch(error => toast(error.message || '粘贴图片识别失败', 'error'));
         });
         view.addEventListener('click', event => {
             // 点击下拉菜单项时自动收起菜单
@@ -856,25 +787,33 @@
                 loadDetail(open.dataset.ocrJobOpen).catch(e => toast(e.message || '任务详情加载失败', 'error'));
                 return;
             }
-            if (event.target.closest('[data-ocr-close-detail]')) {
-                const hasDraft = Object.keys(state.drafts).length > 0;
-                if (hasDraft && typeof window.confirm === 'function' && !window.confirm('当前有未保存的复核修改，仍要关闭吗？')) return;
-                closeDetailPanel();
-                return;
+            if (event.target.closest('[data-ocr-close-detail]')) return confirmClose();
+            if (event.target.closest('[data-ocr-feedback-list]')) return loadFeedback().catch(e => toast(e.message, 'error'));
+            const compare = event.target.closest('[data-ocr-compare]');
+            if (compare) return loadFeedback(compare.dataset.ocrCompare).catch(e => toast(e.message, 'error'));
+            const decision = event.target.closest('[data-ocr-decision]');
+            if (decision && state.feedback?.comparison) {
+                const id = state.feedback.comparison.id;
+                return requestJson(API + '/admin/feedback/' + encodeURIComponent(id), {
+                    method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ status: decision.dataset.ocrDecision })
+                }).then(() => state.feedback && loadFeedback()).catch(e => toast(e.message, 'error'));
+            }
+            if (event.target.closest('[data-ocr-rebase], [data-ocr-discard]')) {
+                if (event.target.closest('[data-ocr-discard]')) delete state.drafts[state.activePageId];
+                else Object.assign(draftForPage(state.activePageId), { baseRevision: state.detail.job.contentRevision, baseText: activePage().text });
+                return renderDetail();
             }
             const page = event.target.closest('[data-ocr-page-id]');
             if (page) {
-                const currentInput = document.getElementById('ocr-review-text');
-                if (state.activePageId && currentInput) {
-                    const previous = draftForPage(state.activePageId) || {};
-                    state.drafts[String(state.activePageId)] = { ...previous, text: currentInput.value, lowConfidenceConfirmed: document.getElementById('ocr-low-confidence-confirm')?.checked === true };
-                }
+                reviewViews.clearRegion();
                 state.activePageId = page.dataset.ocrPageId;
                 renderDetail();
+                document.querySelector('#ocr-detail .ocr-page-pill.is-active')?.focus();
                 return;
             }
             if (event.target.closest('#ocr-refresh-btn')) {
                 loadJobs({ keepActive: true }).catch(e => toast(e.message || '刷新失败', 'error'));
+                loadCapabilities();
                 if (canViewOcrEngineConfig()) loadEngines();
                 if (canManageOcrSettings()) loadSettings();
                 return;
@@ -895,9 +834,13 @@
                 window.Pivot?.moduleApi?.('workspaces.navigation')?.openAdminPanel?.({ restore: false, tab: 'models' });
                 return;
             }
+            if (event.target.closest('[data-ocr-share], [data-ocr-export], [data-ocr-complete-review], [data-ocr-job-retry], [data-ocr-open-reviewers]') &&
+                Object.values(state.drafts).some(d => d.jobId === state.activeJobId)) {
+                return toast('请先保存修改，再进行此操作。', 'warning');
+            }
             const shareBtn = event.target.closest('[data-ocr-share]');
             if (shareBtn) {
-                shareResult(shareBtn.dataset.ocrShare).catch(e => toast(e.message || '\u5206\u53d1\u5931\u8d25', 'error'));
+                ocrActions.shareResult(shareBtn.dataset.ocrShare).catch(e => toast(e.message || '\u5206\u53d1\u5931\u8d25', 'error'));
                 return;
             }
             const overlayBlock = event.target.closest('[data-ocr-block-id]');
@@ -916,8 +859,14 @@
             if (reviewers) return ocrActions.openReviewers(reviewers.dataset.ocrOpenReviewers).catch(error => toast(error.message || '加载复核人失败', 'error'));
             const completeReview = event.target.closest('[data-ocr-complete-review]');
             if (completeReview) {
-                return requestJson(`${API}/jobs/${encodeURIComponent(completeReview.dataset.ocrCompleteReview)}/review-complete`, { method: 'POST' })
-                    .then(data => { toast(data.review?.doubleConfirmed ? '双人复核已完成' : '已完成个人复核，等待第二位复核人确认', 'success'); return loadDetail(state.activeJobId, { silent: true }); })
+                return requestJson(`${API}/jobs/${encodeURIComponent(completeReview.dataset.ocrCompleteReview)}/review-complete`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ expectedRevision: state.detail.job.contentRevision })
+                }).then(data => {
+                    const completed = data.review?.status === 'reviewed';
+                    toast(completed ? '复核已完成' : '已完成个人复核，等待第二位复核人确认', 'success');
+                    if (String(completeReview.dataset.ocrCompleteReview) === state.activeJobId) closeDetailPanel();
+                    return loadJobs({ keepActive: false });
+                })
                     .catch(error => toast(error.message || '完成复核失败', 'error'));
             }
             const reviewer = event.target.closest('[data-ocr-reviewer-id]');
@@ -939,7 +888,7 @@
             const output = event.target.closest('[data-ocr-output-download]');
             if (output) return ocrActions.downloadOutput(output.dataset.ocrOutputDownload, output.dataset.outputName).catch(e => toast(e.message || '下载失败', 'error'));
             const save = event.target.closest('[data-ocr-page-save]');
-            if (save) return saveReview(save.dataset.ocrPageSave).catch(e => toast(e.message || '保存复核失败', 'error'));
+            if (save) return ocrActions.saveReview(save.dataset.ocrPageSave).catch(e => toast(e.message || '保存复核失败', 'error'));
             const feedback = event.target.closest('[data-ocr-submit-feedback]');
             if (feedback) return ocrActions.submitFeedback(feedback.dataset.ocrSubmitFeedback).catch(error => toast(error.message || '提交纠错反馈失败', 'error'));
             const remove = event.target.closest('[data-ocr-job-delete]');
@@ -957,12 +906,33 @@
             const view = document.getElementById('ocr-view');
             if (document.hidden || !view || view.closest('.hidden, [hidden], [aria-hidden="true"]') || window.Pivot.legacy.getAppsSessionValue?.('pivot_apps_active_app') !== 'ocr') return;
             const active = state.jobs.some(job => job.status === 'queued' || job.status === 'pending' || job.status === 'processing');
-            if (active) loadJobs({ keepActive: true }).catch(() => {});
+            if (active || ['queued', 'processing'].includes(state.detail?.job?.status)) loadJobs({ keepActive: true }).catch(() => {});
         }, 4000);
     }
 
     async function showOcrApp() {
         const view = ensureView();
+        const owner = String(window.Pivot.legacy.currentUser?.id || '');
+        if (state.owner !== owner) {
+            if (isDetailPanelOpen()) closeDetailPanel();
+            state.owner = owner;
+            state.detailRequestId++;
+            state.listRequestId++;
+            state.drafts = {};
+            state.jobs = [];
+            state.activeJobId = state.activePageId = '';
+            state.detail = state.feedback = state.capabilities = null;
+            state.engines = {};
+            state.reviewCandidates = [];
+            state.isReviewerPanelOpen = false;
+            state.scope = 'mine';
+            state.page = 1;
+            state.status = '';
+            document.getElementById('ocr-scope').value = 'mine';
+            document.getElementById('ocr-status-filter').value = '';
+            document.getElementById('ocr-upload-form').reset();
+            ocrActions.clearHandoff();
+        }
         window.Pivot.legacy.PivotDataAnalysis?.resetAiWorkspace?.();
         window.Pivot.legacy.setAppsSessionValue?.('pivot_apps_active_app', 'ocr');
         document.getElementById('apps-home-view')?.classList.add('hidden');

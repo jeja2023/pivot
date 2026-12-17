@@ -83,7 +83,9 @@ test('思维导图和公文生成真实文件并保留同一工作台原稿', as
         assert.equal(String(first.renditionId), String(second.renditionId));
         const writingFeed = await getChatTaskFeed(writing.context.run.id, writing.user);
         assert.ok(writingFeed.artifacts.some(artifact => artifact.officialDocumentId === first.documentId && artifact.rendition?.format === 'docx' && artifact.rendition.ready));
-        assert.equal((await require('../server/services/official-writing-documents').getOfficialWritingDocument(writing.user, first.documentId)).state.draft, input.draft);
+        const saved = await require('../server/services/official-writing-documents').getOfficialWritingDocument(writing.user, first.documentId);
+        assert.equal(saved.state.draft, input.draft);
+        assert.equal(saved.state.meta.documentTitle, input.title);
     });
 });
 

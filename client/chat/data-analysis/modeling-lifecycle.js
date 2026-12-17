@@ -53,7 +53,7 @@
             if (!m.checked(form, 'confirm')) throw new Error('请确认刷新规则。');
             const result = await request(`/models/${encodeURIComponent(modelId)}/data-refresh`, json({ publishedVersion: version.version, bindingRevision: version.binding.revision, requestKey: m.key() }));
             if (!current()) return;
-            state.check = result.check; state.drawerMode = 'quality'; state.drawerOpen = true; m.render(); void m.pollCheck(result.check.id).catch(error => app.toast(error.message, 'error'));
+            state.refreshCheck = result.check; state.drawerMode = 'quality'; state.drawerOpen = true; m.render(); void m.pollCheck(result.check.id, true).catch(error => app.toast(error.message, 'error'));
         });
     }
 
@@ -78,7 +78,7 @@
             } else {
                 const result = await request(`/models/${encodeURIComponent(modelId)}/sharing`, json({ ...body, reviewId: m.value(form, 'reviewId') }, 'PUT'));
                 if (!current()) return;
-                state.selected = result.model; m.render(); await m.loadList();
+                state.selected = result.model; state.check = result.model.latestCheck || null; m.render(); await m.loadList();
             }
         }, { hideCancel: true });
         tree.bind(document.getElementById('modeling-dialog-body'));
@@ -92,6 +92,43 @@
         m.dialog('业务口径复核', table(['复核请求', '状态', '创建时间', '操作'], data.reviews.map(review => `<tr><td>${esc(review.id)}</td><td>${esc(statuses[review.status])}</td><td>${esc(review.created_at)}</td><td>${button('open-review', '查看与复核', review.id)}</td></tr>`)), null);
     }
 
+    function reviewDefinition(review) {
+        const { nodes = [], metrics = [], relations = [], dimensions = [] } = review.definition;
+        const name = id => nodes.find(node => node.id === id)?.name || id;
+        const field = (id, key) => {
+            const member = review.manifest.members.find(entry => entry.nodeId === id);
+            const label = member?.columns?.find(col => col.key === key)?.name || key;
+            return `${name(id)} · ${label}（${key}）`;
+        };
+        function formula(expr) {
+            if (expr.metricId) return metrics.find(metric => metric.id === expr.metricId)?.name || expr.metricId;
+            if (expr.constant !== undefined) return expr.constant;
+            const op = ({ add: '+', subtract: '−', multiply: '×', divide: '÷' })[expr.op];
+            return `（${formula(expr.args[0])} ${op} ${formula(expr.args[1])}）`;
+        }
+        function condition(item) {
+            const label = item.field ? field(item.field.nodeId, item.field.fieldKey) : dimensions.find(dim => dim.id === item.dimensionId)?.name || item.dimensionId;
+            const op = ({ eq: '等于', in: '属于', range: '区间（含起不含止）', contains: '包含', is_null: '为空', is_not_null: '非空' })[item.operator];
+            const type = ({ number: '数值', text: '文本', date: '日期', auto: '自动' })[item.valueType] || '';
+            return `${label} ${type}${op} ${JSON.stringify(item.value) ?? ''}`;
+        }
+        const fields = nodes.map(node => `<tr><td>${esc(name(node.id))}</td><td>${esc(node.grainKeys.map(key => field(node.id, key)).join('、'))}</td></tr>`);
+        const joins = relations.map(rel => {
+            const counts = review.report.relations?.find(row => row.relationId === rel.id);
+            const pairs = rel.keyPairs.map(pair => `${field(rel.leftNodeId, pair.leftFieldKey)} = ${field(rel.rightNodeId, pair.rightFieldKey)}`).join(' 且 ');
+            return `<tr><td>${rel.joinType === 'inner' ? '内关联' : '左关联'} · ${rel.cardinality === 'one_to_one' ? '一对一' : '多对一'}</td><td>${esc(pairs)}</td><td>${esc(counts?.matchedLeftRows || '0')} / ${esc(counts?.leftRows || '0')}</td></tr>`;
+        });
+        const calculations = metrics.map(metric => {
+            const type = ({ count: '记录数', count_nonnull: '非空计数', count_distinct: '去重计数', avg: '均值', sum: '求和', min: '最小值', max: '最大值', derived: '派生' })[metric.type];
+            const source = metric.expression ? formula(metric.expression) : metric.field ? field(metric.field.nodeId, metric.field.fieldKey) : metric.grainKey ? '完整事实粒度键' : '事实行';
+            const currency = metric.currencyField ? field(metric.currencyField.nodeId, metric.currencyField.fieldKey) : metric.currency;
+            const rules = [metric.unit, currency, metric.numeric && `小数位 ${metric.numeric.scale}，无效值${metric.invalidValuePolicy === 'ignore' ? '忽略' : '阻断'}`].filter(Boolean);
+            return `<tr><td>${esc(metric.name)}</td><td>${esc(type)} ${esc(source)}</td><td>${esc((metric.filters || []).map(condition).join(' 且 ') || '无')}</td><td>${esc(rules.join('、') || '—')}</td></tr>`;
+        });
+        return table(['模型表', '粒度或主键'], fields) + table(['关联', '关联键', '匹配行 / 父表行'], joins, '无关联')
+            + table(['指标', '计算口径', '附加条件', '单位与规则'], calculations);
+    }
+
     async function openReview(id) {
         const current = m.capture('open-review');
         const { review } = await request(`/model-reviews/${encodeURIComponent(id)}`);
@@ -99,7 +136,7 @@
         const definitions = review.definition;
         const confirmations = [['grain', '已核对事实粒度和关联键'], ['metrics', '已核对指标定义、单位及公式'], ['coverage', '已核对数据完整性与部分范围'], ['freshness', '已核对各来源截止时间和陈旧上限'], ['warnings', '已逐项核对质量警告'], ['scope', '已核对共享范围']];
         const canDecide = review.reviewerId === Number(m.owner()) && review.status === 'requested';
-        m.dialog('复核模型业务口径', `<p>${esc(review.name)} · 业务负责人：${esc(review.businessOwner)} · 维护联系人：${esc(review.maintenanceContact)}</p><p>一行代表：${esc(definitions.grainDescription)}；时区：${esc(definitions.timezone)}；陈旧上限：${esc(definitions.maxStaleness)} 秒。</p>${table(['指标', '计算方式', '单位 / 币种'], definitions.metrics.map(metric => `<tr><td>${esc(metric.name)}</td><td>${esc(metric.type)}</td><td>${esc(metric.unit || metric.currency || '—')}</td></tr>`))}${table(['来源', '截止时间', '完整性'], review.manifest.members.map(member => `<tr><td>${esc(review.sources.find(source => source.nodeId === member.nodeId)?.name || member.nodeId)}</td><td>${esc(member.watermark.updatedAt)}</td><td>${esc(member.coverage)}</td></tr>`))}<p>共享单位：${esc(review.proposal.allowedUnits || '未指定')}；共享个人 ID：${esc(review.proposal.allowedUserIds || '未指定')}。</p>${(review.report.warnings || []).map(warning => `<p role="status">${esc(warning.message)}</p>`).join('')}${canDecide ? `${confirmations.map(([key, label]) => m.checkbox(key, label)).join('')}${m.select('decision', '复核结论', [['approved', '通过'], ['rejected', '驳回']], 'approved')}${m.input('comment', '结论和业务原因', '', 'maxlength="2000" required')}` : `<p>${esc(review.comment || review.status)}</p>`}`, canDecide ? async form => {
+        m.dialog('复核模型业务口径', `<p>${esc(review.name)} · 业务负责人：${esc(review.businessOwner)} · 维护联系人：${esc(review.maintenanceContact)}</p><p>一行代表：${esc(definitions.grainDescription)}；时区：${esc(definitions.timezone)}；陈旧上限：${esc(definitions.maxStaleness)} 秒。</p>${reviewDefinition(review)}${table(['来源', '截止时间', '完整性'], review.manifest.members.map(member => `<tr><td>${esc(review.sources.find(source => source.nodeId === member.nodeId)?.name || member.nodeId)}</td><td>${esc(member.watermark.updatedAt)}</td><td>${esc(member.coverage)}</td></tr>`))}<p>共享单位：${esc(review.proposal.allowedUnits || '未指定')}；共享个人 ID：${esc(review.proposal.allowedUserIds || '未指定')}。</p>${(review.report.warnings || []).map(warning => `<p role="status">${esc(warning.message)}</p>`).join('')}${canDecide ? `${confirmations.map(([key, label]) => m.checkbox(key, label)).join('')}${m.select('decision', '复核结论', [['approved', '通过'], ['rejected', '驳回']], 'approved')}${m.input('comment', '结论和业务原因', '', 'maxlength="2000" required')}` : `<p>${esc(review.comment || review.status)}</p>`}`, canDecide ? async form => {
             await request(`/model-reviews/${encodeURIComponent(id)}/decision`, json({ approved: m.value(form, 'decision') === 'approved', comment: m.value(form, 'comment'), confirmations: confirmations.filter(([key]) => m.checked(form, key)).map(([key]) => key) }));
             if (current()) app.toast('业务复核证据已保存。', 'success');
         } : null);

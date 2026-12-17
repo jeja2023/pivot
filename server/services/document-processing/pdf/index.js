@@ -12,13 +12,14 @@ const {
     setTextRenderingMode
 } = require('pdf-lib');
 
-const { extractPdfTextByPage, truncateExtractedText } = require('../../../document-text');
+const { extractPdfTextByPage, withPdfRenderer } = require('../../../document-text');
 const { extractPdfTextWithPageFallback } = require('../text-extraction');
 const { createCjkFontkit, getCjkFontBuffer, verifyCjkFont } = require('../../document-rendering/cjk-fonts');
-const { getKnowledgeLimits } = require('../../resource-limits');
+const { copyFormPages } = require('./copy-pages');
+const { visiblePage, renderWidth } = require('./geometry');
 const { OUTPUT_TYPES, isImageExtension, isPdfExtension } = require('../constants');
 const { createTextOutputs, registerOutput, serializeOutput } = require('../exporters');
-const { renderPdfPagesToFiles } = require('../renderers');
+const { writePageBuffer, readBitmap } = require('../renderers');
 const { buildManagedPath, outputsRoot, resolveStoredDocumentPath } = require('../paths');
 const {
     PDF_OPERATION_META,
@@ -35,6 +36,7 @@ const {
 } = require('./validation');
 const { decryptPdfToBuffer, getQpdfHealth, isPdfEncrypted, optimizePdf } = require('./engines/qpdf');
 const { getVeraPdfHealth } = require('./engines/verapdf');
+const { visibleSize, drawSearchableText, verifySearchableText } = require('./searchable-layer');
 const { createAdvancedPdfOperations } = require('./operations/advanced');
 
 const MAX_PDF_BUFFER_BYTES = Math.min(Math.max(Number.parseInt(process.env.DOCUMENT_MAX_BUFFER_BYTES || String(256 * 1024 * 1024), 10) || 256 * 1024 * 1024, 8 * 1024 * 1024), 1024 * 1024 * 1024);
@@ -102,8 +104,11 @@ async function normalizePdfLoadError(error) {
     return error;
 }
 
-async function loadPdf(file, { password = '', userId = 0 } = {}) {
-    const filePath = await requirePdfFile(file);
+async function loadPdf(file, options) {
+    return loadPdfPath(await requirePdfFile(file), options);
+}
+
+async function loadPdfPath(filePath, { password = '', userId = 0 } = {}) {
     try {
         return await PDFDocument.load(await readBoundedBinary(filePath));
     } catch (error) {
@@ -164,7 +169,7 @@ async function splitPdf({ job, file, config, onProgress, isCancelled }) {
     for (let i = 0; i < indexes.length; i += 1) {
         await ensureNotCancelled(isCancelled);
         const target = await PDFDocument.create();
-        const [page] = await target.copyPages(source, [indexes[i]]);
+        const [page] = await copyFormPages(target, source, [indexes[i]]);
         target.addPage(page);
         outputs.push(await savePdfOutput({
             pdf: target,
@@ -188,7 +193,7 @@ async function mergePdf({ job, file, files, config, onProgress, isCancelled }) {
         const source = await loadPdf(pdfFiles[i], pdfLoadOptions(job, config));
         const count = source.getPageCount();
         assertPdfPageCount(copiedPages + count, config.maxToolPages);
-        const copied = await target.copyPages(source, Array.from({ length: count }, (_item, index) => index));
+        const copied = await copyFormPages(target, source, Array.from({ length: count }, (_item, index) => index));
         copied.forEach(page => target.addPage(page));
         copiedPages += copied.length;
         await onProgress?.(15 + Math.floor(((i + 1) / pdfFiles.length) * 70), { processedFiles: i + 1, processedPages: copiedPages, requestedPages: copiedPages });
@@ -209,21 +214,19 @@ async function rotatePdf({ job, file, config, onProgress, isCancelled }) {
     assertPdfPageCount(pageCount, config.maxToolPages);
     const rotateDegrees = Number.parseInt(config.rotateDegrees, 10);
     const delta = [90, 180, 270, -90].includes(rotateDegrees) ? rotateDegrees : 90;
-    const target = await PDFDocument.create();
-    const copied = await target.copyPages(source, Array.from({ length: pageCount }, (_item, index) => index));
+    const copied = source.getPages();
     for (let index = 0; index < copied.length; index += 1) {
         await ensureNotCancelled(isCancelled);
         if (selected.has(index)) {
             const current = copied[index].getRotation().angle || 0;
             copied[index].setRotation(degrees((current + delta + 360) % 360));
         }
-        target.addPage(copied[index]);
     }
-    await onProgress?.(90, { processedPages: pageCount, requestedPages: indexes.length });
+    await onProgress?.(90, { processedPages: indexes.length, requestedPages: indexes.length });
     return {
-        outputs: [await savePdfOutput({ pdf: target, job, file, suffix: '旋转结果', outputType: 'rotated_pdf', quality: { complete: true, changedPages: indexes.map(value => value + 1) } })],
+        outputs: [await savePdfOutput({ pdf: source, job, file, suffix: '旋转结果', outputType: 'rotated_pdf', quality: { complete: true, changedPages: indexes.map(value => value + 1) } })],
         processedFiles: 1,
-        processedPages: pageCount,
+        processedPages: indexes.length,
         requestedPages: indexes.length
     };
 }
@@ -238,7 +241,7 @@ async function deletePdfPages({ job, file, config, onProgress, isCancelled }) {
     assertPdfPageCount(keep.length, config.maxToolPages);
     await ensureNotCancelled(isCancelled);
     const target = await PDFDocument.create();
-    const copied = await target.copyPages(source, keep);
+    const copied = await copyFormPages(target, source, keep);
     copied.forEach(page => target.addPage(page));
     await onProgress?.(90, { processedPages: keep.length, requestedPages: keep.length, removedPages: indexes.length });
     return {
@@ -255,7 +258,7 @@ async function reorderPdf({ job, file, config, onProgress, isCancelled }) {
     const order = parsePageOrder(config.pageOrder || config.pages, source.getPageCount(), { limit: config.maxToolPages });
     await ensureNotCancelled(isCancelled);
     const target = await PDFDocument.create();
-    const copied = await target.copyPages(source, order);
+    const copied = await copyFormPages(target, source, order);
     copied.forEach(page => target.addPage(page));
     await onProgress?.(90, { processedPages: copied.length, requestedPages: copied.length });
     return {
@@ -273,27 +276,23 @@ async function applyPagePlan({ job, file, config, onProgress, isCancelled }) {
     if (!plan.length) throw pdfError('页面工作区未提交可执行的页面编排。', 'PAGE_PLAN_REQUIRED');
     assertPdfPageCount(plan.length, config.maxToolPages);
     const target = await PDFDocument.create();
+    const indexes = plan.filter(item => !item.blank).map(item => item.sourcePage - 1);
+    if (indexes.some(index => !Number.isInteger(index) || index < 0 || index >= sourceCount)) {
+        throw pdfError(`页面编排源页码必须在 1 至 ${sourceCount} 之间。`, 'INVALID_PAGE_PLAN');
+    }
+    const copies = await copyFormPages(target, source, indexes);
     const changes = { copied: 0, rotated: 0, blanks: 0 };
     for (let index = 0; index < plan.length; index += 1) {
         await ensureNotCancelled(isCancelled);
         const item = plan[index];
         if (item.blank) {
-            const previous = index > 0 ? plan[index - 1] : null;
-            let size = PAPER_SIZES.a4;
-            if (previous?.sourcePage > 0 && previous.sourcePage <= sourceCount) {
-                const reference = source.getPage(previous.sourcePage - 1);
-                size = [reference.getWidth(), reference.getHeight()];
-            } else if (item.width > 0 && item.height > 0) {
-                size = [item.width, item.height];
-            }
-            target.addPage(size);
+            const reference = index ? target.getPage(index - 1) : (copies[0] || source.getPage(0));
+            const box = visiblePage(reference);
+            const page = target.addPage(item.width && item.height ? [item.width, item.height] : [box.width, box.height]);
+            if (item.rotation) page.setRotation(degrees(item.rotation));
             changes.blanks += 1;
         } else {
-            const pageNumber = Number(item.sourcePage || 0);
-            if (!Number.isSafeInteger(pageNumber) || pageNumber < 1 || pageNumber > sourceCount) {
-                throw pdfError(`页面工作区包含无效的源页码 ${pageNumber}。`, 'INVALID_PAGE_PLAN');
-            }
-            const [copied] = await target.copyPages(source, [pageNumber - 1]);
+            const copied = copies[changes.copied];
             const rotation = Number(item.rotation || 0);
             if (rotation) {
                 const current = copied.getRotation().angle || 0;
@@ -327,7 +326,9 @@ async function extractPdfTextOutput({ job, file, config = {}, onProgress, isCanc
         const fallbackResult = await extractPdfTextWithPageFallback(filePath, {
             password,
             pageNumbers: selectedPageNumbers,
-            maxOcrPages: Math.min(selectedPageNumbers.length, 100)
+            maxOcrPages: Math.min(selectedPageNumbers.length, config.maxOcrPages || 100),
+            timeoutMs: config.timeoutMs, language: config.language, engine: config.engine,
+            beforeOcrPage: () => ensureNotCancelled(isCancelled)
         });
         await ensureNotCancelled(isCancelled);
         const byPage = new Map((fallbackResult.pages || []).map(item => [Number(item.pageNumber), item]));
@@ -358,26 +359,29 @@ async function extractPdfTextOutput({ job, file, config = {}, onProgress, isCanc
 
     const ocrPages = extractedPages.filter(page => page.source === 'ocr' && page.text).map(page => page.pageNumber);
     const emptyTextPages = extractedPages.filter(page => !page.text).map(page => page.pageNumber);
-    const combined = extractedPages.map(page => page.text).filter(Boolean).join('\n\n').trim();
-    const text = truncateExtractedText(combined, getKnowledgeLimits().extractMaxChars);
+    const ocrFailures = useOcrFallback ? extractedPages.filter(page => !page.text).map(page => ({
+        page: page.pageNumber, reason: page.source === 'omitted' ? '超过 OCR 页数限制' : '识别失败或未识别到文字'
+    })) : [];
+    const text = extractedPages.map(page => page.text).filter(Boolean).join('\n\n').trim();
     if (!String(text || '').trim()) {
         throw pdfError(
             useOcrFallback
                 ? '未提取到可用文本（已尝试 OCR 兜底）。请确认页面清晰度或检查 OCR 服务状态后重试。'
-                : '未提取到可用文本。该 PDF 可能为扫描件或图片页，请勾选“无文本页自动 OCR 兜底”，或使用“生成可搜索 PDF”/文字识别。',
+                : '未提取到可用文本。该 PDF 可能为扫描件或图片页，请勾选“无文本页自动 OCR 兜底”，或使用“生成可搜索 PDF”或文字识别。',
             'TEXT_NOT_FOUND'
         );
     }
     await onProgress?.(90, { processedPages: selectedPageNumbers.length, requestedPages: selectedPageNumbers.length });
     const outputs = await createTextOutputs({
         userId: job.user_id,
-        file,
-        job,
+        file: { ...file, page_count: source.getPageCount() },
+        job: { ...job, status: ocrFailures.length ? 'partial_success' : 'succeeded' },
         text,
         pages: extractedPages.map(page => ({
             page_number: page.pageNumber,
             text: page.text,
             ocr_status: page.text ? 'succeeded' : 'empty',
+            processing_state: page.text ? 'succeeded' : (useOcrFallback ? 'failed' : 'empty'),
             confidence: null
         })),
         blocks: [],
@@ -391,6 +395,7 @@ async function extractPdfTextOutput({ job, file, config = {}, onProgress, isCanc
         textLength: String(text).length,
         emptyTextPages,
         ocrPages,
+        ocrFailures,
         ocrFallback: useOcrFallback
     };
 }
@@ -402,41 +407,31 @@ async function pdfToImages({ job, file, config, onProgress, isCancelled }) {
     const selected = indexes.map(index => index + 1);
     const dpi = Math.min(Math.max(Number.parseInt(config.dpi, 10) || 220, 72), 600);
     const outputs = [];
-    for (let index = 0; index < selected.length; index += 1) {
-        await ensureNotCancelled(isCancelled);
-        const pageNumber = selected[index];
-        const page = source.getPage(pageNumber - 1);
-        const desiredWidth = Math.min(Math.round(page.getWidth() * dpi / 72), 10000);
-        const rendered = await renderPdfPagesToFiles({
-            filePath,
-            userId: job.user_id,
-            jobId: job.id,
-            options: { first: pageNumber, last: pageNumber, maxPages: 1, desiredWidth }
-        });
-        const outputPage = rendered[0];
-        if (!outputPage?.imagePath) throw pdfError(`第 ${pageNumber} 页渲染失败，未发布不完整结果。`, 'OUTPUT_INCOMPLETE');
-        const outputPath = resolveStoredDocumentPath(outputPage.imagePath);
-        if (!outputPath) throw pdfError(`第 ${pageNumber} 页预览路径无效。`, 'SOURCE_VISUAL_MISSING');
-        outputs.push(serializeOutput(await registerOutput({
-            userId: job.user_id,
-            fileId: file.id,
-            jobId: job.id,
-            outputType: 'page_image',
-            filePath: outputPath,
-            fileName: `${baseName(file.original_name)}-第${pageNumber}页.png`,
-            mimeType: 'image/png',
-            pageCount: 1,
-            quality: { dpi, sourcePage: pageNumber, complete: true }
-        })));
-        await onProgress?.(20 + Math.floor(((index + 1) / selected.length) * 70), { processedPages: index + 1, requestedPages: selected.length, sourcePage: pageNumber });
-    }
+    await withPdfRenderer(filePath, { password: config.password }, async render => {
+        for (const pageNumber of selected) {
+            await ensureNotCancelled(isCancelled);
+            const page = source.getPage(pageNumber - 1);
+            const desiredWidth = renderWidth(visiblePage(page), dpi);
+            const [image] = await render({ first: pageNumber, last: pageNumber, desiredWidth });
+            if (!image?.data || Number(image.page) !== pageNumber) throw pdfError(`第 ${pageNumber} 页渲染失败，未发布不完整结果。`, 'OUTPUT_INCOMPLETE');
+            const output = await writePageBuffer({ userId: job.user_id, jobId: job.id, pageNumber, buffer: image.data });
+            outputs.push(serializeOutput(await registerOutput({
+                userId: job.user_id, fileId: file.id, jobId: job.id, outputType: 'page_image',
+                filePath: resolveStoredDocumentPath(output.imagePath),
+                fileName: `${baseName(file.original_name)}-第${pageNumber}页.png`,
+                mimeType: 'image/png', pageCount: 1,
+                quality: { dpi, sourcePage: pageNumber, complete: true }
+            })));
+            await onProgress?.(20 + Math.floor(outputs.length / selected.length * 70), { processedPages: outputs.length, requestedPages: selected.length, sourcePage: pageNumber });
+        }
+    });
     if (outputs.length !== selected.length) throw pdfError('输出页数与请求页数不一致，未发布不完整结果。', 'OUTPUT_INCOMPLETE');
     return { outputs, processedFiles: 1, processedPages: outputs.length, requestedPages: selected.length };
 }
 
 async function readImageForPdf(file) {
     const filePath = await requireImageFile(file);
-    const raw = await readBoundedBinary(filePath);
+    const raw = file.file_ext === '.bmp' ? await readBitmap(filePath, true) : await readBoundedBinary(filePath);
     const metadata = await sharp(raw).metadata();
     const pixels = Number(metadata.width || 0) * Number(metadata.height || 0);
     if (!pixels || pixels > MAX_IMAGE_PIXELS) throw pdfError('图片分辨率超过安全处理上限，请缩小图片后重试。', 'IMAGE_PIXEL_LIMIT_EXCEEDED', 413);
@@ -562,16 +557,13 @@ async function pageNumbersPdf({ job, file, config, onProgress, isCancelled }) {
 }
 
 function cropBoxFromConfig(page, config) {
-    const width = page.getWidth();
-    const height = page.getHeight();
-    const left = Math.min(Math.max(Number(config.cropLeft || 0), 0), width - 1);
-    const right = Math.min(Math.max(Number(config.cropRight || 0), 0), width - left - 1);
-    const bottom = Math.min(Math.max(Number(config.cropBottom || 0), 0), height - 1);
-    const top = Math.min(Math.max(Number(config.cropTop || 0), 0), height - bottom - 1);
+    const box = visiblePage(page);
+    const { width, height } = box;
+    const { cropLeft: left = 0, cropRight: right = 0, cropTop: top = 0, cropBottom: bottom = 0 } = config;
     const cropWidth = width - left - right;
     const cropHeight = height - top - bottom;
     if (cropWidth <= 0 || cropHeight <= 0) throw pdfError('裁切边距不能使页面宽度或高度为零。', 'INVALID_CROP');
-    return { x: left, y: bottom, width: cropWidth, height: cropHeight };
+    return box.rect(left, bottom, cropWidth, cropHeight);
 }
 
 async function cropPdf({ job, file, config, onProgress, isCancelled }) {
@@ -598,11 +590,14 @@ async function insertBlankPdf({ job, file, config, onProgress, isCancelled }) {
     const pdf = await loadPdf(file, pdfLoadOptions(job, config));
     const originalCount = pdf.getPageCount();
     assertPdfPageCount(originalCount, config.maxToolPages);
-    const count = Math.min(Math.max(Number.parseInt(config.blankPageCount, 10) || 1, 1), 20);
+    const count = config.blankPageCount ?? 1;
+    if (!Number.isInteger(count) || count < 1 || count > 20) throw pdfError('空白页数量必须为 1 至 20 的整数。', 'INVALID_PAGE_RANGE');
     assertPdfPageCount(originalCount + count, config.maxToolPages);
-    const after = Math.min(Math.max(Number.parseInt(config.blankPageAfter, 10) || 0, 0), originalCount);
+    const after = config.blankPageAfter ?? 0;
+    if (!Number.isInteger(after) || after < 0 || after > originalCount) throw pdfError(`空白页插入位置必须在 0 至 ${originalCount} 之间。`, 'INVALID_PAGE_RANGE');
     const reference = originalCount ? pdf.getPage(Math.min(Math.max(after - 1, 0), originalCount - 1)) : null;
-    const size = reference ? [reference.getWidth(), reference.getHeight()] : (PAPER_SIZES[String(config.pageSize || 'a4').toLowerCase()] || PAPER_SIZES.a4);
+    const { width, height } = visiblePage(reference);
+    const size = [width, height];
     for (let offset = 0; offset < count; offset += 1) {
         await ensureNotCancelled(isCancelled);
         pdf.insertPage(after + offset, size);
@@ -611,7 +606,7 @@ async function insertBlankPdf({ job, file, config, onProgress, isCancelled }) {
     return {
         outputs: [await savePdfOutput({ pdf, job, file, suffix: '插入空白页结果', outputType: 'blank_inserted_pdf', quality: { complete: true, insertedAfterPage: after, insertedCount: count } })],
         processedFiles: 1,
-        processedPages: originalCount + count,
+        processedPages: count,
         requestedPages: count
     };
 }
@@ -709,6 +704,7 @@ async function createSearchablePdfOutput({ userId, file, job, pages = [], blocks
         list.push(block);
         blocksByPage.set(key, list);
     });
+    const approximatePages = [];
     for (const pageRow of pages) {
         const imagePath = resolveStoredDocumentPath(pageRow.image_path || pageRow.imagePath);
         if (!imagePath || !await fs.promises.access(imagePath, fs.constants.R_OK).then(() => true).catch(() => false)) {
@@ -717,34 +713,20 @@ async function createSearchablePdfOutput({ userId, file, job, pages = [], blocks
         const embedded = await embedImage(pdf, imagePath);
         const sourceWidth = Number(pageRow.pixel_width || pageRow.pixelWidth || pageRow.width || embedded.width);
         const sourceHeight = Number(pageRow.pixel_height || pageRow.pixelHeight || pageRow.height || embedded.height);
-        const pdfWidth = Number(pageRow.pdf_width || pageRow.pdfWidth || sourceWidth * 72 / 220) || 595;
-        const pdfHeight = Number(pageRow.pdf_height || pageRow.pdfHeight || sourceHeight * 72 / 220) || 842;
+        const [pdfWidth, pdfHeight] = visibleSize(pageRow, sourceWidth, sourceHeight);
         const page = pdf.addPage([pdfWidth, pdfHeight]);
         page.drawImage(embedded, { x: 0, y: 0, width: pdfWidth, height: pdfHeight });
         const pageBlocks = (blocksByPage.get(Number(pageRow.id)) || []).filter(block => (block.alignment_status || block.alignmentStatus || 'aligned') === 'aligned');
         page.pushOperators(setTextRenderingMode(TextRenderingMode.Invisible));
-        if (pageBlocks.length) {
-            pageBlocks.forEach(block => {
-                const text = String(block.text || '').trim();
-                if (!text) return;
-                const rect = bboxToRect(parseBlockBbox(block), { sourceWidth, sourceHeight, pdfWidth, pdfHeight });
-                const size = rect ? Math.min(Math.max(rect.height * 0.72, 6), 32) : 10;
-                page.drawText(text.slice(0, 1000), {
-                    x: rect ? rect.x : 24,
-                    y: rect ? rect.y : Math.max(24, pdfHeight - 48),
-                    size,
-                    font,
-                    maxWidth: rect ? Math.max(rect.width, size * 2) : Math.max(pdfWidth - 48, 100)
-                });
-            });
-        } else if (pageRow.text) {
-            String(pageRow.text).split(/\r?\n/).filter(Boolean).slice(0, 120).forEach((line, index) => {
-                page.drawText(line.slice(0, 500), { x: 24, y: Math.max(24, pdfHeight - 36 - index * 12), size: 10, font, maxWidth: Math.max(pdfWidth - 48, 100) });
-            });
-        }
+        const located = drawSearchableText({
+            page, row: pageRow, blocks: pageBlocks, font, width: pdfWidth, height: pdfHeight,
+            rectFor: block => bboxToRect(parseBlockBbox(block), { sourceWidth, sourceHeight, pdfWidth, pdfHeight })
+        });
+        if (!located) approximatePages.push(Number(pageRow.page_number || pageRow.pageNumber));
         page.pushOperators(setTextRenderingMode(TextRenderingMode.Fill));
     }
     const bytes = await pdf.save({ useObjectStreams: true });
+    await verifySearchableText(bytes, pages);
     return writeBinaryOutput({
         userId,
         fileId: file.id,
@@ -754,8 +736,8 @@ async function createSearchablePdfOutput({ userId, file, job, pages = [], blocks
         outputType: OUTPUT_TYPES.SEARCHABLE_PDF,
         bytes,
         pageCount: pages.length,
-        quality: { complete: true, sourceVisualRequired: true, searchableText: true, contentRevision: Math.max(Number(job.content_revision || job.contentRevision || 1), 1) },
-        versionKey: `ocr-r${Math.max(Number(job.content_revision || job.contentRevision || 1), 1)}`
+        quality: { complete: true, approximatePages, sourceVisualRequired: true, searchableText: true, contentRevision: Math.max(Number(job.content_revision || job.contentRevision || 1), 1) },
+        versionKey: job.exportKey || `ocr-r${Math.max(Number(job.content_revision || job.contentRevision || 1), 1)}`
     });
 }
 
@@ -812,14 +794,14 @@ async function preflightPdfFile(file, { maxPages = 300, password = '', userId = 
             summary.pageCount = pdf.getPageCount();
             summary.supported = summary.pageCount > 0 && summary.pageCount <= normalizePageLimit(maxPages);
             if (summary.pageCount > normalizePageLimit(maxPages)) summary.warnings.push(`文件共 ${summary.pageCount} 页，超过当前单次 ${normalizePageLimit(maxPages)} 页限制。`);
-            const first = pdf.getPage(0);
-            summary.pageSize = { width: first.getWidth(), height: first.getHeight(), unit: 'pt' };
+            const first = visiblePage(pdf.getPage(0));
+            summary.pageSize = { width: first.width, height: first.height, unit: 'pt' };
             summary.structure = inspectPdfStructure(pdf);
             if (summary.structure.signatures) summary.warnings.push('检测到签名字段。对页面或内容做任何改写都会使现有数字签名失效。');
             if (summary.structure.forms) summary.warnings.push(`检测到 ${summary.structure.formFieldCount} 个表单字段。结构编辑前请确认交互行为。`);
         } else if (summary.kind === 'image') {
             const filePath = await requireImageFile(file);
-            const image = await sharp(filePath).metadata();
+            const image = file.file_ext === '.bmp' ? await readBitmap(filePath) : await sharp(filePath).metadata();
             summary.pageCount = 1;
             summary.supported = true;
             summary.pageSize = { width: Number(image.width || 0), height: Number(image.height || 0), unit: 'px' };
@@ -834,14 +816,38 @@ async function preflightPdfFile(file, { maxPages = 300, password = '', userId = 
 }
 
 async function getPdfPageMetrics(file, options = {}) {
-    const pdf = await loadPdf(file, options);
-    return pdf.getPages().map((page, index) => ({
-        pageNumber: index + 1,
-        pdfWidth: page.getWidth(),
-        pdfHeight: page.getHeight(),
-        rotation: page.getRotation().angle || 0,
-        cropBox: page.getCropBox()
-    }));
+    return getPdfPathMetrics(await requirePdfFile(file), options);
+}
+
+async function getPdfPathMetrics(filePath, options = {}) {
+    // 带密码的只读任务复用渲染器读取可见尺寸，不依赖另一个解密组件。
+    if (options.password) {
+        const { PDFParse } = require('pdf-parse');
+        const parser = new PDFParse({ data: await readBoundedBinary(filePath), password: options.password });
+        try {
+            const info = await parser.getInfo({ parsePageInfo: true, first: 301 });
+            assertPdfPageCount(info.total, 300);
+            if (info.pages.length !== info.total) throw pdfError('无法完整读取受保护文档的页面尺寸。', 'PDF_PAGE_INFO_MISSING');
+            return info.pages.map(page => ({
+                pageNumber: page.pageNumber, pdfWidth: page.width, pdfHeight: page.height,
+                rotation: 0, cropBox: { visibleSize: true }
+            }));
+        } catch (error) {
+            if (require('../../../document-text').isPasswordError(error)) throw pdfError('PDF 密码有误，请核对密码后重试。', 'PDF_PASSWORD_INVALID');
+            throw error;
+        } finally {
+            await parser.destroy();
+        }
+    }
+    const pdf = await loadPdfPath(filePath, options).catch(error => {
+        if (error.code === 'PDF_ENCRYPTION_UNSUPPORTED') throw pdfError('此 PDF 已加密，请输入文件密码后重试。', 'PDF_PASSWORD_REQUIRED');
+        throw error;
+    });
+    return pdf.getPages().map((page, index) => {
+        const box = visiblePage(page);
+        return { pageNumber: index + 1, pdfWidth: box.width, pdfHeight: box.height, rotation: box.rotation,
+            cropBox: { ...page.getCropBox(), visibleSize: true } };
+    });
 }
 
 async function getPdfToolCapabilities() {
@@ -928,6 +934,7 @@ module.exports = {
     getPdfOperationMeta,
     getPdfToolCapabilities,
     getPdfPageMetrics,
+    getPdfPathMetrics,
     normalizePdfOperation,
     parsePageOrder,
     parsePageSelection,

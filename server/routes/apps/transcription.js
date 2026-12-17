@@ -62,11 +62,11 @@ function createTranscriptionRouter({ authMiddleware, logAction, uploadLimiter })
     }));
     router.get('/jobs/:id/export/:format', asyncHandler(async (req, res) => {
         const output = await service.exported(req.user, req.params.id, req.params.format);
-        res.attachment(output.name).type('text/plain; charset=utf-8').send(output.body);
+        res.attachment(output.name).type(req.params.format === 'vtt' ? 'text/vtt; charset=utf-8' : 'text/plain; charset=utf-8').send(output.body);
     }));
     router.get('/dictionary', asyncHandler(async (req, res) => {
         const status = req.query.pending === 'true' ? 'pending' : req.query.shared === 'true' ? 'shared' : '';
-        res.json({ terms: await service.dictionary(req.user, status) });
+        res.json(await service.dictionary(req.user, status, req.query));
     }));
     router.delete('/dictionary/:id', asyncHandler(async (req, res) => {
         await service.dictionaryAction(req.user, req.params.id, 'disable');

@@ -10,7 +10,8 @@ async function list(userId, runId, { requestKey = '' } = {}) {
         FROM document_jobs j JOIN document_files f ON f.id = j.file_id AND f.user_id = j.user_id
         LEFT JOIN LATERAL (SELECT jsonb_agg(to_jsonb(item) ORDER BY item.id) AS files FROM (
             SELECT id, file_name FROM document_outputs WHERE job_id = j.id AND user_id = j.user_id AND status = 'ready' AND (expires_at IS NULL OR expires_at > NOW())
-            ORDER BY id LIMIT 30) item) outputs ON TRUE
+                AND (j.source_module <> 'ocr_app' OR COALESCE(NULLIF(quality_json, '')::jsonb->>'contentRevision', '1') = j.content_revision::text)
+            ORDER BY id DESC LIMIT 30) item) outputs ON TRUE
         WHERE j.user_id = ? AND j.chat_run_id = ? AND (? = '' OR j.idempotency_key = ?) AND f.deleted_at IS NULL
             AND j.source_module IN ('ocr_app', 'pdf_tools') ORDER BY j.id DESC LIMIT 20`, [userId, runId, requestKey, requestKey]);
 }

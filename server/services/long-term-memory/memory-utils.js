@@ -41,7 +41,6 @@ const DEFAULT_MAX_INJECTED_MEMORIES = 8;
 const MAX_MEMORY_CONTENT_CHARS = 800;
 const MIN_MEMORY_CONTENT_CHARS = 8;
 const EXTRACTION_TIMEOUT_MS = Math.max(5000, Number.parseInt(process.env.LONG_TERM_MEMORY_EXTRACTION_TIMEOUT_MS, 10) || 30000);
-const MODEL_EXTRACTION_TIMEOUT_MS = Math.max(3000, Number.parseInt(process.env.LONG_TERM_MEMORY_LLM_EXTRACTION_TIMEOUT_MS, 10) || Math.min(EXTRACTION_TIMEOUT_MS, 15000));
 const MODEL_EXTRACTION_MAX_OUTPUT_TOKENS = Math.max(128, Math.min(4000, Number.parseInt(process.env.LONG_TERM_MEMORY_LLM_EXTRACTION_MAX_TOKENS, 10) || 800));
 const MODEL_EXTRACTION_MAX_CANDIDATES = 8;
 const MODEL_EXTRACTION_DISABLED = String(process.env.LONG_TERM_MEMORY_LLM_EXTRACTION || '').toLowerCase() === 'false';
@@ -139,8 +138,8 @@ function normalizeScopeReference(value) {
 }
 
 function normalizeFactKey(value, type, content) {
-    const provided = String(value || '').trim().toLowerCase().replace(/[^a-z0-9:_-]+/g, '').slice(0, 160);
-    return provided || fingerprintMemory(type, content);
+    const provided = String(value || '').normalize('NFC').trim().toLowerCase().replace(/[^\p{L}\p{N}:_-]+/gu, '').slice(0, 160);
+    return /[\p{L}\p{N}]/u.test(provided) ? provided : fingerprintMemory(type, content);
 }
 
 function normalizeMemoryContent(content) {
@@ -150,12 +149,12 @@ function normalizeMemoryContent(content) {
         .slice(0, MAX_MEMORY_CONTENT_CHARS);
 }
 
-function normalizeSourceMessageIds(ids = []) {
+function normalizeSourceMessageIds(ids = [], limit = 20) {
     const values = Array.isArray(ids) ? ids : [ids];
     return [...new Set(values
         .map(id => Number.parseInt(id, 10))
         .filter(id => Number.isSafeInteger(id) && id > 0))]
-        .slice(0, 20);
+        .slice(0, limit);
 }
 
 function parseJsonArray(value) {
@@ -185,7 +184,13 @@ function normalizeComparableText(text) {
         .slice(0, 160);
 }
 
+// 精确指纹保留符号和后缀，近似匹配只用于展示合并建议。
 function fingerprintMemory(type, content) {
+    const value = normalizeMemoryContent(content).normalize('NFC').replace(/[。！!]+$/u, '');
+    return crypto.createHash('sha256').update(normalizeMemoryType(type) + ':' + value).digest('hex');
+}
+
+function legacyFingerprintMemory(type, content) {
     return crypto.createHash('sha256')
         .update(`${normalizeMemoryType(type)}:${normalizeComparableText(content)}`)
         .digest('hex');
@@ -242,7 +247,6 @@ module.exports = {
     MAX_MEMORY_CONTENT_CHARS,
     MIN_MEMORY_CONTENT_CHARS,
     EXTRACTION_TIMEOUT_MS,
-    MODEL_EXTRACTION_TIMEOUT_MS,
     MODEL_EXTRACTION_MAX_OUTPUT_TOKENS,
     MODEL_EXTRACTION_MAX_CANDIDATES,
     MODEL_EXTRACTION_DISABLED,
@@ -264,6 +268,7 @@ module.exports = {
     hasUnsafeMemoryInstruction,
     normalizeComparableText,
     fingerprintMemory,
+    legacyFingerprintMemory,
     contentText,
     createMemoryValidationError,
     normalizeOptionalTimestamp,

@@ -298,8 +298,52 @@ function shouldEndSessionAfterRetry(res, data, url) {
         || (res.status === 403 && data.code === CSRF_INVALID_CODE);
 }
 
-// 通用请求包装器 (支持自动刷新)
+// 长时间验证只轮询已接纳的任务。短暂断网时重试读取，绝不重放提交。
+async function fetchModelCheck(url, options) {
+    const owner = currentUser;
+    const epoch = sessionEpoch;
+    const current = () => owner && owner === currentUser && epoch === sessionEpoch && !logoutPending && !options.signal?.aborted;
+    const response = await apiFetch(url, { ...options, modelCheck: false, headers: { ...options.headers, Prefer: 'respond-async' } });
+    if (!current()) throw new Error('当前账号已变更，请刷新后查看。');
+    if (response.status !== 202) return response;
+    const result = await response.clone().json();
+    const learning = result.job?.id && result.scheduled;
+    const taskId = learning ? result.job.id : result.task?.id;
+    const stopAt = Date.now() + 2 * 60 * 60 * 1000;
+    if (result.scheduled === false || learning && ['failed', 'validation_failed'].includes(result.job.status)) throw new Error('未完成学习，请在原任务中核对处理记录。');
+    if (!taskId || learning && !['queued', 'analyzing', 'candidate_created'].includes(result.job.status)) return response;
+    const statusUrl = API_BASE + (learning ? '/agents/learning/jobs/' : '/tools/tasks/') + encodeURIComponent(taskId);
+    const read = { cache: 'no-store', backgroundPoll: true };
+    let failures = 0;
+    while (current()) {
+        if (Date.now() >= stopAt) throw new Error('检查仍未结束，请稍后刷新任务记录查看结果。');
+        await new Promise(resolve => setTimeout(resolve, failures ? 4000 : 1500));
+        if (!current()) break;
+        let status;
+        try {
+            status = await apiFetch(statusUrl, read);
+            if (status.status >= 500) throw new Error('查询暂不可用');
+        } catch (_) {
+            if (++failures <= 3) continue;
+            throw new Error('暂时无法确认后台进度，请稍后刷新查看结果。');
+        }
+        if (!status.ok || !current()) break;
+        const { data } = await status.json();
+        failures = 0;
+        if (!current()) break;
+        if (['queued', 'analyzing', 'working', 'candidate_created'].includes(data?.status)) continue;
+        if (learning && ['completed', 'validating'].includes(data?.status)) return globalThis.Response.json({ scheduled: true, job: data });
+        if (data?.status !== 'completed') throw new Error(data?.error?.message || '后台任务未完成，请检查任务记录后重试。');
+        if (data.result?.failedCount) throw new Error('部分模型检查未完成，请刷新查看已保存的结果。');
+        const final = await apiFetch(url, read);
+        if (current()) return final;
+        break;
+    }
+    throw new Error('无法继续读取任务进度，请刷新后核对当前账号和结果。');
+}
+
 async function apiFetch(url, options = {}) {
+    if (options.modelCheck) return fetchModelCheck(url, options);
     const visit = window.Pivot.getModule?.('settings.audit')?.requestVisit?.(url, options.method);
     if (!visit) return fetchWithSession(url, options);
     try {
@@ -320,6 +364,7 @@ async function fetchWithSession(url, options) {
     const owner = currentUser;
     const stale = () => backgroundPoll && (!owner || currentUser !== owner || requestOptions.signal?.aborted);
     delete requestOptions.timeoutMs;
+    delete requestOptions.modelCheck;
     const originalRequest = async () => {
         const headers = authHeaders(requestOptions.headers || {});
         if (stale() || (backgroundPoll && !headers['X-CSRF-Token'])) {

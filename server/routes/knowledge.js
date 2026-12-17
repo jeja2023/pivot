@@ -308,7 +308,12 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
         const model = await resolveAccessibleAnswerModelAsync(req.body?.model || req.body?.modelId || null, req.user);
         if (!model) return res.status(400).json({ error: '当前账号没有可用的问答模型，请联系管理员授权或在模型管理中配置。', code: 'KNOWLEDGE_MODEL_NOT_FOUND' });
         if (model.secret_error) return res.status(400).json({ error: '知识问答模型凭据不可用，请在模型管理中重新保存密钥后重试。', code: 'KNOWLEDGE_MODEL_CREDENTIAL_UNAVAILABLE' });
+        const controller = new AbortController();
+        const { signal } = controller;
+        res.once?.('close', () => { if (!res.writableFinished) controller.abort(); });
+        if (res.destroyed || req.aborted) return;
         const completion = await callModelTextWithBudget({
+            signal,
             modelCfg: model,
             user: req.user,
             messages: buildKnowledgeAnswerMessages(current.context, queryText, wiki.context || ''),
@@ -323,7 +328,7 @@ function createKnowledgeRouter({ authMiddleware, logAction }) {
             question: queryText,
             modelCfg: model,
             user: req.user,
-            callModel: callModelTextWithBudget
+            callModel: callModelTextWithBudget, signal
         });
         const citedCitationKeys = new Set(
             (grounded.grounding.accepted && grounded.grounding.status !== 'insufficient_evidence'

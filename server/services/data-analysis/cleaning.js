@@ -12,7 +12,6 @@ const {
     sqlIdent,
     sqlLiteral,
     normalizeDatasetName,
-    getBeijingTimestamp,
     getDatasetForUser,
     getDatasetPaths,
     serializeDataset,
@@ -262,7 +261,7 @@ function buildCleaningPlan(sourcePath, sourceColumns, normalizedRules) {
                 const numeric = numericExpr(ident);
                 const aggregation = rule.strategy === 'mean' ? `AVG(${numeric})` : `MEDIAN(${numeric})`;
                 ctes.push(`${statsName} AS (SELECT ${aggregation} AS value FROM ${current})`);
-                expression = `COALESCE(${numeric}, (SELECT value FROM ${statsName}))`;
+                expression = `CASE WHEN ${missing} IS NULL THEN CAST((SELECT value FROM ${statsName}) AS VARCHAR) ELSE CAST(${ident} AS VARCHAR) END`;
             }
             if (rule.strategy === 'mode') {
                 const statsName = `stats_${index + 1}`;
@@ -477,7 +476,7 @@ async function applyCleaning({ user, datasetId, rules: rawRules, name }) {
                 instance.closeSync();
             }
         }, { userId: user.id });
-        const now = getBeijingTimestamp();
+        const now = new Date().toISOString();
         const sourceTruncated = Number(dataset.truncated) || 0;
         const summary = {
             inputRows: Number(dataset.row_count) || 0,
@@ -502,8 +501,8 @@ async function applyCleaning({ user, datasetId, rules: rawRules, name }) {
             toProjectRelative(outputParquetPath),
             result.count,
             plan.outputColumns.length,
-            Number(dataset.row_count) || 0,
-            sourceColumns.length,
+            result.count,
+            plan.outputColumns.length,
             sourceTruncated,
             sourceTruncated ? `基于范围受限的数据集“${dataset.name}”清洗生成；${dataset.truncation_reason || '来源数据可能已截断'}` : '',
             JSON.stringify(plan.outputColumns),
@@ -556,7 +555,7 @@ async function listCleaningRuns(userId, datasetId, { limit = 50 } = {}) {
         FROM analysis_cleaning_runs runs
         LEFT JOIN analysis_datasets output ON output.id = runs.output_dataset_id AND output.deleted_at IS NULL
         WHERE runs.user_id = ? AND runs.source_dataset_id = ?
-        ORDER BY runs.created_at DESC
+        ORDER BY runs.created_at DESC, runs.id DESC
         LIMIT ?
     `, [userId, datasetId, safeLimit]);
     return rows.map(serializeCleaningRun);

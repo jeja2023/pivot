@@ -92,6 +92,7 @@
                     }
 
                     function openAiDialog(scope = '') {
+                        ns.closeReader?.();
                         if (scope === 'document' && state.detail?.document?.id) state.aiScope = 'document';
                         const detailPanel = document.getElementById('regulations-detail-panel');
                         detailPanel?.classList.add('hidden');
@@ -115,6 +116,7 @@
                     }
 
                     function closeDialogs() {
+                        ns.closeReader?.();
                         // 关闭问答弹窗即取消仍在传输的流，避免后台继续占用模型连接。
                         ns.stopRegulationAi?.({ silent: true });
                         state.openedFromAi = false;
@@ -325,37 +327,62 @@
                         renderDetail();
                         state.loaded = true;
                     }
-                    async function loadDetail(id, versionId = '', effectiveAt = '', articleOffset = 0) {
-                        if (!id) return;
+                    async function loadDetail(id, versionId = '', effectiveAt = '', articleOffset = 0, targetArticleId = '', append = false) {
+                        if (!id) return false;
+                        const request = ++state.detailRequest;
+                        const previous = state.detail;
                         openDetailDialog();
-                        const detailEl = document.getElementById('regulations-detail-body');
-                        if (detailEl) PivotSafeHtml.setHtml(detailEl, '<div class="regulations-loading">正在加载法规详情…</div>');
-                        const params = new URLSearchParams();
+                        const body = document.getElementById('regulations-detail-body');
+                        body?.setAttribute('aria-busy', 'true');
+                        const params = new URLSearchParams({ articleLimit: '50', articleOffset: String(Math.max(0, Number(articleOffset) || 0)) });
                         if (versionId) params.set('versionId', versionId);
                         if (effectiveAt) params.set('effectiveAt', effectiveAt);
-                        params.set('articleLimit', '50');
-                        params.set('articleOffset', String(Math.max(Number.parseInt(articleOffset, 10) || 0, 0)));
-                        const url = `${API}/documents/${encodeURIComponent(id)}${params.toString() ? `?${params.toString()}` : ''}`;
-                        const data = await fetchJson(url);
-                        state.activeId = data.detail?.document?.id || id;
-                        if (articleOffset === 0) state.detailArticlesBeforeLoad = [];
-                        state.detail = data.detail || null;
-                        if (articleOffset > 0 && state.detail && state.detail.articles?.length) {
-                            const previous = state.detailArticlesBeforeLoad || [];
-                            state.detail.articles = [...previous, ...state.detail.articles];
+                        if (targetArticleId) params.set('targetArticleId', targetArticleId);
+                        try {
+                            const { detail } = await fetchJson(`${API}/documents/${encodeURIComponent(id)}?${params}`);
+                            if (request !== state.detailRequest) return false;
+                            if (!detail?.document) throw new Error('未找到法规原文，请刷新后重试。');
+                            if (append && String(previous?.currentVersion?.id) === String(detail.currentVersion?.id)
+                                && Number(articleOffset) === Number(previous.articleOffset || 0) + previous.articles.length) {
+                                detail.articles = [...previous.articles, ...(detail.articles || [])];
+                                detail.articleOffset = previous.articleOffset || 0;
+                            }
+                            if (previous?.currentVersion?.id !== detail.currentVersion?.id && state.aiScope === 'document') {
+                                state.aiSelectedArticleIds.clear();
+                                state.aiRestrictToSelected = false;
+                                ns.renderFixedScope?.();
+                            }
+                            state.activeId = detail.document.id;
+                            state.detail = detail;
+                            state.effectiveAt = effectiveAt || '';
+                            renderDocuments();
+                            renderDetail();
+                            syncAiScopeControl();
+                            if (!append && body) body.scrollTop = 0;
+                            if (targetArticleId) focusArticle(targetArticleId);
+                            return true;
+                        } catch (error) {
+                            if (request !== state.detailRequest) return false;
+                            if (!append && String(previous?.document?.id) !== String(id)) {
+                                state.detail = null;
+                                state.activeId = '';
+                                renderDetail();
+                                if (body) body.textContent = error.message || '法规原文加载失败，请重试。';
+                            }
+                            throw error;
+                        } finally {
+                            if (request === state.detailRequest) body?.removeAttribute('aria-busy');
                         }
-                        state.detailArticlesBeforeLoad = state.detail?.articles || [];
-                        state.effectiveAt = effectiveAt || '';
-                        renderDocuments();
-                        renderDetail();
-                        syncAiScopeControl();
                     }
 
                     // 跳转到指定条文并高亮显目蓝色，便于在长文档里精准定位与突出展示
                     function focusArticle(articleId) {
                         if (!articleId) return;
+                        const request = state.detailRequest;
                         let attempts = 0;
                         const apply = () => {
+                            if (request !== state.detailRequest) return;
+                            ns.readerFocus?.(articleId);
                             const target = document.getElementById(`regulation-article-${articleId}`);
                             if (!target) {
                                 if (++attempts < 6) {
@@ -373,7 +400,12 @@
                         apply();
                     }
 
+                    const advancedFilters = ['title', 'article', 'fullText', 'effectStatus', 'effectiveAt'];
+
                     function readSearchControls() {
+                        for (const key of advancedFilters) {
+                            state.filters[key] = document.getElementById(`regulations-${key}-filter`)?.value.trim() || '';
+                        }
                         state.query = document.getElementById('regulations-query')?.value.trim() || '';
                         const mode = document.getElementById('regulations-search-mode')?.value || state.searchMode;
                         state.searchMode = mode === 'keyword' ? 'keyword' : 'hybrid';
@@ -381,10 +413,16 @@
                         state.filters.issuingBody = document.getElementById('regulations-issuing-body-filter')?.value.trim() || '';
                         state.filters.jurisdiction = document.getElementById('regulations-jurisdiction-filter')?.value.trim() || '';
                         state.filters.status = document.getElementById('regulations-status-filter')?.value || '';
-                        state.filters.includeArchived = !!document.getElementById('regulations-include-archived')?.checked;
+                        state.filters.includeArchived = canManage() && (state.filters.status === 'archived' || !!document.getElementById('regulations-include-archived')?.checked);
                     }
 
                     function syncSearchControls() {
+                        for (const key of advancedFilters) {
+                            const control = document.getElementById(`regulations-${key}-filter`);
+                            if (control) control.value = state.filters[key] || (key === 'effectStatus' ? 'effective' : '');
+                        }
+                        const advanced = document.getElementById('regulations-advanced-search');
+                        if (advanced) advanced.open = advancedFilters.some(key => state.filters[key] && state.filters[key] !== (key === 'effectStatus' ? 'effective' : ''));
                         const query = document.getElementById('regulations-query');
                         const mode = document.getElementById('regulations-search-mode');
                         const category = document.getElementById('regulations-category-filter');
@@ -410,47 +448,81 @@
                         button.textContent = state.searchBusy ? '检索中…' : '检索';
                     }
 
-                    async function fetchArticleMatches({ signal = null } = {}) {
-                        const hasFilters = !!(state.filters.category || state.filters.issuingBody || state.filters.jurisdiction || state.filters.status);
-                        if (!state.query && !hasFilters) return [];
-                        const params = new URLSearchParams({ query: state.query, limit: '50' });
-                        if (state.filters.category) params.set('category', state.filters.category);
-                        if (state.filters.issuingBody) params.set('issuingBody', state.filters.issuingBody);
-                        if (state.filters.jurisdiction) params.set('jurisdiction', state.filters.jurisdiction);
-                        if (state.filters.status) params.set('status', state.filters.status);
-                        if (canManage() && state.filters.includeArchived) params.set('includeArchived', 'true');
-                        const endpoint = state.searchMode === 'keyword' ? 'documents/search' : 'search/hybrid';
-                        const data = await fetchJson(`${API}/${endpoint}?${params.toString()}`, signal ? { signal } : {});
-                        return (Array.isArray(data.matches) ? data.matches : []).slice(0, 20);
+                    function currentSearch() {
+                        return { query: state.query, searchMode: state.searchMode, ...state.filters };
                     }
 
-                    async function runSearch() {
+                    function presetValues(item) {
+                        const extra = item.filters_json || {};
+                        return {
+                            query: item.query || '', searchMode: extra.searchMode || 'hybrid',
+                            title: extra.title || '', article: extra.article || '', fullText: extra.fullText || '',
+                            effectStatus: extra.effectStatus || 'effective', effectiveAt: extra.effectiveAt || '',
+                            category: item.category || '', issuingBody: extra.issuingBody || '', jurisdiction: item.jurisdiction || '',
+                            status: extra.status || '', includeArchived: !!extra.includeArchived
+                        };
+                    }
+
+                    function setSearchValues({ query, searchMode, ...filters }) {
+                        state.query = query;
+                        state.searchMode = searchMode;
+                        state.filters = filters;
+                        syncSearchControls();
+                    }
+
+                    function resetSearch() {
+                        state.searchRequestId++;
+                        state.searchAbortController?.abort();
+                        state.searchAbortController = null;
+                        setSearchBusy(false);
+                        state.matches = [];
+                        state.searchError = '';
+                        state.hasSearched = false;
+                        setSearchValues(presetValues({}));
+                        renderSearchResults();
+                    }
+
+                    async function fetchArticleMatches({ signal = null, offset = 0, values = currentSearch() } = {}) {
+                        const params = new URLSearchParams({ limit: '20', offset: String(offset) });
+                        for (const [key, value] of Object.entries(values)) {
+                            if (key !== 'searchMode' && value && (key !== 'includeArchived' || canManage())) params.set(key, String(value));
+                        }
+                        const endpoint = values.searchMode === 'keyword' ? 'documents/search' : 'search/hybrid';
+                        return fetchJson(`${API}/${endpoint}?${params}`, signal ? { signal } : {});
+                    }
+
+                    async function runSearch(offset = 0, reuse = false) {
                         if (state.searchBusy) return;
-                        readSearchControls();
-                        const requestId = state.searchRequestId + 1;
-                        state.searchRequestId = requestId;
-                        const controller = typeof AbortController === 'function' ? new AbortController() : null;
+                        if (!reuse || !state.searchSnapshot) {
+                            readSearchControls();
+                            state.searchSnapshot = currentSearch();
+                        }
+                        const requestId = ++state.searchRequestId;
+                        const controller = new AbortController();
                         state.searchAbortController = controller;
+                        state.searchError = '';
+                        state.searchPage = { offset };
                         setSearchBusy(true);
                         state.hasSearched = true;
                         state.matches = [];
                         renderSearchResults();
                         try {
-                            const matches = await fetchArticleMatches({ signal: controller?.signal || null });
+                            const data = await fetchArticleMatches({ signal: controller.signal, offset, values: state.searchSnapshot });
                             if (requestId !== state.searchRequestId) return;
-                            state.matches = matches;
+                            state.matches = Array.isArray(data.matches) ? data.matches : [];
+                            state.searchPage = { ...data, offset };
                         } catch (err) {
                             if (requestId !== state.searchRequestId || err?.name === 'AbortError') return;
-                            console.warn('[regulations] 检索执行异常:', err);
-                            toast(err.message || '检索失败，请稍后重试', 'warning');
-                            state.matches = [];
+                            state.searchError = err.message || '检索暂不可用，请稍后重试。';
                         } finally {
-                            if (requestId !== state.searchRequestId) return;
-                            state.searchAbortController = null;
-                            setSearchBusy(false);
-                            renderSearchResults();
+                            if (requestId === state.searchRequestId) {
+                                state.searchAbortController = null;
+                                setSearchBusy(false);
+                                renderSearchResults();
+                            }
                         }
                     }
+
                     async function loadSavedSearches() {
                         try {
                             const data = await fetchJson(`${API}/saved-searches`);
@@ -463,7 +535,7 @@
                     }
 
                     function buildSavedSearchDefaultName() {
-                        const parts = [state.query, state.filters.category, state.filters.issuingBody, state.filters.jurisdiction, state.filters.status]
+                        const parts = [state.query, state.filters.title, state.filters.article, state.filters.fullText, state.filters.category, state.filters.issuingBody, state.filters.jurisdiction, state.filters.status, state.filters.effectiveAt]
                             .map(item => String(item || '').trim())
                             .filter(Boolean);
                         return parts.length ? parts.join(' / ').slice(0, 60) : '未命名预设';
@@ -471,22 +543,22 @@
 
                     async function saveCurrentSearch() {
                         readSearchControls();
-                        if (!state.query && !state.filters.category && !state.filters.issuingBody && !state.filters.jurisdiction && !state.filters.status) {
+                        const values = currentSearch();
+                        if (!values.query && !Object.entries(state.filters).some(([key, value]) => value && (key !== 'effectStatus' || value !== 'effective'))) {
                             toast('请先输入检索词或设置筛选条件', 'warning');
                             return;
                         }
-                        const existingDuplicate = (state.savedSearches || []).find(item =>
-                            String(item.query || '').trim() === String(state.query || '').trim() &&
-                            String(item.category || '').trim() === String(state.filters.category || '').trim() &&
-                            String(item.jurisdiction || '').trim() === String(state.filters.jurisdiction || '').trim()
-                        );
+                        const existingDuplicate = state.savedSearches.find(item => {
+                            const saved = presetValues(item);
+                            return Object.keys(saved).every(key => saved[key] === values[key]);
+                        });
                         if (existingDuplicate) {
                             toast(`已存在相同条件的常用检索预设「${existingDuplicate.name || '常用预设'}」，无需重复保存`, 'info');
                             return;
                         }
                         const fallback = buildSavedSearchDefaultName();
-                        const name = typeof window.prompt === 'function'
-                            ? window.prompt('保存为常用检索预设（输入预设名称以便后续一键快速筛选）：', fallback)
+                        const name = window.Pivot.legacy.showInputPrompt
+                            ? await window.Pivot.legacy.showInputPrompt({ title: '保存检索预设', message: '填写常用检索名称', required: true, value: fallback, maxLength: 100 })
                             : fallback;
                         if (!String(name || '').trim()) return;
                         setBusy(true, '正在保存检索预设...');
@@ -495,10 +567,7 @@
                                 method: 'POST',
                                 headers: { 'Content-Type': 'application/json' },
                                 body: JSON.stringify({
-                                    name: String(name).trim(),
-                                    query: state.query,
-                                    category: state.filters.category,
-                                    jurisdiction: state.filters.jurisdiction
+                                    name: String(name).trim(), ...values
                                 })
                             });
                             toast('常用检索预设已保存', 'success');
@@ -513,12 +582,13 @@
                     async function applySavedSearch(searchId) {
                         const search = state.savedSearches.find(item => String(item.id) === String(searchId));
                         if (!search) return;
-                        state.query = search.query || '';
-                        state.filters.category = search.category || '';
-                        state.filters.issuingBody = '';
-                        state.filters.jurisdiction = search.jurisdiction || '';
-                        state.filters.status = '';
-                        syncSearchControls();
+                        if (state.searchBusy) return;
+                        const values = presetValues(search);
+                        if (!canManage() && (values.status === 'archived' || values.includeArchived)) {
+                            toast('该预设包含归档法规，当前账号无法使用。', 'warning');
+                            return;
+                        }
+                        setSearchValues(values);
                         await runSearch();
                     }
 
@@ -601,7 +671,7 @@
                         deleteCategoryFolder,
             syncSearchControls,
             setSearchBusy,
-            fetchArticleMatches,
+            resetSearch, fetchArticleMatches,
             runSearch,
             loadSavedSearches,
             buildSavedSearchDefaultName,

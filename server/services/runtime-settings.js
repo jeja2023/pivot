@@ -42,6 +42,7 @@ function buildRuntimeConfigSnapshot() {
             key: definition.key,
             prop: definition.prop,
             label: definition.label,
+            ...(definition.hint ? { hint: definition.hint } : {}),
             group: definition.group,
             unit: definition.unit || '',
             env: definition.env,

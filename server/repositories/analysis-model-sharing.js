@@ -14,6 +14,15 @@ const warningRulesHash = report => canonicalHash((report.warnings || []).map(ite
 async function get(id, client = { queryOne }) { return client.queryOne('SELECT * FROM analysis_model_reviews WHERE id=?', [id]); }
 async function inbox(userId) { return query('SELECT id,model_id,status,created_at,reviewed_at FROM analysis_model_reviews WHERE reviewer_id=? OR owner_id=? ORDER BY created_at DESC LIMIT 100', [userId, userId]); }
 
+async function approvedForCheck(model, check) {
+    const scope = { scope: model.scope, allowedUnits: model.allowed_units, allowedUserIds: model.allowed_user_ids };
+    return query(`SELECT id,reviewed_at,reviewer_id FROM analysis_model_reviews WHERE model_id=? AND owner_id=? AND check_id=?
+        AND status='approved' AND semantic_hash=? AND rules_hash=? AND scope_hash=? AND warning_rules_hash=?
+        AND business_owner=? AND maintenance_contact=? ORDER BY reviewed_at DESC,id LIMIT 100`,
+    [model.id, model.user_id, check.id, model.semantic_hash, canonicalHash(BI_POLICY), canonicalHash(scope),
+        warningRulesHash(check.report_json), model.business_owner, model.maintenance_contact]);
+}
+
 async function requireEvidence(trx, { model, semanticHash, warningHash = null, reviewId = model.sharing_review_id, scope, businessOwner = model.business_owner, maintenanceContact = model.maintenance_contact }) {
     const review = reviewId && await get(reviewId, trx);
     const proposed = scope || { scope: model.scope, allowedUnits: model.allowed_units, allowedUserIds: model.allowed_user_ids };
@@ -33,7 +42,7 @@ async function create({ userId, modelId, expectedVersion, reviewerId, checkId, p
         if (duplicate) { if (duplicate.request_hash !== requestHash) throw biError('ANALYSIS_MODEL_REQUEST_CONFLICT', '该幂等标识已用于其他复核请求。', 409); return duplicate; }
         await models.lock(trx, { userId, modelId, expectedVersion });
         const checked = await trx.queryOne("SELECT * FROM analysis_data_model_checks WHERE id=? AND model_id=? AND user_id=? AND status='passed' AND complete", [checkId, modelId, userId]);
-        if (!checked || checked.semantic_hash !== current.model.semantic_hash || checked.rules_hash !== canonicalHash(BI_POLICY) || !checked.report_json.fullScan) throw biError('ANALYSIS_MODEL_CHECK_REQUIRED', '请先完成当前草稿检查，再发起共享口径复核。', 409);
+        if (!checked || checked.published_version != null || checked.semantic_hash !== current.model.semantic_hash || checked.rules_hash !== canonicalHash(BI_POLICY) || !checked.report_json.fullScan) throw biError('ANALYSIS_MODEL_CHECK_REQUIRED', '请先完成当前草稿检查，再发起共享口径复核。', 409);
         if (Number(reviewerId) === Number(userId)) throw biError('ANALYSIS_MODEL_REVIEWER_INVALID', '共享口径需要由另一位具备来源权限的业务人员复核。');
         const required = require('../services/data-analysis/bi/migration').comparisonRequired(checked.definition_json, checked.comparison_json?.migrationComparison, allRequired(checked.definition_json));
         await authorization.authorize(trx, { userId: reviewerId, definition: checked.definition_json, required });
@@ -82,4 +91,4 @@ async function lockEvidencePrincipals(trx, { userId, modelId, reviewId = null })
     return { initialReviewId: initial?.sharing_review_id || null };
 }
 
-module.exports = { get, inbox, create, decide, share, requireEvidence, warningRulesHash, lockEvidencePrincipals };
+module.exports = { get, inbox, approvedForCheck, create, decide, share, requireEvidence, warningRulesHash, lockEvidencePrincipals };

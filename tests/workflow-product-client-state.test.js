@@ -231,3 +231,29 @@ test('已发布工作流选择器以卡片列表呈现元数据并支持点击�
     picker.dispatch('click', { target: picker });
     assert.equal(picker.open, false);
 });
+
+test('工作流首次提交丢响应时复用幂等键，确认后允许再次发起', async () => {
+    const keys = [];
+    const context = {
+        API_BASE: '/api', document: { querySelectorAll: () => [] },
+        window: { Pivot: { legacy: { currentUser: { id: 1 } }, moduleApi: key => key === 'agent.workflowResults' ? { watch() {} } : null } },
+        showToast() {}, publishSelectedAgentWorkflow() {}, openAgentWorkflowVersions() {},
+        summarizeAgentDagSpec: spec => ({ spec }), parseAgentWorkflowText: spec => spec,
+        preflightAgentPayload: async () => ({ status: 'ready' }),
+        apiFetch: async (_url, options) => {
+            keys.push(options.headers['Idempotency-Key']);
+            if (keys.length === 1) throw new Error('连接中断');
+            return response({ run: { id: 'ok' } });
+        }
+    };
+    vm.runInNewContext(source('agent-workflow-runners.js'), context);
+    const workflow = { id: 1, name: '工作流', published_version: 1 };
+    const runContext = { workflow, versionId: 12, version: 1, dagSpec: { nodes: [] } };
+    const submit = () => context.runAgentWorkflowFromWorkbench('published', { workflow, runContext, dagInputs: {}, inline: true });
+    await submit();
+    await submit();
+    await submit();
+    assert.equal(keys.length, 3);
+    assert.equal(keys[0], keys[1]);
+    assert.notEqual(keys[1], keys[2]);
+});

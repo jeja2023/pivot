@@ -95,6 +95,7 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
         version: 1,
         progress: require('./agent-round-progress').buildRunProgress(row),
         run: {
+            modelQueueMessage: TERMINAL.has(status) || WAITING.has(status) ? '' : require('./model-request-monitor').taskQueueMessage(user, row.id),
             id: String(row.id), run_mode: row.run_mode || 'standard', session_id: row.session_id || null, conversationTaskId: row.conversation_task_id || String(row.id),
             ...(row.presentation_task || row.chat_application ? { application: row.chat_application || 'presentations' } : {}),
             title: safeTaskText(taskDisplayTitle(row.title), 160), status, statusText: status === 'completed' && applicationJobs.length

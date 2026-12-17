@@ -60,6 +60,14 @@ test('delegation output contract validates JSON and reports a bounded schema mis
     assert.match(invalid.issues[0], /必填项|不是契约允许/);
 });
 
+test('委派任务继承明确的工具时限，不把平台普通工具默认值带入模型节点', () => {
+    const { AGENT_TOOL_TIMEOUT_MS } = require('../server/services/agent-runtime/runtime-env');
+    const parent = { parentToolTimeoutMs: AGENT_TOOL_TIMEOUT_MS };
+    assert.equal(resolveChildDelegationConstraints(parent).toolTimeoutMs, undefined);
+    assert.equal(resolveChildDelegationConstraints({ ...parent, parentMetadata: { explicitToolTimeout: true } }).toolTimeoutMs, AGENT_TOOL_TIMEOUT_MS);
+    assert.equal(resolveChildDelegationConstraints({ tool_timeout_ms: AGENT_TOOL_TIMEOUT_MS, metadata: '{"explicitToolTimeout":true}' }).toolTimeoutMs, AGENT_TOOL_TIMEOUT_MS);
+});
+
 test('delegated children inherit parent model, run mode, approval, network and step ceiling without widening tools', () => {
     const parent = {
         parentModelId: 8, parentRunMode: 'audit', parentMaxSteps: 12,

@@ -26,6 +26,8 @@
         OPENAI_NON_STREAM_TIMEOUT: 'OpenAI 兼容接口等待非流式模型结果超时',
         USER_STOPPED: '用户主动停止生成',
         CHAT_CANCELLED: '用户已中止本次生成',
+        MODEL_ADMIN_STOPPED: '管理员已停止模型请求',
+        MODEL_REQUEST_INACTIVE: '当前实例的模型请求已结束或不存在',
         CHAT_SESSION_DELETED: '会话已删除，停止生成并放弃保存',
         CHAT_SAVE_FAILED: '回复保存失败',
         CHAT_FINALIZE_FAILED: '回复处理失败',

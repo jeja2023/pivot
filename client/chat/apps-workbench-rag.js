@@ -3,6 +3,7 @@
 
 // 缓存知识库最近一次检索结果，供插入和引用操作复用。
 const officialWritingRagResults = { history: [] };
+let officialWritingRagSequence = 0;
 let officialWritingRagCollectionsLoaded = false;
 
 async function ensureOfficialWritingRagCollections() {
@@ -39,9 +40,9 @@ function renderOfficialWritingRagResults(scopeKey) {
         <article class="official-writing-kb-result">
             <div class="official-writing-kb-result-head">
                 <span>${escapeAppsHtml(match.source || '知识库')}</span>
-                <em>相关度 ${Math.round((match.score || 0) * 100)}%</em>
+                <em>${match.selected ? '推荐命中' : '其他候选，请核对'} · 相关度 ${Math.round((match.score || 0) * 100)}%</em>
             </div>
-            <p>${escapeAppsHtml(compactTextPreview(match.text, 140))}</p>
+            <p>${escapeAppsHtml(compactTextPreview(match.text, 140))}</p><p>检索节选，选用时将读取完整片段。</p>
             <div class="official-writing-kb-result-actions">
                 <button type="button" data-official-writing-rag-insert="${index}" data-official-writing-rag-scope="${escapeAppsHtml(scopeKey)}">引用到正文</button>
                 <button type="button" data-official-writing-rag-ref="${index}" data-official-writing-rag-scope="${escapeAppsHtml(scopeKey)}">加入AI依据</button>
@@ -63,6 +64,7 @@ async function runOfficialWritingRagSearch(scopeKey) {
     }
     const button = document.getElementById(`official-writing-kb-${scopeKey}-search-btn`);
     const collectionId = document.getElementById(`official-writing-kb-${scopeKey}-collection`)?.value || '';
+    const sequence = ++officialWritingRagSequence;
     const ragScope = collectionId ? { collectionId: Number(collectionId) } : {};
     if (button) {
         button.disabled = true;
@@ -80,8 +82,8 @@ async function runOfficialWritingRagSearch(scopeKey) {
             return;
         }
         const data = await res.json();
-        if (owner !== getOfficialWritingOwner()) return;
-        officialWritingRagResults[scopeKey] = Array.isArray(data?.matches) ? data.matches : [];
+        if (owner !== getOfficialWritingOwner() || sequence !== officialWritingRagSequence) return;
+        officialWritingRagResults[scopeKey] = Array.isArray(data?.matches) ? data.matches.map(item => ({ ...item, collectionId })) : [];
         renderOfficialWritingRagResults(scopeKey);
         if (!officialWritingRagResults[scopeKey].length) {
             showToast('未检索到相关内容，可调整关键词或专题库范围');
@@ -89,7 +91,7 @@ async function runOfficialWritingRagSearch(scopeKey) {
     } catch (e) {
         showToast('知识库检索异常，请稍后重试', 'error');
     } finally {
-        if (button) {
+        if (button && sequence === officialWritingRagSequence) {
             button.disabled = false;
             button.textContent = '检索';
         }
@@ -101,50 +103,48 @@ function findOfficialWritingRagMatch(index, scopeKey) {
     return (officialWritingRagResults[key] || officialWritingRagResults.history || [])[index];
 }
 
-function insertOfficialWritingRagMatch(index, scopeKey) {
+async function selectOfficialWritingRagMatch(index, scopeKey, insert) {
     const match = findOfficialWritingRagMatch(index, scopeKey);
-    if (!match) return;
-    const draft = getOfficialWritingTextarea('draft');
-    const text = String(match.text || '').trim();
-    if (!text) return;
-    const insert = `\n\n据${match.source ? `《${match.source}》` : '相关材料'}，${text}`;
-    const start = getOfficialWritingInsertionPoint('draft');
-    replaceTextareaRange(draft, start, start, insert);
-    renderOfficialWritingWorkspace();
-    showToast('已引用到正文');
-}
-
-function appendOfficialWritingReferenceToMaterials(match) {
-    const text = String(match?.text || '').trim();
-    if (!text) return 'empty';
-    const sourceLabel = String(match?.source || '知识库').trim() || '知识库';
-    const block = `【知识库引用：${sourceLabel}】\n${text}`;
-    const materialEditorCard = document.getElementById('official-writing-material-editor-card');
-    const materialEditor = document.getElementById('official-writing-material-editor');
-    const editorOpen = Boolean(materialEditorCard && !materialEditorCard.classList.contains('hidden'));
-    const current = String((editorOpen ? materialEditor?.value : '') || getOfficialWritingTextarea('source')?.value || officialWritingState.source || '').trim();
-    if (!recordOfficialWritingRagReference(match)) return 'limit';
-    if (current.includes(text)) return 'exists';
-    const next = [current, block].filter(Boolean).join('\n\n');
-    pushOfficialWritingUndoSnapshot();
-    setOfficialWritingTextareaValue('source', next);
-    officialWritingState.source = next;
-    setOfficialWritingMaterialTab('materials');
-    syncOfficialWritingStateFromInputs();
-    saveOfficialWritingState();
-    renderOfficialWritingWorkspace();
-    syncOfficialWritingMaterialEditor(next, { force: true });
-    return 'added';
-}
-
-function referenceOfficialWritingRagMatch(index, scopeKey) {
-    const match = findOfficialWritingRagMatch(index, scopeKey);
-    if (!match) return;
-    const status = appendOfficialWritingReferenceToMaterials(match);
-    if (status === 'empty' || status === 'limit') return;
-    const sourceLabel = String(match.source || '知识库').trim() || '知识库';
-    appendOfficialWritingRequirement(`优先参考本篇材料中的“知识库引用：${sourceLabel}”`, { silent: true });
-    showToast(status === 'exists' ? '该知识库内容已在本篇材料中，AI 会自动参考' : '已加入本篇材料，AI 会自动参考');
+    const doc = getActiveOfficialWritingDoc();
+    const current = () => doc === getActiveOfficialWritingDoc() && isOfficialWritingEditorBound()
+        && doc._owner === getOfficialWritingOwner() && match === findOfficialWritingRagMatch(index, scopeKey);
+    if (!match || !doc || !current()) return;
+    try {
+        const res = await apiFetch(`${API_BASE}/apps/official-writing/reference`, {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ chunkId: match.chunkId, collectionId: match.collectionId, citationKey: match.citationKey })
+        });
+        const data = await res.json();
+        if (!current()) return;
+        if (!res.ok) throw new Error(data.error?.message || data.error || '片段读取失败，请重新检索');
+        const ref = data.reference;
+        const text = String(ref?.text || '').trim();
+        if (!text || Number(ref.chunkId) !== Number(match.chunkId) || !text.includes(String(match.text || '').trim())) {
+            throw new Error('来源内容已变化，请重新检索并核对');
+        }
+        if (!match.selected && !await window.Pivot.legacy.showConfirm?.('核对其他候选', '此片段未被推荐。确认使用《' + ref.source + '》的完整片段？')) return;
+        if (!current()) return;
+        if (insert) {
+            const start = getOfficialWritingInsertionPoint('draft');
+            const excerpt = '\n\n据《' + ref.source + '》，' + text;
+            const draft = doc.state.draft.slice(0, start) + excerpt + doc.state.draft.slice(start);
+            if (officialWritingDocument.bytes(sanitizeOfficialWritingState({ ...doc.state, draft })) > officialWritingDocument.MAX_STATE_BYTES) {
+                throw new Error('加入片段后正文超过容量，请精简材料后重试');
+            }
+            replaceTextareaRange(getOfficialWritingTextarea('draft'), start, start, excerpt);
+            renderOfficialWritingWorkspace();
+            showToast('已引用到正文');
+            return;
+        }
+        const id = 'rag-' + ref.documentId + '-' + ref.chunkId + '-' + officialWritingDocument.digest(text);
+        const result = addOfficialWritingMaterial(doc, ref.source, text, {
+            id, documentId: ref.documentId, chunkId: String(ref.chunkId), version: ref.version, citationKey: ref.citationKey, page: ref.page
+        });
+        setOfficialWritingMaterialTab('materials');
+        renderOfficialWritingWorkspace();
+        if (result === 'exists') showToast('该知识库片段已在本篇材料中');
+        else if (result === 'added') showToast('已加入完整片段，可在材料来源中核对');
+    } catch (error) { if (current()) showToast(error.message || '未能读取来源，请重试', 'error'); }
 }
 
 function appendOfficialWritingRequirement(text, options = {}) {
@@ -341,7 +341,6 @@ function bindAppsWorkbenchEvents() {
         if (event.target?.id === 'official-writing-create-modal') closeOfficialWritingCreateDialog();
     });
     document.getElementById('official-writing-create-title')?.addEventListener('input', () => setOfficialWritingCreateDialogError(''));
-    document.getElementById('official-writing-refresh-docs-btn')?.addEventListener('click', renderOfficialWritingDocList);
     document.getElementById('official-writing-back-to-library-btn')?.addEventListener('click', showOfficialWritingLibrary);
     document.getElementById('official-writing-kb-history-search-btn')?.addEventListener('click', () => runOfficialWritingRagSearch('history'));
     document.getElementById('official-writing-kb-history-query')?.addEventListener('keydown', event => {
@@ -486,12 +485,12 @@ function bindAppsWorkbenchEvents() {
         }
         const ragInsert = event.target.closest('[data-official-writing-rag-insert]');
         if (ragInsert) {
-            insertOfficialWritingRagMatch(Number(ragInsert.dataset.officialWritingRagInsert), ragInsert.dataset.officialWritingRagScope);
+            void selectOfficialWritingRagMatch(Number(ragInsert.dataset.officialWritingRagInsert), ragInsert.dataset.officialWritingRagScope, true);
             return;
         }
         const ragRef = event.target.closest('[data-official-writing-rag-ref]');
         if (ragRef) {
-            referenceOfficialWritingRagMatch(Number(ragRef.dataset.officialWritingRagRef), ragRef.dataset.officialWritingRagScope);
+            void selectOfficialWritingRagMatch(Number(ragRef.dataset.officialWritingRagRef), ragRef.dataset.officialWritingRagScope, false);
             return;
         }
         const proofJump = event.target.closest('[data-official-writing-proof-start]');
@@ -532,6 +531,7 @@ function bindAppsWorkbenchEvents() {
 
 let appsWorkbenchNavigationSequence = 0;
 async function openAppsWorkbench(options = {}) {
+    if (window.Pivot.moduleApi('apps.transcription')?.leave?.() === false) return false;
     const navigationSequence = ++appsWorkbenchNavigationSequence;
     window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('apps');
     window.Pivot.legacy.setAppsWorkbenchVisibility?.(true);
@@ -617,6 +617,7 @@ async function canLeavePresentations() {
 
 async function returnToChatSession(sourceSessionId = '') {
     if (!await canLeavePresentations()) return false;
+    if (window.Pivot.moduleApi('apps.transcription')?.leave?.() === false) return false;
     window.Pivot.legacy.setAppsWorkbenchVisibility?.(false);
     window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace?.('chat');
     const targetId = String(sourceSessionId || '').trim();
@@ -631,8 +632,7 @@ async function returnToChatSession(sourceSessionId = '') {
 
 window.Pivot.legacy.closeAppsWorkbench = async function() {
     if (!await canLeavePresentations()) return;
-    setStoredAppsActiveApp('');
-    showAppsHome();
+    if (showAppsHome() === false) return;
     window.Pivot.legacy.setAppsWorkbenchVisibility?.(false);
     window.Pivot.moduleApi('workspaces.navigation').returnFromWorkspace?.('personal');
 }
@@ -646,7 +646,7 @@ function applyOfficialWritingHandoff(handoff = {}) {
     if (typeof createOfficialWritingDoc === 'function' && typeof createOfficialWritingState === 'function') {
         createOfficialWritingDoc({
             title,
-            state: createOfficialWritingState({ source, requirements })
+            state: createOfficialWritingState({ source, requirements }), handoff: { sourceSessionId }
         });
     } else {
         const sourceEl = document.getElementById('official-writing-source');
@@ -659,7 +659,16 @@ function applyOfficialWritingHandoff(handoff = {}) {
     }
     const instruction = document.getElementById('official-writing-draft-instruction');
     if (instruction) instruction.value = requirements;
+    return true;
+}
+
+function resetOfficialWritingDraftDescription(handoff) {
     const desc = document.getElementById('official-writing-draft-modal-desc');
+    if (!handoff) {
+        if (desc) desc.textContent = '输入起草要求后，先核对 AI 预览，采纳后再写入正文。';
+        return;
+    }
+    const { sourceSessionId } = handoff;
     if (desc) {
         const msg = '已将对话内容带入参考材料，请核对起草要求后点击「开始起草」。';
         if (sourceSessionId && typeof desc.replaceChildren === 'function') {
@@ -679,7 +688,6 @@ function applyOfficialWritingHandoff(handoff = {}) {
             desc.textContent = msg;
         }
     }
-    return true;
 }
 
 window.Pivot.exposeModule('workspaces.implementations', { openAppsWorkbench });

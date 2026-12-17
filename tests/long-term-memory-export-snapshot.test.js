@@ -15,7 +15,11 @@ function createExporter({ total = 2, rows = [{ id: 2, updated_at: '2026-10-18T00
         normalizeMemoryType: value => String(value),
         normalizeMemoryContent: value => String(value),
         memoryStatus: { active: 'active' },
-        isLongTermMemoryEnabled: async () => true,
+        isLongTermMemoryEnabled: async (userId, trx) => {
+            assert.equal(typeof trx?.query, 'function');
+            await trx.query('SELECT value FROM user_settings WHERE user_id = ?', [userId]);
+            return true;
+        },
         getTimestamp: () => '2026-10-18 12:00:00'
     });
     return { exporter, calls };
@@ -31,6 +35,7 @@ test('一致性记忆导出在重复读只读事务中返回完整单次快照',
     assert.match(calls[0][1], /REPEATABLE READ READ ONLY/);
     assert.match(calls[1][1], /COUNT\(\*\)/);
     assert.match(calls[2][1], /FROM memories m/);
+    assert.match(calls[3][1], /FROM user_settings/);
     assert.equal(calls[1][2][0], 7);
     assert.equal(calls[2][2][0], 7);
 });

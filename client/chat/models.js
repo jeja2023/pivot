@@ -434,7 +434,7 @@ document.getElementById('modal-model-video')?.addEventListener('click', async ev
     status.textContent = enabled === 'true' ? '正在停用视频输入…' : '正在验证已保存的模型端点…';
     try {
         const res = await apiFetch(`${API_BASE}/models/${encodeURIComponent(modelId)}/video-input`, {
-            method: 'PATCH',
+            method: 'PATCH', timeoutMs: 0,
             headers: authHeaders({ 'Content-Type': 'application/json' }),
             body: JSON.stringify({ enabled: enabled !== 'true' })
         });

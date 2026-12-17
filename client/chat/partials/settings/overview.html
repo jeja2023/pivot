@@ -1,11 +1,19 @@
 <!-- 使用概览 -->
 <section id="tab-content-ops" class="admin-tab-content hidden">
-    <header class="settings-page-head">
-        <div>
-            <h3 id="ops-title">数据概览</h3>
-            <p id="ops-period" role="status"></p>
+    <header class="settings-page-head ops-page-head">
+        <div class="ops-head-title">
+            <div class="ops-title-row">
+                <h3 id="ops-title">数据概览</h3>
+                <span id="ops-scope-badge" class="ops-scope-badge" hidden></span>
+                <p id="ops-period" role="status"></p>
+            </div>
         </div>
         <div class="settings-page-actions">
+            <div class="ops-nav-actions">
+                <button type="button" id="ops-usage" class="btn-secondary">查看用量审计</button>
+                <button type="button" id="ops-monitor" class="btn-secondary">前往系统监控</button>
+            </div>
+            <span class="ops-actions-divider" aria-hidden="true"></span>
             <select class="form-input" id="ops-days" aria-label="统计周期">
                 <option value="7">近 7 天</option>
                 <option value="30" selected>近 30 天</option>
@@ -23,9 +31,12 @@
     <div id="ops-analytics" class="hidden">
         <div id="ops-summary-grid"></div>
         <div class="ops-charts">
-            <section class="ops-panel">
+            <section class="ops-panel ops-trend-panel">
                 <div class="ops-heading">
-                    <h4>每日使用趋势</h4>
+                    <div class="ops-heading-inline">
+                        <h4>每日使用趋势</h4>
+                        <p id="ops-peak"></p>
+                    </div>
                     <select class="form-input" id="ops-metric" aria-label="趋势指标">
                         <option value="tokens">Token 用量</option>
                         <option value="messages">消息数</option>
@@ -33,24 +44,42 @@
                         <option value="active">活跃用户</option>
                     </select>
                 </div>
-                <p id="ops-peak"></p>
-                <div><canvas id="usage-trend-chart" role="img" height="210"></canvas></div>
+                <div id="ops-trend-stats" class="ops-trend-stats"></div>
+                <div class="ops-canvas-wrap"><canvas id="usage-trend-chart" role="img" height="160"></canvas></div>
             </section>
-            <section class="ops-panel">
-                <div class="ops-heading"><h4>模型用量排行</h4><span>按 Token 占比</span></div>
+            <section class="ops-panel ops-models-panel">
+                <div class="ops-heading">
+                    <h4>模型用量排行</h4>
+                    <span>按 Token 占比</span>
+                </div>
                 <div id="ops-models"></div>
             </section>
         </div>
+        <div class="ops-insights-grid">
+            <section class="ops-panel ops-efficiency-panel">
+                <div class="ops-heading">
+                    <h4>使用效率与深度</h4>
+                    <span>基于当前周期自动计算</span>
+                </div>
+                <div id="ops-efficiency-grid" class="ops-efficiency-grid"></div>
+            </section>
+            <section class="ops-panel ops-weekday-panel">
+                <div class="ops-heading">
+                    <h4>星期活跃分布与峰值日</h4>
+                    <span id="ops-weekday-unit">日均 Token</span>
+                </div>
+                <div class="ops-weekday-body">
+                    <div id="ops-weekday-bars" class="ops-weekday-bars"></div>
+                    <div id="ops-top-days" class="ops-top-days"></div>
+                </div>
+            </section>
+        </div>
     </div>
-    <section class="ops-panel">
+    <section class="ops-panel ops-totals-panel">
         <div class="ops-heading">
             <h4 id="ops-scope">累计数据</h4>
-            <span>不随统计周期变化</span>
+            <span>历史总量，不随统计周期变化</span>
         </div>
         <dl id="ops-totals"></dl>
     </section>
-    <footer class="ops-heading">
-        <button type="button" id="ops-usage" class="btn-secondary">查看用量审计</button>
-        <button type="button" id="ops-monitor" class="btn-secondary">前往系统监控</button>
-    </footer>
 </section>

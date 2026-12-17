@@ -58,6 +58,7 @@
         const initialMode = settings.amountMode || '';
         return `
             <div class="finance-section-card finance-setup-card">
+                <p class="finance-flow-notice" id="finance-duplicate-hint" role="status" hidden>未映射交易编号，按编号去重不会生效。可在更多设置中选择编号列或调整重复交易规则。</p>
                 <p class="finance-setup-intro">核对自动匹配的列。选择对手账号后，可以沿账户往来继续追查。</p>
                 <div class="finance-grid-2col">
                     ${required.map(field => mapField(field, '请选择')).join('')}
@@ -91,7 +92,7 @@
                         </div>
                         <div class="finance-grid-2col">
                             ${select('finance-internal', '内部转账', [['include', '保留'], ['exclude-both-in-scope', '排除双方均在所选账户内的转账']], settings.internalTransfer || 'include')}
-                            ${select('finance-duplicate', '重复交易', [['exclude-id', '按账户、币种与交易编号去重'], ['exclude-exact', '按字段完全相同去重'], ['include', '全部保留']], settings.duplicatePolicy || 'exclude-id')}
+                            ${select('finance-duplicate', '重复交易', [['exclude-id', '按账户、币种与交易编号去重（无编号时保留）'], ['exclude-exact', '按字段完全相同去重'], ['include', '全部保留']], settings.duplicatePolicy || 'exclude-id')}
                             ${select('finance-account-format', '账号格式', [['original', '按原值匹配'], ['numeric', '统一数字账号的空格、短横线和全角数字']], settings.accountFormat || 'original')}
                             ${select('finance-reversal-mode', '冲正金额', [['as-recorded', '原表已反向，按原收支记账'], ['reverse-status', '原表未反向，按冲正状态反向']], settings.reversalMode || (settings.version && settings.version < 4 ? 'reverse-status' : 'as-recorded'))}
                             ${input('finance-zone', '时区偏移（分钟，中国标准时间填 480）', settings.timezoneOffsetMinutes ?? 480, 'type="number" min="-840" max="840"')}
@@ -162,6 +163,14 @@
         defaultCurrency.addEventListener('input', () => {
             root.querySelector('#finance-field-currency').options[0].textContent = `使用默认币种（${defaultCurrency.value.trim().toUpperCase() || 'CNY'}）`;
         });
+        const updateDedupHint = () => {
+            const missing = !root.querySelector('#finance-field-transactionId')?.value;
+            const hint = root.querySelector('#finance-duplicate-hint');
+            if (hint) hint.hidden = !(missing && root.querySelector('#finance-duplicate')?.value === 'exclude-id');
+        };
+        root.querySelector('#finance-duplicate')?.addEventListener('change', updateDedupHint);
+        root.querySelector('#finance-field-transactionId')?.addEventListener('change', updateDedupHint);
+        updateDedupHint();
         const showRetention = () => { root.querySelector('#finance-retention-hint').textContent = retention.validity.valid && retention.value ? `结果保留 ${retention.value} 天` : ''; };
         retention.addEventListener('input', showRetention);
         showRetention();

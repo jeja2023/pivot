@@ -388,6 +388,9 @@ async function getRunDetailForUser(runId, user, options = {}) {
     if (!run) return null;
     const access = await require('./knowledge-run-access').inspectRunKnowledgeAccess(run.id, user);
     if (!access.current) return require('./knowledge-run-access').blockedRunDetail(run, access);
+    const waiting = require('./agent-runtime/state-machine').EXECUTION_LEASE_STATUSES.includes(run.status)
+        && require('./model-request-monitor').taskQueueMessage(user, run.id);
+    if (waiting) run.modelQueueMessage = waiting;
     if (progressOnly) return { detailLevel: 'progress', run };
     if (options.view === 'overview') return require('./agent-run-overview').getRunOverview(run, user);
     const parts = await require('./agent-run-detail-parts').readRunDetailParts([

@@ -7,7 +7,7 @@ const { clampText, compactToolOutputForModel, executeToolByName, findAgentToolBy
 const { runAgentDag, upsertDagNode } = require('../agent-dag-runtime');
 const { isStreamingToolsEnabled, tryRunAgentStreaming } = require('../agent-streaming-runtime');
 const { createAgentQueue } = require('../agent-queue');
-const { callModelText, recordAgentModelUsage, resolveAgentPlanningThinking, resolveAgentRequestTimeoutMs, AGENT_ANSWER_MIN_MAX_TOKENS } = require('../agent-model');
+const { callModelText, recordAgentModelUsage, resolveAgentPlanningThinking, AGENT_ANSWER_MIN_MAX_TOKENS } = require('../agent-model');
 const { normalizeToolInput } = require('../agent-policy');
 const { publishUserEvent } = require('../realtime-events');
 const {
@@ -517,7 +517,6 @@ const { runAgent } = createAgentRunner({
     tryRunAgentStreaming,
     callModelText,
     resolveAgentPlanningThinking,
-    resolveAgentRequestTimeoutMs,
     recordAgentModelUsage,
     normalizeToolInput,
     publishUserEvent,
@@ -896,7 +895,6 @@ configureAgentApprovalRequests({
     insertStep,
     listSteps,
     setRunMetadata,
-    upsertDagNode,
     createAgentNotification,
     enqueueAgentRun,
     getAgentRunTitle

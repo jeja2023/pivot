@@ -1,4 +1,6 @@
-const { query, queryOne, execute } = require('../../db/client');
+const { randomUUID } = require('node:crypto');
+const { logger } = require('../../logger');
+const { query, queryOne, execute, transaction } = require('../../db/client');
 const { getBeijingTimestamp } = require('../../time');
 const { KeyedConcurrencyGuard } = require('../concurrency');
 const { getAccessibleModelAsync } = require('../models');
@@ -12,7 +14,7 @@ const {
     parseJsonArray
 } = require('./memory-utils');
 const { serializeMemoryJob, buildMemoryJobDedupeKey } = require('./memory-serialization');
-const { assertMemoryWriteGate } = require('./memory-gate');
+const { assertMemoryWriteGate, lockMemoryGateState } = require('./memory-gate');
 const { getMemoryPolicy } = require('../memory-governance');
 
 const extractionGuard = new KeyedConcurrencyGuard({
@@ -30,7 +32,7 @@ async function cancelMemoryExtractionJobs(userId, options = {}, deps = {}) {
     const where = ['user_id = ?', 'status = ?'];
     const params = [Number(userId), MEMORY_JOB_STATUS.queued];
     const sessionId = normalizeScopeReference(options.sessionId || options.session_id);
-    const messageIds = normalizeSourceMessageIds(options.messageIds || options.message_ids);
+    const messageIds = normalizeSourceMessageIds(options.messageIds || options.message_ids, Infinity);
     if (sessionId) {
         where.push('session_id = ?');
         params.push(sessionId);
@@ -45,9 +47,9 @@ async function cancelMemoryExtractionJobs(userId, options = {}, deps = {}) {
                     ELSE message_ids::jsonb
                 END
             ) AS source_message(message_id)
-            WHERE source_message.message_id IN (${messageIds.map(() => '?').join(',')})
+            WHERE source_message.message_id = ANY(?::text[])
         )`);
-        params.push(...messageIds.map(String));
+        params.push(messageIds.map(String));
     }
     const changes = await (deps.execute || execute)(`
         UPDATE memory_extraction_jobs
@@ -72,49 +74,53 @@ async function enqueueMemoryExtractionJob({ userId, sessionId, projectId = '', m
         return { queued: false, reason: 'missing_context' };
     }
     const dedupeKey = buildMemoryJobDedupeKey(normalizedUser, normalizedSessionId, normalizedIds);
-    const existing = await queryOne(`
-        SELECT *
-        FROM memory_extraction_jobs
-        WHERE user_id = ? AND dedupe_key = ?
-          AND status IN (?, ?)
-        ORDER BY id DESC
-        LIMIT 1
-    `, [normalizedUser, dedupeKey, MEMORY_JOB_STATUS.queued, MEMORY_JOB_STATUS.running]);
-    if (existing) {
+    return transaction(async trx => {
+        const current = await lockMemoryGateState(normalizedUser, trx);
+        if (!current.enabled || current.revision !== gate.gate.revision) return { queued: false, reason: 'memory_revision_changed' };
+        const existing = await trx.queryOne(`
+            SELECT *
+            FROM memory_extraction_jobs
+            WHERE user_id = ? AND dedupe_key = ? AND memory_revision = ?
+              AND status IN (?, ?)
+            ORDER BY id DESC
+            LIMIT 1
+        `, [normalizedUser, dedupeKey, current.revision, MEMORY_JOB_STATUS.queued, MEMORY_JOB_STATUS.running]);
+        if (existing) {
+            return {
+                queued: true,
+                deduped: true,
+                job: serializeMemoryJob(existing),
+                messageIds: normalizedIds
+            };
+        }
+        const now = getBeijingTimestamp();
+        const payload = JSON.stringify(normalizedIds);
+        const model = modelId ? String(modelId).slice(0, 80) : null;
+        const inserted = await trx.queryOne(`
+            INSERT INTO memory_extraction_jobs (
+                user_id, session_id, project_id, message_ids, dedupe_key, model_id, memory_revision, status, attempts, max_attempts, next_run_at, created_at, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
+            RETURNING *
+        `, [
+            normalizedUser,
+            normalizedSessionId,
+            normalizeScopeReference(projectId),
+            payload,
+            dedupeKey,
+            model,
+            gate.gate.revision,
+            MEMORY_JOB_STATUS.queued,
+            DEFAULT_MEMORY_JOB_MAX_ATTEMPTS,
+            now,
+            now,
+            now
+        ]);
         return {
             queued: true,
-            deduped: true,
-            job: serializeMemoryJob(existing),
+            job: serializeMemoryJob(inserted),
             messageIds: normalizedIds
         };
-    }
-    const now = getBeijingTimestamp();
-    const payload = JSON.stringify(normalizedIds);
-    const model = modelId ? String(modelId).slice(0, 80) : null;
-    const inserted = await queryOne(`
-        INSERT INTO memory_extraction_jobs (
-            user_id, session_id, project_id, message_ids, dedupe_key, model_id, memory_revision, status, attempts, max_attempts, next_run_at, created_at, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?)
-        RETURNING *
-    `, [
-        normalizedUser,
-        normalizedSessionId,
-        normalizeScopeReference(projectId),
-        payload,
-        dedupeKey,
-        model,
-        gate.gate.revision,
-        MEMORY_JOB_STATUS.queued,
-        DEFAULT_MEMORY_JOB_MAX_ATTEMPTS,
-        now,
-        now,
-        now
-    ]);
-    return {
-        queued: true,
-        job: serializeMemoryJob(inserted),
-        messageIds: normalizedIds
-    };
+    });
 }
 
 async function resolveMemoryJobUser(row) {
@@ -134,7 +140,7 @@ async function resolveMemoryJobModel(row, user) {
 function triggerMemoryExtractionWorker() {
     setImmediate(() => {
         processMemoryExtractionJobs()
-            .catch(() => {});
+            .catch(error => logger.warn({ code: error.code }, '记忆抽取队列暂不可用，稍后重试'));
     });
 }
 
@@ -162,44 +168,29 @@ async function scheduleMemoryExtraction({ userId, sessionId, projectId = '', mes
     };
 }
 
-async function claimMemoryExtractionJobs(limit = 5) {
-    const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 5, 20));
+// 先取得本进程执行名额，再领取一条。不同进程通过数据库租约区分执行代次。
+async function claimNext(userId) {
     const now = getBeijingTimestamp();
-    const staleLockThreshold = getBeijingTimestamp(new Date(Date.now() - MEMORY_JOB_STALE_LOCK_MINUTES * 60 * 1000));
-    return await query(`
-        WITH candidate_jobs AS (
-            SELECT id
-            FROM memory_extraction_jobs
-            WHERE (
-                status = ?
-                AND (next_run_at IS NULL OR next_run_at <= ?)
-            ) OR (
-                status = ?
-                AND locked_at IS NOT NULL
-                AND locked_at < ?
-            )
-            ORDER BY next_run_at ASC, id ASC
-            LIMIT ?
-            FOR UPDATE SKIP LOCKED
-        )
-        UPDATE memory_extraction_jobs j
-        SET status = ?,
-            locked_at = ?,
-            attempts = j.attempts + 1,
-            updated_at = ?
-        FROM candidate_jobs c
-        WHERE j.id = c.id
-        RETURNING j.*
-    `, [
-        MEMORY_JOB_STATUS.queued,
-        now,
-        MEMORY_JOB_STATUS.running,
-        staleLockThreshold,
-        safeLimit,
-        MEMORY_JOB_STATUS.running,
-        now,
-        now
-    ]);
+    const stale = getBeijingTimestamp(new Date(Date.now() - MEMORY_JOB_STALE_LOCK_MINUTES * 60000));
+    return queryOne(`WITH candidate AS (
+        SELECT id FROM memory_extraction_jobs
+        WHERE ((status='queued' AND (next_run_at IS NULL OR next_run_at <= ?))
+            OR (status='running' AND (locked_at IS NULL OR locked_at < ?)))
+            ${userId == null ? '' : 'AND user_id = ?'}
+        ORDER BY next_run_at ASC, id ASC LIMIT 1 FOR UPDATE SKIP LOCKED
+    )
+    UPDATE memory_extraction_jobs j SET status='running', locked_at=?, lease_token=?,
+        attempts=j.attempts+1, updated_at=?
+    FROM candidate c WHERE j.id=c.id RETURNING j.*`,
+    [now, stale, ...(userId == null ? [] : [userId]), now, randomUUID(), now]);
+}
+
+async function assertJobLease(trx, lease) {
+    if (!lease) return;
+    const held = await trx.queryOne(`SELECT id FROM memory_extraction_jobs
+        WHERE id=? AND user_id=? AND status='running' AND lease_token=? FOR UPDATE`,
+    [lease.id, lease.userId, lease.token]);
+    if (!held) throw Object.assign(new Error('记忆抽取租约已失效。'), { code: 'MEMORY_LEASE_LOST' });
 }
 
 function nextMemoryJobRunAt(attempts) {
@@ -207,35 +198,35 @@ function nextMemoryJobRunAt(attempts) {
     return getBeijingTimestamp(new Date(Date.now() + backoffSeconds * 1000));
 }
 
-async function finishMemoryExtractionJob(jobId, status, fields = {}) {
+async function finishMemoryExtractionJob(row, status, fields = {}) {
     const now = getBeijingTimestamp();
-    await execute(`
+    const changed = await execute(`
         UPDATE memory_extraction_jobs
         SET status = ?,
-            locked_at = NULL,
-            attempts = GREATEST(0, attempts - ?),
+            locked_at = NULL, lease_token = NULL,
             last_error = ?,
             result = ?,
             next_run_at = ?,
             completed_at = ?,
             updated_at = ?
-        WHERE id = ?
+        WHERE id = ? AND lease_token = ? AND status = 'running'
     `, [
         status,
-        fields.releaseAttempt ? 1 : 0,
         fields.lastError ? String(fields.lastError).slice(0, 1000) : null,
         fields.result ? JSON.stringify(fields.result) : null,
         fields.nextRunAt || null,
         [MEMORY_JOB_STATUS.succeeded, MEMORY_JOB_STATUS.failed, MEMORY_JOB_STATUS.skipped].includes(status) ? now : null,
         now,
-        jobId
+        row.id, row.lease_token
     ]);
+    if (!changed) throw Object.assign(new Error('记忆抽取租约已失效。'), { code: 'MEMORY_LEASE_LOST' });
+    require('./memory-quality').invalidateMemoryQualityCache(row.user_id);
 }
 
 async function processMemoryExtractionJob(row, options = {}) {
     if (!(await getMemoryPolicy(row.user_id)).autoCapture) {
         const result = { skipped: true, reason: 'auto_capture_disabled' };
-        await finishMemoryExtractionJob(row.id, MEMORY_JOB_STATUS.skipped, { result });
+        await finishMemoryExtractionJob(row, MEMORY_JOB_STATUS.skipped, { result });
         return result;
     }
     const runExtraction = options.runMemoryExtraction || runMemoryExtractionHandler;
@@ -249,56 +240,85 @@ async function processMemoryExtractionJob(row, options = {}) {
         messageIds: parseJsonArray(row.message_ids),
         user,
         modelCfg,
+        lease: { id: row.id, userId: row.user_id, token: row.lease_token },
         memoryRevision: Number(row.memory_revision || 0)
     });
     const retryModel = ['timeout', 'error', 'cooldown', 'invalid_response'].includes(result.modelFallbackReason)
         && Number(row.attempts || 1) < Number(row.max_attempts || DEFAULT_MEMORY_JOB_MAX_ATTEMPTS);
     if (retryModel) {
         // 兜底内容可立即使用；模型暂时不可用时在后台重新提炼，无需用户手动重试。
-        await finishMemoryExtractionJob(row.id, MEMORY_JOB_STATUS.queued, {
+        await finishMemoryExtractionJob(row, MEMORY_JOB_STATUS.queued, {
             result, lastError: `MODEL_EXTRACTION_${result.modelFallbackReason.toUpperCase()}`,
             nextRunAt: getBeijingTimestamp(new Date(Date.now() + 180000))
         });
         return { ...result, backgroundRetry: true };
     }
-    const finalStatus = result.skipped ? MEMORY_JOB_STATUS.skipped : MEMORY_JOB_STATUS.succeeded;
-    await finishMemoryExtractionJob(row.id, finalStatus, { result });
+    const finalStatus = jobSkipped(result) ? MEMORY_JOB_STATUS.skipped : MEMORY_JOB_STATUS.succeeded;
+    await finishMemoryExtractionJob(row, finalStatus, { result });
     return result;
+}
+
+function jobSkipped(result) {
+    return result.skipped === true || (result.candidates > 0 && result.skippedCount === result.candidates);
+}
+
+async function handleNextJob(options) {
+    const row = await claimNext(options.userId);
+    if (!row) return null;
+    const heartbeat = setInterval(() => {
+        execute("UPDATE memory_extraction_jobs SET locked_at=? WHERE id=? AND status='running' AND lease_token=?",
+            [getBeijingTimestamp(), row.id, row.lease_token]).catch(error =>
+            logger.warn({ id: row.id, code: error.code }, '记忆抽取续租暂未完成'));
+    }, MEMORY_JOB_STALE_LOCK_MINUTES * 20000);
+    heartbeat.unref?.();
+    try {
+        const result = await processMemoryExtractionJob(row, options);
+        return { id: row.id, ok: true, result };
+    } catch (err) {
+        if (err.code === 'MEMORY_LEASE_LOST') return { id: row.id, ok: false, leaseLost: true };
+        const exhausted = Number(row.attempts) >= Number(row.max_attempts || DEFAULT_MEMORY_JOB_MAX_ATTEMPTS);
+        try {
+            await finishMemoryExtractionJob(row, exhausted ? MEMORY_JOB_STATUS.failed : MEMORY_JOB_STATUS.queued, {
+                lastError: String(err.message || err).slice(0, 1000),
+                nextRunAt: exhausted ? null : nextMemoryJobRunAt(row.attempts)
+            });
+        } catch (error) {
+            if (error.code === 'MEMORY_LEASE_LOST') return { id: row.id, ok: false, leaseLost: true };
+            throw error;
+        }
+        return { id: row.id, ok: false, error: err.message || String(err), retry: !exhausted };
+    } finally { clearInterval(heartbeat); }
 }
 
 async function processMemoryExtractionJobs(options = {}) {
     const limit = Math.max(1, Math.min(Number.parseInt(options.limit, 10) || 5, 20));
-    const rows = await claimMemoryExtractionJobs(limit);
     const results = [];
-    for (const row of rows) {
-        const key = `${row.user_id}:${row.session_id}:${row.id}`;
-        try {
-            const guarded = await extractionGuard.run(key, () => processMemoryExtractionJob(row, options));
-            if (guarded.skipped) {
-                await finishMemoryExtractionJob(row.id, MEMORY_JOB_STATUS.queued, {
-                    releaseAttempt: true, lastError: 'EXTRACTION_BUSY', nextRunAt: nextMemoryJobRunAt(1)
-                });
-                results.push({ id: row.id, ok: false, retry: true });
-            } else results.push({ id: row.id, ok: true, result: guarded.value });
-        } catch (err) {
-            const latest = (await queryOne('SELECT attempts, max_attempts FROM memory_extraction_jobs WHERE id = ?', [row.id])) || row;
-            const attempts = Number(latest.attempts || row.attempts || 1);
-            const maxAttempts = Number(latest.max_attempts || DEFAULT_MEMORY_JOB_MAX_ATTEMPTS);
-            const exhausted = attempts >= maxAttempts;
-            await finishMemoryExtractionJob(row.id, exhausted ? MEMORY_JOB_STATUS.failed : MEMORY_JOB_STATUS.queued, {
-                lastError: String(err.message || err).slice(0, 1000),
-                nextRunAt: exhausted ? null : nextMemoryJobRunAt(attempts)
-            });
-            results.push({ id: row.id, ok: false, error: err.message || String(err), retry: !exhausted });
-        }
+    for (let i = 0; i < limit; i++) {
+        const attempt = await extractionGuard.run(randomUUID(), () => handleNextJob(options));
+        if (attempt.skipped || !attempt.value) break;
+        results.push(attempt.value);
     }
     return {
-        claimed: rows.length,
-        succeeded: results.filter(item => item.ok && !item.result?.backgroundRetry).length,
-        failed: results.filter(item => !item.ok && !item.retry).length,
+        claimed: results.length,
+        succeeded: results.filter(item => item.ok && !item.result.backgroundRetry && !jobSkipped(item.result)).length,
+        skipped: results.filter(item => item.ok && !item.result.backgroundRetry && jobSkipped(item.result)).length,
+        failed: results.filter(item => !item.ok && !item.retry && !item.leaseLost).length,
         retried: results.filter(item => item.retry || item.result?.backgroundRetry).length,
+        leaseLost: results.filter(item => item.leaseLost).length,
         results
     };
+}
+
+function startMemoryJobRunner() {
+    const runner = require('../periodic-runner').createPeriodicRunner({
+        initialDelayMs: 0, intervalMs: 15000,
+        async run() {
+            try { await processMemoryExtractionJobs(); }
+            catch (error) { logger.warn({ code: error.code }, '记忆抽取队列巡检失败，稍后重试'); }
+        }
+    });
+    runner.start();
+    return runner;
 }
 
 async function listMemoryExtractionJobs(userId, options = {}) {
@@ -385,6 +405,8 @@ async function cleanupMemoryExtractionJobs(userId, options = {}) {
 }
 
 module.exports = {
+    assertJobLease,
+    startMemoryJobRunner,
     setRunMemoryExtractionHandler,
     cancelMemoryExtractionJobs,
     enqueueMemoryExtractionJob,

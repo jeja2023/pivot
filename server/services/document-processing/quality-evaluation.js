@@ -1,7 +1,7 @@
 'use strict';
 
 function normalizeForCer(value) {
-    return String(value || '').normalize('NFC').replace(/\s+/g, ' ').trim();
+    return String(value ?? '').normalize('NFC').replace(/\s+/g, ' ').trim();
 }
 
 function levenshtein(left, right) {
@@ -28,13 +28,14 @@ function characterErrorRate(expected, actual) {
 function fieldExactMatch(expected = {}, actual = {}) {
     const keys = Object.keys(expected);
     if (!keys.length) return { total: 0, matched: 0, rate: 1 };
-    const matched = keys.filter(key => normalizeForCer(expected[key]) === normalizeForCer(actual[key])).length;
+    const matched = keys.filter(key => Object.hasOwn(actual, key) && actual[key] != null && normalizeForCer(expected[key]) === normalizeForCer(actual[key])).length;
     return { total: keys.length, matched, rate: matched / keys.length };
 }
 
 function readingOrderAccuracy(expected = [], actual = []) {
     if (!expected.length) return 1;
     const positions = new Map(actual.map((id, index) => [String(id), index]));
+    if (positions.size !== actual.length || expected.some(id => !positions.has(String(id)))) return 0;
     const ordered = expected.every((id, index) => index === 0 || positions.get(String(expected[index - 1])) < positions.get(String(id)));
     return ordered ? 1 : 0;
 }

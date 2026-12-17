@@ -379,9 +379,9 @@ async function createParquetFromRows(columns, rows, parquetPath) {
     }
 }
 
-async function recordArtifact({ userId, datasetId = '', type, title, content = '', filePath = '', metadata = {} }) {
+async function recordArtifact({ userId, datasetId = '', type, title, content = '', filePath = '', metadata = {} }, executor = { execute }) {
     const artifactId = analysisId('art');
-    await execute(`
+    await executor.execute(`
         INSERT INTO analysis_artifacts (id, user_id, dataset_id, type, title, content, file_path, metadata_json, created_at)
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
     `, [
@@ -393,14 +393,18 @@ async function recordArtifact({ userId, datasetId = '', type, title, content = '
         content,
         filePath ? toProjectRelative(filePath) : '',
         JSON.stringify(metadata),
-        getBeijingTimestamp()
+        new Date().toISOString()
     ]);
     return artifactId;
 }
 
 function getColumn(row, key) {
     const columns = jsonParse(row.columns_json, []);
-    const column = columns.find(item => item.key === key || item.name === key);
+    const exact = columns.find(item => item.key === key);
+    if (exact) return exact;
+    const matches = columns.filter(item => item.name === key);
+    if (matches.length > 1) throw Object.assign(new Error('字段名称重复，请使用字段列表中的唯一标识。'), { status: 400 });
+    const [column] = matches;
     if (!column) {
         const err = new Error(`字段不存在：${key}`);
         err.status = 400;

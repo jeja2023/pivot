@@ -1,5 +1,5 @@
 const { buildKeywordCandidates } = require('../rag-index');
-const { normalizeComparableText, normalizeMemoryContent } = require('./memory-utils');
+const { normalizeComparableText, normalizeMemoryContent, MAX_MEMORY_CONTENT_CHARS, createMemoryValidationError } = require('./memory-utils');
 
 function tokenSetForSimilarity(text) {
     return new Set(buildKeywordCandidates(text, 32)
@@ -99,11 +99,11 @@ function fastMemoryFeatureSimilarity(fA, fB) {
 function mergeMemoryContent(target, source) {
     const targetContent = normalizeMemoryContent(target.content);
     const sourceContent = normalizeMemoryContent(source.content);
-    const targetComparable = normalizeComparableText(targetContent);
-    const sourceComparable = normalizeComparableText(sourceContent);
-    if (targetComparable.includes(sourceComparable)) return targetContent;
-    if (sourceComparable.includes(targetComparable)) return sourceContent;
-    return normalizeMemoryContent(`${targetContent}; ${sourceContent}`);
+    if (targetContent.includes(sourceContent)) return targetContent;
+    if (sourceContent.includes(targetContent)) return sourceContent;
+    const merged = `${targetContent}；${sourceContent}`;
+    if (merged.length > MAX_MEMORY_CONTENT_CHARS) throw createMemoryValidationError('合并后内容过长，请精简后重试。');
+    return merged;
 }
 
 module.exports = {

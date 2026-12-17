@@ -295,3 +295,97 @@ test('二维透视逐格、行列小计与总计复用同一清单，精确去�
     assert.deepEqual(values(find(columns.result, { line: '2' })), ['99.75', '1', '99.75']);
     for (const result of [cells.result, rows.result, columns.result]) assert.deepEqual(values(result.total), ['250.00', '2', '125.00']);
 }));
+
+test('共享复核对应本次口径，已发布版本刷新不覆盖草稿检查，接收者独立运行且计划按终态结算', { timeout: 150000 }, async () => fixture(async ({ user, model, fact }) => {
+    const gov = require('../server/services/data-analysis/governance');
+    const consumers = require('../server/services/data-analysis/bi/consumers');
+    const sharing = require('../server/services/data-analysis/bi/sharing');
+    const modelId = model.id;
+    const reader = await queryOne("INSERT INTO users(username,password_hash,unit) VALUES (?,'hash','QA') RETURNING id,username,status,unit", [`review_${crypto.randomUUID()}`]);
+    let schedule;
+    try {
+        await execute("UPDATE analysis_datasets SET scope='shared',allowed_user_ids=? WHERE id=?", [String(reader.id), fact.id]);
+        const approve = async (draft, report) => {
+            const body = { expectedVersion: draft.version, checkId: report.id, scope: 'shared', allowedUserIds: String(reader.id), reviewerId: Number(reader.id), requestKey: crypto.randomUUID() };
+            const review = await sharing.requestModelReview({ user, modelId, body });
+            await sharing.decideModelReview({ user: reader, reviewId: review.id, body: { approved: true, comment: '已核对', confirmations: ['grain','metrics','coverage','freshness','warnings','scope'] } });
+            return { ...body, reviewId: review.id };
+        };
+        const report = await checked(user, model);
+        await service.publishModel({ user, modelId, body: { expectedVersion: model.version, checkId: report.id, requestKey: crypto.randomUUID() } });
+        const shared = await sharing.changeModelSharing({ user, modelId, body: await approve(model, report) });
+        const edited = await models.saveProductionDraft({ user, modelId, body: { expectedVersion: shared.version, definition: { ...shared.definition, grainDescription: '新版订单明细' } } });
+        const verified = await checked(user, edited);
+        const approved = await approve(edited, verified);
+        const refresh = await service.createModelRefresh({ user, modelId, body: { publishedVersion: 1, bindingRevision: 1, requestKey: crypto.randomUUID() } });
+        await runner.processModelJobs();
+        assert.equal((await service.getModelCheck(user, modelId, refresh.check.id)).publishedVersion, 1);
+        const latest = (await models.getProductionModel(user, modelId)).model.latestCheck;
+        assert.equal(latest.id, verified.id);
+        assert.equal(latest.approvedReviews[0].id, approved.reviewId);
+        assert.equal((await service.publishModel({ user, modelId, body: { ...approved, requestKey: crypto.randomUUID() } })).version, 2);
+        const run = await service.createModelQuery({ user, modelId, body: { publishedVersion: 2, metrics: ['amount'], requestKey: crypto.randomUUID() } });
+        await runner.processModelJobs();
+        const view = await consumers.saveModelView({ user, modelId, body: { sourceRunId: run.id, name: '金额', viewType: 'chart', display: { chartType: 'line', metricId: 'amount' } } });
+        assert.equal(view.config.display.chartType, 'line');
+        const dashboard = await gov.saveDashboard({ user, body: { name: '共享看板', scope: 'shared', allowedUserIds: String(reader.id) } });
+        const dashboardId = dashboard.id;
+        const item = await gov.saveDashboardItem({ user, dashboardId, body: { sourceType: 'model', savedViewId: view.id, title: '实付' } });
+        schedule = await gov.saveRefreshSchedule({ user, body: { dashboardId, name: '订单刷新', frequency: 'interval', intervalMinutes: 60 } });
+        await execute("UPDATE analysis_refresh_schedules SET next_run_at=NOW()-INTERVAL '1 minute' WHERE id=?", [schedule.id]);
+        let tick;
+        const scheduler = gov.startAnalysisRefreshRunner({ setTimeoutFn(fn) { tick = fn; return { unref() {} }; }, clearTimeoutFn() {} });
+        try { await tick(); } finally { await scheduler.stop(); }
+        const status = async () => (await gov.listRefreshSchedules(user)).find(entry => entry.id === schedule.id);
+        assert.equal((await status()).failureCount, 0);
+        await runner.processModelJobs();
+        assert.equal((await status()).lastStatus, 'succeeded');
+        assert.equal((await status()).lastError, '');
+        const snapshot = async () => (await gov.getDashboard(user, dashboardId)).dashboard.lastSnapshot.items[0];
+        const ownerId = (await snapshot()).runId;
+        const mine = await consumers.runModelDashboardItem({ user: reader, dashboardId, itemId: item.id });
+        await runner.processModelJobs();
+        assert.equal((await service.getModelJob(reader, mine.job.id)).result.total.values.amount.value, '250.00');
+        assert.equal((await snapshot()).runId, ownerId);
+        const pending = await gov.refreshDashboard({ user, dashboardId, scheduleId: schedule.id });
+        const id = pending.snapshot.items[0].runId;
+        await service.cancelModelJob(user, id);
+        await service.cancelModelJob(user, id);
+        assert.equal((await status()).failureCount, 1);
+        assert.equal((await status()).lastStatus, 'failed');
+
+        // 模拟子任务完成先于看板登记运行引用的情况，收尾必须主动核对并只结算一次。
+        const original = consumers.runModelDashboardItem;
+        consumers.runModelDashboardItem = async options => {
+            const accepted = await original(options);
+            await runner.processModelJobs();
+            return accepted;
+        };
+        try {
+            const early = await gov.refreshDashboard({ user, dashboardId, scheduleId: schedule.id });
+            assert.equal(early.status, 'succeeded');
+            assert.equal((await status()).failureCount, 0);
+        } finally { consumers.runModelDashboardItem = original; }
+
+        const prior = await gov.refreshDashboard({ user, dashboardId, scheduleId: schedule.id });
+        const newer = await gov.refreshDashboard({ user, dashboardId, scheduleId: schedule.id });
+        await service.cancelModelJob(user, prior.snapshot.items[0].runId);
+        assert.equal((await status()).lastStatus, 'running');
+        assert.equal((await status()).failureCount, 0);
+        await runner.processModelJobs();
+        assert.equal((await status()).lastStatus, 'succeeded');
+        assert.equal((await snapshot()).runId, newer.snapshot.items[0].runId);
+
+        await gov.saveDashboardItem({ user, dashboardId, body: { sourceType: 'model', savedViewId: view.id, title: '另一组件' } });
+        const mixed = await gov.refreshDashboard({ user, dashboardId, scheduleId: schedule.id });
+        await service.cancelModelJob(user, mixed.snapshot.items[0].runId);
+        await runner.processModelJobs();
+        assert.equal((await status()).lastStatus, 'partial_success');
+        assert.equal((await status()).failureCount, 1);
+    } finally {
+        if (schedule) await execute('DELETE FROM analysis_refresh_schedules WHERE id=?', [schedule.id]);
+        await execute('UPDATE analysis_data_models SET sharing_review_id=NULL WHERE id=?', [modelId]);
+        await execute('DELETE FROM analysis_model_reviews WHERE reviewer_id=?', [reader.id]);
+        await require('../scripts/test_support/bi_modeling').cleanupUser(reader);
+    }
+}));

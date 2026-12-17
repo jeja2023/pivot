@@ -22,7 +22,8 @@
                     }
 
                     function summarizeSavedSearch(search) {
-                        const parts = [search.query, search.category, search.jurisdiction]
+                        const extra = search.filters_json || {};
+                        const parts = [getSearchModeLabel(extra.searchMode || 'hybrid'), search.query, extra.title, extra.article, extra.fullText, search.category, extra.issuingBody, search.jurisdiction, extra.effectiveAt]
                             .map(item => String(item || '').trim())
                             .filter(Boolean);
                         return parts.length ? parts.join(' · ') : '全部条件';
@@ -70,16 +71,36 @@
                         `);
                     }
 
+                    function versionSummary(match) {
+                        const effect = { effective: '有效', pending: '待生效', expired: '失效', repealed: '废止', unverified: '待核验' };
+                        const asOf = state.searchSnapshot?.effectiveAt || new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai' }).format(new Date());
+                        let versionStatus = effect[match.effect_status] || '待核验';
+                        if (match.effect_status === 'effective') {
+                            if (match.effective_to && match.effective_to < asOf) versionStatus = '已过期';
+                            else if (match.effective_from && match.effective_from > asOf) versionStatus = '待生效';
+                        }
+                        const status = match.article_status === 'repealed' ? '条文已标记废止' + (match.amended_date ? ' ' + match.amended_date : '')
+                            : match.article_status === 'amended' ? '条文已修正' : '';
+                        return [match.version_label, '版本' + versionStatus,
+                            match.review_status === 'approved' ? '已审核' : '未通过审核',
+                            '生效 ' + (match.effective_from || '未登记'), '失效 ' + (match.effective_to || '未登记'), status,
+                            match.document_status === 'archived' ? '已归档' : ''].filter(Boolean).join(' · ');
+                    }
+
                     function renderSearchResults() {
                         const target = document.getElementById('regulations-modal-search-results');
                         if (!target) return;
                         const aiTarget = document.getElementById('regulations-ai-search-results');
                         if (aiTarget) aiTarget.classList.add('hidden');
 
-                        const hasQuery = !!String(state.query || '').trim();
-                        const hasFilters = !!(state.filters.category || state.filters.issuingBody || state.filters.jurisdiction || state.filters.status);
-                        const hasMatches = Array.isArray(state.matches) && state.matches.length > 0;
-                        const modeText = hasQuery ? ` · ${getSearchModeLabel()}` : (hasFilters ? ' · 条件筛选' : '');
+                        const values = state.searchSnapshot || {};
+                        const page = state.searchPage || {};
+                        const offset = Number(page.offset || 0);
+                        const size = Number(page.limit || 20);
+                        const hasQuery = !!values.query;
+                        const hasMatches = state.matches.length > 0;
+                        const modeText = page.fallback === 'keyword' ? ' · 仅关键词' : page.fallback === 'semantic' ? ' · 仅语义'
+                            : hasQuery ? ' · ' + getSearchModeLabel(values.searchMode) : ' · 条件筛选';
 
                         let resultsHtml = '';
                         if (state.searchBusy) {
@@ -128,9 +149,12 @@
                                     </div>
                                 </div>
                             `;
+                        } else if (state.searchError) {
+                            resultsHtml = `<div class="regulations-search-empty-state" role="alert"><strong>检索未完成</strong><p>${esc(state.searchError)}</p>
+                                <button type="button" class="btn-secondary" data-regulation-search-offset="${offset}">重试</button></div>`;
                         } else if (!hasMatches) {
                             const emptyDesc = hasQuery
-                                ? `未检索到与「${esc(state.query)}」相关的条文`
+                                ? `未检索到与「${esc(values.query)}」相关的条文`
                                 : '未检索到符合当前筛选条件的条文';
                             resultsHtml = `
                                 <div class="regulations-search-results-head">
@@ -169,13 +193,13 @@
                                             <line x1="16" y1="17" x2="8" y2="17"></line>
                                         </svg>
                                         <strong>条文命中匹配</strong>
-                                        <span class="regulations-search-count-badge">${state.matches.length} 条命中${modeText}</span>
+                                        <span class="regulations-search-count-badge">第 ${offset + 1}–${offset + state.matches.length} 条${modeText}</span>
                                     </div>
                                     <span class="regulations-search-results-head-hint">点击卡片直达正文对应位置</span>
                                 </div>
                                 <div class="regulations-search-results-list">
                                     ${state.matches.map(match => {
-                                        const excerpt = highlightText(match.excerpt || match.content || '', state.query);
+                                        const excerpt = highlightText(match.excerpt || match.content || '', values.fullText || values.query);
                                         return `
                                             <button class="btn-secondary regulations-match" type="button" data-regulation-match-doc="${esc(match.document_id)}" data-regulation-match-version="${esc(match.version_id || '')}" data-regulation-match-article="${esc(match.article_id)}" title="点击跳转至法规正文对应条款并高亮">
                                                 <div class="regulations-match-header">
@@ -191,6 +215,7 @@
                                                         ${renderMatchScore(match)}
                                                     </div>
                                                 </div>
+                                                <span class="regulations-match-version">${esc(versionSummary(match))}</span>
                                                 ${match.article_title ? `
                                                     <div class="regulations-match-title-row">
                                                         <span class="regulations-match-article-title">${esc(match.article_title)}</span>
@@ -222,9 +247,32 @@
                         }
 
                         target.classList.remove('hidden');
+                        if (state.hasSearched && !state.searchBusy && !state.searchError && (offset || page.hasMore || page.rankedWindow)) {
+                            resultsHtml += `<div class="workspace-pagination regulations-result-pager">
+                                <button type="button" class="btn-secondary" data-regulation-search-offset="${Math.max(0, offset - size)}" ${offset ? '' : 'disabled'}>上一页</button>
+                                <span role="status">第 ${Math.floor(offset / size) + 1} 页${page.rankedWindow ? ' · 排序候选 ' + Number(page.candidateCount) + ' 条（上限 300）' : ''}</span>
+                                <button type="button" class="btn-secondary" data-regulation-search-offset="${offset + size}" ${page.hasMore ? '' : 'disabled'}>下一页</button>
+                            </div>`;
+                        }
                         PivotSafeHtml.setHtml(target, resultsHtml);
+                        target.scrollTop = 0;
                     }
+                    function renderFixedScope() {
+                        const panel = document.getElementById('regulations-fixed-scope');
+                        if (!panel) return;
+                        const count = state.aiSelectedArticleIds.size;
+                        panel.classList.toggle('hidden', !count);
+                        panel.querySelector('span').textContent = count ? `仅使用已保留的 ${count} 条依据，不扩展其他条文` : '';
+                        document.querySelectorAll('[data-regulation-ai-source-select]').forEach(button => {
+                            const selected = state.aiSelectedArticleIds.has(Number(button.dataset.regulationAiSourceSelect));
+                            button.setAttribute('aria-pressed', String(selected));
+                            button.textContent = selected ? '已保留' : '保留';
+                        });
+                    }
+
+                    ns.renderFixedScope = renderFixedScope;
                     function renderAiAnswer() {
+                        renderFixedScope();
                         const target = document.getElementById('regulations-ai-answer');
                         if (!target) return;
 
@@ -297,7 +345,7 @@
                             const verificationLabel = (() => {
                                 if (isStreaming) return '生成并核验中…';
                                 const labels = {
-                                    verified: '依据已核验',
+                                    verified: '依据已核验（来源与引文）',
                                     clarification_needed: '需要补充事实',
                                     candidate_conflict: '候选与结论不一致',
                                     citation_repair_required: '引用格式待修复',
@@ -314,7 +362,7 @@
                                 const selected = state.aiSelectedArticleIds?.has(Number(source.articleId));
                                 return `
                                     <div class="regulations-ai-source-row${source.viaLink ? ' viaLink' : ''}">
-                                        <button class="btn-secondary regulations-ai-source${source.viaLink ? ' viaLink' : ''}" type="button" data-regulation-match-doc="${esc(source.documentId)}" data-regulation-match-version="${esc(source.versionId || '')}" data-regulation-match-article="${esc(source.articleId)}" title="点击查看此法条原文">
+                                        <button class="btn-secondary regulations-ai-source${source.viaLink ? ' viaLink' : ''}" type="button" data-regulation-match-doc="${esc(source.documentId)}" data-regulation-match-version="${esc(source.versionId || '')}" data-regulation-match-article="${esc(source.articleId)}" data-effective-at="${esc(turn.diagnostics?.effectiveAt || '')}" title="点击查看此法条原文">
                                             <span class="regulations-ai-source-label">
                                                 <span class="regulations-ai-source-name"><b class="regulations-ai-source-index">[${esc(source.index || '?')}]</b>${esc(source.label || '相关条文')}</span>
                                                 ${source.relation ? `<em class="regulations-ai-source-rel">${esc(source.relation)}</em>` : ''}
@@ -361,6 +409,7 @@
                                     <span>直接依据 ${esc(diagnostics.directCandidateCount || direct.length)}</span>
                                     ${diagnostics.indexStatus === 'no_recorded_articles' ? '<span>法规文档条文数为零</span>' : ''}
                                     ${diagnostics.retrievalErrorCount ? `<span>检索异常 ${esc(diagnostics.retrievalErrorCount)} 路</span>` : ''}
+                                    ${diagnostics.effectiveAt ? `<span>适用日期 ${esc(diagnostics.effectiveAt)}</span>` : ''}
                                     ${diagnostics.effectiveVersionId ? `<span>版本 ${esc(diagnostics.effectiveVersionId)}</span>` : ''}
                                     ${diagnostics.followUpResolved ? '<span>已结合上一轮问题</span>' : ''}
                                 </div>
@@ -385,8 +434,14 @@
                                 }
                             } else {
                                 bodyHtml = typeof renderAiCardAnswer === 'function'
-                                    ? renderAiCardAnswer(rawAnswer)
+                                    ? renderAiCardAnswer(rawAnswer, sources, diagnostics?.effectiveAt || '')
                                     : renderRichText(rawAnswer);
+                                const claims = grounding?.claims || [];
+                                bodyHtml += claims.map(claim => {
+                                    const cited = claim.sourceIds.map(id => sources.find(source => source.index === id)).filter(Boolean);
+                                    const references = cited.map(source => '[' + source.index + ']').join('');
+                                    return `<blockquote class="regulations-claim-quote">${renderAiCardAnswer(references, cited, diagnostics?.effectiveAt || '')}“${esc(claim.quote)}”</blockquote>`;
+                                }).join('');
                             }
 
                             return `

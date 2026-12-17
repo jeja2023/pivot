@@ -3,6 +3,7 @@ function renderOfficialWritingAttachments() {
     const list = document.getElementById('official-writing-attachments-editor');
     if (!list) return;
     list.replaceChildren();
+    const doc = getActiveOfficialWritingDoc();
     for (const [index, attachment] of (officialWritingState.attachments || []).entries()) {
         const fieldset = document.createElement('fieldset'); fieldset.className = 'official-writing-elements-group';
         const legend = document.createElement('legend'); legend.textContent = `附件 ${index + 1}`;
@@ -13,11 +14,13 @@ function renderOfficialWritingAttachments() {
         const content = document.createElement('textarea'); content.className = 'form-input'; content.value = attachment.content; content.rows = 8;
         content.setAttribute('aria-label', `附件 ${index + 1} 正文`);
         const remove = document.createElement('button'); remove.type = 'button'; remove.className = 'btn-danger-outline'; remove.textContent = '移除附件';
-        name.addEventListener('input', () => { attachment.name = name.value; saveOfficialWritingState(); });
-        content.addEventListener('input', () => { attachment.content = content.value; saveOfficialWritingState(); });
+        const current = () => isOfficialWritingEditorBound() && doc === getActiveOfficialWritingDoc() && doc.state.attachments.includes(attachment);
+        name.addEventListener('input', () => { if (current()) { attachment.name = name.value; saveOfficialWritingState(); } });
+        content.addEventListener('input', () => { if (current()) { attachment.content = content.value; saveOfficialWritingState(); } });
         remove.addEventListener('click', async () => {
             if (attachment.content && !await window.Pivot.legacy.showConfirm?.('移除附件', '确认移除此附件及其正文？')) return;
-            officialWritingState.attachments = officialWritingState.attachments.filter(item => item.id !== attachment.id);
+            if (!current()) return;
+            officialWritingState.attachments = officialWritingState.attachments.filter(item => item !== attachment);
             saveOfficialWritingState(); renderOfficialWritingAttachments();
         });
         fieldset.append(legend, nameLabel, name, contentLabel, content, remove); list.appendChild(fieldset);

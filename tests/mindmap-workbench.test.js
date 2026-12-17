@@ -104,6 +104,31 @@ test('受控浏览器生成图形，清洗后中文 PNG 可渲染且无外部资
     } finally { if (artifact) await execute('DELETE FROM agent_artifacts WHERE id=?', [artifact.artifactId]); }
 });
 
+test('聊天大图等待自己的导出任务，区分完成、失败、排队与取消', async t => {
+    const exportsService = require('../server/services/mindmaps/exports');
+    const repo = require('../server/repositories/mindmaps');
+    const map = require('../server/services/mindmap');
+    const user = await queryOne('SELECT id FROM users ORDER BY id LIMIT 1');
+    const input = { tree: { id: 'root', text: '大图', children: Array.from({ length: 120 }, (_, i) => ({ id: 'child' + i, text: '子节点' })) } };
+    t.mock.method(documents, 'save', async () => ({ id: '1', versionId: '2', document: schema.normalize(input.tree) }));
+    t.mock.method(exportsService, 'create', async () => ({ id: 'selected', status: 'processing' }));
+    let status = 'failed';
+    t.mock.method(repo, 'job', async (_actor, id) => {
+        assert.equal(id, 'selected');
+        return { id, status, rendition_id: status === 'ready' ? '5' : null };
+    });
+    const context = { run: { id: 'test' } };
+    const failed = await map.saveMindmap(user, input, context);
+    assert.equal(failed.exportStatus, 'failed'); assert.match(failed.text, /失败/); assert.doesNotMatch(failed.text, /正在/);
+    assert.equal(failed.mindmapArtifactId, '1');
+    status = 'ready';
+    const ready = await map.saveMindmap(user, input, context);
+    assert.equal(ready.renditionId, '5'); assert.equal(ready.exportStatus, 'ready');
+    await assert.rejects(map.saveMindmap(user, input, { ...context, signal: AbortSignal.abort() }), { name: 'AbortError' });
+    exportsService.create.mock.mockImplementation(async () => ({ id: 'pending', status: 'pending' }));
+    const pending = await map.saveMindmap(user, input);
+    assert.equal(pending.exportStatus, 'pending'); assert.match(pending.text, /排队/);
+});
 test('导出队列限制并发，过期租约恢复后拒绝旧处理器提交', async () => {
     const user = await queryOne('SELECT id FROM users ORDER BY id LIMIT 1');
     const repository = require('../server/repositories/mindmaps');

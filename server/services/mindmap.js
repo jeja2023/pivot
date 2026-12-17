@@ -70,7 +70,9 @@ function mindmapSvg(input, themeName = 'indigo') {
         node.wrapped = wrapped;
         maxColWidth[depth] = Math.max(maxColWidth[depth] || 0, node.w);
 
-        (node.children || []).forEach(child => computeDimensions(child, depth + 1));
+        node.children.forEach(child => computeDimensions(child, depth + 1));
+        node.childrenHeight = node.children.reduce((height, child) => height + child.subtreeHeight, 0) + Math.max(0, node.children.length - 1) * 20;
+        node.subtreeHeight = Math.max(node.h, node.childrenHeight);
     }
     computeDimensions(tree, 0);
 
@@ -83,37 +85,20 @@ function mindmapSvg(input, themeName = 'indigo') {
         }
     }
 
-    // 2. Vertical layout
-    let leafY = 28;
-    function layoutNode(node, depth, branchIndex) {
-        const children = node.children || [];
-        const isLeaf = children.length === 0;
-
+    // 父节点和子树共用同一个垂直区间，长标题也必须占用完整高度。
+    function layoutNode(node, depth, branchIndex, top) {
         node.depth = depth;
         node.branchColor = depth === 0 ? theme.root : branchColors[branchIndex % branchColors.length];
         node.x = colX[depth] || (32 + depth * 140);
-
-        if (isLeaf) {
-            node.y = leafY;
-            leafY += node.h + 20;
-            node.yCenter = node.y + node.h / 2;
-        } else {
-            children.forEach((child, idx) => {
-                layoutNode(child, depth + 1, depth === 0 ? idx : branchIndex);
-            });
-            const firstCenter = children[0].yCenter;
-            const lastCenter = children[children.length - 1].yCenter;
-            node.yCenter = (firstCenter + lastCenter) / 2;
-            node.y = Math.round(node.yCenter - node.h / 2);
-            if (node.y < 28) {
-                const shift = 28 - node.y;
-                node.y += shift;
-                node.yCenter += shift;
-            }
-        }
+        node.yCenter = top + node.subtreeHeight / 2;
+        node.y = node.yCenter - node.h / 2;
+        let cursor = node.yCenter - node.childrenHeight / 2;
+        node.children.forEach((child, index) => {
+            layoutNode(child, depth + 1, depth === 0 ? index : branchIndex, cursor);
+            cursor += child.subtreeHeight + 20;
+        });
     }
-
-    layoutNode(tree, 0, 0);
+    layoutNode(tree, 0, 0, 28);
 
     let maxX = 0;
     let maxY = 0;
@@ -194,7 +179,7 @@ function mindmapSvg(input, themeName = 'indigo') {
     renderNode(tree, null);
 
     const totalWidth = Math.max(760, maxX + 48);
-    const totalHeight = Math.max(280, Math.max(maxY + 44, leafY + 24));
+    const totalHeight = Math.max(280, maxY + 44);
 
     return `<svg xmlns="http://www.w3.org/2000/svg" width="${totalWidth}" height="${totalHeight}" viewBox="0 0 ${totalWidth} ${totalHeight}" style="background: transparent;">
         <g class="mindmap-canvas">
@@ -213,24 +198,22 @@ async function saveMindmap(user, input, context = {}) {
     const artifact = await documents.save(user, { ...input, tree, requestKey: input.requestKey || requestKey }, { legacy: true, runId: context.run?.id });
     if (require('../../client/common/mindmap-document').count(artifact.document) > 120) {
         const exportsService = require('./mindmaps/exports');
-        const job = await exportsService.create(user, artifact.id, { versionId: artifact.versionId, format: 'svg' });
-        if (context.run?.id) {
-            // 对话任务中的大图导图等待本轮矢量导出完成，保证任务核验与对话结果卡立即可下载，同时不回传整树大包。
-            await exportsService.drain().catch(() => {});
-            const settled = await exportsService.get(user, job.id).catch(() => job);
-            return {
-                artifactId: artifact.id,
-                mindmapArtifactId: artifact.id,
-                versionId: artifact.versionId,
-                exportJobId: settled.id,
-                exportStatus: settled.status,
-                ...(settled.renditionId ? { renditionId: settled.renditionId, format: 'svg' } : {}),
-                text: settled.status === 'ready'
-                    ? '大图导图与完整矢量图已生成，可在对话中下载或在思维导图应用中继续编辑。'
-                    : '大图正文已保存，完整矢量图正在后台生成。可在思维导图应用中继续编辑和导出。'
-            };
+        const saved = { artifactId: artifact.id, mindmapArtifactId: artifact.id, versionId: artifact.versionId };
+        let job;
+        try {
+            job = await exportsService.create(user, artifact.id, { versionId: artifact.versionId, format: 'svg' });
+            if (context.run?.id) job = await exportsService.waitForJob(user, job, context.signal);
+        } catch (error) {
+            if (context.signal?.aborted || error.name === 'AbortError') throw error;
+            return { ...saved, ...(job ? { exportJobId: job.id } : {}), exportStatus: job ? 'unknown' : 'failed',
+                text: job ? '导图正文已保存，暂时无法确认导出结果，请在思维导图应用中查看。' : '导图正文已保存，未能提交导出，请在思维导图应用中重试。' };
         }
-        return { artifactId: artifact.id, mindmapArtifactId: artifact.id, versionId: artifact.versionId, exportJobId: job.id, exportStatus: job.status, text: '大图正文已保存，完整矢量图正在后台生成。可在思维导图应用中继续编辑和导出。' };
+        const ready = job.status === 'ready' && job.renditionId;
+        return { ...saved, exportJobId: job.id, exportStatus: job.status,
+            ...(ready ? { renditionId: job.renditionId, format: 'svg' } : {}),
+            text: ready ? '大图导图与完整矢量图已生成，可下载或在思维导图应用中继续编辑。'
+                : job.status === 'failed' ? '导图正文已保存，矢量图导出失败，请在思维导图应用中重新导出。'
+                    : job.status === 'pending' ? '大图正文已保存，矢量图正在排队，请稍后查看。' : '大图正文已保存，完整矢量图正在后台生成。可在思维导图应用中继续编辑和导出。' };
     }
     const { materializeToolArtifact } = require('./tool-result-artifacts');
     try {

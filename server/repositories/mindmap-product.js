@@ -48,8 +48,12 @@ async function template(userId, id) {
 async function saveTemplate(userId, name, content) {
     return transaction(async db => {
         await db.queryOne('SELECT pg_advisory_xact_lock(hashtext(?))', [`mindmap-templates:${userId}`]);
-        const existing = await db.queryOne('SELECT id,name,updated_at FROM mindmap_templates WHERE user_id=? AND name=? AND content=? LIMIT 1', [userId, name, JSON.stringify(content)]);
-        if (existing) return existing;
+        // 旧库可能存在多份同名快照，仅替换最近一份，保留其余记录供用户核对。
+        const existing = await db.queryOne('SELECT id,name,updated_at,content FROM mindmap_templates WHERE user_id=? AND name=? ORDER BY updated_at DESC,id LIMIT 1 FOR UPDATE', [userId, name]);
+        if (existing) {
+            if (existing.content === JSON.stringify(content)) return { id: existing.id, name, updated_at: existing.updated_at };
+            return db.queryOne('UPDATE mindmap_templates SET content=?,updated_at=clock_timestamp() WHERE user_id=? AND id=? RETURNING id,name,updated_at', [JSON.stringify(content), userId, existing.id]);
+        }
         const count = await db.queryOne('SELECT COUNT(*) AS count FROM mindmap_templates WHERE user_id=?', [userId]);
         if (Number(count.count) >= 100) throw schema.error('个人模板最多 100 份，请整理后重试。');
         return db.queryOne('INSERT INTO mindmap_templates(id,user_id,name,content) VALUES(?,?,?,?) RETURNING id,name,updated_at', [crypto.randomUUID(), userId, name, JSON.stringify(content)]);

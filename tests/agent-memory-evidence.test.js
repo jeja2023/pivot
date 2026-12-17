@@ -23,7 +23,7 @@ test('独立核验接收记忆依据，核验期间撤销或变化仍拒绝发�
     let checks = 0, modelCalls = 0;
     const base = { getModel: async () => ({ id: 1 }), resolveMemoryEvidence: async () => ({ current: true, memories: [memory] }),
         callModelJson: async (_model, messages, options) => { modelCalls++; const payload = JSON.parse(messages[1].content); assert.equal(payload.memoryEvidence.memories[0].id, 7);
-            assert(options.timeoutMs > 20000 && options.timeoutMs <= 60000); assert(options.signal instanceof AbortSignal);
+            assert.equal(options.timeoutMs, undefined); assert(options.signal instanceof AbortSignal);
             assert.match(payload.memoryEvidence.purpose, /不能证明工具操作/);
             return JSON.stringify({ passed: true, needsInput: false, coveredDeliverables: [], missing: [] }); } };
     const result = await verifyAutomaticTask({ run, user: { id: 1 }, contract, answer: '166' }, base);

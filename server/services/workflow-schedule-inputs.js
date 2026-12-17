@@ -34,7 +34,7 @@ function scheduleInputs(spec, supplied = {}) {
     } catch (error) {
         throw Object.assign(new Error(error.message + '，请编辑计划并核对发布版参数。'), { code: 'SCHEDULE_INPUT_INVALID', status: 422 });
     }
-    return inputs;
+    return require('./agent-workflows').normalizeDagRunInputs(inputs);
 }
 
 function normalizeFollowDatasetInput(value) {

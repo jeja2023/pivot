@@ -3,6 +3,8 @@
 const { sqlIdentifier: sqlIdent, sqlLiteral, decimalProjection } = require('./sql-expressions');
 const { validateFlowExpression, validateFlowCustomSql, invalidFlow } = require('./flow-functions');
 
+const { flowFilterItems } = require('./flow-graph');
+
 function numberProjection(expression) {
     return decimalProjection(expression, { precision: 38, scale: 8, allowThousands: true, allowCurrency: true, allowPercent: true });
 }
@@ -29,7 +31,7 @@ function buildFilterClause(condition, availableColumns) {
     if (op === 'starts_with') return `starts_with(${textExpr}, ${sqlLiteral(rawVal)})`;
     if (op === 'ends_with') return `ends_with(${textExpr}, ${sqlLiteral(rawVal)})`;
     if (op === 'in') {
-        const items = rawVal.split(/[\n,，]/).map(item => item.trim()).filter(Boolean).slice(0, 200);
+        const items = flowFilterItems(rawVal, field);
         if (!items.length) invalidFlow(`字段「${field}」的属于列表条件需要至少填写一个值。`);
         if (condition.valueType === 'number') {
             if (items.some(item => !/^[+-]?\d+(?:\.\d+)?$/.test(item))) invalidFlow('数值列表只能填写十进制数值，请检查筛选条件。');

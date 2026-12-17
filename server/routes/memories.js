@@ -232,7 +232,7 @@ function createMemoriesRouter({ authMiddleware, logAction }) {
     }));
 
     router.post('/memories/jobs/process', authMiddleware, asyncHandler(async (req, res) => {
-        const result = await processMemoryExtractionJobs({ limit: req.body?.limit || 5 });
+        const result = await processMemoryExtractionJobs({ userId: req.user.id, limit: req.body?.limit || 5 });
         const jobsData = await listMemoryExtractionJobs(req.user.id, { limit: 20 });
         return res.json({ success: true, ...result, jobs: jobsData });
     }));
@@ -340,7 +340,8 @@ function createMemoriesRouter({ authMiddleware, logAction }) {
 
     router.post('/memories/:id/sources/review', authMiddleware, asyncHandler(async (req, res) => {
         try {
-            const result = await approveMemorySourceReview(req.user.id, req.params.id, req.body || {});
+            const { sourceKind, sourceRef } = req.body || {};
+            const result = await approveMemorySourceReview(req.user.id, req.params.id, { sourceKind, sourceRef });
             if (typeof logAction === 'function') logAction(req, '确认长期记忆来源复核', `记忆: ${result.memoryId}，复核证据: ${result.reviewed}，仍待复核: ${result.reviewRemaining}`);
             res.json({ success: true, ...result, summary: await getMemorySummary(req.user.id) });
         } catch (error) {

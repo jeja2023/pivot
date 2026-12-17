@@ -242,3 +242,21 @@ test('真实工具开始、检查点复用、重试与暂存操作保持不同�
     assert.match(done.payload.resultSummary, /1 条记录/);
     assert.doesNotMatch(JSON.stringify(done.payload), /不会进入事件/);
 });
+
+test('只有任务所有者能看到模型排队提示，状态读取不包含管理操作信息', async () => {
+    const value = await fixture();
+    const request = require('../server/services/model-request-monitor').trackModelRequest(
+        { id: 33, name: '不应显示的模型名' }, { user: value.user, taskId: value.runId, source: 'agent_planner', background: true });
+    try {
+        const detail = await getChatTaskFeed(value.runId, value.user);
+        assert.match(detail.run.modelQueueMessage, /模型请求正在排队/);
+        assert.doesNotMatch(detail.run.modelQueueMessage, /不应显示的模型名/);
+        assert.equal(await getChatTaskFeed(value.runId, { id: Number(value.user.id) + 123456 }), null);
+        request.finish();
+        const latest = await getChatTaskFeed(value.runId, value.user);
+        assert.equal(latest.run.modelQueueMessage, '');
+    } finally {
+        request.finish();
+        await value.cleanup();
+    }
+});

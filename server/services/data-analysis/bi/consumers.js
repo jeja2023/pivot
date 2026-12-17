@@ -50,6 +50,11 @@ async function saveModelView({ user, modelId, viewId = null, body }) {
     const display = body.display || {};
     if (!display || typeof display !== 'object' || Array.isArray(display) || Object.keys(display).some(key => !['chartType', 'metricId', 'rowDimensionId', 'columnDimensionId', 'title'].includes(key))) throw biError('ANALYSIS_MODEL_VIEW_INVALID', '显示配置包含未支持的字段。');
     if (display.chartType && !['bar', 'line', 'pie'].includes(display.chartType) || display.metricId && !source.query_ast_json.metrics.includes(display.metricId) || display.rowDimensionId && !source.query_ast_json.dimensions.includes(display.rowDimensionId) || display.columnDimensionId && !source.query_ast_json.dimensions.includes(display.columnDimensionId)) throw biError('ANALYSIS_MODEL_VIEW_INVALID', '显示配置必须引用该运行中的维度和指标。');
+    if (viewType === 'pivot') {
+        const dims = source.query_ast_json.dimensions;
+        if (dims.length < 1 || dims.length > 2 || (display.rowDimensionId && display.rowDimensionId !== dims[0])
+            || (display.columnDimensionId && display.columnDimensionId !== dims[1])) throw biError('ANALYSIS_MODEL_VIEW_INVALID', '透视视图需按查询顺序使用一至两个维度。');
+    }
     if (display.title !== undefined) text(display.title, 120, '图表标题');
     let existing = null, migration = false;
     if (viewId) {

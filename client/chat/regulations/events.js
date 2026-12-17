@@ -26,7 +26,6 @@
     const closeInlineForms = (...args) => ns.closeInlineForms?.(...args);
     const archiveDocument = (...args) => ns.archiveDocument?.(...args);
     const deleteSelectedDocuments = (...args) => ns.deleteSelectedDocuments?.(...args);
-    const focusArticle = (...args) => ns.focusArticle?.(...args);
     const showSimilarArticles = (...args) => ns.showSimilarArticles?.(...args);
     const stripMarkdownFormatting = (...args) => ns.stripMarkdownFormatting?.(...args);
     const showCitationGraph = (...args) => ns.showCitationGraph?.(...args);
@@ -130,10 +129,12 @@
                         submitAnnotation(event.target);
                     }
                 });
+                ns.bindReader?.(root);
                 root.addEventListener('keydown', event => {
                     if (event.key === 'Escape') {
                         const detailPanel = document.getElementById('regulations-detail-panel');
                         if (detailPanel && !detailPanel.classList.contains('hidden')) {
+                            ns.closeReader?.();
                             closeInlineForms();
                             detailPanel.classList.add('hidden');
                             detailPanel.classList.remove('regulations-detail-from-ai', 'regulations-detail-from-search');
@@ -155,7 +156,7 @@
                         closeDialogs();
                         return;
                     }
-                    if (event.key === 'Enter' && ['regulations-query', 'regulations-category-filter', 'regulations-issuing-body-filter', 'regulations-jurisdiction-filter'].includes(event.target?.id)) {
+                    if (event.key === 'Enter' && ['regulations-query', 'regulations-title-filter', 'regulations-article-filter', 'regulations-fullText-filter', 'regulations-category-filter', 'regulations-issuing-body-filter', 'regulations-jurisdiction-filter'].includes(event.target?.id)) {
                         event.preventDefault();
                         runSearch().catch(e => toast(e.message || '搜索失败', 'error'));
                         return;
@@ -185,6 +186,9 @@
                         return;
                     }
                     if (event.target?.id === 'regulations-ai-scope') {
+                        state.aiSelectedArticleIds.clear();
+                        state.aiRestrictToSelected = false;
+                        ns.renderFixedScope();
                         state.aiScope = event.target.value === 'document' && state.detail?.document?.id ? 'document' : 'library';
                         ns.syncAiScopeControl?.();
                         return;
@@ -288,7 +292,7 @@
                     }
                     const loadMoreArticles = event.target.closest('[data-regulation-load-more]');
                     if (loadMoreArticles) {
-                        loadDetail(loadMoreArticles.dataset.regulationLoadMore, state.detail?.currentVersion?.id || '', state.effectiveAt || '', Number(loadMoreArticles.dataset.regulationLoadMoreOffset || 0)).catch(e => toast(e.message || '加载更多条文失败', 'error'));
+                        loadDetail(loadMoreArticles.dataset.regulationLoadMore, state.detail?.currentVersion?.id || '', state.effectiveAt || '', Number(loadMoreArticles.dataset.regulationLoadMoreOffset || 0), '', true).catch(e => toast(e.message || '加载更多条文失败', 'error'));
                         return;
                     }
                     if (event.target.closest('[data-regulation-governance-worklist]')) {
@@ -312,6 +316,15 @@
                     }
                     if (event.target.closest('#regulations-open-search-btn')) {
                         openSearchDialog();
+                        return;
+                    }
+                    if (event.target.closest('#regulations-reset-search-btn')) {
+                        ns.resetSearch();
+                        return;
+                    }
+                    const pageButton = event.target.closest('[data-regulation-search-offset]');
+                    if (pageButton) {
+                        runSearch(Number(pageButton.dataset.regulationSearchOffset), true);
                         return;
                     }
                     if (event.target.closest('#regulations-search-btn')) {
@@ -413,6 +426,7 @@
                         return;
                     }
                     if (event.target.id === 'regulations-detail-panel') {
+                        ns.closeReader?.();
                         const detailPanel = document.getElementById('regulations-detail-panel');
                         detailPanel?.classList.add('hidden');
                         detailPanel?.classList.remove('regulations-detail-from-ai', 'regulations-detail-from-search');
@@ -485,6 +499,7 @@
                         return;
                     }
                     if (event.target.closest('[data-regulations-close-detail]')) {
+                        ns.closeReader?.();
                         const detailPanel = document.getElementById('regulations-detail-panel');
                         closeInlineForms();
                         detailPanel?.classList.add('hidden');
@@ -560,9 +575,9 @@
                             document.getElementById('regulations-ai-panel')?.classList.add('hidden');
                         }
                         document.getElementById('regulations-similar-panel')?.classList.add('hidden');
-                        loadDetail(match.dataset.regulationMatchDoc, match.dataset.regulationMatchVersion || '').then(() => {
-                            focusArticle(match.dataset.regulationMatchArticle);
-                        }).catch(e => toast(e.message || '打开命中条文失败', 'error'));
+                        const date = match.dataset.effectiveAt || (isFromSearch ? state.searchSnapshot?.effectiveAt : '') || '';
+                        loadDetail(match.dataset.regulationMatchDoc, match.dataset.regulationMatchVersion || '', date, 0,
+                            match.dataset.regulationMatchArticle).catch(e => toast(e.message || '打开命中条文失败', 'error'));
                         return;
                     }
                     const aiSourceSelect = event.target.closest('[data-regulation-ai-source-select]');
@@ -570,10 +585,10 @@
                         const articleId = Number(aiSourceSelect.dataset.regulationAiSourceSelect);
                         if (Number.isSafeInteger(articleId) && articleId > 0) {
                             if (state.aiSelectedArticleIds.has(articleId)) state.aiSelectedArticleIds.delete(articleId);
+                            else if (state.aiSelectedArticleIds.size >= 20) return toast('最多保留 20 条依据，请先取消部分选择。', 'warning');
                             else state.aiSelectedArticleIds.add(articleId);
-                            state.aiRestrictToSelected = true;
-                            aiSourceSelect.setAttribute('aria-pressed', state.aiSelectedArticleIds.has(articleId) ? 'true' : 'false');
-                            aiSourceSelect.textContent = state.aiSelectedArticleIds.has(articleId) ? '已保留' : '保留';
+                            state.aiRestrictToSelected = state.aiSelectedArticleIds.size > 0;
+                            ns.renderFixedScope();
                         }
                         return;
                     }
@@ -657,9 +672,7 @@
                     const graphNode = event.target.closest('[data-graph-article]');
                     if (graphNode) {
                         document.getElementById('regulations-graph-panel')?.classList.add('hidden');
-                        loadDetail(graphNode.dataset.graphDoc || state.activeId).then(() => {
-                            focusArticle(graphNode.dataset.graphArticle);
-                        }).catch(e => toast(e.message || '打开引用节点失败', 'error'));
+                        loadDetail(graphNode.dataset.graphDoc || state.activeId, state.detail?.currentVersion?.id || '', state.effectiveAt, 0, graphNode.dataset.graphArticle).catch(e => toast(e.message || '打开引用节点失败', 'error'));
                         return;
                     }
                     const graphBtn = event.target.closest('[data-regulation-graph]');
@@ -860,6 +873,13 @@
                         if (form) runChangeImpact(form);
                         return;
                     }
+                    if (event.target.closest('#regulations-release-scope')) {
+                        state.aiSelectedArticleIds.clear();
+                        state.aiRestrictToSelected = false;
+                        ns.renderFixedScope();
+                        document.getElementById('regulations-ai-question')?.focus();
+                        return;
+                    }
                     if (event.target.closest('#regulations-ai-btn')) {
                         const question = document.getElementById('regulations-ai-question');
                         askAi(question?.value?.trim());
@@ -870,9 +890,9 @@
                         return;
                     }
                     if (event.target.closest('#regulations-ai-clear-btn')) {
-                        clearAiTurns();
                         state.aiSelectedArticleIds.clear();
                         state.aiRestrictToSelected = false;
+                        clearAiTurns();
                         const question = document.getElementById('regulations-ai-question');
                         if (question) question.value = '';
                         return;
@@ -910,8 +930,7 @@
                 const m = hash.match(/^#reg=(\d+)(?:\.(\d+))?\.(\d+)$/);
                 if (m) {
                     const [, docId, versionId, articleId] = m;
-                    await loadDetail(docId, versionId || '');
-                    focusArticle(articleId);
+                    await loadDetail(docId, versionId || '', '', 0, articleId);
                 }
             }
 

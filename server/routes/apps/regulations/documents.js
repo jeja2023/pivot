@@ -64,12 +64,13 @@ const {
     startRegulationIndexRecoveryRunner,
     triggerRegulationIndexRecovery,
     subscribeToRegulation,
-    searchRegulationArticles,
     updateRegulationDocument,
     updateRegulationDocuments,
     updateRegulationVersionGovernance,
     unsubscribeFromRegulation
 } = require('./helpers');
+const { readRegulationNavigation } = require('../../../services/regulations/catalog');
+const { searchPage } = require('../../../services/regulations/search-options');
 
 function registerDocumentRoutes(router, deps) {
     const { authMiddleware, logAction, uploadLimiter, upload } = deps;
@@ -170,26 +171,11 @@ function registerDocumentRoutes(router, deps) {
     
         router.get('/documents/search', authMiddleware, asyncHandler(async (req, res) => {
             const query = String(req.query.query || req.query.q || '').trim();
-            const hasFilters = ['category', 'issuingBody', 'issuing_body', 'jurisdiction', 'status']
-                .some(key => String(req.query[key] || '').trim());
-            if (!query && !hasFilters) return res.json({ matches: [] });
-            const includeArchived = isAdmin(req.user) && req.query.includeArchived === 'true';
             const documentId = normalizeRegulationId(req.query.documentId || req.query.document_id);
-            const matches = await searchRegulationArticles({
-                query,
-                documentId,
-                category: req.query.category || '',
-                issuingBody: req.query.issuingBody || req.query.issuing_body || '',
-                jurisdiction: req.query.jurisdiction || '',
-                status: req.query.status || '',
-                limit: req.query.limit,
-                includeArchived,
-                effectiveOnly: req.query.effectiveOnly !== 'false' && req.query.effective_only !== 'false'
-                , effectiveAt: req.query.effectiveAt || req.query.effective_at || ''
-            });
+            const page = await searchPage(req.query, isAdmin(req.user), false);
             await recordRegulationAccess({ userId: req.user.id, documentId, action: 'search', detail: query.slice(0, 200) });
             if (res.headersSent || res.writableEnded) return;
-            res.json({ matches });
+            res.json(page);
         }));
     
         router.get('/facets', authMiddleware, asyncHandler(async (req, res) => {
@@ -304,6 +290,15 @@ function registerDocumentRoutes(router, deps) {
             res.json({ success: ok });
         }));
     
+        router.get('/documents/:id/versions/:versionId/reader', authMiddleware, asyncHandler(async (req, res) => {
+            const document = await getReadableDocument(req, req.params.id);
+            const version = document && await getRegulationVersionStorageById(req.params.versionId, document.id);
+            if (!version) return res.status(404).json({ error: { message: '法规版本不存在或无法访问。' } });
+            const term = String(req.query.q || '').trim();
+            if (term.length > 200) return res.status(400).json({ error: { message: '文内查找请限制在 200 字以内。' } });
+            res.json(await readRegulationNavigation(document.id, version.id, { query: term, offset: req.query.offset }));
+        }));
+
         router.get('/documents/:id', authMiddleware, asyncHandler(async (req, res) => {
             const includeArchived = isAdmin(req.user);
             const detail = await getRegulationDocumentDetail(req.params.id, {
@@ -311,6 +306,7 @@ function registerDocumentRoutes(router, deps) {
                 effectiveAt: req.query.effectiveAt || req.query.effective_at || '',
                 includeArchived,
                 articleLimit: req.query.articleLimit || req.query.article_limit,
+                targetArticleId: req.query.targetArticleId,
                 articleOffset: req.query.articleOffset || req.query.article_offset
             });
             if (!detail || (!includeArchived && detail.document.status === 'archived')) {

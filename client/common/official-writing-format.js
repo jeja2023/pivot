@@ -23,7 +23,8 @@
         const value = String(text || '').trim();
         if (/^[一二三四五六七八九十百]+[、．.]/.test(value)) return 1;
         if (/^[（(][一二三四五六七八九十百]+[）)]/.test(value)) return 2;
-        if (/^\d+[.．、]/.test(value)) return 3;
+        // 小数、版本号和点分日期不是标题编号。
+        if (/^\d+[.．、]/.test(value) && !/^\d+[.．]\d/.test(value)) return 3;
         if (/^[（(]\d+[）)]/.test(value)) return 4;
         return 0;
     }
@@ -40,9 +41,11 @@
         return pieces.map(value => ({ text: value, ascii: /^[\x20-\x7e]+$/.test(value) }));
     }
     function units(text) { return Array.from(String(text || '')).reduce((sum, char) => sum + (/^[\x20-\x7e]$/.test(char) ? 0.5 : 1), 0); }
+    const MAX_TITLE_LENGTH = 240;
     function arrangeTitle(text) {
         const value = String(text || '').trim();
         if (!value) return [];
+        if (value.length > MAX_TITLE_LENGTH) throw Object.assign(new Error('标题过长，请将正文与标题分行后重试'), { status: 422 });
         const explicit = value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
         const capacity = Math.floor(CHAR_PITCH_PT * COLUMNS / TITLE_PT);
         if (explicit.length > 1) {
@@ -106,5 +109,5 @@
             return { text: `${prefix}${name}`, prefix, index: index + 1, name };
         });
     }
-    return { ID, PAGE, HEADER_MM, FOOTER_MM, BODY_PT, TITLE_PT, FOOTER_PT, LINE_PT, COLUMNS, LINES, GAP_LINES, CHAR_PITCH_PT, FONT, ALIASES, headingLevel, normalizeHeading, splitScripts, units, arrangeTitle, attachmentNotes };
+    return { MAX_TITLE_LENGTH, ID, PAGE, HEADER_MM, FOOTER_MM, BODY_PT, TITLE_PT, FOOTER_PT, LINE_PT, COLUMNS, LINES, GAP_LINES, CHAR_PITCH_PT, FONT, ALIASES, headingLevel, normalizeHeading, splitScripts, units, arrangeTitle, attachmentNotes };
 });

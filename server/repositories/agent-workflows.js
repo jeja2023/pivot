@@ -68,25 +68,39 @@ function listPublishedOwnedWorkflowSummaries(userId, limit = 3) {
     `, [userId, Math.min(10, Math.max(1, Number.parseInt(limit, 10) || 3))]);
 }
 
-function listWorkflowsForUser(userId, limit = 200, search = '', { publishedOnly = false, userUnit = '' } = {}) {
+function listWorkflowsForUser(userId, limit = 200, search = '', { publishedOnly = false, userUnit = '', page = 1 } = {}) {
     const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 200, 1), 200);
     const searchText = String(search || '').trim();
     const params = [userId];
-    const sharedClause = publishedOnly ? `(w.scope = 'shared' AND (
+    const sharedClause = `(w.scope = 'shared' AND pv.workflow_id = w.id AND (
         (BTRIM(COALESCE(w.allowed_units, '')) = '' AND BTRIM(COALESCE(w.allowed_user_ids, '')) = '')
-        ${userUnit ? `OR ${exactCsvTokenSql('w.allowed_units')}` : ''} OR ${exactCsvTokenSql('w.allowed_user_ids')}
-    ))` : "w.scope = 'shared'";
-    if (publishedOnly) params.push(...(userUnit ? [userUnit] : []), String(userId));
+        ${userUnit ? `OR EXISTS (SELECT 1 FROM unnest(string_to_array(w.allowed_units, ',')) AS units(name) WHERE btrim(units.name) = ?)` : ''} OR ${exactCsvTokenSql('w.allowed_user_ids')}
+    ))`;
+    params.push(...(userUnit ? [userUnit] : []), String(userId));
     const searchClause = searchText
         ? `AND (STRPOS(LOWER(COALESCE(w.name, '')), LOWER(?)) > 0
             OR STRPOS(LOWER(COALESCE(w.description, '')), LOWER(?)) > 0
-            ${publishedOnly ? '' : 'OR STRPOS(CAST(COALESCE(v.version, 0) AS TEXT), ?) > 0 OR STRPOS(CAST(COALESCE(pv.version, 0) AS TEXT), ?) > 0'})`
+            ${publishedOnly ? '' : 'OR STRPOS(CAST(CASE WHEN w.user_id = ? THEN v.version ELSE pv.version END AS TEXT), ?) > 0 OR STRPOS(CAST(pv.version AS TEXT), ?) > 0'})`
         : '';
-    if (searchText) params.push(searchText, searchText, ...(publishedOnly ? [] : [searchText, searchText]));
-    params.push(safeLimit);
+    if (searchText) params.push(searchText, searchText, ...(publishedOnly ? [] : [userId, searchText, searchText]));
+    params.push(userId, safeLimit, (page - 1) * safeLimit);
     return query(`
+        WITH visible AS (
+            SELECT w.id, w.updated_at, pv.id AS published_id
+            FROM agent_workflows w
+            LEFT JOIN agent_workflow_versions v ON v.id = w.current_version_id
+            LEFT JOIN agent_workflow_versions pv ON pv.id = w.published_version_id
+            WHERE (w.user_id = ? OR ${sharedClause}) AND w.deleted_at IS NULL
+              ${publishedOnly ? 'AND pv.workflow_id = w.id' : ''}
+              ${searchClause}
+        ), selected AS (
+            SELECT x.id, row_number() OVER (ORDER BY COALESCE(p.favorite, FALSE) DESC, p.last_used_at DESC NULLS LAST,
+                x.updated_at DESC, x.id DESC) AS position
+            FROM visible x LEFT JOIN workflow_user_preferences p ON p.workflow_id = x.id AND p.user_id = ?
+            ORDER BY position LIMIT ? OFFSET ?
+        )
         SELECT
-            w.*,
+            w.*, totals.visible_count, totals.published_count,
             COALESCE(NULLIF(u.nickname, ''), NULLIF(u.deleted_username, ''), u.username) AS owner_name,
             v.version AS current_version,
             ${publishedOnly ? 'NULL' : 'v.dag_spec'} AS current_dag_spec,
@@ -96,15 +110,13 @@ function listWorkflowsForUser(userId, limit = 200, search = '', { publishedOnly 
             ${publishedOnly ? 'NULL' : 'pv.dag_spec'} AS published_dag_spec,
             pv.note AS published_note,
             pv.created_at AS published_version_created_at
-        FROM agent_workflows w
+        FROM (SELECT COUNT(*) AS visible_count, COUNT(published_id) AS published_count FROM visible) totals
+        LEFT JOIN selected s ON TRUE
+        LEFT JOIN agent_workflows w ON w.id = s.id
         LEFT JOIN users u ON u.id = w.user_id
         LEFT JOIN agent_workflow_versions v ON v.id = w.current_version_id
         LEFT JOIN agent_workflow_versions pv ON pv.id = w.published_version_id
-        WHERE (w.user_id = ? OR ${sharedClause}) AND w.deleted_at IS NULL
-        ${publishedOnly ? 'AND pv.workflow_id = w.id' : ''}
-        ${searchClause}
-        ORDER BY w.updated_at DESC, w.id DESC
-        LIMIT ?
+        ORDER BY s.position
     `, params);
 }
 
@@ -141,6 +153,7 @@ function getWorkflowReleaseProjection(workflowId, versionId) {
     return queryOne(`
         SELECT status, rollout_scope, published_by, tool_dependency_stale, rollout_percent, target_user_ids, target_units
         FROM agent_workflow_releases WHERE workflow_id = ? AND workflow_version_id = ?
+        ORDER BY published_at DESC, id DESC LIMIT 1
     `, [workflowId, versionId]);
 }
 

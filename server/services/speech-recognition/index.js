@@ -17,7 +17,7 @@ function createLocalSpeechService({ spawnProcess = spawn, platform = process.pla
     let script;
     let cached = null;
     let pendingProbe = null;
-    async function run(mode, input, signal) {
+    async function run(mode, input, signal, timeoutMs) {
         if (signal?.aborted) throw speechError('语音请求已取消。', 'VOICE_ABORTED', 499);
         let encodedScript;
         try { if (platform === 'win32') { script ||= loadScript(); encodedScript = Buffer.from(await script, 'utf16le').toString('base64'); } }
@@ -40,7 +40,7 @@ function createLocalSpeechService({ spawnProcess = spawn, platform = process.pla
                 error ? reject(error) : resolve(value);
             };
             const abort = () => finish(speechError('语音请求已取消。', 'VOICE_ABORTED', 499));
-            const timer = setTimeout(() => finish(speechError('服务器语音识别超时，请稍后重试。', 'VOICE_TIMEOUT', 504)), mode === 'probe' ? 8000 : 30000);
+            const timer = setTimeout(() => finish(speechError('服务器语音识别超时，请稍后重试。', 'VOICE_TIMEOUT', 504)), mode === 'probe' ? 8000 : timeoutMs);
             signal?.addEventListener('abort', abort, { once: true });
             if (signal?.aborted) { abort(); return; }
             child.stdout.setEncoding('utf8');
@@ -78,7 +78,7 @@ function createLocalSpeechService({ spawnProcess = spawn, platform = process.pla
             : '服务器离线中文模型或识别运行环境不可用，请重建包含语音组件的 Docker 镜像。' })).finally(() => { pendingProbe = null; });
         return { ...base, ...(await pendingProbe) };
     }
-    async function transcribe(user, input, { signal } = {}) {
+    async function transcribe(user, input, { signal, timeoutMs = readTypedEnv('PIVOT_VOICE_TIMEOUT_MS') } = {}) {
         if (!user?.id) throw speechError('语音识别需要登录。', 'VOICE_AUTH_REQUIRED', 401);
         const { audio, language } = validateAudio(input);
         try {
@@ -90,7 +90,7 @@ function createLocalSpeechService({ spawnProcess = spawn, platform = process.pla
             if (activeUsers.has(key) || activeUsers.size >= maxConcurrent) throw speechError('语音识别正在处理，请稍后再试。', 'VOICE_BUSY', 429);
             activeUsers.add(key);
             try {
-                const result = await run('transcribe', { language, audioBase64: audio.toString('base64') }, signal);
+                const result = await run('transcribe', { language, audioBase64: audio.toString('base64') }, signal, timeoutMs);
                 if (typeof result.text !== 'string') throw speechError('语音识别返回异常。', 'VOICE_RESULT_INVALID', 502);
                 return { text: result.text.trim().slice(0, 4000), language, provider: status.provider, audioRetention: 'none' };
             } finally { activeUsers.delete(key); }

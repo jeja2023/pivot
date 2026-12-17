@@ -4,6 +4,10 @@
     const state = {
         models: [],
         selected: null,
+        detailLoading: false,
+        detailError: '',
+        refreshCheck: null,
+        refreshTimer: null,
         draft: null,
         flowGraph: { nodes: [], edges: [] },
         dirty: false,
@@ -62,13 +66,19 @@
     };
     const owner = () => String(window.Pivot.legacy.currentUser?.id || '');
     let account = owner();
-    function stopPolling() { clearTimeout(state.pollTimer); state.pollTimer = null; }
+    function stopPolling() {
+        clearTimeout(state.pollTimer); state.pollTimer = null;
+        clearTimeout(state.refreshTimer); state.refreshTimer = null;
+    }
     function reset() {
         stopPolling();
         app.modeling.clearCanvas?.();
         app.modeling.closeDialog?.();
         state.epoch++;
         state.selected = null;
+        state.detailLoading = false;
+        state.detailError = '';
+        state.refreshCheck = null;
         state.draft = null;
         state.flowGraph = { nodes: [], edges: [] };
         state.canvasLayout = Object.create(null);
@@ -119,6 +129,9 @@
     }
     function changed() {
         state.dataRevision++;
+        for (const scope of ['check', 'create-check', 'trial-precheck', 'migration-check', 'publish-review', 'run', 'create-run']) {
+            state.requests.set(scope, (state.requests.get(scope) || 0) + 1);
+        }
         state.previewStale = Boolean(state.previewData);
         state.previewLoading = false;
         state.schemaCache = Object.create(null);

@@ -160,7 +160,7 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
             if (promptCache) Object.assign(requestData, promptCache);
             const response = await forwardChatCompletion({
                 modelCfg, user, url: targetUrl, headers,
-                data: requestData, stream: true, timeout: 180000,
+                data: requestData, stream: true,
                 signal
             });
             log.info('连接成功 (Responses API)');
@@ -180,7 +180,7 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
                 delete requestData.prompt_cache_options;
                 const response = await forwardChatCompletion({
                     modelCfg, user, url: targetUrl, headers,
-                    data: requestData, stream: true, timeout: 180000,
+                    data: requestData, stream: true,
                     signal
                 });
                 return { response, modelName, targetUrl, mode: 'responses_cache_fallback', requestData };
@@ -192,7 +192,7 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
             requestData.messages = orderedVisionHistory;
             const response = await openChatCompletionsStream({
                 modelCfg, user, url: targetUrl, headers,
-                data: requestData, stream: true, timeout: 300000,
+                data: requestData, stream: true,
                 signal
             }, log);
             log.info('降级连接成功 (Chat Completions)');
@@ -204,7 +204,7 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
     requestData.messages = orderedVisionHistory;
     const response = await openChatCompletionsStream({
         modelCfg, user, url: targetUrl, headers,
-        data: requestData, stream: true, timeout: 300000,
+        data: requestData, stream: true,
         allowVideo: Number(modelCfg.supports_video) === 1 && orderedVisionHistory.some(message =>
             Array.isArray(message.content) && message.content.some(part => part?.type === 'video_url')),
         signal

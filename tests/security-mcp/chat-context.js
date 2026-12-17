@@ -341,7 +341,9 @@ test('聊天 MCP 本机目录确定性工具失败时不会继续等待规划模
         resetLocalBridgeForTests();
     }
 });
-test('聊天 MCP 规划模型限流时不会误报为工具执行失败', async () => {
+test('聊天 MCP 排队采用公共队列时限，模型限流时不会误报为工具执行失败', async t => {
+    const { aiSemaphore } = require('../../server/services/concurrency');
+    const acquire = t.mock.method(aiSemaphore, 'acquire');
     const plannerServer = http.createServer((_req, res) => {
         res.writeHead(429, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({
@@ -386,6 +388,7 @@ test('聊天 MCP 规划模型限流时不会误报为工具执行失败', async 
         });
 
         assert.deepEqual(events.filter(event => event.type === 'mcp').map(event => event.status), ['planning', 'error']);
+        assert.equal(acquire.mock.calls[0].arguments[0].timeoutMs, undefined);
         assert.match(events.at(-1).message, /工具规划模型暂时被限流/);
         assert.doesNotMatch(events.at(-1).message, /Request failed with status code 429/);
         assert.match(context, /没有实际调用工具/);

@@ -217,3 +217,40 @@ test('显式关联匹配率阈值和指标允许分组作为强约束执行', as
     model.metrics[0].allowedDimensionIds = ['month'];
     assert.throws(() => compileModelQuery(model, { dimensions: ['region'], metrics: ['sales'] }, sources), /不允许/);
 }));
+
+test('区间按声明或数值边界比较，文本编号保留字典顺序，派生指标不得忽略条件', async () => withData(async (connection, sources) => {
+    const model = definition();
+    const field = { nodeId: 'sales', fieldKey: 'amount' };
+    await connection.run("DELETE FROM bi_input_0");
+    await connection.run("INSERT INTO bi_input_0(amount) VALUES ('2'),('10'),('19'),('100'),('20'),('-1.5')");
+    const count = async (value, valueType) => {
+        const filters = [{ field, operator: 'range', value, valueType }];
+        const result = await consumeModelQuery(connection, compileModelQuery(model, { metrics: ['rows'], dimensions: [], filters }, sources));
+        return result.total.values.rows.value;
+    };
+    assert.equal(await count(['2', '20'], 'auto'), '3');
+    assert.equal(await count(['2', '20'], 'text'), '1');
+    assert.equal(await count(['-1.5', '2'], 'number'), '1');
+    model.metrics.find(metric => metric.id === 'rows').filters = [{ field, operator: 'range', value: ['2','20'] }];
+    const result = await consumeModelQuery(connection, compileModelQuery(model, { metrics: ['rows'], dimensions: [] }, sources));
+    assert.equal(result.total.values.rows.value, '3');
+    model.metrics.find(metric => metric.id === 'average_order').filters = [{ dimensionId: 'region', operator: 'eq', value: '北' }];
+    assert.throws(() => compileModelQuery(model, { metrics: ['average_order'], dimensions: [] }, sources), /派生指标/);
+    assert.throws(() => require('../server/services/data-analysis/bi/definition').normalizeModelDefinition({ ...model, grainDescription: '明细' }), /派生指标/);
+}));
+
+test('百分数折算在正负半值两侧与十进制函数一致，只舍入一次', async () => withData(async connection => {
+    const { parseDecimal, formatDecimal } = require('../server/services/data-analysis/bi/decimal');
+    const rule = { precision: 18, scale: 2, allowPercent: true, allowThousands: true };
+    const rows = (await connection.runAndReadAll(`SELECT v,${decimalProjection('v',rule).sql} AS n FROM (VALUES ('0.49999%'),('0.5%'),('-0.49999%'),('-0.5%'),('1.49999%'),('2,345.6789%'),('+12%')) t(v)`)).getRowObjectsJson();
+    for (const row of rows) assert.equal(row.n, formatDecimal(parseDecimal(row.v, rule)), row.v);
+}));
+
+test('不同成员可同名，同一成员键对应多个展示值时检查阻断', async () => withData(async (connection, sources) => {
+    const model = definition();
+    model.dimensions.push({ id: 'customer', nodeId: 'sales', fieldKey: 'status', memberKeyFields: ['customer_id'] });
+    await connection.run("UPDATE bi_input_0 SET status='同名'");
+    assert.equal((await checkModelQuality(connection, model, sources)).passed, true);
+    await connection.run("UPDATE bi_input_0 SET status='另一名称' WHERE order_id='O4'");
+    assert.ok((await checkModelQuality(connection, model, sources)).blockers.some(issue => issue.code === 'ANALYSIS_MODEL_MEMBER_LABEL_CONFLICT'));
+}));

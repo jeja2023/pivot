@@ -215,14 +215,14 @@ function normalizeTimeoutMs(value, fallback, min = 1000, max = MAX_EMBEDDING_REQ
 
 function getEmbeddingRequestTimeoutMs(timeoutMs = null) {
     return normalizeTimeoutMs(
-        timeoutMs ?? process.env.EMBEDDING_REQUEST_TIMEOUT_MS,
+        timeoutMs ?? require('../model-timeouts').auxiliaryTimeoutMs(),
         DEFAULT_EMBEDDING_REQUEST_TIMEOUT_MS
     );
 }
 
 function getRagIndexEmbeddingTimeoutMs(timeoutMs = null) {
     return normalizeTimeoutMs(
-        timeoutMs ?? process.env.RAG_INDEX_EMBEDDING_TIMEOUT_MS ?? process.env.EMBEDDING_REQUEST_TIMEOUT_MS,
+        timeoutMs ?? require('../model-timeouts').auxiliaryTimeoutMs(),
         DEFAULT_RAG_INDEX_EMBEDDING_TIMEOUT_MS
     );
 }

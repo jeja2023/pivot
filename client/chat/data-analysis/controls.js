@@ -59,6 +59,19 @@
         app.renderCleaning?.();
     }
 
+    function alignCompareField() {
+        const left = state.datasets.find(item => item.id === document.getElementById('data-analysis-compare-left')?.value);
+        const right = state.datasets.find(item => item.id === document.getElementById('data-analysis-compare-right')?.value);
+        const field = left?.columns?.find(item => item.key === document.getElementById('data-analysis-compare-field')?.value);
+        const matches = (right?.columns || []).filter(item => item.name === field?.name);
+        const unique = field && left.columns.filter(item => item.name === field.name).length === 1;
+        setSelectOptions('data-analysis-compare-right-field', buildOptions(right?.columns || [], {
+            includeEmpty: true, emptyLabel: field ? '请选择右侧对比字段' : '仅比对主键'
+        }), unique && matches.length === 1 ? matches[0].key : '');
+        const select = document.getElementById('data-analysis-compare-right-field');
+        if (select) select.disabled = !field;
+    }
+
     function renderCompareKeyOptions() {
         const leftId = document.getElementById('data-analysis-compare-left')?.value;
         const rightId = document.getElementById('data-analysis-compare-right')?.value;
@@ -67,7 +80,8 @@
         setSelectOptions('data-analysis-compare-left-key', buildOptions(left?.columns || [], { includeEmpty: true, emptyLabel: '请选择左侧主键' }));
         setSelectOptions('data-analysis-compare-right-key', buildOptions(right?.columns || [], { includeEmpty: true, emptyLabel: '请选择右侧主键' }));
         setSelectOptions('data-analysis-compare-field', buildOptions(left?.columns || [], { includeEmpty: true, emptyLabel: '请选择对比字段（留空仅比对主键）' }));
+        alignCompareField();
     }
 
-    Object.assign(app, { buildOptions, setSelectOptions, renderControls, renderCompareKeyOptions });
+    Object.assign(app, { alignCompareField, buildOptions, setSelectOptions, renderControls, renderCompareKeyOptions });
 })();

@@ -16,6 +16,7 @@ function compileModelQuery(definition, query, sources, { evaluationTime = Date.n
     const graph = planModelGraph(definition);
     const metricPlan = validateMetricDefinitions(definition.metrics, graph.factNodeId);
     const metrics = requiredMetrics(metricPlan, query.metrics, evaluationTime);
+    if (metrics.some(metric => metric.type === 'derived' && metric.filters?.length)) invalid('派生指标不支持独立筛选，请将条件移到基础指标后重新检查发布。');
     if (!Array.isArray(query.dimensions) || query.dimensions.length > BI_POLICY.maxDimensions || new Set(query.dimensions).size !== query.dimensions.length) invalid('请选择最多五个不同的分组维度。');
     const dimensions = new Map();
     for (const dimension of definition.dimensions || []) {
@@ -51,7 +52,7 @@ function compileModelQuery(definition, query, sources, { evaluationTime = Date.n
         if (parameters.length > BI_POLICY.maxParameters) invalid('筛选参数超过上限。');
         return '?';
     }
-    function filterSql(filters) {
+    function filterSql(filters, metric = null) {
         if (!Array.isArray(filters) || filters.length > BI_POLICY.maxFilters) invalid('筛选条件最多二十项。');
         return filters.map(filter => {
             if (!filter || typeof filter !== 'object' || Array.isArray(filter)) invalid('筛选条件结构无效。');
@@ -67,7 +68,25 @@ function compileModelQuery(definition, query, sources, { evaluationTime = Date.n
             }
             if (filter.operator === 'range') {
                 if (!Array.isArray(filter.value) || filter.value.length !== 2 || filter.value.includes(null)) invalid('区间筛选需要非空的起止值。');
-                return `(${value} >= ${parameter(filter.value[0])} AND ${value} < ${parameter(filter.value[1])})`;
+                const bounds = filter.value.map(item => String(item).trim());
+                const numeric = bounds.every(item => /^[+-]?\d+(?:\.\d+)?$/.test(item));
+                const ownField = metric?.field && filter.field && metric.field.nodeId === filter.field.nodeId && metric.field.fieldKey === filter.field.fieldKey;
+                const rule = ownField ? metric.numeric : null;
+                const numberedCode = !rule && bounds.some(item => /^[+-]?0\d/.test(item));
+                const type = filter.valueType && filter.valueType !== 'auto' ? filter.valueType
+                    : dimension?.granularity ? 'date' : !dimension && numeric && !numberedCode ? 'number' : 'text';
+                let expression = `CAST(${value} AS VARCHAR)`, bound = item => parameter(String(item));
+                if (type === 'number') {
+                    if (!numeric) invalid('数值区间需要两个有效的十进制数。');
+                    const scale = Math.max(rule?.scale ?? 8, ...bounds.map(item => item.split('.')[1]?.length || 0));
+                    if (scale > 38 || bounds.some(item => item.replace(/^[+-]?0*/, '').split('.')[0].length > 38 - scale)) invalid('数值区间超出十进制精度范围。');
+                    expression = decimalProjection(value, rule || { precision: 38, scale, allowThousands: true, allowCurrency: true, allowPercent: true }).sql;
+                    bound = item => `CAST(${parameter(String(item).trim())} AS DECIMAL(38,${scale}))`;
+                } else if (type === 'date') {
+                    expression = `TRY_CAST(${value} AS DATE)`;
+                    bound = item => `CAST(${parameter(String(item))} AS DATE)`;
+                }
+                return `(${expression} >= ${bound(filter.value[0])} AND ${expression} < ${bound(filter.value[1])})`;
             }
             if (filter.operator === 'contains') return `(contains(CAST(${value} AS VARCHAR), ${parameter(filter.value)}))`;
             invalid('筛选操作不受支持。');
@@ -91,7 +110,7 @@ function compileModelQuery(definition, query, sources, { evaluationTime = Date.n
     const aggregateColumns = [];
     const aggregateSelect = [];
     for (const [index, metric] of metrics.filter(metric => metric.type !== 'derived').entries()) {
-        const where = filterSql(metric.filters || []);
+        const where = filterSql(metric.filters || [], metric);
         const fact = graph.nodeById.get(graph.factNodeId);
         const raw = metric.type === 'count' ? null : metric.grainKey === true
             ? `(${fact.grainKeys.map(fieldKey => keyProjection(field({ nodeId: fact.id, fieldKey }), fact.grainNormalization?.[fieldKey]).sql).join(',')})` : field(metric.field);
@@ -102,7 +121,7 @@ function compileModelQuery(definition, query, sources, { evaluationTime = Date.n
                     : `${metric.type === 'avg' ? 'SUM' : metric.type.toUpperCase()}(${numeric}) FILTER (WHERE ${where})`;
         const name = `m${index}`;
         aggregateSelect.push(`${sql} AS ${sqlIdentifier(name)}`);
-        if (metric.type === 'avg') aggregateSelect.push(`COUNT(${numeric}) FILTER (WHERE ${filterSql(metric.filters || [])}) AS ${sqlIdentifier(`${name}_count`)}`);
+        if (metric.type === 'avg') aggregateSelect.push(`COUNT(${numeric}) FILTER (WHERE ${filterSql(metric.filters || [], metric)}) AS ${sqlIdentifier(`${name}_count`)}`);
         const column = { id: metric.id, valueColumn: name, countColumn: metric.type === 'avg' ? `${name}_count` : null };
         if (metric.currencyField) {
             const sameField = reference => reference?.nodeId === metric.currencyField.nodeId && reference?.fieldKey === metric.currencyField.fieldKey;
@@ -114,9 +133,9 @@ function compileModelQuery(definition, query, sources, { evaluationTime = Date.n
             if (!grouped && !isolated) invalid('金额包含币种字段，请按币种分组或只筛选一个币种后计算。');
             const currency = field(metric.currencyField);
             column.currencyCountColumn = `${name}_currency_count`; column.currencyCodeColumn = `${name}_currency_code`; column.currencyMissingColumn = `${name}_currency_missing`;
-            aggregateSelect.push(`COUNT(DISTINCT ${currency}) FILTER (WHERE ${filterSql(metric.filters || [])}) AS ${sqlIdentifier(column.currencyCountColumn)}`,
-                `MIN(${currency}) FILTER (WHERE ${filterSql(metric.filters || [])}) AS ${sqlIdentifier(column.currencyCodeColumn)}`,
-                `COUNT(*) FILTER (WHERE (${filterSql(metric.filters || [])}) AND (${currency} IS NULL OR NOT regexp_full_match(CAST(${currency} AS VARCHAR), '[A-Z]{3}'))) AS ${sqlIdentifier(column.currencyMissingColumn)}`);
+            aggregateSelect.push(`COUNT(DISTINCT ${currency}) FILTER (WHERE ${filterSql(metric.filters || [], metric)}) AS ${sqlIdentifier(column.currencyCountColumn)}`,
+                `MIN(${currency}) FILTER (WHERE ${filterSql(metric.filters || [], metric)}) AS ${sqlIdentifier(column.currencyCodeColumn)}`,
+                `COUNT(*) FILTER (WHERE (${filterSql(metric.filters || [], metric)}) AND (${currency} IS NULL OR NOT regexp_full_match(CAST(${currency} AS VARCHAR), '[A-Z]{3}'))) AS ${sqlIdentifier(column.currencyMissingColumn)}`);
         }
         aggregateColumns.push(column);
     }

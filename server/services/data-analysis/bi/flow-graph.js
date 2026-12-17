@@ -40,7 +40,13 @@ function normalizeLayout(layout) {
     return { x: Math.round(x), y: Math.round(y) };
 }
 
-function normalizeNodeConfig(kind, rawConfig = {}, { strict = false } = {}) {
+function bounded(items, max, label, nodeName) {
+    if (items == null) return [];
+    if (!Array.isArray(items) || items.length > max) invalidFlow(`节点「${nodeName}」的${label}应为列表，最多 ${max} 项，请调整后再试。`);
+    return items;
+}
+
+function normalizeNodeConfig(kind, rawConfig = {}, { strict = false, name = kind } = {}) {
     const cfg = rawConfig && typeof rawConfig === 'object' && !Array.isArray(rawConfig) ? rawConfig : {};
     if (kind === 'source') {
         const datasetId = cfg.datasetId ? safeId(cfg.datasetId, '数据源数据集') : '';
@@ -49,9 +55,10 @@ function normalizeNodeConfig(kind, rawConfig = {}, { strict = false } = {}) {
     }
     if (kind === 'filter') {
         const match = cfg.match === 'any' ? 'any' : 'all';
-        const rawList = Array.isArray(cfg.conditions) ? cfg.conditions.slice(0, 20) : [];
+        const rawList = bounded(cfg.conditions, 20, '筛选条件', name);
         const conditions = rawList.map(item => {
             const operator = FILTER_OPERATORS.has(item?.operator) ? item.operator : 'eq';
+            if (operator === 'in') flowFilterItems(item.value, name);
             return {
                 field: safeText(item?.field || '', '筛选字段', 120),
                 operator,
@@ -63,7 +70,7 @@ function normalizeNodeConfig(kind, rawConfig = {}, { strict = false } = {}) {
     }
     if (kind === 'formula') {
         const keepAll = cfg.keepAll !== false;
-        const rawFields = Array.isArray(cfg.fields) ? cfg.fields.slice(0, 20) : [];
+        const rawFields = bounded(cfg.fields, 20, '计算字段', name);
         const fields = rawFields.map(item => {
             const name = safeText(item?.name || '', '计算字段名', 80);
             const expression = safeText(item?.expression || '', '函数表达式', 2000);
@@ -77,7 +84,7 @@ function normalizeNodeConfig(kind, rawConfig = {}, { strict = false } = {}) {
     }
     if (kind === 'join') {
         const joinType = ['left', 'inner', 'right', 'full'].includes(cfg.joinType) ? cfg.joinType : 'left';
-        const rawPairs = Array.isArray(cfg.keyPairs) ? cfg.keyPairs.slice(0, 6) : [];
+        const rawPairs = bounded(cfg.keyPairs, 6, '复合关联键', name);
         const keyPairs = rawPairs.map(pair => ({
             leftField: safeText(pair?.leftField || '', '左表关联字段', 120),
             rightField: safeText(pair?.rightField || '', '右表关联字段', 120)
@@ -85,11 +92,10 @@ function normalizeNodeConfig(kind, rawConfig = {}, { strict = false } = {}) {
         return { joinType, keyPairs };
     }
     if (kind === 'aggregate') {
-        const groupBy = (Array.isArray(cfg.groupBy) ? cfg.groupBy : [])
-            .slice(0, 12)
+        const groupBy = bounded(cfg.groupBy, 12, '分组字段', name)
             .map(field => safeText(field, '分组字段', 120))
             .filter(Boolean);
-        const rawAggs = Array.isArray(cfg.aggregations) ? cfg.aggregations.slice(0, 20) : [];
+        const rawAggs = bounded(cfg.aggregations, 20, '聚合指标', name);
         const aggregations = rawAggs.map(item => {
             const fn = AGGREGATE_FNS.has(item?.fn) ? item.fn : 'sum';
             return {
@@ -102,11 +108,13 @@ function normalizeNodeConfig(kind, rawConfig = {}, { strict = false } = {}) {
         return { groupBy, aggregations };
     }
     if (kind === 'select') {
-        const columns = (Array.isArray(cfg.columns) ? cfg.columns : []).slice(0, 120).map(col => ({
+        // 超宽上游允许保留未勾选项，实际输出仍限定在一百二十列。
+        const columns = bounded(cfg.columns, 1000, '候选字段', name).map(col => ({
             field: safeText(col?.field || '', '选择字段', 120),
             alias: safeText(col?.alias || '', '重命名字段', 80),
             enabled: col?.enabled !== false
         })).filter(col => col.field);
+        bounded(columns.filter(column => column.enabled), 120, '输出字段', name);
         const deduplicate = Boolean(cfg.deduplicate);
         const sortField = safeText(cfg.sortField || '', '排序字段', 120);
         const sortDirection = cfg.sortDirection === 'desc' ? 'desc' : 'asc';
@@ -124,6 +132,11 @@ function normalizeNodeConfig(kind, rawConfig = {}, { strict = false } = {}) {
         return { sql };
     }
     return {};
+}
+
+function flowFilterItems(value, name) {
+    const list = String(value ?? '').split(/[\n,，]/).map(item => item.trim()).filter(Boolean);
+    return bounded(list, 200, '筛选列表值', name);
 }
 
 function detectFlowCycles(nodeIds, edges) {
@@ -172,7 +185,7 @@ function normalizeFlowGraph(value, { definitionNodeIds = new Set(), strict = fal
             kind,
             name,
             layout: normalizeLayout(node.layout),
-            config: normalizeNodeConfig(kind, node.config, { strict })
+            config: normalizeNodeConfig(kind, node.config, { strict, name })
         };
     });
 
@@ -239,8 +252,13 @@ function resolveExecutionPlan(targetNodeId, definitionNodes, flowGraph) {
         ordered.push(node);
     }
     dfs(targetNodeId);
+    // 全图校验结构与配额，只有目标及其上游必须完成配置。
+    for (const node of ordered) if (!node.isDefinitionNode) {
+        normalizeNodeConfig(node.kind, node.config, { strict: true, name: node.name });
+        if (node.kind === 'sql' && !node.config.sql) invalidFlow(`请填写节点「${node.name}」的查询。`);
+    }
     return { ordered, incoming, target };
 }
 
 
-module.exports = { normalizeFlowGraph, resolveExecutionPlan, safeId, MAX_PREVIEW_LIMIT, DEFAULT_PREVIEW_LIMIT, MAX_MATERIALIZED_ROWS };
+module.exports = { flowFilterItems, normalizeFlowGraph, resolveExecutionPlan, safeId, MAX_PREVIEW_LIMIT, DEFAULT_PREVIEW_LIMIT, MAX_MATERIALIZED_ROWS };

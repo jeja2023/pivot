@@ -92,6 +92,27 @@ function createAdminStatsRouter({
 }) {
     const router = express.Router();
 
+    // 实时请求含跨账号信息，不进入监控汇总的共享缓存。
+    const modelMonitor = require('../services/model-request-monitor');
+    const manageModels = requireCapability('manageGlobalModels');
+    router.get('/model-requests', authMiddleware, manageModels, (req, res) => {
+        res.set('Cache-Control', 'private, no-store').json(modelMonitor.listModelRequests(req.query.page));
+    });
+    router.post('/model-requests/:id/stop', authMiddleware, manageModels, asyncHandler(async (req, res) => {
+        const id = req.params.id;
+        if (!/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/.test(id)) {
+            return res.status(400).json({ error: '请求编号无效，请刷新监控后重试。' });
+        }
+        const item = modelMonitor.stopModelRequest(id);
+        const details = item ? '请求 ' + id + '，用户编号 ' + item.userId + '，模型编号 ' + item.modelId +
+            '，用途 ' + item.purpose + '，任务 ' + (item.taskId || '无') + '，排队 ' + item.queueMs + ' 毫秒，推理 ' + item.inferenceMs + ' 毫秒'
+            : '本实例已无活动请求 ' + id;
+        await logAction(req, '停止模型请求', details, { feature: '系统监控', objectType: 'model_request', objectId: id,
+            result: item ? 'success' : 'failed', reason: item ? 'MODEL_ADMIN_STOPPED' : 'MODEL_REQUEST_INACTIVE' });
+        if (!item) return res.status(409).json({ error: '本实例已无该请求，可能已完成或已停止，请刷新列表。' });
+        return res.json({ success: true, id });
+    }));
+
     router.get('/monitor-summary', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
         const cacheNow = Date.now();
         const forceRefresh = req.query?.refresh === '1' || req.query?.force === '1' || req.query?.cache === 'none';

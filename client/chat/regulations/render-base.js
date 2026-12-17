@@ -55,8 +55,8 @@
                                 ? `<button class="btn-secondary regulations-row-action regulations-governance-action" type="button" data-regulation-governance-document="${esc(doc.id)}" data-regulation-governance-version="${esc(doc.current_version_id)}">处理治理</button>`
                                 : `<button class="btn-secondary regulations-row-action regulations-governance-action" type="button" data-regulation-add-version="${esc(doc.id)}">补充版本</button>`);
                         }
-                        if (canManage() && ['metadata', 'maintainer'].includes(scope)) {
-                            const label = scope === 'metadata' ? '审核元数据' : '指派维护人';
+                        if (canManage() && ['metadata', 'maintainer', 'source', 'expired', 'conflict'].includes(scope)) {
+                            const label = { metadata: '审核元数据', maintainer: '指派维护人', source: '补齐来源', expired: '复核效力', conflict: '核对版本' }[scope];
                             actions.push(`<button class="btn-secondary regulations-row-action regulations-governance-action" type="button" data-regulation-document-governance="${esc(doc.id)}" data-regulation-governance-version="${esc(doc.current_version_id || '')}" data-regulation-governance-scope="${esc(scope)}">${label}</button>`);
                         }
                         if (canManage() && scope === 'index') {
@@ -64,7 +64,7 @@
                                 ? `<button class="btn-secondary regulations-row-action regulations-governance-action" type="button" data-regulation-reindex-document="${esc(doc.id)}" data-regulation-reindex-version="${esc(doc.current_version_id)}">重建索引</button>`
                                 : `<button class="btn-secondary regulations-row-action regulations-governance-action" type="button" data-regulation-add-version="${esc(doc.id)}">补充版本</button>`);
                         }
-                        if (canManage() && scope === 'location') {
+                        if (canManage() && ['location', 'unreliable'].includes(scope)) {
                             actions.push(doc?.current_version_id
                                 ? `<button class="btn-secondary regulations-row-action regulations-governance-action" type="button" data-regulation-rebuild-locations-document="${esc(doc.id)}" data-regulation-rebuild-locations-version="${esc(doc.current_version_id)}">重建定位</button>`
                                 : `<button class="btn-secondary regulations-row-action regulations-governance-action" type="button" data-regulation-add-version="${esc(doc.id)}">补充版本</button>`);

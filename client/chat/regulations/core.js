@@ -22,7 +22,8 @@
             hasSearched: false, searchBusy: false, searchAbortController: null, searchRequestId: 0,
             effectiveAt: '',
             searchMode: 'hybrid', savedSearches: [],
-            filters: { category: '', issuingBody: '', jurisdiction: '', status: '', includeArchived: false },
+            searchPage: null, searchError: '', searchSnapshot: null, detailRequest: 0,
+            filters: { title: '', article: '', fullText: '', effectStatus: 'effective', effectiveAt: '', category: '', issuingBody: '', jurisdiction: '', status: '', includeArchived: false },
             aiAnswer: '', aiSources: [], aiTurns: [], aiBusy: false, aiAbortController: null, aiStopSilently: false,
             aiSelectedArticleIds: new Set(), aiRestrictToSelected: false,
             aiScope: 'library',
@@ -84,13 +85,18 @@
         }
 
         // 法规 AI 回答专属渲染：去除 Markdown 格式符号后按结构化段落呈现
-        function renderAiCardAnswer(content) {
+        function renderAiCardAnswer(content, sources = [], date = '') {
             const cleanText = stripMarkdownFormatting(content);
             if (!cleanText) return '';
             const paragraphs = cleanText.split(/\n{2,}/);
             return paragraphs.map(p => {
                 const lines = p.split('\n').map(line => esc(line.trim())).filter(Boolean);
-                return `<p>${lines.join('<br>')}</p>`;
+                const body = lines.join('<br>').replace(/\[(\d{1,2})\]/g, (reference, id) => {
+                    const source = sources.find(item => Number(item.index) === Number(id));
+                    if (!source?.articleId) return reference;
+                    return `<button type="button" class="btn-secondary regulations-inline-reference" data-regulation-match-doc="${esc(source.documentId)}" data-regulation-match-version="${esc(source.versionId)}" data-regulation-match-article="${esc(source.articleId)}" data-effective-at="${esc(date)}" aria-label="查看依据 ${id} ${esc(source.label)}">${reference}${source.pageStart ? ' 第' + Number(source.pageStart) + '页' : ''}</button>`;
+                });
+                return `<p>${body}</p>`;
             }).join('');
         }
 

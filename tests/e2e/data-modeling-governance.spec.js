@@ -7,7 +7,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const fs = require('node:fs/promises');
 
-async function openModeling(page, fileName) {
+async function openModeling(page, fileName, contents = '订单,金额\na,100\nb,100.00\nc,00100\nd,200\ne,9\nf,20\n') {
     await page.setViewportSize({ width: 1440, height: 1000 });
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     if (await page.locator('#username').isVisible()) {
@@ -18,7 +18,7 @@ async function openModeling(page, fileName) {
     await expect(page.locator('#auth-container')).toBeHidden({ timeout: 15000 });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench());
     await page.evaluate(async () => { await window.Pivot.loadScriptOnce('/chat/apps-workbench-data-analysis.js'); await window.Pivot.legacy.showDataAnalysisApp({ tab: 'overview' }); });
-    await page.locator('#data-analysis-file').setInputFiles({ name: fileName, mimeType: 'text/csv', buffer: Buffer.from('订单,金额\na,100\nb,100.00\nc,00100\nd,200\ne,9\nf,20\n') });
+    await page.locator('#data-analysis-file').setInputFiles({ name: fileName, mimeType: 'text/csv', buffer: Buffer.from(contents) });
     await expect(page.locator('#data-analysis-dataset-table-body')).toContainText(fileName.replace('.csv', ''), { timeout: 20000 });
     await page.locator('[data-data-analysis-tab="modeling"]').click();
     await page.locator('[data-modeling-action="create"]').click();
@@ -123,4 +123,54 @@ test('目录通过统一分页器跨页检索，服务端筛选后的总数与�
     await expect(page.locator('#modeling-list-content')).toContainText('没有匹配筛选条件的模型');
     await page.locator('#modeling-ownership').selectOption('mine');
     await expect(page.locator('#modeling-list-content tbody')).toContainText('分页模型22');
+});
+
+test('正式模型透视跨越摘要页，保存和重开后 110 个组合均保留', async ({ page }) => {
+    test.setTimeout(120000);
+    const lines = Array.from({ length: 110 }, (_, i) => [i + 1, Math.floor(i / 11), i % 11].join(','));
+    await openModeling(page, 'matrix.csv', ['编号,行,列', ...lines].join('\n') + '\n');
+    await page.evaluate(async () => {
+        const m = window.Pivot.legacy.PivotDataAnalysis.modeling, state = m.state;
+        const call = (suffix, body, method) => m.request('/models/' + state.selected.id + suffix, m.json(body, method));
+        const definition = { ...state.draft, grainDescription: '每行一个格子',
+            nodes: [{ ...state.draft.nodes[0], grainKeys: ['c_1'] }],
+            dimensions: ['a','b'].map((id, i) => ({ id, name: i ? '列' : '行', nodeId: 'fact', fieldKey: 'c_' + (2 + i) })),
+            metrics: [{ id: 'n', type: 'count', name: '记录数' }] };
+        const updated = await call('', { name: '矩阵', businessOwner: '业务人', maintenanceContact: '维护人', expectedVersion: state.selected.version }, 'PUT');
+        const saved = await call('/draft', { definition, expectedVersion: updated.model.version }, 'PUT');
+        await m.loadModel(saved.model.id, { force: true });
+    });
+    await page.locator('[data-modeling-action="check"]').click();
+    await expect(page.locator('#modeling-content')).toContainText('完整检查通过', { timeout: 20000 });
+    await page.locator('[data-modeling-action="publish"]').click();
+    const form = page.locator('#modeling-dialog-form');
+    await form.locator('[name="modeling_confirm"]').check();
+    await form.locator('[type="submit"]').click();
+    await expect(page.locator('#modeling-version')).toContainText('发布 v1', { timeout: 15000 });
+    await page.locator('[data-modeling-action="analyze"]').click();
+    await page.locator('#modeling-query-dimensions').selectOption(['a','b']);
+    await page.locator('#modeling-query-metrics').selectOption('n');
+    await page.locator('[data-modeling-action="run-published"]').click();
+    await page.locator('[data-modeling-action="pivot-result"]').click();
+    const result = page.locator('#modeling-consumer-result');
+    const verify = async () => {
+        await expect(result).toContainText('完整范围总计', { timeout: 30000 });
+        await expect(result).not.toContainText('无记录');
+        await expect(result.locator('tbody td:not(:first-child):not(:last-child)').filter({ hasText: /^1$/ })).toHaveCount(110);
+        await expect(result).toContainText('来源覆盖完整');
+    };
+    await verify();
+    await page.locator('[data-modeling-action="save-view"]').click();
+    await expect(form.locator('[name="modeling_viewType"]')).toHaveValue('pivot');
+    await form.locator('[name="modeling_viewName"]').fill('跨页矩阵');
+    const response = page.waitForResponse(res => res.url().endsWith('/views') && res.request().method() === 'POST');
+    await form.locator('[type="submit"]').click();
+    const { view } = await (await response).json();
+    expect(view.config.display).toEqual({ rowDimensionId: 'a', columnDimensionId: 'b' });
+    await page.evaluate(async id => {
+        const app = window.Pivot.legacy.PivotDataAnalysis;
+        const data = await app.modeling.request('/views/' + id + '/run', app.modeling.json({}));
+        await app.modeling.openSavedModelRun(data);
+    }, view.id);
+    await verify();
 });

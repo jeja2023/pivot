@@ -1,3 +1,4 @@
+const { trackModelRequest, modelDataReceived, adminStop } = require('../../services/model-request-monitor');
 const express = require('express');
 const { handler: asyncHandler } = require('../../services/data-analysis/bi/delivery');
 const {
@@ -11,22 +12,20 @@ const {
 } = require('../../services/models');
 const { estimateTokens } = require('../../llm');
 const { logger } = require('../../logger');
-const { aiSemaphore } = require('../../services/concurrency');
 const {
-    acquireModelSlot,
+    acquireModelCapacity,
     recordModelSuccess,
     recordModelFailure
 } = require('../../services/model-runtime');
 const { buildCapabilityContext } = require('../../capabilities');
 const { createSseEventParser, createStreamAccumulator } = require('../../streaming');
 const { createSseResponseWriter } = require('../../services/sse-response');
-const { createStreamIdleWatchdog } = require('../../services/stream-idle-watchdog');
 const {
     buildChatCompletionsUrl,
     buildModelHeaders
 } = require('../../services/model-adapter');
 const { getGlobalSamplingRuntimeConfig } = require('../../services/runtime-settings');
-const { forwardOpenAICompletion } = require('../../services/model-forwarder');
+const { forwardChatCompletion } = require('../../services/model-forwarder');
 const { createApiAccessGuard } = require('../../services/api-access-settings');
 const { getEmbeddingConfigAsync } = require('../../services/rag-config');
 const { requestEmbeddings, getEmbeddingRuntimeGuardUser } = require('../../services/rag-index');
@@ -112,7 +111,7 @@ function addCompletionUsage(total, usage) {
     };
 }
 
-function buildOpenAIError(error, fallbackMessage = 'Upstream completion stream failed.') {
+function buildOpenAIError(error, fallbackMessage = '上游模型流式生成失败，请检查服务后重试。') {
     return {
         error: {
             message: error?.response?.data?.error?.message || error?.message || fallbackMessage,
@@ -592,16 +591,19 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
         // 批量补全会用临时响应收集每条结果，断开信号始终取自实际客户端连接。
         const clientResponse = req.res || res;
         const abortController = new AbortController();
-        const { signal } = abortController;
-        let globalAcquired = false;
-        let endpointRelease = null;
+        const monitored = trackModelRequest(modelCfg, { user: req.user, source: 'openai', signal: abortController.signal });
+        const { signal } = monitored;
+        const sendStopped = () => {
+            const { message, code } = signal.reason;
+            if (req.operationAudit) req.operationAudit.reason = code;
+            return res.status(409).json({ error: { message, type: 'request_stopped', code } });
+        };
+        let releaseCapacity;
         const releaseSemaphore = () => {
+            monitored.finish();
             req.removeListener?.('aborted', onClientDisconnect);
             clientResponse.removeListener?.('close', onClientDisconnect);
-            endpointRelease?.();
-            endpointRelease = null;
-            if (globalAcquired) aiSemaphore.release();
-            globalAcquired = false;
+            releaseCapacity?.();
         };
         const onClientDisconnect = () => {
             if (!clientResponse.writableFinished) abortController.abort();
@@ -612,31 +614,20 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
         if (req.aborted || clientResponse.destroyed) onClientDisconnect();
 
         try {
-            await aiSemaphore.acquire({ signal });
-            globalAcquired = true;
+            releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass });
         } catch (e) {
             releaseSemaphore();
+            if (adminStop(signal)) return sendStopped();
+            if (signal.aborted || clientResponse.destroyed) return;
             return res.status(e.statusCode || 503).json({
                 error: {
-                    message: e.message || 'Model service is busy. Please retry later.',
+                    message: e.message || '模型服务繁忙，请稍后重试。',
                     type: 'server_overloaded',
                     code: e.code || 'AI_OVERLOADED'
                 }
             });
         }
         const requestStartedAt = Date.now();
-        try {
-            endpointRelease = await acquireModelSlot(modelCfg, { signal });
-        } catch (e) {
-            releaseSemaphore();
-            return res.status(e.statusCode || 503).json({
-                error: {
-                    message: e.message || 'Model endpoint is busy. Please retry later.',
-                    type: 'server_overloaded',
-                    code: e.code || 'AI_ENDPOINT_OVERLOADED'
-                }
-            });
-        }
         // 3. 构建下游请求
         const targetUrl = buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: true });
 
@@ -678,16 +669,19 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
 
         const headers = buildModelHeaders(modelCfg);
 
+        let providerPending = false;
         try {
-            const response = await forwardOpenAICompletion({
+            const response = await forwardChatCompletion({
                 modelCfg,
                 user: req.user,
                 url: targetUrl,
                 data: payload,
                 headers,
                 stream: !!stream,
+                beforeProviderRequest: () => { providerPending = true; },
                 signal
             });
+            providerPending = false;
 
             if (stream) {
                 const sse = createSseResponseWriter(res);
@@ -705,84 +699,67 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
                         if (directCompletionTracker) directCompletionTracker.observeStreamPayload(payload);
                     }
                 });
-                // 上游发完响应头再静默挂住时 axios 的 timeout 已失效（只覆盖到响应头），
-                // 没有看门狗则 aiSemaphore 许可与 socket 会被永久持有，只能重启进程释放。
-                const streamIdleWatchdog = createStreamIdleWatchdog({
-                    onIdle: (idleMs) => {
-                        if (streamFailed) return;
-                        streamFailed = true;
-                        const idleError = new Error(`Upstream stream idle for more than ${Math.round(idleMs / 1000)}s.`);
-                        idleError.code = 'upstream_stream_idle_timeout';
-                        logger.error({ model: modelCfg.name, idleMs }, 'OpenAI 流式上游长时间无数据，已主动中止');
-                        recordModelFailure(modelCfg, idleError, { signal });
-                        recordApiCallLog(req, modelCfg, upstreamMessages, {
-                            status: 'error',
-                            errorMessage: idleError.message,
-                            stream: true
-                        });
-                        try { response.data?.destroy?.(); } catch (_) {}
-                        endStreamWithError(res, idleError);
-                        releaseSemaphore();
-                    }
-                });
                 response.data.on('data', chunk => {
-                    streamIdleWatchdog.touch();
+                    modelDataReceived(signal);
                     sse.writeRaw(chunk);
                     parser.write(chunk);
                 });
 
                 response.data.on('end', async () => {
                     try {
-                    streamIdleWatchdog.stop();
-                    if (streamFailed) return;
-                    parser.end();
-                    const completionProxyError = res.streamErrored ? res.streamErrorPayload : null;
-                    const payloadError = completionProxyError || streamPayloadError;
-                    if (payloadError) {
-                        streamFailed = true;
-                        const error = new Error(payloadError.error?.message || 'Upstream completion stream failed.');
-                        error.code = payloadError.error?.code || 'upstream_stream_error';
-                        recordModelFailure(modelCfg, error, { signal });
+                        if (streamFailed) return;
+                        parser.end();
+                        const completionProxyError = res.streamErrored ? res.streamErrorPayload : null;
+                        const payloadError = completionProxyError || streamPayloadError;
+                        if (payloadError) {
+                            streamFailed = true;
+                            const error = new Error(payloadError.error?.message || '上游模型流式生成失败，请检查服务后重试。');
+                            error.code = payloadError.error?.code || 'upstream_stream_error';
+                            recordModelFailure(modelCfg, error, { signal });
+                            recordApiCallLog(req, modelCfg, upstreamMessages, {
+                                status: 'error',
+                                errorMessage: error.message,
+                                stream: true
+                            });
+                            if (!res.writableEnded) res.end();
+                            releaseSemaphore();
+                            return;
+                        }
+                        accumulator.finish();
+                        if (directCompletionTracker) directCompletionTracker.finish();
+                        const totalContent = accumulator.getContent();
+                        const apiUsage = accumulator.getUsage();
+                        const usage = normalizeTokenUsage({
+                            inputTokens: apiUsage?.prompt_tokens || estimateTokens(JSON.stringify(upstreamMessages)),
+                            outputTokens: apiUsage?.completion_tokens || estimateTokens(totalContent),
+                            totalTokens: apiUsage?.total_tokens
+                        });
+                        if (req.isApiKey && req.apiKeyId && usage.totalTokens > 0) {
+                            updateApiKeyUsage(req, usage);
+                        }
+                        await recordModelTokenUsage(userId, modelCfg.id, usage.totalTokens, req.isApiKey ? 'openai_api_key' : 'openai_cookie', usage.inputTokens, usage.outputTokens);
                         recordApiCallLog(req, modelCfg, upstreamMessages, {
-                            status: 'error',
-                            errorMessage: error.message,
+                            responseText: totalContent,
+                            ...usage,
                             stream: true
                         });
-                        if (!res.writableEnded) res.end();
-                        releaseSemaphore();
-                        return;
-                    }
-                    accumulator.finish();
-                    if (directCompletionTracker) directCompletionTracker.finish();
-                    const totalContent = accumulator.getContent();
-                    const apiUsage = accumulator.getUsage();
-                    const usage = normalizeTokenUsage({
-                        inputTokens: apiUsage?.prompt_tokens || estimateTokens(JSON.stringify(upstreamMessages)),
-                        outputTokens: apiUsage?.completion_tokens || estimateTokens(totalContent),
-                        totalTokens: apiUsage?.total_tokens
-                    });
-                    if (req.isApiKey && req.apiKeyId && usage.totalTokens > 0) {
-                        updateApiKeyUsage(req, usage);
-                    }
-                    await recordModelTokenUsage(userId, modelCfg.id, usage.totalTokens, req.isApiKey ? 'openai_api_key' : 'openai_cookie', usage.inputTokens, usage.outputTokens);
-                    recordApiCallLog(req, modelCfg, upstreamMessages, {
-                        responseText: totalContent,
-                        ...usage,
-                        stream: true
-                    });
-                    logAction(req, 'OpenAI 流式接口调用完成', `模型: ${modelCfg.name}，估算令牌数: ${usage.totalTokens}`);
-                    recordModelSuccess(modelCfg, Date.now() - requestStartedAt);
-                    res.end();
-                    releaseSemaphore();
+                        logAction(req, 'OpenAI 流式接口调用完成', `模型: ${modelCfg.name}，估算令牌数: ${usage.totalTokens}`);
+                        recordModelSuccess(modelCfg, Date.now() - requestStartedAt);
+                        res.end();
                     } catch (error) {
                         logger.error({ code: error.code }, '接口消费记录未确认，流式交付失败');
                         endStreamWithError(res, error);
                     } finally { releaseSemaphore(); }
                 });
                 response.data.on('error', err => {
-                    streamIdleWatchdog.stop();
                     if (streamFailed) return;
                     streamFailed = true;
+                    if (adminStop(signal)) {
+                        if (req.operationAudit) req.operationAudit.reason = signal.reason.code;
+                        endStreamWithError(res, signal.reason);
+                        releaseSemaphore();
+                        return;
+                    }
                     logger.error({ err: err.message, model: modelCfg.name }, 'OpenAI 流式转发中断');
                     recordModelFailure(modelCfg, err, { signal });
                     recordApiCallLog(req, modelCfg, upstreamMessages, {
@@ -793,16 +770,7 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
                     endStreamWithError(res, err);
                     releaseSemaphore();
                 });
-                response.data.on('close', () => {
-                    streamIdleWatchdog.stop();
-                    releaseSemaphore();
-                });
-                if (typeof req.on === 'function') {
-                    req.on('close', () => {
-                        if (response.data && typeof response.data.destroy === 'function') response.data.destroy();
-                        onClientDisconnect();
-                    });
-                }
+                response.data.once('close', releaseSemaphore);
             } else {
                 if (directCompletionTracker) directCompletionTracker.observeResponse(response.data);
                 res.json(response.data);
@@ -825,6 +793,7 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
             }
         } catch (e) {
             releaseSemaphore();
+            if (adminStop(signal)) return sendStopped();
             if (signal.aborted || e.name === 'AbortError' || e.name === 'CanceledError' || e.code === 'ERR_CANCELED') {
                 if (!res.headersSent && !res.writableEnded) {
                     return res.status(499).json({ error: { message: 'Client closed request.', type: 'client_closed_request' } });
@@ -832,18 +801,16 @@ function createOpenAIRouter({ authMiddleware, logAction, embeddingLimiter = (_re
                 return undefined;
             }
             const errorMsg = e.response?.data?.error?.message || e.message;
-            const timedOut = e.code === 'OPENAI_NON_STREAM_TIMEOUT';
             logger.error({ err: errorMsg, model: modelCfg.name }, 'OpenAI 转发失败');
-            recordModelFailure(modelCfg, e, { signal });
+            if (providerPending) recordModelFailure(modelCfg, e, { signal });
             recordApiCallLog(req, modelCfg, upstreamMessages, {
                 status: 'error',
                 errorMessage: errorMsg,
-                reason: timedOut ? e.code : undefined,
                 stream: !!stream
             });
             if (!res.headersSent) {
-                return res.status(timedOut ? 504 : e.response?.status || 500).json({
-                    error: { message: errorMsg, type: 'api_error', ...(timedOut ? { code: e.code } : {}) }
+                return res.status(e.response?.status || 500).json({
+                    error: { message: errorMsg, type: 'api_error' }
                 });
             }
             if (!res.writableEnded) res.end();

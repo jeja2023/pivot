@@ -14,9 +14,10 @@ function decimalProjection(expression, rule = {}) {
     const pattern = `[+-]?${rule.allowCurrency ? '[￥¥$]?' : ''}${digits}(?:\\.[0-9]+)?${rule.allowPercent ? '%?' : ''}`;
     const clean = `regexp_replace(${text}, ${sqlLiteral('[,￥¥$%]')}, '', 'g')`;
     const parsed = `TRY_CAST(${clean} AS DECIMAL(${precision},${scale}))`;
-    // 百分数转换用十进制乘法，不进入 DuckDB 的浮点除法分支。
-    const percentScale = Math.min(scale + 2, 38), percentPrecision = Math.max(precision, percentScale);
-    const percent = `TRY_CAST(TRY_CAST(${clean} AS DECIMAL(${percentPrecision},${percentScale})) * CAST('0.01' AS DECIMAL(3,2)) AS DECIMAL(${precision},${scale}))`;
+    // 移动原始小数点后只转换一次，避免半值附近因中间精度而二次舍入。
+    const integer = `('00' || ltrim(split_part(${clean}, '.', 1), '+-'))`;
+    const shifted = `(CASE WHEN starts_with(${clean}, '-') THEN '-' ELSE '' END || left(${integer}, -2) || '.' || right(${integer}, 2) || split_part(${clean}, '.', 2))`;
+    const percent = `TRY_CAST(${shifted} AS DECIMAL(${precision},${scale}))`;
     const value = rule.allowPercent ? `CASE WHEN ends_with(${text}, '%') THEN ${percent} ELSE ${parsed} END` : parsed;
     const sql = `CASE WHEN regexp_full_match(${text}, ${sqlLiteral(pattern)}) THEN ${value} ELSE NULL END`;
     return { sql, invalidSql: `(${expression} IS NOT NULL AND ${text} <> '' AND (${sql}) IS NULL)`, precision, scale };

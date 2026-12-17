@@ -1,3 +1,4 @@
+const { trackModelRequest, modelDataReceived, adminStop } = require('./model-request-monitor');
 const responsesProtocol = require('./agent-responses-protocol');
 const { queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
@@ -7,9 +8,8 @@ const {
     buildChatCompletionsUrl,
     buildModelHeaders, isDeepSeekApi
 } = require('./model-adapter');
-const { aiSemaphore } = require('./concurrency');
 const {
-    acquireModelSlot,
+    acquireModelCapacity,
     recordModelFailure,
     recordModelSuccess
 } = require('./model-runtime');
@@ -31,20 +31,6 @@ const AGENT_THINKING_MIN_MAX_TOKENS = Math.max(2048, Math.min(16384, Number.pars
 // 答案直接截断。规划调用同样需要这个下限——模型经常在第一步就用
 // {"action":"final","answer":"…"} 内联完整答案，那段 answer 同样受本次调用的预算限制。
 const AGENT_ANSWER_MIN_MAX_TOKENS = Math.max(1024, Math.min(32768, Number.parseInt(process.env.AGENT_ANSWER_MIN_MAX_TOKENS || '4096', 10) || 4096));
-// 单次模型调用不能再固定为 180 秒：运行总时限另有控制，慢模型应在剩余预算内完成。
-const AGENT_MODEL_REQUEST_TIMEOUT_MS = Math.max(
-    30_000,
-    Math.min(Number.parseInt(process.env.AGENT_MODEL_REQUEST_TIMEOUT_MS || '600000', 10) || 600000, 60 * 60 * 1000)
-);
-// 等待上游真正开始响应与已建立流后的无进展时间分别约束。它们不会限制持续输出的长任务。
-const AGENT_MODEL_FIRST_RESPONSE_TIMEOUT_MS = Math.max(
-    30_000,
-    Math.min(Number.parseInt(process.env.AGENT_MODEL_FIRST_RESPONSE_TIMEOUT_MS || '300000', 10) || 300000, AGENT_MODEL_REQUEST_TIMEOUT_MS)
-);
-const AGENT_MODEL_STREAM_IDLE_TIMEOUT_MS = Math.max(
-    10_000,
-    Math.min(Number.parseInt(process.env.AGENT_MODEL_STREAM_IDLE_TIMEOUT_MS || '120000', 10) || 120000, AGENT_MODEL_REQUEST_TIMEOUT_MS)
-);
 // 工具规划需要稳定的 JSON 与低延迟；默认不把思维链预算消耗在选择工具这一步。
 // 最终总结仍沿用用户为模型配置的思考策略。
 const AGENT_TOOL_PLANNING_THINKING = ['1', 'true', 'on', 'enabled'].includes(String(process.env.AGENT_TOOL_PLANNING_THINKING || 'false').trim().toLowerCase());
@@ -79,65 +65,12 @@ function resolveAgentMaxTokens(modelCfg, options = {}) {
     return Math.max(base, ...floors);
 }
 
-function resolveAgentRequestTimeoutMs(options = {}) {
-    const requested = Number.parseInt(options.timeoutMs, 10);
-    const source = Number.isFinite(requested) && requested > 0 ? requested : AGENT_MODEL_REQUEST_TIMEOUT_MS;
-    return Math.max(1_000, Math.min(source, 60 * 60 * 1000));
-}
-
 function budgetedMaxTokens(modelCfg, messages, options, tools = []) {
     const requested = resolveAgentMaxTokens(modelCfg, options);
     if (!options.budget?.modelOutputAllowance) return requested;
     const estimator = require('./context-budget');
     const inputTokens = estimator.estimateMessagesTokens(messages) + (tools.length ? estimator.estimateContentTokens(JSON.stringify(tools)) : 0);
     return options.budget.modelOutputAllowance(inputTokens, requested);
-}
-
-function resolveAgentFirstResponseTimeoutMs(options = {}) {
-    const requested = Number.parseInt(options.firstResponseTimeoutMs, 10);
-    const source = Number.isFinite(requested) && requested > 0 ? requested : AGENT_MODEL_FIRST_RESPONSE_TIMEOUT_MS;
-    return Math.max(1_000, Math.min(source, resolveAgentRequestTimeoutMs(options)));
-}
-
-function resolveAgentStreamIdleTimeoutMs(options = {}) {
-    const requested = Number.parseInt(options.streamIdleTimeoutMs, 10);
-    const source = Number.isFinite(requested) && requested > 0 ? requested : AGENT_MODEL_STREAM_IDLE_TIMEOUT_MS;
-    return Math.max(1_000, Math.min(source, resolveAgentRequestTimeoutMs(options)));
-}
-
-async function forwardStreamingWithFirstResponseDeadline(request, options = {}) {
-    const timeoutMs = resolveAgentFirstResponseTimeoutMs(options);
-    const controller = new AbortController();
-    const sourceSignal = options.signal || null;
-    const abortFromSource = () => controller.abort(sourceSignal?.reason);
-    if (sourceSignal?.aborted) abortFromSource();
-    else sourceSignal?.addEventListener?.('abort', abortFromSource, { once: true });
-
-    let timer = null;
-    const cleanupRequest = () => {
-        if (timer) clearTimeout(timer);
-        sourceSignal?.removeEventListener?.('abort', abortFromSource);
-    };
-    try {
-        const response = await Promise.race([
-            forwardChatCompletion({ ...request, stream: true, timeout: 0, signal: controller.signal }),
-            new Promise((_, reject) => {
-                timer = setTimeout(() => {
-                    const error = new Error(`模型在 ${Math.ceil(timeoutMs / 1000)} 秒内未开始响应。`);
-                    error.code = 'AGENT_MODEL_FIRST_RESPONSE_TIMEOUT';
-                    controller.abort(error);
-                    reject(error);
-                }, timeoutMs);
-            })
-        ]);
-        if (timer) clearTimeout(timer);
-        // 必须持续保留 sourceSignal -> controller 的桥接直到 SSE 结束；
-        // 否则首响应之后的用户取消无法中止已经建立的流。
-        return { response, cleanup: cleanupRequest };
-    } catch (error) {
-        cleanupRequest();
-        throw error;
-    }
 }
 
 function applyAgentThinkingControls(data, modelCfg, options = {}) {
@@ -153,24 +86,42 @@ function applyAgentThinkingControls(data, modelCfg, options = {}) {
 }
 
 async function withAgentModelConcurrency(modelCfg, operation, options = {}) {
-    let globalAcquired = false;
-    let endpointRelease = null;
+    let releaseCapacity;
+    const monitored = trackModelRequest(modelCfg, { ...options, background: true, source: options.monitorSource || options.source || 'agent' });
+    const { signal } = monitored;
+    // 本地输入校验、额度检查和用量结算失败均不能成为端点故障。
+    const provider = {
+        pending: false,
+        beforeRequest(providerMessages) {
+            options.beforeProviderRequest?.();
+            provider.pending = true;
+            if (options.onProviderMessages) {
+                provider.memoryUsage = Promise.resolve().then(() => options.onProviderMessages(providerMessages)).catch(error => {
+                    require('../logger').logger.warn({ code: error.code }, '模型记忆使用记录失败');
+                });
+            }
+        }
+    };
     const startedAt = Date.now();
     let providerStartedAt = null;
     if (options.usageRef) Object.assign(options.usageRef, { queueStartedAt: startedAt, providerStartedAt: null, inFlight: true });
     try {
         // 决策器等短时调用会用 signal 取消排队；必须把信号继续传给全局和
         // 端点两层信号量，否则超时请求仍可能在队列中占住后续模型吞吐。
-        await aiSemaphore.acquire({ signal: options.signal || null });
-        globalAcquired = true;
-        endpointRelease = await acquireModelSlot(modelCfg, { signal: options.signal || null });
+        releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass });
         providerStartedAt = Date.now();
         if (options.usageRef) options.usageRef.providerStartedAt = providerStartedAt;
-        const result = await operation();
+        const result = await operation(provider, { ...options, signal });
         recordModelSuccess(modelCfg, Date.now() - startedAt);
         return result;
     } catch (err) {
-        if (endpointRelease && err.code !== 'INSUFFICIENT_QUOTA') recordModelFailure(modelCfg, err, { signal: options.signal });
+        if (adminStop(signal)) throw signal.reason;
+        if (provider.pending) recordModelFailure(modelCfg, err, { signal });
+        if (['AI_QUEUE_TIMEOUT', 'AI_ENDPOINT_CIRCUIT_OPEN', 'ECONNABORTED', 'ETIMEDOUT', 'ERR_CANCELED', 'AGENT_MODEL_STREAM_IDLE', 'AGENT_MODEL_FIRST_RESPONSE_TIMEOUT'].includes(err.code)) {
+            require('../logger').logger.warn({ modelId: modelCfg.id, code: err.code, queueMs: (providerStartedAt || Date.now()) - startedAt,
+                providerMs: providerStartedAt ? Date.now() - providerStartedAt : null,
+                cancelled: Boolean(options.signal?.aborted) }, '模型调用未完成，请核对排队和端点等待时间');
+        }
         throw err;
     } finally {
         if (options.usageRef && typeof options.usageRef === 'object') {
@@ -178,8 +129,9 @@ async function withAgentModelConcurrency(modelCfg, operation, options = {}) {
             options.usageRef.providerMs = (Number(options.usageRef.providerMs) || 0) + (providerStartedAt ? Date.now() - providerStartedAt : 0);
             options.usageRef.inFlight = false;
         }
-        if (endpointRelease) endpointRelease();
-        if (globalAcquired) aiSemaphore.release();
+        monitored.finish();
+        releaseCapacity?.();
+        if (provider.memoryUsage) await provider.memoryUsage;
     }
 }
 
@@ -206,7 +158,8 @@ async function withAgentDailyQuota(model, messages, payload, maxTokens, options,
 }
 
 async function callModelJson(modelCfg, messages, options = {}) {
-    return withAgentModelConcurrency(modelCfg, async () => {
+    return withAgentModelConcurrency(modelCfg, async (requestState, options) => {
+        if (options.refreshMemoryMessages) messages = await options.refreshMemoryMessages(messages);
         const providerMessages = toProviderInput(await require('./agent-tool-vision').resolveToolVisionMessages(messages, modelCfg, options.user));
         assertProviderSafe(providerMessages);
         let targetUrl = buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
@@ -230,35 +183,35 @@ async function callModelJson(modelCfg, messages, options = {}) {
             targetUrl = responseProtocol.url; data = responseProtocol.data;
         }
         return await withAgentDailyQuota(modelCfg, providerMessages, data, maxTokens, options, async settle => {
-        const response = await forwardChatCompletion({
-            modelCfg,
-            user: options.user || null,
-            url: targetUrl,
-            headers: buildModelHeaders(modelCfg, { acceptJson: true }),
-            data,
-            timeout: resolveAgentFirstResponseTimeoutMs(options),
-            signal: options.signal || null,
-            beforeProviderRequest: options.beforeProviderRequest
-        });
-        const usage = response.data?.usage || response.data?.response?.usage || null;
-        const promptCache = extractPromptCacheUsage(usage);
-        const converted = responses ? responsesProtocol.responsesResult(response.data, modelCfg, responseProtocol.protocol) : null;
-        const finishReason = converted?.finishReason || String(response.data?.choices?.[0]?.finish_reason || '');
-        if (options.usageRef && typeof options.usageRef === 'object') {
-            options.usageRef.usage = usage;
-            options.usageRef.promptCache = promptCache;
-            // 回传截断信号：finish_reason='length' 意味着输出预算耗尽、内容不完整。
-            // 静默返回半截答案是最难排查的故障，调用方据此告警或改走更大预算重试。
-            options.usageRef.finishReason = finishReason;
-            options.usageRef.truncated = finishReason === 'length';
-            options.usageRef.maxTokens = maxTokens;
-        }
-        if (usage && typeof options.onUsage === 'function') {
-            try { options.onUsage(usage); } catch (_) {}
-        }
-        const content = converted ? converted.content : response.data?.choices?.[0]?.message?.content || response.data?.output_text || '';
-        await settle?.(content, usage);
-        return content;
+            const response = await forwardChatCompletion({
+                modelCfg,
+                user: options.user || null,
+                url: targetUrl,
+                headers: buildModelHeaders(modelCfg, { acceptJson: true }),
+                data,
+                signal: options.signal || null,
+                beforeProviderRequest: () => requestState.beforeRequest(providerMessages)
+            });
+            requestState.pending = false;
+            const usage = response.data?.usage || response.data?.response?.usage || null;
+            const promptCache = extractPromptCacheUsage(usage);
+            const converted = responses ? responsesProtocol.responsesResult(response.data, modelCfg, responseProtocol.protocol) : null;
+            const finishReason = converted?.finishReason || String(response.data?.choices?.[0]?.finish_reason || '');
+            if (options.usageRef && typeof options.usageRef === 'object') {
+                options.usageRef.usage = usage;
+                options.usageRef.promptCache = promptCache;
+                // 回传截断信号：finish_reason='length' 意味着输出预算耗尽、内容不完整。
+                // 静默返回半截答案是最难排查的故障，调用方据此告警或改走更大预算重试。
+                options.usageRef.finishReason = finishReason;
+                options.usageRef.truncated = finishReason === 'length';
+                options.usageRef.maxTokens = maxTokens;
+            }
+            if (usage && typeof options.onUsage === 'function') {
+                try { options.onUsage(usage); } catch (_) {}
+            }
+            const content = converted ? converted.content : response.data?.choices?.[0]?.message?.content || response.data?.output_text || '';
+            await settle?.(content, usage);
+            return content;
         });
     }, options);
 }
@@ -293,7 +246,7 @@ async function callModelText(modelCfg, messages, options = {}) {
  *   - SSE 解析复用 server/streaming.js 的 createSseEventParser，避免重复实现
  */
 async function callModelStreamingWithTools(modelCfg, messages, tools = [], options = {}) {
-    return withAgentModelConcurrency(modelCfg, async () => {
+    return withAgentModelConcurrency(modelCfg, async (requestState, options) => {
         const timing = {
             requestedAt: Date.now(),
             firstByteAt: 0,
@@ -315,128 +268,95 @@ async function callModelStreamingWithTools(modelCfg, messages, tools = [], optio
             try { options.onProgress?.({ phase, timing: snapshotTiming() }); } catch (_) {}
         };
         try {
-        const visionMessages = await require('./agent-tool-vision').resolveToolVisionMessages(messages, modelCfg, options.user);
-        const providerMessages = toProviderInput(visionMessages);
-        assertProviderSafe(providerMessages);
-        const toolProtocol = createModelToolProtocol(tools, providerMessages);
-        const responses = responsesProtocol.usesAgentResponses(modelCfg)
-            ? responsesProtocol.responsesRequest(modelCfg, visionMessages, tools, { ...options, stream: true, maxTokens: budgetedMaxTokens(modelCfg, messages, options, tools) }) : null;
-        const accumulator = responses ? responsesProtocol.responsesAccumulator(modelCfg, responses.protocol) : createToolCallAccumulator({ resolveToolName: toolProtocol.canonicalName });
-        const providerState = createProviderEventStateMachine({ onEvent: options.onProviderEvent });
-        const payload = {
-            model: modelCfg.model_name || modelCfg.name,
-            messages: toolProtocol.messages,
-            stream: true,
-            temperature: typeof options.temperature === 'number' ? options.temperature : 0.2,
-            max_tokens: budgetedMaxTokens(modelCfg, messages, options, tools)
-        };
-        const toolsPayload = buildOpenAiToolsPayload(tools);
-        if (toolsPayload.length > 0) {
-            payload.tools = toolsPayload;
-            if (options.toolChoice) payload.tool_choice = toolProtocol.toolChoice(options.toolChoice);
-        }
-        applyAgentThinkingControls(payload, modelCfg, options);
-        const sseParser = createSseEventParser({
-            onData(payload) {
-                if (!payload) return;
-                let frame = null;
-                try {
-                    frame = JSON.parse(payload);
-                } catch (e) {
-                    return; // 非 JSON 帧忽略，避免被注释/心跳行污染
-                }
-                if (frame && typeof frame === 'object') {
-                    if (!timing.firstFrameAt) {
-                        timing.firstFrameAt = Date.now();
-                        publishProgress('first_frame');
-                    }
-                    accumulator.ingest(frame);
-                }
-                if (frame && typeof frame === 'object') providerState.ingest(frame);
-                if (typeof options.onDelta === 'function') {
+            if (options.refreshMemoryMessages) messages = await options.refreshMemoryMessages(messages);
+            const visionMessages = await require('./agent-tool-vision').resolveToolVisionMessages(messages, modelCfg, options.user);
+            const providerMessages = toProviderInput(visionMessages);
+            assertProviderSafe(providerMessages);
+            const toolProtocol = createModelToolProtocol(tools, providerMessages);
+            const responses = responsesProtocol.usesAgentResponses(modelCfg)
+                ? responsesProtocol.responsesRequest(modelCfg, visionMessages, tools, { ...options, stream: true, maxTokens: budgetedMaxTokens(modelCfg, messages, options, tools) }) : null;
+            const accumulator = responses ? responsesProtocol.responsesAccumulator(modelCfg, responses.protocol) : createToolCallAccumulator({ resolveToolName: toolProtocol.canonicalName });
+            const providerState = createProviderEventStateMachine({ onEvent: options.onProviderEvent });
+            const payload = {
+                model: modelCfg.model_name || modelCfg.name,
+                messages: toolProtocol.messages,
+                stream: true,
+                temperature: typeof options.temperature === 'number' ? options.temperature : 0.2,
+                max_tokens: budgetedMaxTokens(modelCfg, messages, options, tools)
+            };
+            const toolsPayload = buildOpenAiToolsPayload(tools);
+            if (toolsPayload.length > 0) {
+                payload.tools = toolsPayload;
+                if (options.toolChoice) payload.tool_choice = toolProtocol.toolChoice(options.toolChoice);
+            }
+            applyAgentThinkingControls(payload, modelCfg, options);
+            const sseParser = createSseEventParser({
+                onData(payload) {
+                    if (!payload) return;
+                    let frame = null;
                     try {
-                        options.onDelta(accumulator.snapshot());
-                    } catch (cbErr) {
-                        // 回调失败不影响主流程
+                        frame = JSON.parse(payload);
+                    } catch (e) {
+                        return; // 非 JSON 帧忽略，避免被注释/心跳行污染
+                    }
+                    if (frame && typeof frame === 'object') {
+                        if (!timing.firstFrameAt) {
+                            timing.firstFrameAt = Date.now();
+                            publishProgress('first_frame');
+                        }
+                        accumulator.ingest(frame);
+                    }
+                    if (frame && typeof frame === 'object') providerState.ingest(frame);
+                    if (typeof options.onDelta === 'function') {
+                        try {
+                            options.onDelta(accumulator.snapshot());
+                        } catch (cbErr) {
+                            // 回调失败不影响主流程
+                        }
                     }
                 }
-            }
-        });
-        const targetUrl = responses?.url || buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
-        const requestPayload = responses?.data || payload;
-        return await withAgentDailyQuota(modelCfg, providerMessages, requestPayload, payload.max_tokens, options, async settle => {
-        const { response, cleanup: cleanupStreamingRequest } = await forwardStreamingWithFirstResponseDeadline({
-            modelCfg,
-            user: options.user || null,
-            url: targetUrl,
-            headers: { ...buildModelHeaders(modelCfg, { acceptJson: false }), Accept: 'text/event-stream' },
-            data: requestPayload,
-        }, options);
-        try {
-        await new Promise((resolve, reject) => {
-            let settled = false;
-            const idleTimeoutMs = resolveAgentStreamIdleTimeoutMs(options);
-            let idleTimer = null;
-            const finish = (callback, value) => {
-                if (settled) return;
-                settled = true;
-                if (idleTimer) clearTimeout(idleTimer);
-                callback(value);
-            };
-            const armIdleTimer = () => {
-                if (idleTimer) clearTimeout(idleTimer);
-                idleTimer = setTimeout(() => {
-                    const error = new Error(`模型流在 ${Math.ceil(idleTimeoutMs / 1000)} 秒内没有收到新数据。`);
-                    error.code = 'AGENT_MODEL_STREAM_IDLE';
-                    // 必须先固定领域错误；destroy() 可能同步触发底层 "aborted"
-                    // 事件，若顺序相反会掩盖超时诊断码并让恢复策略误判。
-                    finish(reject, error);
-                    try { response.data.destroy(error); } catch (_) {}
-                }, idleTimeoutMs);
-                idleTimer.unref?.();
-            };
-            armIdleTimer();
-            response.data.on('data', chunk => {
+            });
+            const targetUrl = responses?.url || buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
+            const requestPayload = responses?.data || payload;
+            return await withAgentDailyQuota(modelCfg, providerMessages, requestPayload, payload.max_tokens, options, async settle => {
+                const response = await forwardChatCompletion({
+                    stream: true, signal: options.signal,
+                    modelCfg,
+                    user: options.user || null,
+                    url: targetUrl,
+                    headers: { ...buildModelHeaders(modelCfg, { acceptJson: false }), Accept: 'text/event-stream' },
+                    data: requestPayload,
+                    beforeProviderRequest: () => requestState.beforeRequest(providerMessages)
+                });
                 try {
-                    if (!timing.firstByteAt) {
-                        timing.firstByteAt = Date.now();
-                        publishProgress('first_byte');
+                    // 流可长时间等待首帧或下一帧。取消沿用同一请求信号，提前关闭由可读流报告。
+                    for await (const chunk of response.data) {
+                        modelDataReceived(options.signal);
+                        if (!timing.firstByteAt) {
+                            timing.firstByteAt = Date.now();
+                            publishProgress('first_byte');
+                        }
+                        timing.bytesReceived += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk || ''), 'utf8');
+                        sseParser.write(chunk);
                     }
-                    timing.bytesReceived += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk || ''), 'utf8');
-                    armIdleTimer();
-                    sseParser.write(chunk);
-                } catch (parseErr) {
-                    finish(reject, parseErr);
+                    sseParser.end();
+                } catch (error) {
+                    const snapshot = accumulator.snapshot();
+                    if (timing.firstFrameAt) await settle?.(snapshot.content || '', snapshot.usage);
+                    throw error;
                 }
+                requestState.pending = false;
+                const result = accumulator.finalize();
+                const provider = providerState.finalize();
+                timing.completedAt = Date.now();
+                if (provider.usage && typeof options.onUsage === 'function') {
+                    try { options.onUsage(provider.usage.raw || provider.usage); } catch (_) {}
+                }
+                Object.assign(result, { provider, timing: snapshotTiming() });
+                await settle?.(result.content || '', result.usage || provider.usage?.raw);
+                return result;
             });
-            response.data.on('end', () => {
-                try { sseParser.end(); } catch (e) {}
-                finish(resolve);
-            });
-            response.data.on('error', error => finish(reject, error));
-        });
         } catch (error) {
-            const snapshot = accumulator.snapshot();
-            if (timing.firstFrameAt) await settle?.(snapshot.content || '', snapshot.usage);
-            throw error;
-        } finally {
-            cleanupStreamingRequest();
-        }
-        const result = accumulator.finalize();
-        const provider = providerState.finalize();
-        timing.completedAt = Date.now();
-        if (provider.usage && typeof options.onUsage === 'function') {
-            try { options.onUsage(provider.usage.raw || provider.usage); } catch (_) {}
-        }
-        Object.assign(result, { provider, timing: snapshotTiming() });
-        await settle?.(result.content || '', result.usage || provider.usage?.raw);
-        return result;
-        });
-        } catch (error) {
-            if (error?.code === 'ECONNABORTED' && !timing.firstByteAt) {
-                error.code = 'AGENT_MODEL_FIRST_RESPONSE_TIMEOUT';
-                error.message = `模型在 ${Math.ceil(resolveAgentFirstResponseTimeoutMs(options) / 1000)} 秒内未开始响应。`;
-            }
             if (error && typeof error === 'object') error.agentModelTiming = snapshotTiming();
             throw error;
         }
@@ -532,15 +452,9 @@ module.exports = {
     recordAgentModelUsage,
     withAgentModelConcurrency,
     resolveAgentMaxTokens,
-    resolveAgentRequestTimeoutMs,
-    resolveAgentFirstResponseTimeoutMs,
-    resolveAgentStreamIdleTimeoutMs,
     applyAgentThinkingControls,
     agentThinkingKept,
     resolveAgentPlanningThinking,
     AGENT_ANSWER_MIN_MAX_TOKENS,
-    AGENT_MODEL_REQUEST_TIMEOUT_MS,
-    AGENT_MODEL_FIRST_RESPONSE_TIMEOUT_MS,
-    AGENT_MODEL_STREAM_IDLE_TIMEOUT_MS,
     AGENT_TOOL_PLANNING_THINKING
 };

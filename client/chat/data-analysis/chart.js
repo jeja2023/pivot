@@ -58,6 +58,21 @@
         }
     }
 
+    function chartConfig() {
+        const value = key => document.getElementById(`data-analysis-chart-${key}`)?.value || '';
+        const [sortBy, sortOrder] = (value('sort') || 'value_desc').split('_');
+        const config = {
+            xField: value('x'), yField: value('y'), y2Field: value('y2'), groupField: value('group'),
+            chartType: value('type') || 'bar', aggregation: value('aggregation') || 'count',
+            limit: Number(value('limit')) || 30, sortBy, sortOrder, colorPalette: value('palette') || 'teal'
+        };
+        if (!config.xField) throw new Error('请先在图表生成页选择分类字段。');
+        if (config.chartType === 'dual_axis' && (!config.yField || !config.y2Field || config.aggregation === 'count')) {
+            throw new Error('双轴图需要选择主、辅助数值字段及数值聚合方式，不支持计数。');
+        }
+        return config;
+    }
+
     async function buildChart() {
         const dataset = activeDataset();
         if (!dataset) {
@@ -73,20 +88,7 @@
             const current = app.captureRequest('chart');
             syncChartAggregationControls('build', true);
             syncChartTypeControls('build');
-            const sortValue = document.getElementById('data-analysis-chart-sort')?.value || 'value_desc';
-            const [sortBy, sortOrder] = sortValue.split('_');
-            const payload = {
-                xField: document.getElementById('data-analysis-chart-x')?.value || '',
-                yField: document.getElementById('data-analysis-chart-y')?.value || '',
-                y2Field: document.getElementById('data-analysis-chart-y2')?.value || '',
-                groupField: document.getElementById('data-analysis-chart-group')?.value || '',
-                aggregation: document.getElementById('data-analysis-chart-aggregation')?.value || 'sum',
-                chartType: document.getElementById('data-analysis-chart-type')?.value || 'bar',
-                limit: document.getElementById('data-analysis-chart-limit')?.value || '30',
-                sortBy: sortBy || 'value',
-                sortOrder: sortOrder || 'desc',
-                colorPalette: document.getElementById('data-analysis-chart-palette')?.value || 'teal'
-            };
+            const payload = chartConfig();
             const data = await fetchJson(`${API}/datasets/${encodeURIComponent(dataset.id)}/chart`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
@@ -120,6 +122,7 @@
         const xLabel = state.chart?.xAxis?.label || '';
         const yLabel = state.chart?.yAxis?.label || '';
         const metaParts = [];
+        if (state.chart.source?.seriesTruncated) metaParts.push(`仅展示 ${Number(state.chart.source.seriesLimit)}/${Number(state.chart.source.totalSeries)} 个系列，未展示的系列不参与图表导出`);
         if (xLabel) metaParts.push(`分类: ${esc(xLabel)}`);
         if (yLabel) metaParts.push(`指标: ${esc(yLabel)}`);
         const metaHtml = metaParts.length ? `<div class="data-analysis-chart-meta-text">${metaParts.join(' | ')}</div>` : '';
@@ -203,7 +206,7 @@
         const csvContent = rows.map(row => {
             const cells = Array.from(row.querySelectorAll('th, td'));
             return cells.map(cell => {
-                let text = cell.textContent || '';
+                let text = cell.dataset?.csvValue ?? cell.textContent ?? '';
                 text = text.replace(/"/g, '""');
                 return `"${text}"`;
             }).join(',');
@@ -220,67 +223,55 @@
         document.body.removeChild(link);
     }
 
-    // 智能解析 ECharts 选项数据并导出为 CSV
+    function chartExportRows(chart) {
+        const x = chart.xAxis?.label || '分类字段';
+        const y = chart.yAxis?.label || '数值';
+        const labels = chart.labels || chart.xAxis?.data;
+        const series = chart.series || [];
+        const first = series[0];
+        if (Array.isArray(chart.dataset?.source)) return chart.dataset.source;
+        if (!Array.isArray(first?.data)) return [];
+        if (chart.chartType === 'scatter') return [[x, y], ...first.data];
+        if (chart.chartType === 'heatmap') {
+            return [[x, chart.groupBy?.label || '分组', y],
+                ...first.data.map(([i, j, value]) => [labels[i], first.rowLabels[j], value])];
+        }
+        if (chart.chartType === 'boxplot') {
+            return [[x, '最小值', '下四分位数', '中位数', '上四分位数', '最大值'],
+                ...first.data.map((values, i) => [labels[i], ...values])];
+        }
+        if (Array.isArray(labels) && series.every(item => item.data?.length === labels.length)) {
+            return [[x, ...series.map(item => item.name || y)],
+                ...labels.map((label, i) => [label, ...series.map(item => item.data[i]?.value ?? item.data[i])])];
+        }
+        if (first.data.every(item => item?.name !== undefined && item.value !== undefined)) {
+            return [[x, y], ...first.data.map(item => [item.name, item.value])];
+        }
+        return [];
+    }
+
     function exportChartDataToCsv() {
         const chart = state.chart;
         if (!chart) return;
-
-        let csvContent = '\uFEFF';
-
-        // 优先尝试读取 dataset.source
-        if (chart.dataset && Array.isArray(chart.dataset.source)) {
-            const source = chart.dataset.source;
-            csvContent += source.map(row => {
-                return row.map(cell => {
-                    let text = String(cell ?? '');
-                    text = text.replace(/"/g, '""');
-                    return `"${text}"`;
-                }).join(',');
-            }).join('\n');
-        }
-        // 读取传统的 xAxis.data 和 series
-        else if (chart.xAxis && chart.xAxis.data && Array.isArray(chart.series)) {
-            const xData = chart.xAxis.data;
-            const seriesList = chart.series;
-            
-            const headers = ['分类字段', ...seriesList.map(s => s.name || '数值')];
-            csvContent += headers.map(h => `"${h.replace(/"/g, '""')}"`).join(',') + '\n';
-            
-            xData.forEach((xVal, rowIndex) => {
-                const row = [String(xVal)];
-                seriesList.forEach(s => {
-                    const val = s.data?.[rowIndex] ?? '';
-                    row.push(String(val));
-                });
-                csvContent += row.map(cell => `"${cell.replace(/"/g, '""')}"`).join(',') + '\n';
-            });
-        }
-        // 读取饼图类型的单 series.data 键值对
-        else if (Array.isArray(chart.series) && chart.series[0] && Array.isArray(chart.series[0].data)) {
-            const data = chart.series[0].data;
-            csvContent += '"名称","数值"\n';
-            data.forEach(item => {
-                const name = String(item.name || '');
-                const val = String(item.value ?? '');
-                csvContent += `"${name.replace(/"/g, '""')}","${val.replace(/"/g, '""')}"\n`;
-            });
-        } else {
-            toast('图表数据格式暂不支持导出', 'warning');
-            return;
-        }
-
+        const rows = chartExportRows(chart);
+        if (!rows.length) return toast('图表数据格式暂不支持导出', 'warning');
+        const csvContent = '\uFEFF' + rows.map(row => row.map(cell =>
+            `"${String(cell ?? '').replace(/"/g, '""')}"`).join(',')).join('\r\n');
         const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
         const url = URL.createObjectURL(blob);
         const link = document.createElement('a');
         link.href = url;
-        link.setAttribute('download', `${(chart.title?.text || 'chart_data').replace(/[<>:"/\\|?*]/g, '_').slice(0, 60)}.csv`);
+        link.setAttribute('download', `${(chart.title?.text || chart.title || '图表数据').replace(/[<>:"/\\|?*]/g, '_').slice(0, 60)}.csv`);
         link.style.visibility = 'hidden';
         document.body.appendChild(link);
         link.click();
         document.body.removeChild(link);
+        URL.revokeObjectURL(url);
     }
 
     Object.assign(app, {
+        chartConfig,
+        chartExportRows,
         chartNumericFields,
         selectHasOption,
         syncChartAggregationControls,

@@ -3,7 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { resolveAnalysisUser, serializeDataset, getColumn } = require('./shared');
+const { resolveAnalysisUser, serializeDataset, getColumn, jsonParse } = require('./shared');
 const { withDatasetColumns, withParquetColumns } = require('./row-source');
 
 const FILE_BYTES = 32 * 1024 * 1024;
@@ -111,6 +111,20 @@ function completeRowCount(table) {
     return rows;
 }
 
+async function completeDatasetRows(dataset, version) {
+    const table = serializeDataset(dataset);
+    if (table.sourceVersion !== version) throw invalid('数据集版本已变化，请重新选择。', 409);
+    // 旧清洗表的来源行数保留了清洗前的输入数，只有对应记录可核验时才采用产物行数。
+    if (table.fileType === 'cleaned' && !table.truncated && !table.scopeUnknown && Number(table.rowCount) !== Number(table.sourceRowCount)) {
+        const summary = jsonParse(await require('../../repositories/analysis-assets').cleaningSummaryForOutput(table), null);
+        if (summary && Number(summary.inputRows) === Number(table.sourceRowCount) && Number(summary.outputRows) === Number(table.rowCount)
+            && Number(summary.inputRows) - Number(summary.removedRows) === Number(summary.outputRows)) {
+            table.sourceRowCount = summary.outputRows;
+        }
+    }
+    return completeRowCount(table);
+}
+
 async function assertTabularReferenceAccess(user, source) {
     if (source.kind === 'inline') return;
     if (source.kind === 'workflow_file') {
@@ -118,19 +132,16 @@ async function assertTabularReferenceAccess(user, source) {
         return;
     }
     const dataset = await require('./shared').getDatasetForUser(user, source.id);
-    const table = serializeDataset(dataset);
-    if (table.sourceVersion !== source.version) throw invalid('数据集版本已变化，请重新选择。', 409);
-    completeRowCount(table);
+    await completeDatasetRows(dataset, source.version);
     const keys = resolveMapping(source.mapping, dataset).map(([, column]) => column.key);
     await require('./governance').assertDatasetFieldsAccessible(user, dataset, keys);
 }
 
 async function withReferenceColumns(user, source, operation, signal) {
     if (source.kind === 'dataset') {
-        return withDatasetColumns(user, source.id, Object.values(source.mapping), ({ dataset, connection }) => {
-            const table = serializeDataset(dataset);
-            if (table.sourceVersion !== source.version) throw invalid('数据集版本已变化，请重新选择。', 409);
-            return operation(connection, resolveMapping(source.mapping, dataset), completeRowCount(table));
+        return withDatasetColumns(user, source.id, Object.values(source.mapping), async ({ dataset, connection }) => {
+            const rows = await completeDatasetRows(dataset, source.version);
+            return operation(connection, resolveMapping(source.mapping, dataset), rows);
         }, { rowNumbers: true });
     }
     const attachment = await readTabularAttachment(user, source, { includeBytes: true, signal });

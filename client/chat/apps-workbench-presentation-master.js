@@ -99,7 +99,7 @@
     }
     function post(body) { return { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }; }
     // 任务创建、换模型续跑和整稿重生成都可能触发预检，浏览器等待覆盖服务端最长两分钟的探测。
-    function modelPost(body) { return { ...post(body), timeoutMs: 150000 }; }
+    function modelPost(body) { return { ...post(body), timeoutMs: 0 }; }
 
     function renderTemplateCard() {
         const formApi = window.Pivot.moduleApi('apps.presentations.masterForm');

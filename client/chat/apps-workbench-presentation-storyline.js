@@ -245,7 +245,7 @@
         const pending = ['working', 'input_required'].includes(task.status);
         const message = task.status === 'completed' ? '方案已保存为新版本。' : task.status === 'cancelled' ? '方案已放弃。' : ['failed', 'expired'].includes(task.status) ? task.error?.message || '方案生成失败，请重试。'
             : task.stale ? '文稿已变化，请放弃旧方案后重新生成。' : task.status === 'input_required' ? '方案已生成，预览并确认后才会修改页面。'
-            : task.status === 'working' ? task.canResumeApply ? '上次保存未完成，请重新预览并确认，或放弃方案。' : task.phase === 'applying' ? '正在保存确认的方案…' : '正在生成故事线方案…'
+            : task.status === 'working' ? task.canResumeApply ? '上次保存未完成，请重新预览并确认，或放弃方案。' : task.phase === 'applying' ? '正在保存确认的方案…' : task.modelQueueMessage || '正在生成故事线方案…'
                 : task.error?.message || '方案生成失败，请重试。';
         panel.appendChild(node('p', 'presentation-empty-note', message));
         if (task.status === 'input_required' || task.canResumeApply) { const view = node('button', 'btn-secondary', '预览调整方案'); view.type = 'button'; view.addEventListener('click', preview); panel.appendChild(view); }

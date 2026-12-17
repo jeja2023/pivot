@@ -35,7 +35,12 @@ function registerAgentEvaluationRoutes(router, { authMiddleware, logAction, crea
         res.json({ data: results });
     }));
     router.post('/agents/evaluations/runs/:evalRunId/judges', authMiddleware, asyncHandler(async (req, res) => {
-        const outcome = await runJudgesForEvaluation(req.params.evalRunId, req.user, req.body?.profileIds || req.body?.profile_ids || []);
+        const outcome = await runJudgesForEvaluation(req.params.evalRunId, req.user, req.body?.profileIds || req.body?.profile_ids || [],
+            { background: req.headers?.prefer === 'respond-async' });
+        if (outcome.task) {
+            logAction(req, '提交评测独立裁判', '评测批次 ' + req.params.evalRunId, { result: 'accepted', objectId: outcome.task.id });
+            return res.status(202).json(outcome);
+        }
         logAction(req, '运行评测独立裁判', `评测批次: ${req.params.evalRunId}，Profile 数: ${outcome.profileIds.length}，结果数: ${outcome.results.length}`);
         res.status(202).json({ success: true, ...outcome });
     }));

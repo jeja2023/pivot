@@ -6,7 +6,6 @@ const { APPLICATIONS, assertChatApplicationEnabled } = require('./chat-applicati
 const { resolveChatRequestScope, constrainChatDecision, capabilityAllowedByRequestScope, requestScopeInstructions } = require('./chat-request-scope');
 const { resolveChatProject } = require('./chat-preference-context');
 const { resolveChatAgentBudget } = require('./agent-token-policy');
-const { AGENT_DEFAULT_TIMEOUT_MS, AGENT_TOOL_TIMEOUT_MS } = require('./agent-runtime/runtime-env');
 const { normalizeAgentGoal, MAX_CHAT_AGENT_GOAL_LENGTH } = require('./agent-validators');
 const { currentUserText } = require('./chat-request-constraints');
 const {
@@ -207,8 +206,6 @@ async function createChatAgentHandoff({
         toolPolicy: effectiveMcpEnabled ? 'all' : 'builtin_only',
         toolAllowlist,
         approvalPolicy: 'safe_mcp_auto',
-        timeoutMs: AGENT_DEFAULT_TIMEOUT_MS,
-        toolTimeoutMs: AGENT_TOOL_TIMEOUT_MS,
         retryLimit: 1,
         contextConfig: { mode: 'recent', notes: [modeNote, presentationNote, application?.note,
             selectedTools.length ? `用户选择的工具：${selectedTools.map(tool => tool.name).join('、')}。请先搜索并使用返回的工具引用。` : ''].filter(Boolean).join('\n') },

@@ -16,10 +16,11 @@ const {
     listSavedSearches,
     recordRegulationAccess,
     requireRegulationsAdmin,
-    searchRegulationArticlesHybrid,
     setRegulationArticleStatus,
     updateRegulationAnnotation
 } = require('./helpers');
+const { searchPage, searchOptions } = require('../../../services/regulations/search-options');
+const { getRegulationReportSnapshot } = require('../../../services/regulations/ai-audit');
 const { renderDocumentIr } = require('../../../services/document-rendering');
 
 function registerArticleRoutes(router, deps) {
@@ -114,13 +115,14 @@ function registerArticleRoutes(router, deps) {
     // #11 AI 回答导出为合规报告（Markdown / DOCX / PDF）
     router.post('/report', authMiddleware, asyncHandler(async (req, res) => {
         const body = req.body || {};
-        const report = {
+        const report = body.answerId ? await getRegulationReportSnapshot(req.user.id, body.answerId) : {
             question: body.question,
             answer: body.answer,
             sources: Array.isArray(body.sources) ? body.sources : []
         };
+        if (!report) return res.status(404).json({ error: { message: '找不到本次问答记录，请重新提问。' } });
         const format = ['docx', 'pdf'].includes(String(body.format || '').toLowerCase()) ? String(body.format).toLowerCase() : 'md';
-        logAction(req, '法规查询导出合规报告', `问题：${String(body.question || '').slice(0, 40)}`);
+        logAction(req, '法规查询导出合规报告', `格式 ${format}，来源 ${report.sources.length} 条`);
         if (format === 'md') return res.json({ markdown: buildRegulationQaReport(report), format });
         const rendered = await renderDocumentIr(buildRegulationQaReportIr(report), format);
         const extension = format === 'docx' ? 'docx' : 'pdf';
@@ -146,19 +148,8 @@ function registerArticleRoutes(router, deps) {
 
     // #2 混合检索（可选，向量端点未配置时自动降级为 BM25）
     router.get('/search/hybrid', authMiddleware, asyncHandler(async (req, res) => {
-        const matches = await searchRegulationArticlesHybrid({
-            query: req.query.q || req.query.query,
-            documentId: req.query.documentId || req.query.document_id,
-            category: req.query.category || '',
-            issuingBody: req.query.issuingBody || req.query.issuing_body || '',
-            jurisdiction: req.query.jurisdiction || '',
-            status: req.query.status || '',
-            limit: req.query.limit,
-            includeArchived: isAdmin(req.user) && req.query.includeArchived === 'true',
-            effectiveOnly: req.query.effectiveOnly !== 'false' && req.query.effective_only !== 'false',
-            effectiveAt: req.query.effectiveAt || req.query.effective_at || '',
-            userId: req.user.id
-        });
+        if (res.headersSent || res.writableEnded) return;
+        const page = await searchPage(req.query, isAdmin(req.user), true);
         await recordRegulationAccess({
             userId: req.user.id,
             documentId: req.query.documentId || req.query.document_id,
@@ -166,7 +157,7 @@ function registerArticleRoutes(router, deps) {
             detail: String(req.query.q || req.query.query || '').slice(0, 200)
         });
         if (res.headersSent || res.writableEnded) return;
-        res.json({ matches });
+        res.json(page);
     }));
 
     // #14 相似条文推荐
@@ -194,12 +185,10 @@ function registerArticleRoutes(router, deps) {
     }));
 
     router.post('/saved-searches', authMiddleware, asyncHandler(async (req, res) => {
+        const input = req.body || {};
+        const options = searchOptions(input, isAdmin(req.user));
         const search = await createSavedSearch({
-            userId: req.user.id,
-            name: req.body?.name,
-            query: req.body?.query,
-            category: req.body?.category,
-            jurisdiction: req.body?.jurisdiction
+            userId: req.user.id, name: input.name, ...options, searchMode: input.searchMode === 'keyword' ? 'keyword' : 'hybrid'
         });
         if (!search) {
             return res.status(400).json({ error: { message: '名称不能为空', type: 'invalid_request_error' } });

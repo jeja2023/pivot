@@ -58,7 +58,7 @@ router.post('/ai', authMiddleware, asyncHandler(async (req, res) => {
             userId: req.user.id,
             expandLinks: body.expandLinks !== false,
             includeArchived: isAdmin(req.user) && (body.includeArchived === true || body.include_archived === true),
-            effectiveOnly: body.effectiveOnly !== false && body.effective_only !== false
+            effectiveOnly: true
         });
         await recordRegulationAccess({ userId: req.user.id, documentId, action: 'ai_query', detail: query.slice(0, 200) });
         const context = built.context || '当前检索没有命中条文。';
@@ -92,17 +92,7 @@ router.post('/ai', authMiddleware, asyncHandler(async (req, res) => {
             if (q) historyMessages.push({ role: 'user', content: q });
             if (a) historyMessages.push({ role: 'assistant', content: a });
         });
-        return runAppsAiCompletion({
-            req,
-            res,
-            logAction,
-            source: 'regulations',
-            auditAction: '法规查询 AI 问答',
-            maxTokens: aiLimits.maxOutputTokens,
-            temperature: 0.25,
-            stream: !!body.stream,
-            extraPayload: { sources, diagnostics: built.diagnostics || {}, queryPlan: built.plan || {} },
-            transformCompletion: async answer => {
+        function verifyAnswer(answer) {
                 if (!hasArticleEvidence) {
                     const unavailable = validateRegulationAiGrounding({ answer: '', sources: [], question: query });
                     return {
@@ -132,22 +122,28 @@ router.post('/ai', authMiddleware, asyncHandler(async (req, res) => {
                     metadata: { grounding: verified.grounding },
                     extraPayload: { grounding: verified.grounding }
                 };
+        }
+        return runAppsAiCompletion({
+            req,
+            res,
+            logAction,
+            source: 'regulations',
+            auditAction: '法规查询 AI 问答',
+            maxTokens: aiLimits.maxOutputTokens,
+            temperature: 0.25,
+            stream: !!body.stream,
+            extraPayload: { sources, diagnostics: built.diagnostics || {}, queryPlan: built.plan || {} },
+            transformCompletion: async (answer, metadata) => {
+                const completion = verifyAnswer(answer);
+                const record = await recordRegulationAiAnswer({
+                    userId: req.user.id, documentId, question: query, answer: completion.content,
+                    modelName: metadata?.model || '', contextSnapshot: context, sources,
+                    usage: { ...(metadata?.usage || {}), grounding: completion.metadata.grounding,
+                        retrieval: built.diagnostics || {}, queryPlan: built.plan || {} }
+                });
+                completion.extraPayload.answerId = record?.id;
+                return completion;
             },
-            onComplete: async (answer, metadata) => await recordRegulationAiAnswer({
-                userId: req.user.id,
-                documentId,
-                question: query,
-                answer,
-                modelName: metadata?.model || '',
-                contextSnapshot: context,
-                sources,
-                usage: {
-                    ...(metadata?.usage || {}),
-                    grounding: metadata?.grounding || {},
-                    retrieval: built.diagnostics || {},
-                    queryPlan: built.plan || {}
-                }
-            }),
             messages: hasArticleEvidence ? [
                 {
                     role: 'system',
@@ -155,7 +151,7 @@ router.post('/ai', authMiddleware, asyncHandler(async (req, res) => {
                         '你是法规查询助手，回答必须基于给定的法规条文依据。',
                         '先判断本轮依据是否足以回答；若不足，answerability 必须为 clarification，不得补写依据外的法规结论。',
                         '只输出合法 JSON，不要输出 Markdown 代码块，格式必须是：{"answerability":"adequate|clarification","claims":[{"text":"可核验的结论","sourceIds":[1],"quote":"依据中的原文短句"}],"answer":"适用条件、边界和建议","clarification":"需要补充的事实"}。',
-                        '每个 claims 必须带 sourceIds 和 quote；quote 必须逐字来自对应依据片段。sourceIds 只能使用本轮依据中的编号。',
+                        '每条结论单独提供一个对应来源编号和至少八个有效字符的原文短引 quote；多条依据分开陈述，不得在结论正文中自行添加编号。sourceIds 只能使用本轮依据中的编号。',
                         '依据分为「直接检索候选」和「经引用关联的候选」两组。候选仅代表检索召回，不天然等于可直接适用的法律依据。',
                         '最终展示由服务端生成结构化的【核心法条】、【关联法条】、【适用建议】；你只需返回 JSON。',
                         '不得引用本轮依据中不存在的法律、条号、罪名或量刑标准；关联法条必须基于提供的引用关系，不得臆造。',

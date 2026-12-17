@@ -11,7 +11,7 @@ const { canonicalHash, canonicalJson } = require('./canonical');
 const { BI_POLICY } = require('./policy');
 const { biError } = require('./errors');
 const { protect } = require('./delivery');
-const { FLOW_BUILTIN_FUNCTIONS, validateFlowCustomSql, invalidFlow } = require('./flow-functions');
+const { FLOW_BUILTIN_FUNCTIONS, invalidFlow } = require('./flow-functions');
 const { normalizeFlowGraph, resolveExecutionPlan, safeId, MAX_PREVIEW_LIMIT, DEFAULT_PREVIEW_LIMIT } = require('./flow-graph');
 const { normalizeDatasetName, analysisId, serializeDataset, getDatasetForUser, toProjectRelative } = require('../shared');
 
@@ -43,10 +43,9 @@ async function submitNodeJob({ user, modelId, body }, materialize) {
     const model = await modelForUser(user, modelId, { write: materialize });
     if (Number(model.user_id) !== Number(user.id) && !model.published_version) throw biError('ANALYSIS_MODEL_NOT_FOUND', '数据模型尚未发布或无权访问。', 404);
     const definitionNodes = normalizeDefinitionNodes(body.definitionNodes ?? model.definition_json.nodes);
-    const flowGraph = normalizeFlowGraph(body.flowGraph || { nodes: [], edges: [] }, { definitionNodeIds: new Set(definitionNodes.map(node => node.id)), strict: materialize });
+    const flowGraph = normalizeFlowGraph(body.flowGraph || { nodes: [], edges: [] }, { definitionNodeIds: new Set(definitionNodes.map(node => node.id)) });
     const targetNodeId = safeId(body.targetNodeId, '运行目标节点');
     const plan = resolveExecutionPlan(targetNodeId, definitionNodes, flowGraph);
-    for (const node of plan.ordered) if (node.kind === 'sql') validateFlowCustomSql(node.config.sql);
     const datasetIds = [...new Set(plan.ordered.filter(node => node.isDefinitionNode || node.kind === 'source').map(node => safeId(node.datasetId || node.config.datasetId, '来源数据集')))];
     const flowDefinition = { normalizationVersion: BI_POLICY.normalizationVersion, timezone: model.definition_json.timezone || BI_POLICY.defaultTimezone,
         coveragePolicy: 'partial', watermarkPolicy: 'independent', relations: [], metrics: [], dimensions: [],

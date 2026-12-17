@@ -195,9 +195,9 @@ function createTaskTransactionStore(deps = {}) {
         return await (executor ? create(executor) : runTransaction(create));
     }
 
-    async function getTaskTransactionForUser(id, user, executor = null) {
+    async function getTaskTransactionForUser(id, user, executor = null, { forUpdate = false } = {}) {
         if (!id || !user?.id) return null;
-        const load = trx => loadTransaction(trx, String(id), user.id, false);
+        const load = trx => loadTransaction(trx, String(id), user.id, forUpdate);
         return await (executor ? load(executor) : runTransaction(load));
     }
 

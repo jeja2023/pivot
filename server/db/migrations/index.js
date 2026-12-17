@@ -235,7 +235,11 @@ const migrationModules = [
     require('./presentation-delivery'),
     require('./knowledge-graph-list-indexes'),
     require('./knowledge-index-write-paths'),
-    require('./knowledge-graph-traversal')
+    require('./knowledge-graph-traversal'),
+    require('./long-term-memory-consistency'),
+    require('./workflow-publication-history'),
+    require('./regulation-search-filters'),
+    require('./transcription-recovery')
 ];
 
 module.exports = migrationModules

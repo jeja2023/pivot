@@ -54,7 +54,7 @@ async function getRegulationVersionStorageById(versionId, documentId = null) {
         params.push(normalizedDocumentId);
     }
     return await queryOne(`
-        SELECT id, document_id, source_name, source_path
+        SELECT id, document_id, source_name, source_path, source_format
         FROM regulation_versions
         WHERE ${clauses.join(' AND ')}
     `, params);
@@ -64,17 +64,19 @@ async function findRegulationVersionEffectiveOn(documentId, effectiveAt) {
     const normalizedDocumentId = normalizeRegulationId(documentId);
     const date = normalizeRegulationDateValue(effectiveAt);
     if (!normalizedDocumentId || !date) return null;
-    const row = await queryOne(`
+    const rows = await query(`
         SELECT ${REGULATION_VERSION_COLUMNS}
         FROM regulation_versions
         WHERE document_id = ?
           AND effect_status = 'effective'
           AND COALESCE(review_status, 'pending') = 'approved'
-          AND effective_from IS NOT NULL AND effective_from <= ?::date
+          AND (effective_from IS NULL OR effective_from <= ?::date)
           AND (effective_to IS NULL OR effective_to >= ?::date)
         ORDER BY effective_from DESC, id DESC
-        LIMIT 1
+        LIMIT 2
     `, [normalizedDocumentId, date, date]);
+    if (rows.length > 1) throw Object.assign(new Error('该日期存在多个已复核有效版本，请联系管理员核对版本区间。'), { statusCode: 409 });
+    const [row] = rows;
     return row ? { ...row, article_count: Number(row.article_count || 0), source_size: Number(row.source_size || 0) } : null;
 }
 
@@ -104,6 +106,58 @@ async function listRegulationVersions(docId) {
         article_count: Number(row.article_count || 0),
         source_size: Number(row.source_size || 0)
     }));
+}
+
+// 概览、分页列表和按范围选择共用相同条件；冲突包含历史区间，截止日按包含当天计算。
+const governanceChecks = {
+    expired: "(v.effect_status IN ('expired', 'repealed') OR v.effective_to < CURRENT_DATE)",
+    source: "COALESCE(TRIM(d.official_source_url), '') = ''",
+    conflict: `EXISTS (
+        SELECT 1 FROM regulation_versions va JOIN regulation_versions vb
+          ON vb.document_id = va.document_id AND va.id < vb.id
+        WHERE va.document_id = d.id AND va.review_status = 'approved' AND vb.review_status = 'approved'
+          AND va.effect_status = 'effective' AND vb.effect_status = 'effective'
+          AND (va.effective_from IS NULL OR vb.effective_to IS NULL OR va.effective_from <= vb.effective_to)
+          AND (vb.effective_from IS NULL OR va.effective_to IS NULL OR vb.effective_from <= va.effective_to)
+    )`,
+    unreliable: `EXISTS (
+        SELECT 1 FROM regulation_articles a
+        WHERE a.document_id = d.id AND a.version_id = d.current_version_id
+          AND EXISTS (SELECT 1 FROM regulation_article_locations l WHERE l.article_id = a.id)
+          AND NOT EXISTS (SELECT 1 FROM regulation_article_locations l
+              WHERE l.article_id = a.id AND l.confidence >= 0.8 AND l.page_number >= 1 AND l.char_end > l.char_start)
+    )`
+};
+
+function applyGovernanceScope(clauses, governanceScope, governancePending = false) {
+    if (Object.hasOwn(governanceChecks, governanceScope)) {
+        clauses.push(governanceChecks[governanceScope]);
+        return;
+    }
+    const normalizedGovernanceScope = ['metadata', 'maintainer', 'version', 'index', 'location'].includes(String(governanceScope || '').trim())
+        ? String(governanceScope).trim()
+        : (governancePending ? 'version' : '');
+    if (normalizedGovernanceScope === 'version') {
+        // 当前版本缺失、效力尚未核验或审核未通过的法规都需要管理员治理。
+        // 用 COALESCE 兼容历史版本的空审核状态，避免遗漏待处理记录。
+        clauses.push("(v.id IS NULL OR v.effect_status = 'unverified' OR COALESCE(v.review_status, 'pending') <> 'approved')");
+    }
+    if (normalizedGovernanceScope === 'metadata') {
+        clauses.push("(COALESCE(d.legal_level, '') = '' OR COALESCE(d.official_source_url, '') = '' OR COALESCE(d.metadata_review_status, 'unreviewed') <> 'approved')");
+    }
+    if (normalizedGovernanceScope === 'maintainer') clauses.push('d.maintainer_user_id IS NULL');
+    if (normalizedGovernanceScope === 'index') clauses.push("(v.id IS NULL OR COALESCE(v.index_status, '') <> 'vector_ready')");
+    if (normalizedGovernanceScope === 'location') {
+        clauses.push(`EXISTS (
+            SELECT 1 FROM regulation_articles location_article
+            WHERE location_article.document_id = d.id
+              AND location_article.version_id = d.current_version_id
+              AND NOT EXISTS (
+                  SELECT 1 FROM regulation_article_locations location_row
+                  WHERE location_row.article_id = location_article.id
+              )
+        )`);
+    }
 }
 
 async function listRegulationDocuments({
@@ -144,30 +198,7 @@ async function listRegulationDocuments({
         clauses.push('LOWER(d.jurisdiction) LIKE LOWER(?)');
         params.push(`%${normalizeRegulationField(jurisdiction, 255)}%`);
     }
-    const normalizedGovernanceScope = ['metadata', 'maintainer', 'version', 'index', 'location'].includes(String(governanceScope || '').trim())
-        ? String(governanceScope).trim()
-        : (governancePending ? 'version' : '');
-    if (normalizedGovernanceScope === 'version') {
-        // 当前版本缺失、效力尚未核验或审核未通过的法规都需要管理员治理。
-        // 用 COALESCE 兼容历史版本的空审核状态，避免遗漏待处理记录。
-        clauses.push("(v.id IS NULL OR v.effect_status = 'unverified' OR COALESCE(v.review_status, 'pending') <> 'approved')");
-    }
-    if (normalizedGovernanceScope === 'metadata') {
-        clauses.push("(COALESCE(d.legal_level, '') = '' OR COALESCE(d.official_source_url, '') = '' OR COALESCE(d.metadata_review_status, 'unreviewed') <> 'approved')");
-    }
-    if (normalizedGovernanceScope === 'maintainer') clauses.push('d.maintainer_user_id IS NULL');
-    if (normalizedGovernanceScope === 'index') clauses.push("(v.id IS NULL OR COALESCE(v.index_status, '') <> 'vector_ready')");
-    if (normalizedGovernanceScope === 'location') {
-        clauses.push(`EXISTS (
-            SELECT 1 FROM regulation_articles location_article
-            WHERE location_article.document_id = d.id
-              AND location_article.version_id = d.current_version_id
-              AND NOT EXISTS (
-                  SELECT 1 FROM regulation_article_locations location_row
-                  WHERE location_row.article_id = location_article.id
-              )
-        )`);
-    }
+    applyGovernanceScope(clauses, governanceScope, governancePending);
 
     const normalizedQuery = normalizeSearchText(searchQuery);
     if (normalizedQuery) {
@@ -394,28 +425,7 @@ async function listRegulationFolderDocumentSelection({ category = '', uncategori
         clauses.push('d.category = ?');
         params.push(normalizeRegulationField(category, 255));
     }
-    const normalizedGovernanceScope = ['metadata', 'maintainer', 'version', 'index', 'location'].includes(String(governanceScope || '').trim())
-        ? String(governanceScope).trim()
-        : '';
-    if (normalizedGovernanceScope === 'version') {
-        clauses.push("(v.id IS NULL OR v.effect_status = 'unverified' OR COALESCE(v.review_status, 'pending') <> 'approved')");
-    }
-    if (normalizedGovernanceScope === 'metadata') {
-        clauses.push("(COALESCE(d.legal_level, '') = '' OR COALESCE(d.official_source_url, '') = '' OR COALESCE(d.metadata_review_status, 'unreviewed') <> 'approved')");
-    }
-    if (normalizedGovernanceScope === 'maintainer') clauses.push('d.maintainer_user_id IS NULL');
-    if (normalizedGovernanceScope === 'index') clauses.push("(v.id IS NULL OR COALESCE(v.index_status, '') <> 'vector_ready')");
-    if (normalizedGovernanceScope === 'location') {
-        clauses.push(`EXISTS (
-            SELECT 1 FROM regulation_articles location_article
-            WHERE location_article.document_id = d.id
-              AND location_article.version_id = d.current_version_id
-              AND NOT EXISTS (
-                  SELECT 1 FROM regulation_article_locations location_row
-                  WHERE location_row.article_id = location_article.id
-              )
-        )`);
-    }
+    applyGovernanceScope(clauses, governanceScope);
     const rows = await query(`
         SELECT d.id, d.title
         FROM regulation_documents d
@@ -473,7 +483,7 @@ async function listRegulationFacets({ includeArchived = false } = {}) {
     };
 }
 
-async function getRegulationDocumentDetail(docId, { versionId = null, effectiveAt = '', includeArchived = false, includeDeleted = false, articleLimit = null, articleOffset = 0 } = {}) {
+async function getRegulationDocumentDetail(docId, { versionId = null, effectiveAt = '', includeArchived = false, includeDeleted = false, articleLimit = null, articleOffset = 0, targetArticleId = null } = {}) {
     const normalizedDocId = normalizeRegulationId(docId);
     if (!normalizedDocId) return null;
     const doc = await getRegulationDocumentById(normalizedDocId, { includeArchived, includeDeleted });
@@ -506,15 +516,27 @@ async function getRegulationDocumentDetail(docId, { versionId = null, effectiveA
     if (!selectedVersion) return null;
     const hasArticleLimit = Number.isSafeInteger(Number(articleLimit)) && Number(articleLimit) > 0;
     const safeArticleLimit = hasArticleLimit ? Math.min(Number(articleLimit), 500) : null;
-    const safeArticleOffset = Math.max(Number.parseInt(articleOffset, 10) || 0, 0);
+    let safeArticleOffset = Math.max(Number.parseInt(articleOffset, 10) || 0, 0);
+    if (targetArticleId && hasArticleLimit) {
+        const target = await queryOne(`
+            SELECT position FROM (
+                SELECT id, ROW_NUMBER() OVER (ORDER BY sort_order, id) - 1 AS position
+                FROM regulation_articles WHERE document_id = ? AND version_id = ?
+            ) ordered WHERE id = ?
+        `, [normalizedDocId, selectedVersion.id, normalizeRegulationId(targetArticleId)]);
+        if (!target) throw Object.assign(new Error('该版本中未找到目标条文，请刷新检索结果。'), { statusCode: 404 });
+        safeArticleOffset = Math.floor(Number(target.position) / safeArticleLimit) * safeArticleLimit;
+    }
     const rawArticles = await query(`
         SELECT id, document_id, version_id, sort_order, article_label, article_title,
-               content, heading_path, status, amended_date, created_at
+               content, heading_path, status, amended_date, page_start, page_end, created_at
         FROM regulation_articles
         WHERE document_id = ? AND version_id = ?
         ORDER BY sort_order ASC, id ASC
         ${hasArticleLimit ? 'LIMIT ? OFFSET ?' : ''}
-    `, hasArticleLimit ? [normalizedDocId, selectedVersion.id, safeArticleLimit, safeArticleOffset] : [normalizedDocId, selectedVersion.id]);
+    `, hasArticleLimit ? [normalizedDocId, selectedVersion.id, safeArticleLimit + 1, safeArticleOffset] : [normalizedDocId, selectedVersion.id]);
+    const articlesTruncated = hasArticleLimit && rawArticles.length > safeArticleLimit;
+    if (articlesTruncated) rawArticles.pop();
     const articles = rawArticles.map(row => ({
         ...row,
         sort_order: Number(row.sort_order || 0)
@@ -562,9 +584,30 @@ async function getRegulationDocumentDetail(docId, { versionId = null, effectiveA
         })),
         currentVersion: selectedVersion,
         articles: articlesWithNotice,
-        ...(hasArticleLimit ? { articleLimit: safeArticleLimit, articleOffset: safeArticleOffset, articlesTruncated: articles.length === safeArticleLimit } : {}),
+        ...(hasArticleLimit ? { articleLimit: safeArticleLimit, articleOffset: safeArticleOffset, articlesTruncated } : {}),
         download: selectedVersion.source_name ? { fileName: selectedVersion.source_name } : null
     };
+}
+
+// 只输出版内导航需要的标识与标题，正文始终由详情分页提供。
+async function readRegulationNavigation(documentId, versionId, { query: term = '', offset = 0 } = {}) {
+    const params = [documentId, versionId];
+    const more = Math.max(0, Number.parseInt(offset, 10) || 0);
+    const sql = term ? `
+        SELECT id, article_label AS label FROM regulation_articles
+        WHERE document_id = ? AND version_id = ? AND strpos(lower(content), lower(?)) > 0
+        ORDER BY sort_order, id
+    ` : `
+        SELECT id, heading_path AS label FROM (
+            SELECT id, sort_order, heading_path,
+                LAG(heading_path) OVER (ORDER BY sort_order, id) AS previous
+            FROM regulation_articles WHERE document_id = ? AND version_id = ?
+        ) ordered WHERE heading_path <> '' AND heading_path IS DISTINCT FROM previous
+        ORDER BY sort_order, id
+    `;
+    if (term) params.push(term);
+    const rows = await query(sql + ' LIMIT 501 OFFSET ?', [...params, more]);
+    return { entries: rows.slice(0, 500), hasMore: rows.length > 500 };
 }
 
 async function getReadableRegulationArticle(articleId, { includeArchived = false } = {}) {
@@ -581,6 +624,7 @@ async function getReadableRegulationArticle(articleId, { includeArchived = false
 }
 
 module.exports = {
+    governanceChecks, readRegulationNavigation,
     countRegulationArticlesByVersionId,
     createRegulationCategory,
     deleteRegulationCategory,

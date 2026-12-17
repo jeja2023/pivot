@@ -2,19 +2,39 @@
 
 const { execute, query, transaction } = require('../db/client');
 
-function applicable(userId, language, project, db = { query }) {
-    return db.query(`SELECT id,project,wrong,correct,status,
-        (user_id=?) AS own,CASE WHEN user_id=? THEN source_job_id END AS source_job_id,source_ordinal
+function applicable(userId, language, project, originalTexts = null) {
+    // 先排除同一原词的歧义，再按用途去重。只限制引擎热词数，复核按当前页的原文匹配。
+    const forReview = Array.isArray(originalTexts);
+    if (forReview && !originalTexts.length) return [];
+    const params = [userId, userId, language, project, userId];
+    if (forReview) params.push(originalTexts.join('\n'));
+    return query(`WITH scoped AS (
+        SELECT id,project,wrong,correct,status,updated_at,(user_id=?) AS own,
+            CASE WHEN user_id=? THEN source_job_id END AS source_job_id,source_ordinal,
+            min(correct) OVER (PARTITION BY wrong)=max(correct) OVER (PARTITION BY wrong) AS consistent
         FROM transcription_terms WHERE language=? AND (project='' OR project=?)
-        AND (status='shared' OR (user_id=? AND status IN ('personal','pending','rejected')))
-        ORDER BY (project<>'') DESC,(user_id=?) DESC,updated_at DESC,id DESC LIMIT 100`,
-    [userId, userId, language, project, userId, userId]);
+            AND (status='shared' OR (user_id=? AND status IN ('personal','pending','rejected')))
+            ${forReview ? 'AND strpos(?,wrong)>0' : ''}
+        ), ranked AS (
+            SELECT *,row_number() OVER (PARTITION BY ${forReview ? 'wrong' : 'correct'}
+                ORDER BY (project<>'') DESC,own DESC,updated_at DESC,id DESC) AS priority
+            FROM scoped WHERE consistent
+        ) SELECT project,wrong,correct,status,source_job_id,source_ordinal FROM ranked WHERE priority=1
+        ORDER BY (project<>'') DESC,own DESC,updated_at DESC,id DESC ${forReview ? '' : 'LIMIT 100'}`, params);
 }
 
-function list(userId, reviewStatus = '') {
-    return query(`SELECT id,project,language,wrong,correct,status,source_job_id,source_ordinal,updated_at
-        FROM transcription_terms WHERE ${reviewStatus ? 'status=?' : "user_id=? AND status<>'disabled'"}
-        ORDER BY updated_at DESC,id DESC LIMIT 250`, [reviewStatus || userId]);
+function list(userId, reviewStatus, { offset, limit, search, language }) {
+    const filter = `FROM transcription_terms WHERE ${reviewStatus ? 'status=?' : "user_id=? AND status<>'disabled'"}
+        AND (?='' OR language=?) AND (?='' OR strpos(lower(project),lower(?))>0
+        OR strpos(lower(wrong),lower(?))>0 OR strpos(lower(correct),lower(?))>0)`;
+    const params = [reviewStatus || userId, language, language, search, search, search, search];
+    return transaction(async trx => {
+        await trx.execute('SET TRANSACTION ISOLATION LEVEL REPEATABLE READ');
+        const { total } = await trx.queryOne(`SELECT count(*)::int AS total ${filter}`, params);
+        const terms = await trx.query(`SELECT id,project,language,wrong,correct,status,source_job_id,source_ordinal,updated_at
+            ${filter} ORDER BY updated_at DESC,id DESC LIMIT ? OFFSET ?`, [...params, limit, offset]);
+        return { terms, total };
+    });
 }
 
 function disable(userId, id) {
@@ -43,8 +63,13 @@ function edit(userId, jobId, ordinal, expected, nextText, selectTerm) {
         const term = selectTerm(current);
         if (term) {
             await trx.queryOne('SELECT pg_advisory_xact_lock(hashtext(?))', [`transcription-terms:${userId}`]);
-            const total = await trx.queryOne("SELECT count(*)::int AS n FROM transcription_terms WHERE user_id=? AND status<>'disabled'", [userId]);
-            if (total.n >= 250) return { full: true };
+            const existing = await trx.queryOne(`SELECT status FROM transcription_terms
+                WHERE user_id=? AND project=? AND language=? AND wrong=? AND correct=? FOR UPDATE`,
+            [userId, term.project, current.language, term.wrong, term.correct]);
+            if (!existing || existing.status === 'disabled') {
+                const total = await trx.queryOne("SELECT count(*)::int AS n FROM transcription_terms WHERE user_id=? AND status<>'disabled'", [userId]);
+                if (total.n >= 250) return { full: true };
+            }
             await trx.execute(`INSERT INTO transcription_terms(user_id,project,language,wrong,correct,status,source_job_id,source_ordinal)
                 VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(user_id,project,language,wrong,correct)
                 DO UPDATE SET status=CASE WHEN transcription_terms.status='shared' THEN 'shared'

@@ -22,7 +22,7 @@ async function create(user, input, operation) {
 async function claim(user, id, lease) {
     return queryOne("UPDATE tool_tasks SET result_json=jsonb_build_object('_lease',?::text,'_leaseUntil',extract(epoch from NOW())+180) WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND expires_at>NOW() AND COALESCE(result_json->>'_lease','')='' RETURNING id", [lease, id, user.id, TOOL]);
 }
-async function renew(user, id, lease) { return queryOne("UPDATE tool_tasks SET result_json=result_json||jsonb_build_object('_leaseUntil',extract(epoch from NOW())+180) WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND result_json->>'_lease'=? AND expires_at>NOW() RETURNING id", [id, user.id, TOOL, lease]); }
+async function renew(user, id, lease) { return queryOne("UPDATE tool_tasks SET result_json=result_json||jsonb_build_object('_leaseUntil',extract(epoch from NOW())+180),expires_at=NOW()+INTERVAL '30 minutes' WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND result_json->>'_lease'=? AND expires_at>NOW() AND (result_json->>'_leaseUntil')::numeric>extract(epoch from NOW()) RETURNING id", [id, user.id, TOOL, lease]); }
 async function propose(user, id, lease, result) {
     return queryOne("UPDATE tool_tasks SET status='input_required',result_json=?::jsonb,updated_at=NOW() WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND result_json->>'_lease'=? AND expires_at>NOW() RETURNING id", [JSON.stringify({ ...result, phase: 'proposed' }), id, user.id, TOOL, lease]);
 }

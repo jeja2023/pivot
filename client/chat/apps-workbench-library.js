@@ -2,6 +2,11 @@
 const OFFICIAL_WRITING_AUTOSAVE_DEBOUNCE_MS = 1800;
 let officialWritingOwner = '';
 let officialWritingPageIds = [];
+let officialWritingFormDocument = null;
+
+function isOfficialWritingEditorBound() {
+    return officialWritingUiState.screen === 'editor' && officialWritingFormDocument && officialWritingFormDocument === getActiveOfficialWritingDoc();
+}
 
 function getOfficialWritingOwner() {
     return String(typeof currentUser !== 'undefined' ? currentUser?.id || '' : window.Pivot.legacy.currentUser?.id || '');
@@ -53,6 +58,7 @@ function computeOfficialWritingDocFingerprint(doc) {
 function isOfficialWritingStateEmpty(state) {
     return !state || (!String(state.source || '').trim() && !String(state.draft || '').trim() && !String(state.requirements || '').trim()
         && !state.comments?.length && !state.versions?.length && !state.suggestions?.length
+        && !state.attachments?.length && !state.references?.length && !state.imports?.length && !state.autoSaves?.length
         && !Object.values(state.meta || {}).some(value => String(value || '').trim()));
 }
 
@@ -77,12 +83,13 @@ async function loadOfficialWritingState() {
         for (const row of rows) {
             const cached = officialWritingLibrary.docs.find(doc => doc.id === row.id);
             if (cached) {
+                if (cached.version > row.version || (cached === officialWritingFormDocument && isOfficialWritingEditorBound())) continue;
                 if (cached._loaded && (computeOfficialWritingDocFingerprint(cached) !== cached._savedFingerprint || officialWritingSaveTasks.has(cached.id))) continue;
                 const loaded = cached._loaded && cached.version === row.version;
                 Object.assign(cached, row, loaded ? { state: cached.state, _loaded: true } : { state: undefined, _loaded: false });
             } else officialWritingLibrary.docs.push(row);
         }
-        officialWritingPageIds = rows.map(row => row.id);
+        officialWritingPageIds = rows.map(row => row.id).filter(id => !officialWritingDeletedDocumentIds.has(id));
         officialWritingUiState.libraryTotal = Number(data.total || 0);
         officialWritingUiState.libraryPage = Number(data.page || 1);
         ensureOfficialWritingActiveDocument();
@@ -99,7 +106,7 @@ async function loadOfficialWritingState() {
     }
 }
 
-async function fetchOfficialWritingDocument(id) {
+async function fetchOfficialWritingDocument(id, { replace = false } = {}) {
     const owner = getOfficialWritingOwner();
     const res = await apiFetch(`${OFFICIAL_WRITING_DOCUMENTS_API}/${encodeURIComponent(id)}`);
     const data = await res.json().catch(() => ({}));
@@ -110,13 +117,20 @@ async function fetchOfficialWritingDocument(id) {
     doc._savedFingerprint = computeOfficialWritingDocFingerprint(doc);
     doc._saveStatus = 'saved';
     const index = officialWritingLibrary.docs.findIndex(item => item.id === id);
-    if (index < 0) officialWritingLibrary.docs.push(doc); else officialWritingLibrary.docs[index] = doc;
+    if (officialWritingDeletedDocumentIds.has(id)) return null;
+    if (index >= 0 && officialWritingLibrary.docs[index].version > doc.version) throw new Error('公文已更新，请重新打开');
+    if (index < 0) officialWritingLibrary.docs.push(doc);
+    else if (!replace && officialWritingLibrary.docs[index]._loaded) return officialWritingLibrary.docs[index];
+    else officialWritingLibrary.docs[index] = doc;
     return doc;
 }
 
 function syncActiveOfficialWritingDoc() {
     const doc = getActiveOfficialWritingDoc();
     if (!doc) return;
+    if (doc._compareInput && doc._compareInput !== JSON.stringify([officialWritingState.source, officialWritingState.draft, officialWritingState.versions.map(v => v.id)])) {
+        invalidateOfficialWritingComparison();
+    }
     doc.state = officialWritingState;
     doc._loaded = true;
     if (!doc.manualTitle) doc.title = deriveOfficialWritingDocTitle(officialWritingState);
@@ -156,7 +170,8 @@ async function persistOfficialWritingDocument(doc, { saveReason = 'auto', restor
         error.status = res.status;
         throw error;
     }
-    if (owner !== getOfficialWritingOwner() || officialWritingDeletedDocumentIds.has(doc.id)) return false;
+    if (owner !== getOfficialWritingOwner() || !officialWritingLibrary.docs.includes(doc)) return false;
+    if (!Number.isSafeInteger(data.document?.version) || data.document.version < 1) throw new Error('未收到公文保存确认，请重试');
     const canApplyRestore = restoredState && computeOfficialWritingDocFingerprint(doc) === expectedFingerprint;
     if (canApplyRestore) {
         doc.state = restoredState;
@@ -173,11 +188,19 @@ async function persistOfficialWritingDocument(doc, { saveReason = 'auto', restor
 
 function scheduleOfficialWritingDocumentSave(doc, { immediate = false, saveReason = 'auto', restoredState } = {}) {
     if (!doc?._loaded || officialWritingDeletedDocumentIds.has(doc.id)) return Promise.resolve(!restoredState);
+    if (!officialWritingLibrary.docs.includes(doc)) return Promise.resolve(false);
     if (doc._owner && doc._owner !== getOfficialWritingOwner()) return Promise.resolve(false);
     const owner = getOfficialWritingOwner();
     const expectedFingerprint = computeOfficialWritingDocFingerprint(doc);
     const dirty = expectedFingerprint !== doc._savedFingerprint;
-    if (!restoredState && (!dirty || (!doc.version && !doc.manualTitle && isOfficialWritingStateEmpty(doc.state)))) return Promise.resolve(true);
+    // 在途写入可能改变服务端基线，撤销到旧基线也必须等待它完成。
+    if (!restoredState && !dirty) {
+        if (officialWritingSaveTasks.has(doc.id)) return officialWritingSaveTasks.get(doc.id);
+        if (doc._saveStatus === 'conflict') return Promise.resolve(false);
+        doc._saveStatus = 'saved';
+        return Promise.resolve(true);
+    }
+    if (!restoredState && !doc.version && !doc.manualTitle && isOfficialWritingStateEmpty(doc.state)) return Promise.resolve(true);
     const normalizedReason = String(saveReason || 'auto').trim() || 'auto';
     if (!restoredState && (normalizedReason !== 'auto' || !doc._pendingSaveReason)) {
         doc._pendingSaveReason = normalizedReason;
@@ -194,7 +217,15 @@ function scheduleOfficialWritingDocumentSave(doc, { immediate = false, saveReaso
             if (owner !== getOfficialWritingOwner() || officialWritingDeletedDocumentIds.has(doc.id) || doc._saveStatus === 'conflict') return false;
             const reasonToSend = restoredState ? normalizedReason : doc._pendingSaveReason || 'auto';
             if (!restoredState) doc._pendingSaveReason = 'auto';
-            try { return await persistOfficialWritingDocument(doc, { saveReason: reasonToSend, restoredState, expectedFingerprint }); }
+            try {
+                const ok = await persistOfficialWritingDocument(doc, { saveReason: reasonToSend, restoredState, expectedFingerprint });
+                // 有后继任务时由它提交最新稿，避免抢占版本恢复或手动保存的审计原因。
+                while (!restoredState && ok && doc._saveStatus === 'dirty' && computeOfficialWritingDocFingerprint(doc) !== doc._savedFingerprint
+                    && !officialWritingDeletedDocumentIds.has(doc.id) && officialWritingSaveTasks.get(doc.id) === task) {
+                    if (!await persistOfficialWritingDocument(doc)) return false;
+                }
+                return ok;
+            }
             catch (error) {
                 doc._saveStatus = error.status === 409 ? 'conflict' : 'error';
                 doc._saveError = error.message;
@@ -206,7 +237,10 @@ function scheduleOfficialWritingDocumentSave(doc, { immediate = false, saveReaso
         try { return await task; }
         finally {
             if (officialWritingSaveTasks.get(doc.id) === task) officialWritingSaveTasks.delete(doc.id);
-            renderOfficialWritingSaveStatus();
+            if (owner === getOfficialWritingOwner() && officialWritingLibrary.docs.includes(doc)) {
+                renderOfficialWritingSaveStatus();
+                if (officialWritingUiState.screen === 'library') renderOfficialWritingDocList();
+            }
         }
     };
     if (immediate) return save();
@@ -215,19 +249,34 @@ function scheduleOfficialWritingDocumentSave(doc, { immediate = false, saveReaso
 }
 
 async function flushOfficialWritingSaves({ saveReason = 'auto' } = {}) {
-    if (getActiveOfficialWritingDoc()?._loaded) syncOfficialWritingStateFromInputs();
-    const results = await Promise.all(officialWritingLibrary.docs.filter(doc => doc._loaded).map(doc => scheduleOfficialWritingDocumentSave(doc, { immediate: true, saveReason })));
+    if (isOfficialWritingEditorBound()) syncOfficialWritingStateFromInputs();
+    const results = await Promise.all(officialWritingLibrary.docs.filter(doc => doc._loaded).map(async doc => {
+        let ok = await scheduleOfficialWritingDocumentSave(doc, { immediate: true, saveReason });
+        while (ok && officialWritingSaveTasks.has(doc.id)) ok = await officialWritingSaveTasks.get(doc.id);
+        return ok;
+    }));
     return results.every(Boolean);
 }
 
-async function deleteOfficialWritingDocumentFromServer(docId) {
+async function deleteOfficialWritingDocumentFromServer(doc) {
+    const docId = doc.id;
     officialWritingDeletedDocumentIds.add(docId);
     clearTimeout(officialWritingSaveTimers.get(docId));
     officialWritingSaveTimers.delete(docId);
     try {
         await officialWritingSaveTasks.get(docId);
-        const res = await apiFetch(`${OFFICIAL_WRITING_DOCUMENTS_API}/${encodeURIComponent(docId)}`, { method: 'DELETE' });
-        if (res.status !== 404 && !res.ok) throw new Error('删除公文失败，请重试');
+        if (doc._owner !== getOfficialWritingOwner() || !officialWritingLibrary.docs.includes(doc)) throw new Error('当前文档已变化，请重新核对');
+        if (!doc.version && doc._saveStatus === 'error') {
+            const check = await apiFetch(`${OFFICIAL_WRITING_DOCUMENTS_API}/${encodeURIComponent(docId)}`);
+            if (check.status !== 404) throw new Error('未能确认首次保存结果，请重试保存并核对版本后再删除');
+        }
+        if (doc.version) {
+            const res = await apiFetch(`${OFFICIAL_WRITING_DOCUMENTS_API}/${encodeURIComponent(docId)}`, {
+                method: 'DELETE', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ version: doc.version })
+            });
+            if (res.status === 409) throw new Error('公文已更新，请刷新列表并核对最新内容后再删除。');
+            if (res.status !== 404 && !res.ok) throw new Error('删除公文失败，请重试');
+        }
         officialWritingPageIds = officialWritingPageIds.filter(id => id !== docId);
     } catch (error) { officialWritingDeletedDocumentIds.delete(docId); throw error; }
 }
@@ -257,15 +306,22 @@ function renderOfficialWritingSaveStatus() {
 function exportOfficialWritingBackup() {
     syncOfficialWritingStateFromInputs();
     const doc = getActiveOfficialWritingDoc();
+    const state = sanitizeOfficialWritingState(officialWritingState);
+    if (officialWritingDocument.bytes(state) > officialWritingDocument.MAX_STATE_BYTES) {
+        return showToast('当前内容超过 4 MiB，备份将无法恢复，请先复制大段材料并精简后重试', 'warning');
+    }
     downloadOfficialWritingFile(`${doc?.title || '公文'}-备份.json`, JSON.stringify({
         format: 'pivot-official-writing', version: 2,
-        title: doc?.title, exportedAt: new Date().toISOString(), state: sanitizeOfficialWritingState(officialWritingState)
-    }, null, 2), 'application/json;charset=utf-8');
+        title: doc?.title, exportedAt: new Date().toISOString(), state
+    }), 'application/json;charset=utf-8');
     showToast('已导出当前公文备份');
 }
 
 function resetOfficialWritingSession() {
     ++officialWritingLoadSequence;
+    ++officialWritingOpenSequence;
+    officialWritingFormDocument = null;
+    resetOfficialWritingPanels();
     for (const timer of officialWritingSaveTimers.values()) clearTimeout(timer);
     officialWritingSaveTimers.clear(); officialWritingSaveTasks.clear(); officialWritingDeletedDocumentIds.clear();
     if (typeof cancelOfficialWritingAiTask === 'function') cancelOfficialWritingAiTask();

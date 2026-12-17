@@ -31,6 +31,7 @@
                                         <select id="memory-status-filter" class="form-input">
                                             <option value="active">活跃</option>
                                             <option value="pending">待确认</option>
+                                            <option value="review_required">来源待复核</option>
                                             <option value="disabled">禁用</option>
                                             <option value="deleted">已删除</option>
                                             <option value="all">全部</option>
@@ -238,6 +239,18 @@
                                             <label class="memory-eval-field field-forbidden">
                                                 <span class="field-label" title="禁止召回记忆 ID，逗号分隔">禁止记忆 ID</span>
                                                 <input id="memory-evaluation-forbidden" class="form-input" inputmode="numeric" placeholder="如 3, 4">
+                                            </label>
+                                            <label class="memory-eval-field field-expected">
+                                                <span class="field-label">会话 ID（可选）</span>
+                                                <input id="memory-evaluation-session" class="form-input" maxlength="160">
+                                            </label>
+                                            <label class="memory-eval-field field-expected">
+                                                <span class="field-label">项目 ID（可选）</span>
+                                                <input id="memory-evaluation-project" class="form-input" maxlength="160">
+                                            </label>
+                                            <label class="memory-toggle">
+                                                <input type="checkbox" id="memory-evaluation-empty">
+                                                <span>不应召回任何记忆</span>
                                             </label>
                                             <div class="memory-eval-field field-actions">
                                                 <button type="submit" class="btn-primary">添加用例</button>

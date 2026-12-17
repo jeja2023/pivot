@@ -664,7 +664,7 @@ const WORKSPACE_SCRIPT_GROUPS = {
         '/chat/agent-run-utils.js', '/chat/agent-run-detail-loader.js', '/chat/agent-control-plane-recovery.js', '/chat/agent-run-tool-labels.js', '/chat/agent-run-embed-renderers.js', '/chat/agent-run-step-renderers.js', '/chat/agent-run-visuals.js',
         '/chat/agent-run-loaders.js', '/chat/agent-run-dag-focus.js', '/chat/agent-run-invocations.js', '/chat/agent-run-personal-context.js', '/chat/agent-run-status-views.js', '/chat/agent-run-trace-view.js', '/chat/agent-run-detail.js', '/chat/agent-runtime-packs-console.js', '/chat/agent-personal-experience.js', '/chat/agent-profile-preferences.js', '/chat/agent-run-diagnostics.js', '/chat/agent-delegation-role-policies-ui.js', '/chat/agent-lifecycle-hook-packages-ui.js', '/chat/agent-acceptance-evidence-ui.js', '/chat/agent-quality-metrics.js', '/chat/agent-skill-parameters.js', '/chat/agent-harness.js',
         '/chat/agent-skill-management.js', '/chat/agent-skill-import.js', '/chat/agent-run-realtime.js', '/chat/agent-run-actions.js', '/chat/agent-runs-list.js',
-        '/chat/agent-workflow-library.js', '/chat/agent-automation-resources.js', '/chat/agent-workflow-versions.js',
+        '/chat/agent-workflow-library.js', '/chat/workflow-trigger-config.js', '/chat/agent-automation-resources.js', '/chat/agent-workflow-versions.js',
         '/chat/agent-workflow-editor.js', '/chat/agent-workflow-core.js', '/chat/agent-workflow-runners.js', '/chat/agent-workflows.js',
         '/chat/agent-templates.js', '/chat/agent-schedules.js', '/chat/agent-workflow-schedules.js', '/chat/agent-artifacts.js',
         '/chat/agent-evaluations.js', '/chat/workflow-product-bridge.js', '/chat/workflow-product-templates.js',
@@ -679,7 +679,7 @@ const WORKSPACE_SCRIPT_GROUPS = {
     mcp: [
         '/chat/share-collaborators-dialog.js',
         '/chat/tool-policy.js', '/chat/mcp-workbench-common.js', '/chat/mcp-workbench-local-auth.js',
-        '/chat/mcp-workbench-credentials.js', '/chat/agent-automation-resources.js',
+        '/chat/mcp-workbench-credentials.js', '/chat/workflow-trigger-config.js', '/chat/agent-automation-resources.js',
         '/chat/mcp-workbench-form.js', '/chat/mcp-workbench-operations.js', '/chat/mcp-workbench-product.js', '/chat/mcp-workbench-actions.js', '/chat/mcp-workbench-api-operations.js', '/chat/mcp-workbench-main.js'
     ]
 };
@@ -809,17 +809,18 @@ function getChatMessageLink() {
 }
 
 function showMainWorkspace(view = 'personal') {
+    const current = document.body?.dataset.activeWorkspace;
+    if (current === 'apps' && view !== 'apps' && window.Pivot.moduleApi('apps.transcription')?.leave?.() === false) return current;
     if (!workspaceRestoreDepth) hasExplicitWorkspaceNavigation = true;
     if (view !== 'apps') window.Pivot.moduleApi('apps.mindmaps').suspend?.();
     const target = ['personal', 'chat', 'apps', 'agent', 'agent-dag', 'knowledge', 'mcp', 'manual', 'print', 'settings'].includes(view) ? view : 'personal';
     if (target !== 'agent-dag') window.Pivot.moduleApi('agent.workflowExperience')?.closeStart?.({ restoreFocus: false });
-    const current = document.body?.dataset.activeWorkspace;
     if (['personal', 'chat'].includes(target)) {
         setStoredSessionValue(RETURN_WORKSPACE_STORAGE_KEY, target);
     } else if (current && ['personal', 'chat'].includes(current)) {
         setStoredSessionValue(RETURN_WORKSPACE_STORAGE_KEY, current);
     }
-    if (document.body?.dataset.activeWorkspace === 'apps' && target !== 'apps') {
+    if (current === 'apps' && target !== 'apps') {
         void window.Pivot.moduleApi('apps.officialWriting')?.suspend?.();
         window.Pivot.legacy.PivotDataAnalysis?.resetAiWorkspace?.();
     }

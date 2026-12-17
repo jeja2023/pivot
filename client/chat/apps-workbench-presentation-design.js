@@ -316,7 +316,7 @@
 
         const progress = task.progress || {};
         const messageText = task.stale ? '文稿已变化，此检查仅对应旧版本，请重新检查。' : running(task)
-            ? `${progress.phase === 'layout' ? '正在分析排版' : '正在检查整稿'}：${progress.completed || 0} / ${progress.total || 0} 页`
+            ? task.modelQueueMessage || `${progress.phase === 'layout' ? '正在分析排版' : '正在检查整稿'}：${progress.completed || 0} / ${progress.total || 0} 页`
             : task.status === 'cancelled' ? '检查已取消，已完成的检查记录保留。' : task.error?.message || task.result?.message || '检查已结束。';
         const text = el('p', 'presentation-deck-task-msg', messageText);
         card.appendChild(text);

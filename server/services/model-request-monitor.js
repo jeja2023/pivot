@@ -1,0 +1,172 @@
+'use strict';
+
+const { randomUUID } = require('node:crypto');
+const { getRequestContext } = require('./request-context');
+const { logger } = require('../logger');
+
+// 仅保存本进程仍持有的调用。禁止保存请求正文、模型配置、用户对象或连接地址。
+const active = new Map();
+const bySignal = new WeakMap();
+const instance = randomUUID().slice(0, 8);
+const sources = new Map(Object.entries({
+    chat: '对话', openai: '对外补全', agent: '智能体', agent_planner: '智能体规划',
+    agent_planner_streaming: '智能体流式规划', agent_summary: '任务总结', chat_verification: '任务核验',
+    chat_intent: '意图判断', chat_title: '生成标题', chat_compaction: '历史压缩', chat_mcp: '工具规划',
+    chat_review: '动作审查', memory: '记忆抽取', model_capability_probe: '模型能力验证',
+    chat_video_probe: '视频验证', ppt_master_engine: 'PPT 自主制稿', ppt_master_preflight: 'PPT 预检',
+    ppt_page: 'PPT 精排', ppt_plan: 'PPT 视觉规划', ppt_review: 'PPT 视觉检查',
+    presentation_outline: 'PPT 大纲', presentation_storyline: 'PPT 故事线',
+    official_writing: '公文写作', knowledge_evaluation: '知识库评测', knowledge_wiki_compile: '知识库编译',
+    policy_review: '制度审查', workflow: '工作流', application: '应用中心', 'apps.mindmaps': '思维导图',
+    agent_llm_node: '工作流模型节点', agent_delegate: '任务委派', agent_review: '内容校对', agent_learning: '经验提取',
+    agent_judge: '独立裁判', data_analysis_semantic_batch: '分批语义分析', data_analysis_semantic_summary: '分析报告',
+    knowledge_ask: '知识问答', presentation_slides: 'PPT 页面生成', presentation_rewrite: 'PPT 页面改写'
+}));
+// 来源由服务端业务入口指定，不能从 HTTP 请求体选择排队策略。
+const auxiliarySources = new Set(['chat_title', 'chat_intent', 'memory', 'chat_review', 'agent_learning',
+    'model_capability_probe', 'chat_video_probe']);
+const backgroundSources = new Set(['chat_compaction', 'knowledge_evaluation', 'knowledge_wiki_compile',
+    'data_analysis_semantic_batch', 'data_analysis_semantic_summary', 'policy_review', 'chat_verification']);
+function modelQueueClass(source, background) {
+    if (auxiliarySources.has(source)) return 'auxiliary';
+    if (background || backgroundSources.has(source) || /^(ppt_|presentation_)/.test(source)) return 'background';
+    return 'interactive';
+}
+
+function label(source) {
+    if (sources.has(source)) return sources.get(source);
+    if (/^agent_llm_/.test(source)) return '工作流模型节点';
+    if (/^agent_/.test(source)) return '智能体';
+    if (/^presentation_/.test(source)) return 'PPT 制作';
+    if (/^knowledge_|^rag_/.test(source)) return '知识问答';
+    if (/analysis|financial/.test(source)) return '数据分析';
+    if (/regulation/.test(source)) return '法规问答';
+    return '模型调用';
+}
+
+function view(item, now) {
+    const inferenceMs = item.sentAt == null ? 0 : Math.max(0, now - item.sentAt);
+    return {
+        id: item.id, modelId: item.modelId, modelName: item.modelName, userId: item.userId, username: item.username,
+        taskId: item.taskId, purpose: item.purpose, page: item.page, stage: item.stage, queueClass: item.queueClass, stream: item.stream,
+        startedAt: item.start, queueMs: Math.max(0, (item.admittedAt ?? now) - item.start), inferenceMs,
+        lastDataMs: item.lastData == null ? null : Math.max(0, now - item.lastData),
+        severity: inferenceMs >= 1800000 ? 'critical' : inferenceMs >= 600000 ? 'warning' : 'normal'
+    };
+}
+
+function alert(item, minutes) {
+    if (!active.has(item.id)) return;
+    const data = view(item, Date.now());
+    const critical = minutes === 30;
+    // 沿用现有观测事件和告警通道，不把用户名、任务内容或地址写入告警。
+    void require('./observability').recordObservabilityEvent({
+        type: 'model', source: 'model_request_' + item.modelId, severity: critical ? 'critical' : 'warning',
+        message: critical ? '模型请求已持续 30 分钟，请检查端点运行状态' : '模型请求已持续 10 分钟，仍在等待完成',
+        durationMs: data.inferenceMs, thresholdMs: minutes * 60000,
+        details: { instance, requestId: item.id, modelId: item.modelId, purpose: item.purpose, queueMs: data.queueMs, stage: item.stage }
+    }).catch(error => logger.warn({ code: error.code }, '写入模型等待提示失败'));
+}
+
+function trackModelRequest(model, { signal: parent, user, source, taskId, page, background = false } = {}) {
+    const controller = new AbortController();
+    const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal;
+    const context = getRequestContext();
+    const task = String(taskId || context.runId || '');
+    const item = {
+        id: randomUUID(), start: Date.now(), queueClass: modelQueueClass(source, background), stage: 'global', stream: null, controller, timers: [],
+        userId: Number(user?.id || context.userId) || null, username: String(user?.username || '').slice(0, 80),
+        modelId: Number(model?.id) || null, modelName: String(model?.name || model?.model_name || '').slice(0, 96),
+        purpose: label(source), taskId: /^[\w.:-]{1,128}$/.test(task) ? task : '',
+        page: Number.isSafeInteger(page) && page > 0 ? page : null
+    };
+    const unregisterModelCall = () => {
+        if (!active.delete(item.id)) return;
+        bySignal.delete(signal);
+        signal.removeEventListener('abort', unregisterModelCall);
+        for (const timer of item.timers) clearTimeout(timer);
+    };
+    item.finish = unregisterModelCall;
+    active.set(item.id, item);
+    bySignal.set(signal, item);
+    signal.addEventListener('abort', unregisterModelCall, { once: true });
+    if (signal.aborted) unregisterModelCall();
+    return { signal, queueClass: item.queueClass, finish: unregisterModelCall };
+}
+
+function modelQueueStage(signal, stage) {
+    const item = bySignal.get(signal);
+    if (!item) return;
+    item.stage = stage;
+    item.admittedAt = stage === 'preparing' ? Date.now() : null;
+}
+
+function modelRequestSent(signal, stream) {
+    const item = bySignal.get(signal);
+    if (!item) return;
+    item.stage = 'waiting';
+    item.stream = Boolean(stream);
+    if (item.sentAt != null) return;
+    item.sentAt = Date.now();
+    item.admittedAt ??= item.sentAt;
+    for (const minutes of [10, 30]) {
+        const timer = setTimeout(() => alert(item, minutes), minutes * 60000);
+        timer.unref?.();
+        item.timers.push(timer);
+    }
+}
+
+function modelRequestFinished(signal) {
+    bySignal.get(signal)?.finish();
+}
+
+function modelDataReceived(signal) {
+    const item = bySignal.get(signal);
+    if (!item) return;
+    item.stage = 'streaming';
+    item.lastData = Date.now();
+}
+
+// 任务所有者只能读取自己当前任务的等待提示，不能看到其他请求或管理员操作编号。
+function taskQueueMessage(user, taskId) {
+    if (!user?.id || !taskId) return '';
+    let first, count = 0;
+    for (const item of active.values()) {
+        if (item.userId !== Number(user.id) || item.taskId !== String(taskId) || item.queueClass !== 'background') continue;
+        if (item.stage !== 'global' && item.stage !== 'endpoint') continue;
+        first ||= item;
+        count++;
+    }
+    if (!first) return '';
+    const seconds = Math.floor(Math.max(0, Date.now() - first.start) / 1000);
+    const elapsed = seconds < 60 ? seconds + ' 秒' : Math.floor(seconds / 60) + ' 分 ' + seconds % 60 + ' 秒';
+    const subject = count > 1 ? count + ' 个模型请求' : first.page ? '第 ' + first.page + ' 页' : '模型请求';
+    return subject + '正在排队，' + (count > 1 ? '最长' : '') + '已等待 ' + elapsed + '。有空闲名额后自动继续。';
+}
+
+function listModelRequests(requestedPage = 1) {
+    const now = Date.now();
+    const rows = Array.from(active.values(), item => view(item, now));
+    rows.sort((a, b) => b.inferenceMs - a.inferenceMs || b.queueMs - a.queueMs);
+    const limit = 10;
+    const page = Math.max(1, Math.min(Math.max(1, Math.ceil(rows.length / limit)), Math.floor(Number(requestedPage)) || 1));
+    const queued = rows.filter(row => row.stage === 'global' || row.stage === 'endpoint').length;
+    const warnings = rows.filter(row => row.severity !== 'normal').length;
+    return { instance, total: rows.length, queued, warnings, page, limit, rows: rows.slice((page - 1) * limit, page * limit) };
+}
+
+function stopModelRequest(id) {
+    const item = active.get(id);
+    if (!item) return null;
+    const stopped = view(item, Date.now());
+    item.controller.abort(Object.assign(new Error('管理员已停止本次模型请求。'), {
+        code: 'MODEL_ADMIN_STOPPED', status: 409, statusCode: 409, expose: true
+    }));
+    return stopped;
+}
+
+function adminStop(signal) {
+    return signal?.aborted && signal.reason?.code === 'MODEL_ADMIN_STOPPED' ? signal.reason : null;
+}
+
+module.exports = { trackModelRequest, modelQueueStage, modelRequestSent, modelDataReceived, modelRequestFinished, taskQueueMessage, listModelRequests, stopModelRequest, adminStop };

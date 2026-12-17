@@ -68,10 +68,13 @@
                 maintainer: '批量指派选中维护人',
                 version: '批量处理选中版本',
                 index: '一键重建选中索引',
-                location: '一键重建选中定位'
+                location: '一键重建选中定位',
+                unreliable: '重建选中定位',
+                source: '批量补充来源',
+                expired: '批量复核版本'
             };
             governanceAction.textContent = labels[governanceScope] || '处理选中待办';
-            governanceAction.classList.toggle('hidden', !governanceScope);
+            governanceAction.classList.toggle('hidden', !labels[governanceScope]);
             governanceAction.disabled = locked || !selectedCount;
         }
         const scopeReindexButton = document.getElementById('regulations-reindex-scope-btn');
@@ -193,7 +196,8 @@
     async function runGovernanceBatchAction() {
         const scope = String(state.governanceScope || '');
         if (!scope || !canManage() || !state.batchMode || state.busy || state.batchDeletePending) return;
-        if (['metadata', 'maintainer', 'version'].includes(scope)) {
+        if (!['metadata', 'maintainer', 'version', 'source', 'expired', 'index', 'location', 'unreliable'].includes(scope)) return;
+        if (['metadata', 'maintainer', 'version', 'source', 'expired'].includes(scope)) {
             await ns.openBatchEditDialog?.();
             return;
         }

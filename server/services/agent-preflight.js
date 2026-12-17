@@ -1,7 +1,7 @@
 const { queryOne } = require('../db/client');
 const { getRunnableModelForUserAsync } = require('./models');
 const { formatToolList } = require('./agent-tool-catalog');
-const { assertWorkflowLlmNodesConfigured, resolveAgentWorkflowVersion } = require('./agent-workflows');
+const { assertWorkflowLlmNodesConfigured, resolveAgentWorkflowVersion, normalizeDagInputsPayload } = require('./agent-workflows');
 const { isSuperAdmin } = require('../permissions');
 const { inspectDagContracts } = require('./agent-dag-contracts');
 const { PLANNING_CAPABILITIES, modelGateEnabled, modelGateIssue, planningModelAdmissionIssue } = require('./model-capability-gates');
@@ -86,6 +86,8 @@ async function preflightAgentRun(user, body = {}) {
     if (mcpTools.length > 0 && Number(mcpHealth.error || 0) > 0) warnings.push('工具库存在异常服务，本次任务可能遇到工具调用失败。');
     if (mcpTools.length > 0 && Number(mcpHealth.unchecked || 0) > 0) warnings.push('工具库存在未刷新工具列表的服务，建议先刷新工具缓存。');
     if (runMode === 'dag') {
+        try { dagInputs = normalizeDagInputsPayload(dagInputs); }
+        catch (error) { blockers.push(error.message); }
         const workflowId = body.workflowId || body.workflow_id;
         if (workflowId) {
             try {

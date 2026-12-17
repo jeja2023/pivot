@@ -37,7 +37,7 @@ function parse(response) {
 
 async function call({ modelCfg, user, messages, signal, budget, runId, maxTokens = 12000 }) {
     const adapter = require('../agent-model'), usageRef = {};
-    const content = await adapter.callModelJson(modelCfg, messages, { user, signal, budget, maxTokens, temperature: 0.1, timeoutMs: 120000, usageRef });
+    const content = await adapter.callModelJson(modelCfg, messages, { user, monitorSource: 'policy_review', taskId: runId, signal, budget, maxTokens, temperature: 0.1, usageRef });
     const usage = await adapter.recordAgentModelUsage(user, modelCfg, messages, content, 'policy_review', runId || '', { usageRef, budget, allowBudgetExceeded: true });
     return { content, usage, usageEstimated: !usageRef.usage, truncated: usageRef.truncated, budgetExceeded: usage.budgetExceeded };
 }

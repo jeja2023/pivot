@@ -35,7 +35,7 @@ function resolveChatAgentBudget({ modelCfg = {}, decision = {}, ragEnabled = fal
     if (!knowledgeOnly) {
         const profile = selectChatRoundProfile({ decision, content }), policy = profileRoundPolicy(profile, generalLimit);
         return { profile, policy, segmentMaxSteps: policy.segmentSteps, runMode: profile === 'complex' ? 'deep' : 'standard', history,
-            budget: { max_steps: policy.totalSteps, max_tokens_total: generalLimit, max_runtime_seconds: policy.totalRuntimeSeconds } };
+            budget: { max_steps: policy.totalSteps, max_tokens_total: generalLimit } };
     }
     const recentHistory = history.slice(-6);
     const inputTokens = estimateMessagesTokens([
@@ -45,7 +45,7 @@ function resolveChatAgentBudget({ modelCfg = {}, decision = {}, ragEnabled = fal
     // 简单问答按实际资料量预留少量回合，不按大模型窗口一次分配八轮额度。
     const tokenLimit = Math.min(generalLimit, 131072, Math.max(32768, inputTokens * 3 + 8192));
     return { profile: 'knowledge_qa', policy: profileRoundPolicy('knowledge_qa', tokenLimit), segmentMaxSteps: 6, runMode: 'standard', history: recentHistory,
-        budget: { max_steps: 6, max_tool_calls: 6, max_tokens_total: tokenLimit, max_runtime_seconds: 600 } };
+        budget: { max_steps: 6, max_tool_calls: 6, max_tokens_total: tokenLimit } };
 }
 
 module.exports = { normalizeModelTaskBudget, resolveModelTaskTokenBudget, resolveChatAgentBudget };

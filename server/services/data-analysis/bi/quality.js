@@ -106,7 +106,17 @@ async function checkModelQuality(connection, definition, sources) {
         }
     }
     for (const dimension of definition.dimensions || []) {
-        if (!dimension.granularity) continue;
+        if (!dimension.granularity) {
+            const keys = dimension.memberKeyFields || [dimension.fieldKey];
+            if (keys.length && !keys.includes(dimension.fieldKey)) {
+                const label = field(dimension.nodeId, dimension.fieldKey);
+                const group = keys.map(key => field(dimension.nodeId, key)).join(',');
+                const row = await readQualityCounts(`SELECT COUNT(*) AS n FROM (SELECT 1 FROM ${table(dimension.nodeId)} GROUP BY ${group}
+                    HAVING COUNT(DISTINCT ${label}) + CASE WHEN COUNT(*) > COUNT(${label}) THEN 1 ELSE 0 END > 1) AS conflicts`);
+                if (amount(row.n)) blockers.push({ code: 'ANALYSIS_MODEL_MEMBER_LABEL_CONFLICT', dimensionId: dimension.id, rows: String(row.n), message: '同一成员键对应多个展示值，请核对展示字段和稳定成员键。' });
+            }
+            continue;
+        }
         const raw = field(dimension.nodeId, dimension.fieldKey);
         const parsed = dimensionProjection(raw, dimension, definition.timezone || 'Asia/Shanghai');
         const row = await readQualityCounts(`SELECT COUNT(*) AS invalid_count FROM ${table(dimension.nodeId)} WHERE ${raw} IS NOT NULL AND CAST(${raw} AS VARCHAR) <> '' AND (${parsed}) IS NULL`);

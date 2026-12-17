@@ -20,7 +20,6 @@ const { buildAgentWorkflowDependencyManifest, inspectAgentWorkflowDependencies }
 const { modelGateEnabled, workflowModelCapabilities } = require('./model-capability-gates');
 const { getPrimaryTenantId } = require('./enterprise-access');
 const { isTenantAdmin } = require('./agent-skill-access');
-const { persistWorkflowToolReleaseBindings } = require('./workflow-tool-releases');
 
 /**
  * 工作流访问判定：所有者可读写，共享工作流按部门范围只读可运行。
@@ -48,7 +47,8 @@ async function findOwnedWorkflowRow(workflowId, user) {
 
 function normalizeDagRunInputs(value) {
     if (!value || typeof value !== 'object' || Array.isArray(value)) return {};
-    return Object.fromEntries(Object.entries(value).slice(0, 50).map(([key, item]) => [String(key).trim().slice(0, 80), item]));
+    try { return require('../../client/chat/dag-definition').normalizeRunInputs(value); }
+    catch (error) { throw Object.assign(error, { status: 422, code: 'WORKFLOW_INPUT_INVALID' }); }
 }
 
 function llmNodeInputText(node) {
@@ -244,20 +244,18 @@ async function getAgentWorkflowForUser(workflowId, user) {
 async function listAgentWorkflows(user, options = {}) {
     const searchText = String(options.query || '').trim().toLowerCase();
     const publishedOnly = options.publishedOnly === true;
-    const rows = await workflowRepository.listWorkflowsForUser(user.id, searchText || publishedOnly ? 200 : 100, searchText,
-        { publishedOnly, userUnit: String(user.unit || '').trim() });
-    return (rows || [])
-        .filter(row => assertWorkflowAccess(row, user, false))
-        .filter(row => !searchText || [row.name, row.description, ...(publishedOnly ? [] : [row.current_version, row.published_version])]
-            .filter(value => value !== undefined && value !== null)
-            .join(' ')
-            .toLowerCase()
-            .includes(searchText))
-        .slice(0, 100)
+    const page = Math.min(1000000, Math.max(1, Number.parseInt(options.page, 10) || 1));
+    const limit = Math.min(100, Math.max(1, Number.parseInt(options.limit, 10) || 100));
+    const rows = await workflowRepository.listWorkflowsForUser(user.id, limit, searchText,
+        { publishedOnly, userUnit: String(user.unit || '').trim(), page });
+    const data = (rows || [])
+        .filter(row => row.id && assertWorkflowAccess(row, user, false))
         .map(row => publishedOnly ? {
             id: row.id, name: row.name, description: row.description, owner_name: row.owner_name,
             can_edit: Number(row.user_id) === Number(user.id), published_version: Number(row.published_version)
         } : formatAgentWorkflow(row, user));
+    return options.paginated ? { data, total: Number(rows[0]?.visible_count || 0),
+        publishedCount: Number(rows[0]?.published_count || 0), page, limit } : data;
 }
 
 async function listAgentWorkflowShareOptions(user) {
@@ -320,6 +318,9 @@ async function resolveAgentWorkflowVersion(workflowId, user, version = 'current'
         const pinnedVersion = pinnedPublished
             ? await workflowRepository.getWorkflowVersionByNumber(workflow.id, Number(requested)) : null;
         const pinnedVersionId = pinnedVersion?.id;
+        // 存量发布可能共享秒级时间戳，以主记录为首选，仍须通过原有灰度与版本筛选。
+        const currentIndex = releaseRows.findIndex(item => Number(item.workflow_version_id) === Number(workflow.published_version_id));
+        if (currentIndex > 0) releaseRows.unshift(...releaseRows.splice(currentIndex, 1));
         const selectedRelease = releaseRows.find(release => isReleaseAvailable(release)
             && (!pinnedPublished || Number(release.workflow_version_id) === Number(pinnedVersionId)));
         // 兼容早期已写入 published_version_id、但尚未建立 release 投影记录的历史工作流。
@@ -507,6 +508,13 @@ async function updateAgentWorkflowSharing(workflowId, user, body = {}) {
 }
 
 async function publishAgentWorkflowVersion(workflowId, user, version = 'current', options = {}) {
+    // 兼容原服务入口。发布事务、工具快照和版本前序只由发布服务写入。
+    if (!options.dryRun) {
+        const release = await require('./agent-releases').publishWorkflowRelease(workflowId, user, {
+            ...options, version, fixedEvaluationRequired: options.requireFixedEvaluation === true
+        });
+        return release && await getAgentWorkflowForUser(workflowId, user);
+    }
     const sourceWorkflow = await findWorkflowRow(workflowId);
     const ownerAllowed = sourceWorkflow && assertWorkflowAccess(sourceWorkflow, user, true);
     const tenantOverride = options.allowTenantAdmin === true && isTenantAdmin(user)
@@ -564,21 +572,7 @@ async function publishAgentWorkflowVersion(workflowId, user, version = 'current'
             throw err;
         }
     }
-    if (options.dryRun === true) return resolved;
-    const now = getBeijingTimestamp();
-    await execute(`
-        UPDATE agent_workflows
-        SET published_version_id = ?, published_at = ?, updated_at = ?
-        WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-    `, [resolved.version_id, now, now, resolved.workflow.id, resolved.workflow.user_id]);
-    if (options.skipRelease !== true) try {
-        const release = await queryOne(`INSERT INTO agent_workflow_releases (workflow_id, workflow_version_id, rollout_scope, rollout_percent, target_user_ids, target_units, status, published_by, published_at) VALUES (?, ?, 'personal', 100, '[]'::jsonb, '[]'::jsonb, 'published', ?, ?) ON CONFLICT(workflow_id, workflow_version_id) DO UPDATE SET status = 'published', rollout_percent = 100, published_by = excluded.published_by, published_at = excluded.published_at RETURNING id`, [resolved.workflow.id, resolved.version_id, user.id, now]);
-        if (release?.id) await persistWorkflowToolReleaseBindings(release.id, resolved.dagSpec);
-    } catch (releaseError) {
-        releaseError.code = releaseError.code || 'WORKFLOW_RELEASE_RECORD_FAILED';
-        throw releaseError;
-    }
-    return await getAgentWorkflowForUser(resolved.workflow.id, user) || { ...resolved.workflow, published_version_id: resolved.version_id, published_version: resolved.version };
+    return resolved;
 }
 
 async function listAgentWorkflowVersions(workflowId, user) {

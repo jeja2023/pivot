@@ -392,7 +392,7 @@ test('原文件、任务、计划或工作流删除后，需要我处理、继�
     // 执行各类原文件/任务/工作流删除
     await execute('UPDATE agent_runs SET deleted_at = NOW() WHERE id = ?', [deletedRunId]);
     await execute('UPDATE agent_workflows SET deleted_at = NOW() WHERE id = ?', [workflowId]);
-    await deleteOfficialWritingDocument(user, officialClientId);
+    await deleteOfficialWritingDocument(user, officialClientId, 1);
     await execute(`UPDATE tool_tasks SET result_json = '{"library":{"archived":true}}'::jsonb WHERE id = ?`, [masterTaskId]);
     await execute('UPDATE presentation_native_documents SET deleted_at = NOW() WHERE id = ?', [nativeDocId]);
 

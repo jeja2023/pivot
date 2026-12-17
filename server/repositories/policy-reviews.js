@@ -1,6 +1,7 @@
 'use strict';
 
 const { query, queryOne, transaction } = require('../db/client');
+const { articleInForce } = require('../services/regulations/eligibility');
 const { TOOL, invalid } = require('../services/policy-review/contract');
 const json = value => typeof value === 'string' ? JSON.parse(value) : value || {};
 const present = row => row ? { ...row, input_request: json(row.input_request), result_json: json(row.result_json) } : null;
@@ -33,8 +34,10 @@ function claim(user, id, lease) {
 }
 
 function renew(user, id, lease) {
-    return queryOne(`UPDATE tool_tasks SET result_json=result_json||jsonb_build_object('_leaseUntil',extract(epoch from NOW())+180)
-        WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND expires_at>NOW() AND result_json->>'_lease'=? RETURNING id`, [id, user.id, TOOL, lease]);
+    return queryOne(`UPDATE tool_tasks SET result_json=result_json||jsonb_build_object('_leaseUntil',extract(epoch from NOW())+180),
+        expires_at=NOW()+INTERVAL '2 hours'
+        WHERE id=? AND user_id=? AND tool_name=? AND status='working' AND expires_at>NOW() AND result_json->>'_lease'=?
+          AND (result_json->>'_leaseUntil')::numeric>extract(epoch from NOW()) RETURNING id`, [id, user.id, TOOL, lease]);
 }
 
 function progress(user, id, lease, result, status = 'working', error = '') {
@@ -76,10 +79,10 @@ async function edit(user, id, version, update) {
 
 async function actor(userId) { return queryOne('SELECT id,username,unit,role,status,deleted_at FROM users WHERE id=?', [userId]); }
 async function parent(user, id) { return queryOne('SELECT status,deleted_at,max_token_budget,total_tokens,budget_config,started_at,timeout_ms FROM agent_runs WHERE id=? AND user_id=?', [id, user.id]); }
-async function clauses(documentId, versionId) {
+async function clauses(documentId, versionId, asOf) {
     return query(`SELECT a.id,a.document_id,a.version_id,a.article_label,a.article_title,a.heading_path,a.content,
         (SELECT MIN(page_number) FROM regulation_article_locations l WHERE l.article_id=a.id AND l.confidence>=0.8) AS page_number
-        FROM regulation_articles a WHERE a.document_id=? AND a.version_id=? ORDER BY a.sort_order,a.id LIMIT 161`, [documentId, versionId]);
+        FROM regulation_articles a WHERE a.document_id=? AND a.version_id=? AND ${articleInForce('COALESCE(?::date, CURRENT_DATE)')} ORDER BY a.sort_order,a.id LIMIT 161`, [documentId, versionId, asOf || null]);
 }
 
 async function attachArtifact(client, artifactId, runId, userId) {

@@ -29,12 +29,12 @@ const {
     buildAiContext,
     buildChart,
     compareDatasets,
-    exportDataset,
+    exportDataset, exportDatasetCsv,
     getDatasetDetail,
     getDatasetForUser,
     getDatasetSummary,
     importDataset, importFromDatabase, listDatasetArtifacts, listDatasets,
-    recordArtifact, redactAnalysisRows, runPivot, runSummary, runUserQuery,
+    recordArtifact, runPivot, runSummary, runUserQuery,
     softDeleteDataset, updateDataset,
     createSemanticAnalysisJob, getSemanticJobDetail, listSemanticAnalysisJobs,
     retrySemanticAnalysisJob, cancelSemanticAnalysisJob,
@@ -67,7 +67,6 @@ const {
 const ANALYSIS_AGENT_MAX_STEPS = Math.max(1, Math.min(5, Number.parseInt(process.env.DATA_ANALYSIS_AGENT_MAX_STEPS || '3', 10) || 3));
 const ANALYSIS_AGENT_MAX_CALLS = Math.max(ANALYSIS_AGENT_MAX_STEPS, Math.min(6, Number.parseInt(process.env.DATA_ANALYSIS_AGENT_MAX_CALLS || String(ANALYSIS_AGENT_MAX_STEPS + 1), 10) || ANALYSIS_AGENT_MAX_STEPS + 1));
 const ANALYSIS_AGENT_MAX_OUTPUT_TOKENS = Math.max(256, Math.min(2400, Number.parseInt(process.env.DATA_ANALYSIS_AGENT_MAX_OUTPUT_TOKENS || '1200', 10) || 1200));
-const ANALYSIS_AGENT_CALL_TIMEOUT_MS = Math.max(5000, Number.parseInt(process.env.DATA_ANALYSIS_AGENT_CALL_TIMEOUT_MS || '60000', 10) || 60000);
 function buildAnalysisAgentSystemPrompt(context) {
     return [
         '你是数据分析工作台的智能分析师，可以调用工具查询真实数据、生成图表，再据此回答。',
@@ -154,8 +153,7 @@ async function runDataAnalysisAgent({ req, res, logAction }) {
             maxTokens: ANALYSIS_AGENT_MAX_OUTPUT_TOKENS,
             maxOutputTokensCap: ANALYSIS_AGENT_MAX_OUTPUT_TOKENS,
             temperature: 0.2,
-            signal: abortController.signal,
-            timeout: ANALYSIS_AGENT_CALL_TIMEOUT_MS
+            signal: abortController.signal
         });
         return result.content;
     };
@@ -191,11 +189,11 @@ async function runDataAnalysisAgent({ req, res, logAction }) {
                         ...datasetColumns,
                         ...result.columns.map(column => ({ key: column, name: column }))
                     ];
-                    const safeRows = redactAnalysisRows(result.rows.slice(0, 30), observedColumns);
-                    observation = JSON.stringify({ columns: result.columns, rows: safeRows, rowCount: result.rowCount, truncated: result.truncated, sensitiveDataRedacted: true });
-                    hasQueryEvidence = true;
-                    evidence.push({ sql, columns: result.columns, rowCount: result.rowCount, truncated: result.truncated });
-                    steps.push({ tool: 'run_sql', input: { sql }, summary: `返回 ${result.rowCount} 行`, status: 'success' });
+                    const observed = require('../../services/data-analysis/query-observation').queryObservation(result, observedColumns);
+                    observation = observed.observation;
+                    hasQueryEvidence = hasQueryEvidence || observed.scope.visibleRows > 0 || result.rowCount === 0;
+                    evidence.push({ sql, columns: result.columns, ...observed.scope });
+                    steps.push({ tool: 'run_sql', input: { sql }, summary: `返回 ${result.rowCount} 行，模型可见 ${observed.scope.visibleRows} 行`, status: 'success' });
                 } else if (plan.tool === 'make_chart') {
                     const result = await buildChart(userId, datasetId, plan.input || {});
                     charts.push(result.chart);
@@ -499,8 +497,13 @@ function createAppsRouter({ authMiddleware, logAction, uploadLimiter, upload }) 
         res.json(result);
     }));
     router.post('/apps/data-analysis/compare/export', authMiddleware, asyncHandler(async (req, res) => {
-        const { exportCompareExcel } = require('../../services/data-analysis');
-        const buffer = exportCompareExcel(req.body || {});
+        const { exportComparison } = require('../../services/data-analysis');
+        res.setHeader('Cache-Control', 'private, no-store');
+        const buffer = await exportComparison(req.user, req.body || {}, file => new Promise((resolve, reject) => {
+            res.download(file, 'data_compare.csv', { dotfiles: 'allow' }, error => error ? reject(error) : resolve());
+        }));
+        logAction(req, '数据分析-导出比对结果', `格式: ${buffer ? 'xlsx' : 'csv'}`);
+        if (!buffer) return;
         res.setHeader('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet');
         res.setHeader('Content-Disposition', 'attachment; filename="data_compare.xlsx"');
         res.send(buffer);
@@ -579,15 +582,15 @@ function createAppsRouter({ authMiddleware, logAction, uploadLimiter, upload }) 
         res.json({ success: true, job });
     }));
     router.get('/apps/data-analysis/datasets/:id/export.csv', authMiddleware, asyncHandler(async (req, res) => {
-        const exported = await exportDataset(req.user.id, req.params.id, 'csv');
+        const exported = await exportDatasetCsv(req.user.id, req.params.id);
         logAction(req, '数据分析-导出 CSV', `数据集: ${req.params.id}`);
-        res.download(exported.filePath, exported.fileName);
+        res.download(exported.filePath, exported.fileName, { dotfiles: 'allow', headers: { 'Cache-Control': 'private, no-store' } });
     }));
     router.get('/apps/data-analysis/datasets/:id/export', authMiddleware, asyncHandler(async (req, res) => {
         const format = String(req.query.format || 'csv').toLowerCase();
         const exported = await exportDataset(req.user.id, req.params.id, format);
         logAction(req, '数据分析-导出数据', `数据集: ${req.params.id}，格式: ${format}`);
-        res.download(exported.filePath, exported.fileName);
+        res.download(exported.filePath, exported.fileName, { dotfiles: 'allow', headers: { 'Cache-Control': 'private, no-store' } });
     }));
 
     router.post('/apps/data-analysis/import-database', authMiddleware, asyncHandler(async (req, res) => {

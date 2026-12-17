@@ -22,7 +22,7 @@ function authorize(user, modelId, definition, { all = false, query = null, write
     require('./migration').comparisonRequired(definition, comparison, required);
     return trx => authorization.authorize(trx, { userId: user.id, modelId, definition, required, write });
 }
-function checkRecord(row) { return { id: row.id, modelId: row.model_id, status: row.status, complete: row.complete, semanticHash: row.semantic_hash, manifestId: row.manifest_id, report: jsonParse(row.report_json, {}), createdAt: row.created_at, completedAt: row.completed_at, draftRevision: Number(row.draft_revision) }; }
+function checkRecord(row) { return { id: row.id, modelId: row.model_id, publishedVersion: row.published_version == null ? null : Number(row.published_version), status: row.status, complete: row.complete, semanticHash: row.semantic_hash, manifestId: row.manifest_id, report: jsonParse(row.report_json, {}), createdAt: row.created_at, completedAt: row.completed_at, draftRevision: Number(row.draft_revision) }; }
 function jobRecord(row) { return { id: row.id, modelId: row.model_id, executionKind: row.execution_kind, publishedVersion: row.published_version === null ? null : Number(row.published_version), manifestId: row.manifest_id, status: row.status, progress: Number(row.progress), attempts: Number(row.attempts), lastError: row.last_error,
     createdAt: row.created_at, startedAt: row.started_at, completedAt: row.completed_at, executionMetrics: row.execution_metrics_json || {}, resultExpired: Boolean(row.result_metadata_json?.resultExpired), result: row.result_metadata_json?.resultExpired ? null : row.status === 'succeeded' && !row.check_id ? jsonParse(row.result_metadata_json, {}) : row.status === 'succeeded' && row.execution_kind === 'model_trial' ? jsonParse(row.result_metadata_json, {}) : null }; }
 
@@ -40,12 +40,16 @@ async function createModelCheck({ user, modelId, body }) {
 }
 
 async function getModelCheck(user, modelId, checkId) {
-    await modelForUser(user, modelId, { write: true });
+    const model = await modelForUser(user, modelId, { write: true });
     const checked = await repository.check(user.id, modelId, checkId);
     if (!checked) throw biError('ANALYSIS_MODEL_CHECK_NOT_FOUND', '模型检查不存在或无权访问。', 404);
     await transaction(authorize(user, modelId, checked.definition_json, { all: true, write: true, comparison: checked.comparison_json?.migrationComparison }));
     const required = require('./migration').comparisonRequired(checked.definition_json, checked.comparison_json?.migrationComparison, allRequired(checked.definition_json));
-    return protect(checkRecord(checked), { userId: user.id, modelId, definition: checked.definition_json, required,
+    const result = checkRecord(checked);
+    if (model.scope === 'shared' && result.status === 'passed' && result.publishedVersion === null && result.draftRevision === Number(model.version)) {
+        result.approvedReviews = await require('../../../repositories/analysis-model-sharing').approvedForCheck(model, checked);
+    }
+    return protect(result, { userId: user.id, modelId, definition: checked.definition_json, required,
         beforeSend: (_trx, current) => { if (Number(current.model.user_id) !== Number(user.id)) throw biError('ANALYSIS_MODEL_CHECK_NOT_FOUND', '模型检查不存在或无权访问。', 404); } });
 }
 
@@ -79,7 +83,7 @@ async function createModelQuery({ user, modelId, body, trial = false }) {
     let definition, semanticHash, manifestId, resolveInput = null, checkId = null;
     if (trial) {
         const checked = await repository.check(user.id, modelId, normalized.checkId);
-        if (!checked || checked.status !== 'passed' || !checked.complete || checked.semantic_hash !== model.semantic_hash || Number(checked.draft_revision) !== normalized.expectedVersion) throw biError('ANALYSIS_MODEL_CHECK_REQUIRED', '草稿试算需要对应当前修订的完整检查。', 409);
+        if (!checked || checked.published_version != null || checked.rules_hash !== canonicalHash(BI_POLICY) || checked.status !== 'passed' || !checked.complete || checked.semantic_hash !== model.semantic_hash || Number(checked.draft_revision) !== normalized.expectedVersion) throw biError('ANALYSIS_MODEL_CHECK_REQUIRED', '草稿试算需要对应当前修订的完整检查。', 409);
         definition = checked.definition_json; semanticHash = checked.semantic_hash; manifestId = checked.manifest_id; checkId = checked.id;
     } else {
         const published = await modelRepository.version(modelId, normalized.publishedVersion);
@@ -117,7 +121,12 @@ async function getModelJob(user, jobId) {
     }
     const required = options.all ? allRequired(definition) : requiredFields(definition, options.query).fields;
     require('./migration').comparisonRequired(definition, options.comparison, required);
-    return protect(jobRecord(row), { userId: user.id, modelId: row.model_id, definition, required,
+    const job = jobRecord(row);
+    if (job.result?.dataTimes) {
+        job.stale = require('./source-metadata').dataIsStale(job.result.dataTimes, definition.maxStaleness);
+        job.result = { ...job.result, stale: job.stale, computedAt: job.result.cache?.computedAt || job.completedAt };
+    }
+    return protect(job, { userId: user.id, modelId: row.model_id, definition, required,
         beforeSend: trx => require('../../../repositories/analysis-authorized-delivery').job(trx, row, definition.nodes.length) });
 }
 

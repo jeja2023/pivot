@@ -188,7 +188,7 @@
         }
         if (kind === 'select') {
             return {
-                columns: upstreamCols.slice(0, 60).map(col => ({ field: col, alias: '', enabled: true })),
+                columns: upstreamCols.map(col => ({ field: col, alias: '', enabled: true })),
                 deduplicate: false,
                 sortField: '',
                 sortDirection: 'asc'
@@ -288,7 +288,7 @@
 
         if (targetFlow.kind === 'select' && !(targetFlow.config.columns || []).length) {
             const cols = inferNodeColumns(fromNodeId);
-            targetFlow.config.columns = cols.slice(0, 60).map(col => ({ field: col, alias: '', enabled: true }));
+            targetFlow.config.columns = cols.map(col => ({ field: col, alias: '', enabled: true }));
         }
         if (targetFlow.kind === 'join' && currentInputs.length === 1) {
             const leftCols = inferNodeColumns(currentInputs[0].fromNodeId);
@@ -536,7 +536,7 @@
                 <div class="modeling-multi-head">
                     <span class="modeling-field-label">分组字段 (GROUP BY，可多选，不选则汇总全表)</span>
                     <div class="modeling-multi-actions">
-                        <button class="btn-secondary" type="button" data-modeling-multi-action="all" data-modeling-multi-limit="12"${dis}>全选</button>
+                        <button class="btn-secondary" type="button" data-modeling-multi-action="all" data-modeling-multi-limit="12"${dis}>选前12项</button>
                         <button class="btn-secondary" type="button" data-modeling-multi-action="clear"${dis}>清空</button>
                     </div>
                 </div>
@@ -565,7 +565,7 @@
             const knownMap = new Map((cfg.columns || []).map(item => [item.field, item]));
             const mergedList = [
                 ...(cfg.columns || []),
-                ...firstCols.filter(col => !knownMap.has(col)).map(col => ({ field: col, alias: '', enabled: true }))
+                ...firstCols.filter(col => !knownMap.has(col)).map(col => ({ field: col, alias: '', enabled: !knownMap.size }))
             ];
             return `<div class="modeling-checkbox-row">
                 <label class="modeling-checkbox"><input type="checkbox" data-flow-prop="deduplicate"${cfg.deduplicate ? ' checked' : ''}${dis}><span>整行去重 (DISTINCT)</span></label>
@@ -584,7 +584,7 @@
                 </label>
             </div>
             <div class="modeling-drawer-subhead">
-                <span>输出列勾选与重命名</span>
+                <span>输出列勾选与重命名（最多 120 列）</span>
                 <button class="btn-secondary modeling-mini-btn" type="button" data-flow-sync-cols${dis}>同步上游字段</button>
             </div>
             <div class="modeling-flow-list modeling-select-col-list">
@@ -750,6 +750,11 @@
             if (t.hasAttribute('data-flow-join-right')) node.config.keyPairs[idx].rightField = t.value;
             handled = true;
         } else if (t.hasAttribute('data-flow-agg-groups')) {
+            if (t.selectedOptions.length > 12) {
+                for (const option of t.options) option.selected = node.config.groupBy.includes(option.value);
+                app.toast('当前节点最多选择 12 个分组字段。', 'warning');
+                return true;
+            }
             node.config.groupBy = Array.from(t.selectedOptions || [], opt => opt.value);
             handled = true;
         } else if (t.hasAttribute('data-flow-agg-fn') || t.hasAttribute('data-flow-agg-field') || t.hasAttribute('data-flow-agg-alias') || t.hasAttribute('data-flow-agg-type')) {
@@ -810,6 +815,7 @@
         const node = getFlowNode(state.selectedNodeId);
         if (!node) return false;
         if (event.target.closest('[data-flow-add-cond]')) {
+            if (node.config.conditions?.length >= 20) throw new Error('当前节点最多添加 20 项筛选条件。');
             node.config.conditions = [...(node.config.conditions || []), { field: '', operator: 'eq', value: '' }];
             m.changed(); m.render(); return true;
         }
@@ -821,6 +827,7 @@
         }
         if (event.target.closest('[data-flow-add-formula]')) {
             const idx = (node.config.fields || []).length + 1;
+            if (node.config.fields?.length >= 20) throw new Error('当前节点最多添加 20 项计算字段。');
             node.config.fields = [...(node.config.fields || []), { name: `计算列_${idx}`, expression: '' }];
             m.changed(); m.render(); return true;
         }
@@ -831,6 +838,7 @@
             m.changed(); m.render(); return true;
         }
         if (event.target.closest('[data-flow-add-join]')) {
+            if (node.config.keyPairs?.length >= 6) throw new Error('当前节点最多添加 6 项复合关联键。');
             node.config.keyPairs = [...(node.config.keyPairs || []), { leftField: '', rightField: '' }];
             m.changed(); m.render(); return true;
         }
@@ -841,6 +849,7 @@
             m.changed(); m.render(); return true;
         }
         if (event.target.closest('[data-flow-add-agg]')) {
+            if (node.config.aggregations?.length >= 20) throw new Error('当前节点最多添加 20 项汇总指标。');
             node.config.aggregations = [...(node.config.aggregations || []), { field: '', fn: 'sum', alias: '' }];
             m.changed(); m.render(); return true;
         }
@@ -852,7 +861,8 @@
         }
         if (event.target.closest('[data-flow-sync-cols]')) {
             const upCols = inferNodeColumns(getIncomingNodeIds(node.id)[0] || '');
-            node.config.columns = upCols.slice(0, 120).map(col => ({ field: col, alias: '', enabled: true }));
+            const previous = new Map((node.config.columns || []).map(column => [column.field, column]));
+            node.config.columns = upCols.map(col => previous.get(col) || { field: col, alias: '', enabled: true });
             m.changed(); m.render(); return true;
         }
         return false;

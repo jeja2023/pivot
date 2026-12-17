@@ -7,7 +7,6 @@
                     <p id="apps-workspace-desc">打开面向具体业务场景的工作台，常用能力会沉淀在这里，而不是挤在侧栏里。</p>
                 </div>
                 <div class="apps-workspace-actions">
-                    <button id="apps-published-workflows" class="btn-secondary" type="button">使用已发布工作流</button>
                     <button id="apps-back-btn" class="btn-secondary hidden" type="button">返回应用中心</button>
                     <button id="apps-modal-close" class="btn-secondary workspace-modal-close" type="button">关闭</button>
                 </div>
@@ -15,9 +14,42 @@
             <div class="workspace-modal-body apps-workspace-body">
                 <div id="apps-workbench-state" class="apps-workbench-state" role="status" aria-live="polite" aria-atomic="true" hidden></div>
                 <div id="apps-home-view" class="apps-home-view">
-                    <div class="workspace-panel apps-panel">
-                        <div id="apps-grid" class="apps-catalog" aria-live="polite"></div>
-                        <div id="apps-empty" class="apps-empty hidden" role="status" aria-live="polite">暂无可用应用</div>
+                    <div class="apps-hub-layout">
+                        <aside class="apps-sidebar" aria-label="应用分类导航">
+                            <div class="apps-sidebar-section-label">专业应用</div>
+                            <nav id="apps-category-nav" class="apps-category-nav" aria-label="按业务分类筛选"></nav>
+                            <div class="apps-sidebar-divider" aria-hidden="true"></div>
+                            <div class="apps-sidebar-section-label">自动化能力</div>
+                            <div class="apps-sidebar-workflows">
+                                <button id="apps-nav-workflows" class="btn-secondary apps-nav-item" type="button" data-app-category="__workflows__">
+                                    <span class="apps-nav-label">已发布工作流</span>
+                                    <span id="apps-workflows-nav-count" class="apps-nav-count">0</span>
+                                </button>
+                            </div>
+                        </aside>
+                        <div class="apps-main-stage">
+                            <div class="apps-hub-toolbar">
+                                <div class="apps-search-box">
+                                    <input id="apps-search-input" class="form-input" type="search" placeholder="搜索专业应用、能力标签或已发布工作流" aria-label="搜索应用和已发布工作流" autocomplete="off">
+                                </div>
+                                <div class="apps-toolbar-meta">
+                                    <span id="apps-filter-summary" class="apps-filter-summary" role="status"></span>
+                                    <button id="apps-filter-clear" class="btn-secondary apps-filter-clear" type="button" hidden>清除筛选</button>
+                                </div>
+                            </div>
+                            <div id="apps-panel-wrap" class="workspace-panel apps-panel">
+                                <div id="apps-grid" class="apps-catalog" aria-live="polite"></div>
+                                <div id="apps-empty" class="apps-empty hidden" role="status" aria-live="polite">暂无可用应用</div>
+                            </div>
+                            <section id="apps-workflows-section" class="apps-workflows-section" aria-labelledby="apps-workflows-heading">
+                                <div class="apps-section-head">
+                                    <h3 id="apps-workflows-heading">已发布工作流<span id="apps-workflows-count" class="apps-category-count">0</span></h3>
+                                    <button id="apps-workflows-more" class="btn-secondary apps-workflows-more-btn" type="button">查看全部</button>
+                                </div>
+                                <div id="apps-workflows-grid" class="apps-workflows-grid" aria-live="polite"></div>
+                                <div id="apps-workflows-empty" class="apps-workflows-empty hidden" role="status"></div>
+                            </section>
+                        </div>
                     </div>
                 </div>
 
@@ -106,7 +138,7 @@
                             <div class="modal workspace-modal official-writing-draft-dialog">
                                 <div class="workspace-modal-header official-writing-draft-dialog-head">
                                     <h3 id="official-writing-draft-modal-title">AI全文起草</h3>
-                                    <p id="official-writing-draft-modal-desc">输入起草要求后，AI 会直接写入正文稿。</p>
+                                    <p id="official-writing-draft-modal-desc">输入起草要求后，先核对 AI 预览，采纳后再写入正文。</p>
                                 </div>
                                 <form id="official-writing-draft-form" class="official-writing-draft-form">
                                     <label class="official-writing-draft-model-selector" for="official-writing-draft-model">
@@ -382,7 +414,10 @@
                                 <label for="official-writing-requirements">AI 处理要求</label><input id="official-writing-requirements" class="form-input">
                             </fieldset>
                                                 <fieldset class="official-writing-elements-group">
-                                                    <legend>版头</legend><label for="official-writing-meta-title-breaks">标题分行（可选）</label><textarea id="official-writing-meta-title-breaks" class="form-input" rows="3" placeholder="默认按梯形或菱形分行；可仅调整换行位置，保持词意完整"></textarea>
+                                                    <legend>版头</legend>
+                                                    <label for="official-writing-meta-document-title">独立标题（可选）</label>
+                                                    <input id="official-writing-meta-document-title" class="form-input" maxlength="240" placeholder="正文未含标题时填写，留空使用正文首行">
+                                                    <label for="official-writing-meta-title-breaks">标题分行（可选）</label><textarea id="official-writing-meta-title-breaks" class="form-input" rows="3" placeholder="默认按梯形或菱形分行；可仅调整换行位置，保持词意完整"></textarea>
                                                     <label for="official-writing-meta-issuing-org">发文机关</label><input id="official-writing-meta-issuing-org" class="form-input" maxlength="250" placeholder="红头版式使用的发文机关">
                                                     <label for="official-writing-meta-signoff">落款单位</label><input id="official-writing-meta-signoff" class="form-input" maxlength="250" placeholder="未填时从正文末尾识别">
                                                     <label for="official-writing-meta-issued-at">成文日期</label><input id="official-writing-meta-issued-at" class="form-input" type="date">

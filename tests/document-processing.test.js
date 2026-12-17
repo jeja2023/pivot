@@ -81,6 +81,12 @@ async function createSamplePdf(filePath, labels = ['Sample PDF']) {
     fs.writeFileSync(filePath, await pdf.save());
 }
 
+async function createScanPdf(filePath, count) {
+    const pdf = await PDFDocument.create();
+    for (let i = 0; i < count; i++) pdf.addPage([320, 240]).drawRectangle({ x: 10 + i, y: 80, width: 120, height: 25 });
+    fs.writeFileSync(filePath, await pdf.save());
+}
+
 async function createFormPdf(filePath) {
     const pdf = await PDFDocument.create();
     const page = pdf.addPage([320, 240]);
@@ -1048,7 +1054,7 @@ test('OCR 按明确页范围建立完整处理计划，不会静默遗漏页面'
     fs.mkdirSync(tempDir, { recursive: true });
     const sourcePath = path.join(tempDir, `source-${suffix}.pdf`);
     const settingKey = DOCUMENT_PROCESSING_SETTING_KEYS.serviceUrl;
-    await createSamplePdf(sourcePath, ['Page 1', 'Page 2', 'Page 3', 'Page 4', 'Page 5']);
+    await createScanPdf(sourcePath, 5);
     let calls = 0;
     const server = nodeHttp.createServer((req, res) => {
         if (req.url === '/health') {
@@ -1131,7 +1137,8 @@ test('OCR 人工修订创建新内容版本，旧块不会冒充新版坐标结�
         assert.equal(revised.pages[0].text, '人工修订文本');
         assert.equal(revised.pages[0].alignmentStatus, 'unaligned');
         assert.equal(revised.blocks[0].alignmentStatus, 'unaligned');
-        assert.equal(revised.blocks[0].effectiveText, '原始识别文本');
+        assert.equal(revised.blocks[0].effectiveText, '');
+        assert.equal(revised.blocks[0].rawText, '原始识别文本');
         const next = await createJobExport({ userId, jobId, format: 'txt', sourceModule: 'ocr_app' });
         const oldText = fs.readFileSync((await getOutputDownload({ userId, outputId: original.id, sourceModule: 'ocr_app' })).filePath, 'utf8');
         const nextText = fs.readFileSync((await getOutputDownload({ userId, outputId: next.id, sourceModule: 'ocr_app' })).filePath, 'utf8');
@@ -1353,7 +1360,7 @@ test('OCR 失败页重试只补处理失败页面并保留已完成页面', asyn
     const sourcePath = path.join(tempDir, 'two-pages.pdf');
     const settingKey = DOCUMENT_PROCESSING_SETTING_KEYS.serviceUrl;
     fs.mkdirSync(tempDir, { recursive: true });
-    await createSamplePdf(sourcePath, ['Page one', 'Page two']);
+    await createScanPdf(sourcePath, 2);
     let calls = 0;
     const server = nodeHttp.createServer((req, res) => {
         req.resume();
@@ -1538,7 +1545,7 @@ test('OCR 请求仍在运行时租约到期，不会启动重复识别', async (
     const sourcePath = path.join(tempDir, 'page.pdf');
     const settingKey = DOCUMENT_PROCESSING_SETTING_KEYS.serviceUrl;
     fs.mkdirSync(tempDir, { recursive: true });
-    await createSamplePdf(sourcePath, ['Page one']);
+    await createScanPdf(sourcePath, 1);
     let release;
     let received;
     let calls = 0;
@@ -1592,7 +1599,7 @@ test('锁连接中断后重领任务，旧 OCR 迟到结果不能覆盖新结果
     const sourcePath = path.join(tempDir, 'page.pdf');
     const settingKey = DOCUMENT_PROCESSING_SETTING_KEYS.serviceUrl;
     fs.mkdirSync(tempDir, { recursive: true });
-    await createSamplePdf(sourcePath, ['Page one']);
+    await createScanPdf(sourcePath, 1);
     let release;
     let received;
     let calls = 0;
@@ -1658,7 +1665,7 @@ test('OCR 所有者可分派复核人，受指派用户仅能访问并保存该�
         assert.equal(assignments.length, 1);
         const detail = await getJobDetail({ userId: reviewerId, jobId, sourceModule: 'ocr_app' });
         assert.equal(detail.job.id, jobId);
-        const saved = await savePageReview({ userId: reviewerId, pageId, revisedText: '复核后的文本', expectedRevision: 1, sourceModule: 'ocr_app' });
+        const saved = await savePageReview({ userId: reviewerId, pageId, revisedText: '复核后的文本', lowConfidenceConfirmed: true, expectedRevision: 1, sourceModule: 'ocr_app' });
         assert.equal(saved.pages[0].text, '复核后的文本');
         const assignment = db.prepare('SELECT status FROM document_review_assignments WHERE job_id = ? AND reviewer_user_id = ?').get(jobId, reviewerId);
         assert.equal(assignment.status, 'in_review');
@@ -1685,12 +1692,15 @@ test('OCR 双人复核要求两位同单位已分派复核人各自保存后确�
     const pageId = db.prepare(`INSERT INTO document_pages (user_id, file_id, job_id, page_number, text, raw_text, text_length, ocr_status, processing_state, created_at, updated_at) VALUES (?, ?, ?, 1, '双人原文', '双人原文', 4, 'needs_review', 'succeeded', now(), now()) RETURNING id`).get(ownerId, fileId, jobId).id;
     try {
         await assignReviewers({ ownerUserId: ownerId, jobId, reviewerUserIds: [firstId, secondId] });
-        await savePageReview({ userId: firstId, pageId, revisedText: '甲复核', expectedRevision: 1, sourceModule: 'ocr_app' });
+        await savePageReview({ userId: firstId, pageId, revisedText: '甲复核', lowConfidenceConfirmed: true, expectedRevision: 1, sourceModule: 'ocr_app' });
         const firstComplete = await completeReview({ userId: firstId, jobId });
         assert.equal(firstComplete.doubleConfirmed, false);
-        await savePageReview({ userId: secondId, pageId, revisedText: '乙复核', expectedRevision: 2, sourceModule: 'ocr_app' });
+        await savePageReview({ userId: secondId, pageId, revisedText: '乙复核', lowConfidenceConfirmed: true, expectedRevision: 2, sourceModule: 'ocr_app' });
         const secondComplete = await completeReview({ userId: secondId, jobId });
-        assert.equal(secondComplete.doubleConfirmed, true);
+        assert.equal(secondComplete.doubleConfirmed, false);
+        await assert.rejects(() => completeReview({ userId: firstId, jobId }), { code: 'OCR_REVIEW_NO_PAGE_CHANGES' });
+        await savePageReview({ userId: firstId, pageId, revisedText: '乙复核', lowConfidenceConfirmed: true, expectedRevision: 3, sourceModule: 'ocr_app' });
+        assert.equal((await completeReview({ userId: firstId, jobId })).doubleConfirmed, true);
         assert.equal((await getJobDetail({ userId: ownerId, jobId })).job.reviewState, 'reviewed');
     } finally {
         cleanupDocumentProcessingRows(ownerId);

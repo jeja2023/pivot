@@ -1,20 +1,24 @@
 <section id="tab-content-global-params" class="admin-tab-content admin-only hidden global-params-tab">
-    <div class="settings-page-head">
-        <div>
-            <h3>全局参数</h3>
-            <p data-runtime-status role="status">正在读取运行配置…</p>
+    <div class="runtime-sticky-header">
+        <div class="settings-page-head">
+            <div class="runtime-head-title">
+                <h3>全局参数</h3>
+                <p data-runtime-status data-state="ready" role="status">正在读取运行配置…</p>
+            </div>
+            <div class="settings-page-actions">
+                <button type="button" id="runtime-history" class="btn-secondary" title="查看运行配置的审计日志">变更记录</button>
+                <button type="button" id="runtime-settings-page-refresh" class="btn-secondary">刷新</button>
+                <button type="button" id="runtime-discard" class="btn-secondary" hidden>放弃更改</button>
+                <button type="button" id="runtime-settings-page-save" class="btn-primary super-admin-only hidden" disabled>保存更改</button>
+            </div>
         </div>
-        <div class="settings-page-actions">
-            <button type="button" id="runtime-history" class="btn-secondary" title="查看运行配置的审计日志">变更记录</button>
-            <button type="button" id="runtime-settings-page-refresh" class="btn-secondary">刷新</button>
-            <button type="button" id="runtime-discard" class="btn-secondary" hidden>放弃更改</button>
-            <button type="button" id="runtime-settings-page-save" class="btn-primary super-admin-only hidden" disabled>保存更改</button>
+        <div class="runtime-tools">
+            <div class="runtime-search-box">
+                <input type="search" id="runtime-search" class="form-input" placeholder="搜索参数名称、说明或配置键" aria-label="搜索全部参数">
+            </div>
+            <label class="runtime-filter-chip"><input type="checkbox" id="runtime-changes"> <span>仅看已修改</span> <span id="runtime-count" class="runtime-count-badge">0</span></label>
+            <button type="button" id="runtime-clear" class="btn-secondary runtime-clear-btn" hidden>清除筛选</button>
         </div>
-    </div>
-    <div class="runtime-tools">
-        <input type="search" id="runtime-search" class="form-input" placeholder="搜索参数名称、说明或配置键" aria-label="搜索全部参数">
-        <label><input type="checkbox" id="runtime-changes"> 仅看已修改 <span id="runtime-count">0</span></label>
-        <button type="button" id="runtime-clear" class="btn-secondary" hidden>清除筛选</button>
     </div>
     <div class="runtime-layout" hidden>
         <nav class="runtime-nav" aria-label="参数分类"></nav>
@@ -22,19 +26,24 @@
         <div class="runtime-content">
             <p id="runtime-empty" role="status" hidden></p>
             <section class="runtime-group" hidden>
-                <h4>并发与队列</h4>
-                <p>全局限制作用于聊天请求，端点限制作用于单个模型服务。</p>
+                <div class="runtime-group-head">
+                    <h4>并发与队列</h4>
+                    <p>交互请求按排队总时限等待，PPT 制作、智能体、工作流和后台批处理可持续排队，辅助调用共用原有等待预算。排队时间不限制正文生成。</p>
+                </div>
                 <input type="text" class="form-input" inputmode="numeric" data-runtime-key="max_concurrent_ai_requests" disabled>
                 <input type="text" class="form-input" inputmode="numeric" data-runtime-key="max_ai_queue_size" disabled>
                 <input type="text" class="form-input" inputmode="decimal" data-runtime-key="ai_queue_timeout_ms" disabled>
                 <input type="text" class="form-input" inputmode="numeric" data-runtime-key="model_endpoint_default_concurrency" disabled>
                 <input type="text" class="form-input" inputmode="numeric" data-runtime-key="model_endpoint_queue_size" disabled>
                 <input type="text" class="form-input" inputmode="decimal" data-runtime-key="model_endpoint_queue_timeout_ms" disabled>
-                <input type="text" class="form-input" inputmode="decimal" data-runtime-key="openai_non_stream_timeout_ms" disabled>
+                <input type="text" class="form-input" inputmode="numeric" data-runtime-key="ppt_page_concurrency" disabled>
+                <input type="text" class="form-input" inputmode="decimal" data-runtime-key="model_auxiliary_timeout_ms" disabled>
             </section>
             <section class="runtime-group" hidden>
-                <h4>上下文与记忆</h4>
-                <p>模型单独配置的窗口和输出上限优先。Token 和字符数支持 K、M 简写。</p>
+                <div class="runtime-group-head">
+                    <h4>上下文与记忆</h4>
+                    <p>模型单独配置的窗口和输出上限优先。Token 和字符数支持 K、M 简写。</p>
+                </div>
                 <input type="text" class="form-input" inputmode="text" data-runtime-key="model_context_window_tokens" disabled>
                 <input type="text" class="form-input" inputmode="text" data-runtime-key="context_reserved_output_tokens" disabled>
                 <input type="text" class="form-input" inputmode="text" data-runtime-key="memory_threshold" disabled>
@@ -42,16 +51,20 @@
                 <input type="text" class="form-input" inputmode="text" data-runtime-key="attachment_context_max_chars" disabled>
             </section>
             <section class="runtime-group" hidden>
-                <h4>模型生成</h4>
-                <p>聊天和 OpenAI 兼容接口使用的默认采样参数。</p>
+                <div class="runtime-group-head">
+                    <h4>模型生成</h4>
+                    <p>聊天和 OpenAI 兼容接口使用的默认采样参数。</p>
+                </div>
                 <input type="text" class="form-input" inputmode="decimal" data-runtime-key="sampling_temperature" disabled>
                 <input type="text" class="form-input" inputmode="decimal" data-runtime-key="sampling_top_p" disabled>
                 <input type="text" class="form-input" inputmode="decimal" data-runtime-key="sampling_presence_penalty" disabled>
                 <input type="text" class="form-input" inputmode="decimal" data-runtime-key="sampling_frequency_penalty" disabled>
             </section>
             <section class="runtime-group" hidden>
-                <h4>上传与附件</h4>
-                <p>容量按 MiB 计算，1 MiB 等于 1,048,576 字节。</p>
+                <div class="runtime-group-head">
+                    <h4>上传与附件</h4>
+                    <p>容量按 MiB 计算，1 MiB 等于 1,048,576 字节。</p>
+                </div>
                 <input type="text" class="form-input" inputmode="decimal" data-runtime-key="upload_attachment_max_bytes" disabled>
                 <input type="text" class="form-input" inputmode="decimal" data-runtime-key="knowledge_upload_max_bytes" disabled>
                 <input type="text" class="form-input" inputmode="decimal" data-runtime-key="image_upload_max_bytes" disabled>
@@ -60,8 +73,10 @@
                 <input type="text" class="form-input" inputmode="numeric" data-runtime-key="max_images_per_message" disabled>
             </section>
             <section class="runtime-group" hidden>
-                <h4>知识库与检索</h4>
-                <p>设置文档处理、索引和检索上限，具体检索参数在模型配置中管理。</p>
+                <div class="runtime-group-head">
+                    <h4>知识库与检索</h4>
+                    <p>设置文档处理、索引和检索上限，具体检索参数在模型配置中管理。</p>
+                </div>
                 <input type="text" class="form-input" inputmode="text" data-runtime-key="knowledge_extract_max_chars" disabled>
                 <input type="checkbox" data-runtime-key="knowledge_ocr_auto_continue" disabled>
                 <input type="text" class="form-input" inputmode="numeric" data-runtime-key="knowledge_ocr_batch_pages" disabled>
@@ -75,49 +90,84 @@
                 <input type="text" class="form-input" inputmode="numeric" data-runtime-key="rag_context_budget_percent" disabled>
             </section>
             <section class="runtime-group" hidden>
-                <h4>智能体与自动化</h4>
-                <p>管理任务执行权限和工作流并发。两个聊天开关分别控制专用应用和显式通用任务入口。</p>
+                <div class="runtime-group-head">
+                    <h4>智能体与自动化</h4>
+                    <p>管理任务执行权限和工作流并发。两个聊天开关分别控制专用应用和显式通用任务入口。</p>
+                </div>
                 <input type="text" class="form-input" inputmode="numeric" data-runtime-key="agent_max_concurrent_runs" disabled>
                 <input type="text" class="form-input" inputmode="numeric" data-runtime-key="agent_dag_node_concurrency" disabled>
                 <input type="checkbox" id="runtime-setting-chat-auto-agent-enabled" data-runtime-key="chat_auto_agent_enabled" disabled>
                 <input type="checkbox" id="runtime-setting-chat-auto-execution-enabled" data-runtime-key="chat_auto_execution_enabled" disabled>
             </section>
             <section class="runtime-group runtime-independent" hidden>
-                <h4>终端访问控制</h4>
-                <p>这里的操作单独生效，无需点击“保存更改”。</p>
-                <p class="runtime-readonly" hidden>仅系统最高管理员可查看和管理终端访问配置。</p>
-                <div class="runtime-private" hidden>
-                    <label><input id="runtime-setting-stealth-mode-enabled" type="checkbox" disabled> 客户端独占隐身模式</label>
-                    <span id="runtime-setting-stealth-mode-status-label" role="status">正在读取…</span>
-                    <p>开启后将限制 Web 访问。请先确认桌面客户端已配置通信密钥，避免失去管理入口。</p>
-                    <label for="runtime-setting-stealth-secret">客户端通信密钥</label>
-                    <input id="runtime-setting-stealth-secret" type="password" class="form-input" readonly placeholder="未生成通信密钥" autocomplete="off">
-                    <div class="settings-page-actions">
-                        <button type="button" id="runtime-setting-stealth-secret-toggle" class="btn-secondary">显示密钥</button>
-                        <button type="button" id="runtime-setting-stealth-secret-copy" class="btn-secondary">复制密钥</button>
-                        <button type="button" id="runtime-setting-stealth-secret-refresh" class="btn-secondary" disabled>重新生成</button>
+                <div class="runtime-group-head">
+                    <div class="runtime-group-title-row">
+                        <h4>终端访问控制</h4>
+                        <span class="runtime-independent-badge">独立生效</span>
+                    </div>
+                    <p>这里的操作单独生效，无需点击“保存更改”。</p>
+                </div>
+                <div class="runtime-independent-body">
+                    <p class="runtime-readonly" hidden>仅系统最高管理员可查看和管理终端访问配置。</p>
+                    <div class="runtime-private" hidden>
+                        <div class="runtime-stealth-switch-row">
+                            <label class="runtime-switch-label"><input id="runtime-setting-stealth-mode-enabled" type="checkbox" disabled> <span>客户端独占隐身模式</span></label>
+                            <span id="runtime-setting-stealth-mode-status-label" class="runtime-status-pill" role="status">正在读取…</span>
+                        </div>
+                        <p class="runtime-notice-warn">开启后将限制 Web 访问。请先确认桌面客户端已配置通信密钥，避免失去管理入口。</p>
+                        <div class="runtime-secret-field">
+                            <label for="runtime-setting-stealth-secret">客户端通信密钥</label>
+                            <div class="runtime-secret-controls">
+                                <input id="runtime-setting-stealth-secret" type="password" class="form-input" readonly placeholder="未生成通信密钥" autocomplete="off">
+                                <div class="settings-page-actions">
+                                    <button type="button" id="runtime-setting-stealth-secret-toggle" class="btn-secondary">显示密钥</button>
+                                    <button type="button" id="runtime-setting-stealth-secret-copy" class="btn-secondary">复制密钥</button>
+                                    <button type="button" id="runtime-setting-stealth-secret-refresh" class="btn-secondary" disabled>重新生成</button>
+                                </div>
+                            </div>
+                        </div>
                     </div>
                 </div>
             </section>
             <section class="runtime-group runtime-independent" hidden>
-                <h4>组织签名</h4>
-                <p>组织 Skill 共享签名单独管理，操作确认后生效。轮换密钥后保留历史公钥，用于验证已发布版本。</p>
-                <strong id="skill-signing-config-status" role="status">正在读取…</strong>
-                <p id="skill-signing-config-detail"></p>
-                <div id="skill-signing-config-history"></div>
-                <div class="runtime-private" hidden>
-                    <div class="settings-page-actions">
-                        <button type="button" id="skill-signing-generate" class="btn-primary" disabled>生成并启用新密钥</button>
-                        <button type="button" id="skill-signing-disable" class="btn-danger" disabled>停用共享签名</button>
+                <div class="runtime-group-head">
+                    <div class="runtime-group-title-row">
+                        <h4>组织签名</h4>
+                        <span class="runtime-independent-badge">独立生效</span>
                     </div>
-                    <details>
-                        <summary>导入已有 RSA 私钥（高级迁移）</summary>
-                        <label for="skill-signing-import-key-id">密钥标识（可留空自动生成）</label>
-                        <input id="skill-signing-import-key-id" class="form-input" maxlength="128" autocomplete="off">
-                        <label for="skill-signing-import-private-key">RSA 私钥（PEM 格式）</label>
-                        <textarea id="skill-signing-import-private-key" class="form-input" rows="4" autocomplete="off" spellcheck="false"></textarea>
-                        <button type="button" id="skill-signing-import" class="btn-secondary" disabled>加密保存并启用</button>
-                    </details>
+                    <p>组织 Skill 共享签名单独管理，操作确认后生效。轮换密钥后保留历史公钥，用于验证已发布版本。</p>
+                </div>
+                <div class="runtime-independent-body">
+                    <div class="runtime-signing-status-panel">
+                        <div class="runtime-signing-status-row">
+                            <span class="runtime-signing-status-label">签名状态</span>
+                            <strong id="skill-signing-config-status" class="runtime-status-pill" role="status">正在读取…</strong>
+                        </div>
+                        <p id="skill-signing-config-detail"></p>
+                        <div id="skill-signing-config-history"></div>
+                    </div>
+                    <div class="runtime-private" hidden>
+                        <div class="settings-page-actions">
+                            <button type="button" id="skill-signing-generate" class="btn-primary" disabled>生成并启用新密钥</button>
+                            <button type="button" id="skill-signing-disable" class="btn-danger" disabled>停用共享签名</button>
+                        </div>
+                        <details class="runtime-advanced-details">
+                            <summary>导入已有 RSA 私钥（高级迁移）</summary>
+                            <div class="runtime-advanced-body">
+                                <div class="runtime-form-field">
+                                    <label for="skill-signing-import-key-id">密钥标识（可留空自动生成）</label>
+                                    <input id="skill-signing-import-key-id" class="form-input" maxlength="128" autocomplete="off">
+                                </div>
+                                <div class="runtime-form-field">
+                                    <label for="skill-signing-import-private-key">RSA 私钥（PEM 格式）</label>
+                                    <textarea id="skill-signing-import-private-key" class="form-input" rows="4" autocomplete="off" spellcheck="false"></textarea>
+                                </div>
+                                <div class="runtime-advanced-actions">
+                                    <button type="button" id="skill-signing-import" class="btn-secondary" disabled>加密保存并启用</button>
+                                </div>
+                            </div>
+                        </details>
+                    </div>
                 </div>
             </section>
         </div>
@@ -129,11 +179,11 @@
                 <p class="runtime-hint"></p>
                 <details>
                     <summary></summary>
-                    <p class="runtime-meta"></p>
+                    <div class="runtime-meta"></div>
                 </details>
             </div>
             <div class="runtime-editor">
-                <div class="runtime-value"><span></span></div>
+                <div class="runtime-value"><span class="runtime-unit"></span></div>
                 <div class="runtime-actions">
                     <button type="button" class="btn-secondary" data-action="undo" hidden>撤销</button>
                     <button type="button" class="btn-secondary" data-action="reset">恢复默认</button>

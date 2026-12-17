@@ -1,15 +1,41 @@
 # Pivot（智枢）
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.8.43-%2310b981)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.8.57-%2310b981)
 ![授权](https://img.shields.io/badge/%E6%8E%88%E6%9D%83-%E5%85%A8%E6%A0%88%E7%89%88-blue)
 ![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169e1)
+
+[v0.8.57 公文写作与协作 25 项可靠性修复](CHANGELOG.md#公文写作与协作-25-项可靠性修复)修复正式稿内容偏差、跨文档误写、保存冲突、材料来源错配和审校结果失效。[25 项修复与验收](docs/design/Pivot公文写作25项修复与验收.md) · [升级与回退](docs/生产环境离线部署.md#v0857-升级与回退)
+
+[v0.8.56 音视频转写 17 项可靠性修复](CHANGELOG.md#音视频转写工作台任务恢复音轨处理与交付可靠性修复) 修复修订草稿丢失、模型预热时任务误失败、双声道相位抵消和字幕显示异常。繁忙任务可恢复，纠错词表支持分页管理。[修复与验收](docs/design/Pivot音视频转写17项修复与验收.md) · [升级与回退](docs/生产环境离线部署.md#v0856-升级与回退)
 
 Pivot 是面向企业内网和离线环境的办公与业务自动化平台。用户可以查询内部制度、核对业务数据、编写公文和制作汇报，也可以把反复执行的步骤保存成自己的工作流。
 
 > **正式架构基线 · 分层混合架构**
 >
 > **统一工作台 + 普通对话 + 专业应用 + 自动化，底层共享业务能力，AI 按需参与，智能体可选启用。**
+
+[v0.8.55 文字识别 27 项可靠性、复核与交付修复](CHANGELOG.md#文字识别-27-项可靠性复核与交付修复)修复 OCR 失败页续跑、并发复核、版本冲突、原生 PDF 文字提取、OFD/BMP/加密 PDF、导出、分发和桌面目录接入问题。**升级后请对重要识别结果逐页复核。** [使用帮助](使用帮助.md#35-文字识别) · [27 项修复与验收](docs/design/Pivot文字识别27项修复与验收.md) · [升级与回退](docs/生产环境离线部署.md#v0855-升级与回退)
+
+[v0.8.54 应用中心、工作流运行表单与数据分析入口修复](CHANGELOG.md#应用中心双栏工作台发布版工作流运行表单优化与数据分析入口修复)修复应用中心布局、发布版工作流运行表单和数据分析入口残留状态问题。[升级与回退](docs/生产环境离线部署.md#v0854-升级与回退)
+
+[v0.8.53 PDF 工具脱敏、文本提取与任务重试修复](CHANGELOG.md#pdf-工具脱敏文本提取与任务重试修复)修复越界脱敏仍报成功、扫描页漏识别和长页码清单被截短的问题。重试保留旧结果，批量任务可单独重跑未完成文件。**历史脱敏文件请逐页复核后再使用。** [使用帮助](使用帮助.md#36-pdf-工具) · [21 项修复与验收](docs/design/Pivot%20PDF工具21项修复与验收.md) · [升级与回退](docs/生产环境离线部署.md#v0853-升级与回退)
+
+[v0.8.52 思维导图协作保存、数据刷新与导出修复](CHANGELOG.md#思维导图协作保存数据刷新与导出修复)修复多人同时保存不同分支时的覆盖问题。各窗口的草稿单独保留，另存副本默认关闭数据自动刷新。**刷新涉及人工修改时，请先核对新大纲再确认替换。** [使用帮助](使用帮助.md#37-思维导图) · [20 项修复与验收](docs/design/Pivot思维导图20项修复与验收.md) · [升级与回退](docs/生产环境离线部署.md#v0852-升级与回退)
+
+[v0.8.51 数据分析比对、导出与任务恢复修复](CHANGELOG.md#数据分析比对导出与任务恢复修复)支持按列名对齐两张表，按实际总数分页查看差异。后台查询可下载任务保存的全部结果，语义任务重试保留已完成批次。**历史汇报不会自动重算，曾受错列或漏数影响的结果请重新生成。** [使用帮助](使用帮助.md#33-数据分析) · [22 项修复与验收](docs/design/Pivot数据分析22项修复与验收.md) · [升级与回退](docs/生产环境离线部署.md#v0851-升级与回退)
+
+[v0.8.50 数据建模计算一致性、治理与交付修复](CHANGELOG.md#数据建模计算一致性治理与交付修复)修复追加错列、区间筛选偏差和跨页透视漏数。共享模型可凭本次复核发布新版本，仪表盘按本人身份查看结果。**导出文件增加币种和成员匹配状态，按列号取数的程序需核对映射。** [使用帮助](使用帮助.md#38-数据建模) · [20 项修复与验收](docs/design/Pivot数据建模20项修复与验收.md) · [升级与回退](docs/生产环境离线部署.md#v0850-升级与回退)
+
+[v0.8.48 法规查询、原文追溯与问答核验](CHANGELOG.md#法规查询原文追溯与问答核验)支持按日期、法规全称和条号查找规定，从回答引用直达条文，并对照同版本 PDF。报告保留引用编号，管理员可集中处理版本冲突和定位异常。**升级涉及 PostgreSQL 检索预设迁移。** [使用帮助](使用帮助.md#34-法规查询与材料审查) · [修复与验收](docs/design/Pivot法规查询修复与验收.md) · [升级与回退](docs/生产环境离线部署.md#v0848-升级与回退)
+
+[v0.8.47 模型请求分类排队](CHANGELOG.md#模型请求分类排队)让 PPT、智能体和工作流等待模型空闲后自动继续。交互请求默认合计排队 15 分钟，辅助调用沿用原有预算。升级后保留已有交互排队设置。[使用帮助](使用帮助.md#83-任务一直在等待或运行了很久怎么办) · [排队策略与验收](docs/deployment/日志审计与运维.md#模型请求分类排队) · [升级与回退](docs/生产环境离线部署.md#v0847-升级与回退)
+
+[v0.8.46 工作流审批、发布与运行修复](CHANGELOG.md#工作流审批发布与运行修复)修复了审批和延时无法继续、重试重复入队、增量查询漏读以及批次混用版本等问题。**升级涉及 PostgreSQL 发布记录约束变更。** [运行帮助](使用帮助.md#63-运行工作流与下载结果) · [18 项修复与验收](docs/design/Pivot工作流修复与验收.md) · [升级与回退](docs/生产环境离线部署.md#v0846-升级与回退)
+
+[v0.8.45 长期记忆的遗忘、纠正与召回修复](CHANGELOG.md#长期记忆的遗忘纠正与召回修复)改进了长对话删除、偏好确认和会话范围判断。可在「设置 → 长期记忆」复核变化的来源，或测试某个问题是否应当召回记忆。**升级涉及 PostgreSQL 数据迁移。** [操作帮助](使用帮助.md#72-管理长期记忆与个人偏好) · [29 项修复说明](docs/design/Pivot长期记忆一致性修复与验收.md) · [升级与回退](docs/生产环境离线部署.md#v0845-升级与回退)
+
+[v0.8.44 长时间模型推理与任务等待优化](CHANGELOG.md#长时间模型推理与任务等待优化)取消生成类调用的倒计时，PPT 精排默认单路，新智能体任务未指定时限时等待模型返回。辅助步骤共用一个等待设置。系统监控支持[查看和停止单条模型请求](docs/deployment/日志审计与运维.md#监控和停止单条模型请求)。[操作帮助](使用帮助.md#83-任务一直在等待或运行了很久怎么办) · [参数与超时排查](docs/deployment/日志审计与运维.md#配置长时间模型推理) · [升级与回退](docs/生产环境离线部署.md#v0844-升级与回退)
 
 [v0.8.42 对话审计修正](CHANGELOG.md#对话中断与保存失败的审计修正)区分主动停止、删除会话和回复保存失败。生成中删除会话后，网页请求与后台轮次均显示「已取消」。审计列表显示中文原因，详情保留原始原因码。[操作帮助](使用帮助.md#74-管理员如何追踪操作和导出日志) · [原因码排查](docs/deployment/日志审计与运维.md#排查对话中断取消和保存失败) · [升级与回退](docs/生产环境离线部署.md#v0842-升级与回退)
 
@@ -233,25 +259,25 @@ ALLOW_PUBLIC_REGISTRATION=false
 # 全局 AI 并发与模型端点保护
 MAX_CONCURRENT_AI_REQUESTS=1
 MAX_AI_QUEUE_SIZE=20
-AI_QUEUE_TIMEOUT_MS=300000
+# 交互请求排队总时限（毫秒），包含端点排队。后台模型任务等待空闲名额，不限制排队时间。
+AI_QUEUE_TIMEOUT_MS=900000
 MODEL_ENDPOINT_DEFAULT_CONCURRENCY=1
-MODEL_ENDPOINT_QUEUE_TIMEOUT_MS=300000
+MODEL_ENDPOINT_QUEUE_TIMEOUT_MS=900000
 PIVOT_LOCAL_MODEL_HOSTS=localhost,127.0.0.1
 PIVOT_TRUST_CONTAINER_LOCAL_HOSTS=false
+
+# 生成类调用无需设置等待时间。辅助步骤和精排并发在「全局参数 → 并发与队列」调整。
+MODEL_AUXILIARY_TIMEOUT_MS=120000
+PIVOT_PPT_MASTER_PAGE_CONCURRENCY=1
 
 # 智能体与工作流治理
 AGENT_MAX_CONCURRENT_RUNS=2
 CHAT_AGENT_EXECUTION_ENABLED=1
 PIVOT_CHAT_AUTO_EXECUTION_ENABLED=false
 AGENT_DAG_NODE_CONCURRENCY=4
-AGENT_RUN_TIMEOUT_MS=600000
-AGENT_MODEL_REQUEST_TIMEOUT_MS=600000
-AGENT_MODEL_FIRST_RESPONSE_TIMEOUT_MS=300000
-AGENT_MODEL_STREAM_IDLE_TIMEOUT_MS=120000
 AGENT_AUTO_CONTINUE_ON_TIMEOUT=true
 AGENT_AUTO_CONTINUE_ON_STEP_LIMIT=true
 AGENT_MAX_AUTO_CONTINUATIONS=12
-AGENT_MAX_TOTAL_RUNTIME_MS=7200000
 AGENT_TOOL_TIMEOUT_MS=120000
 AGENT_CONTEXT_WINDOW_TOKENS=32768
 # 0 表示按模型窗口自动分配累计预算（8 倍窗口，范围 500000 ~ 10000000）
@@ -262,9 +288,7 @@ AGENT_STREAMING_TOOLS=false
 MEMORY_THRESHOLD=12000
 MEMORY_MIN_MESSAGES_TO_COMPRESS=1
 MEMORY_SUMMARY_KEEP_COUNT=6
-MEMORY_COMPRESSION_TIMEOUT_MS=180000
 MEMORY_COMPRESSION_MAX_CONCURRENT=2
-LONG_TERM_MEMORY_LLM_EXTRACTION_TIMEOUT_MS=30000
 LONG_TERM_MEMORY_LLM_EXTRACTION_MAX_TOKENS=1024
 LONG_TERM_MEMORY_LLM_FAILURE_COOLDOWN_MS=300000
 
@@ -282,8 +306,6 @@ EMBEDDING_MODE=http
 EMBEDDING_API_URL=
 EMBEDDING_API_KEY=
 EMBEDDING_MODEL=Alibaba-NLP/gte-Qwen2-1.5B-instruct
-EMBEDDING_REQUEST_TIMEOUT_MS=30000
-RAG_INDEX_EMBEDDING_TIMEOUT_MS=120000
 RAG_EMBEDDING_MAX_CONCURRENCY=1
 RAG_EMBEDDING_BATCH_MAX_INPUTS=4
 RAG_EMBEDDING_BATCH_MAX_TOKENS=8000
@@ -399,4 +421,4 @@ pivot/
 └── uploads/         # 用户附件隔离存储目录
 ```
 
-**当前版本** v0.8.43（源码） · [本版更新说明](CHANGELOG.md#对话中断与保存失败的审计修正) · [完整更新日志](CHANGELOG.md)
+**当前版本** v0.8.57（源码） · [本版更新说明](CHANGELOG.md#公文写作与协作-25-项可靠性修复) · [完整更新日志](CHANGELOG.md)

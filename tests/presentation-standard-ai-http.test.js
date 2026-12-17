@@ -125,12 +125,12 @@ test('大纲接口保留上游网关状态并返回脱敏提示，恢复后可�
 test('大纲模型超时返回可重试的 504，按实际页数设置预算并缓存成功结果', { skip: !process.env.DATABASE_URL }, async t => {
     const diagnostics = [];
     t.mock.method(require('../server/logger').logger, 'warn', (fields, message) => {
-        if (message === 'PPT 模型请求超时') diagnostics.push(fields);
+        if (message === 'PPT 模型连接超时') diagnostics.push(fields);
     });
     const calls = [];
     const { user, request } = await startApi(t, ({ timeout, source, maxTokens, messages }) => {
         calls.push({ timeout, source, maxTokens });
-        if (calls.length === 1) throw Object.assign(new Error('timeout of 300000ms exceeded'), { code: 'ECONNABORTED' });
+        if (calls.length === 1) throw Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT', syscall: 'connect' });
         if (calls.length === 2) {
             assert.match(messages[1].content, /目标页数：20/);
             return { content: '{"outline":[', truncated: true };
@@ -144,19 +144,19 @@ test('大纲模型超时返回可重试的 504，按实际页数设置预算并�
     const timedOut = await request('/ai/outline', body);
     assert.equal(timedOut.status, 504);
     assert.equal(timedOut.data.code, 'PRESENTATION_MODEL_TIMEOUT');
-    assert.match(timedOut.data.error, /300 秒.*重试.*切换可用模型/);
+    assert.match(timedOut.data.error, /连接模型服务超时.*重试/);
     assert.doesNotMatch(timedOut.data.error, /ECONNABORTED|timeout of/);
     assert.deepEqual(await queryOne('SELECT status, error_code, response_json FROM presentation_ai_requests WHERE user_id = ? AND idempotency_key = ?',
         [user.id, body.idempotencyKey]), { status: 'failed', error_code: 'PRESENTATION_MODEL_TIMEOUT', response_json: '' });
-    assert.deepEqual(diagnostics, [{ modelId: 1, source: 'presentation_outline', code: 'PRESENTATION_MODEL_TIMEOUT', timeoutMs: 300_000, timeoutKind: 'local' }]);
+    assert.deepEqual(diagnostics, [{ modelId: 1, source: 'presentation_outline', code: 'PRESENTATION_MODEL_TIMEOUT', timeoutKind: 'transport' }]);
     const recovered = await request('/ai/outline', body);
     assert.equal(recovered.status, 200, JSON.stringify(recovered.data));
     assert.equal(recovered.data.outline.outline[0].slides.length, 20);
     assert.deepEqual(await request('/ai/outline', body), recovered);
     assert.deepEqual(calls, [
-        { timeout: 300_000, source: 'presentation_outline', maxTokens: 6000 },
-        { timeout: 300_000, source: 'presentation_outline', maxTokens: 6000 },
-        { timeout: 300_000, source: 'presentation_outline_truncate_retry', maxTokens: 7500 }
+        { timeout: undefined, source: 'presentation_outline', maxTokens: 6000 },
+        { timeout: undefined, source: 'presentation_outline', maxTokens: 6000 },
+        { timeout: undefined, source: 'presentation_outline_truncate_retry', maxTokens: 7500 }
     ]);
 });
 

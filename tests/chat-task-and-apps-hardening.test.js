@@ -55,7 +55,8 @@ test('服务端应用接入核心回归：图片链接脱敏、同分句否定�
         resolveStoredDocumentPath: p => p,
         isCancelled: async () => false,
         touchProgress: async () => {},
-        updatePageText: async () => {},
+        commitRecognizedPage: async (_job, _page, write) => write(),
+        updatePageText: async page => { assert.equal(page.processingState, JOB_STATUSES.FAILED); },
         sanitizeErrorMessage: err => String(err?.message || err || ''),
         updateJobCoverage: async (_id, cov) => ({
             sourcePageCount: cov.sourcePageCount,

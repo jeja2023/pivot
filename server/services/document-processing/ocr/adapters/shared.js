@@ -18,10 +18,15 @@ function normalizeBlock(block, index, defaults = {}) {
     };
 }
 
+function cellIndex(value, fallback) {
+    const index = Number(value);
+    return value != null && value !== '' && Number.isSafeInteger(index) && index >= 0 ? index : fallback;
+}
+
 function normalizeTableCell(cell, rowIndex, columnIndex) {
     return {
-        rowIndex: Math.max(Number.parseInt(cell?.rowIndex ?? cell?.row, 10) || rowIndex, 0),
-        columnIndex: Math.max(Number.parseInt(cell?.columnIndex ?? cell?.column, 10) || columnIndex, 0),
+        rowIndex: cellIndex(cell?.rowIndex ?? cell?.row, rowIndex),
+        columnIndex: cellIndex(cell?.columnIndex ?? cell?.column, columnIndex),
         rowSpan: Math.max(Number.parseInt(cell?.rowSpan, 10) || 1, 1),
         columnSpan: Math.max(Number.parseInt(cell?.columnSpan, 10) || 1, 1),
         text: String(cell?.text ?? cell?.content ?? '').slice(0, 100000),
@@ -31,7 +36,8 @@ function normalizeTableCell(cell, rowIndex, columnIndex) {
 }
 
 function normalizeTables(tables = []) {
-    return (Array.isArray(tables) ? tables : []).slice(0, 100).map((table, index) => {
+    if (Array.isArray(tables) && tables.length > 100) throw new Error('单页表格超过 100 个，请拆分后识别。');
+    return (Array.isArray(tables) ? tables : []).map((table, index) => {
         const rawCells = Array.isArray(table?.cells) ? table.cells : [];
         const cells = rawCells.map((cell, cellIndex) => normalizeTableCell(cell, Math.floor(cellIndex / Math.max(Number(table?.columnCount || 1), 1)), cellIndex % Math.max(Number(table?.columnCount || 1), 1)));
         return {

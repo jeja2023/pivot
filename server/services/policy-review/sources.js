@@ -22,7 +22,7 @@ async function policies(ids, asOf) {
             && (!version.effective_to || String(version.effective_to).slice(0, 10) >= asOf));
         if (eligible.length !== 1) throw invalid(eligible.length ? '业务日期存在多个已复核有效版本，请先在版本治理中消除冲突。' : '该制度在业务日期没有已复核的有效版本，请核对日期或完成版本治理。', 409, 'POLICY_REVIEW_VERSION_UNAVAILABLE');
         const version = eligible[0];
-        const rows = await repository.clauses(id, version.id);
+        const rows = await repository.clauses(id, version.id, asOf);
         if (!rows.length || rows.some(row => !String(row.content || '').trim())) throw invalid('制度条文不完整，请先修复导入结果。', 422, 'POLICY_REVIEW_SOURCE_INCOMPLETE');
         const selected = rows.map(row => ({ id: `clause_${row.id}`, documentId: Number(id), versionId: Number(version.id), articleId: Number(row.id),
             label: [row.heading_path, row.article_label, row.article_title].filter(Boolean).join(' / ') || `条目${row.id}`,

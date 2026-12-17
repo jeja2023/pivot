@@ -145,16 +145,16 @@ async function resolvePresentationAiModel(req) {
     return modelCfg;
 }
 
-async function callPresentationAi({ req, logAction, messages, source, auditAction, maxTokens, signal, modelCfg, jsonObject, timeoutMs = 180_000 }) {
+async function callPresentationAi({ req, logAction, messages, taskId, source, auditAction, maxTokens, signal, modelCfg, jsonObject }) {
     modelCfg ||= await resolvePresentationAiModel(req);
     logAction(req, auditAction, `模型: ${modelCfg.name}`);
     try {
-        const result = await callModelTextWithBudget({ modelCfg, user: req.user, messages, source, maxTokens, maxOutputTokensCap: maxTokens,
-            temperature: 0.25, timeout: timeoutMs, signal, jsonObject });
+        const result = await callModelTextWithBudget({ modelCfg, user: req.user, messages, taskId, source, maxTokens, maxOutputTokensCap: maxTokens,
+            temperature: 0.25, signal, jsonObject });
         return { ...result, model: modelCfg.model_name };
     } catch (error) {
         if (signal?.aborted) throw error;
-        throw reportPresentationModelFailure(error, { req, modelId: modelCfg.id, source, timeoutMs });
+        throw reportPresentationModelFailure(error, { req, modelId: modelCfg.id, source });
     }
 }
 
@@ -175,6 +175,7 @@ async function outlineBody(user, input) {
 function requestAbortSignal(req, res) {
     const controller = new AbortController();
     const onAbort = () => { if (!controller.signal.aborted) controller.abort(new Error('PPT AI 请求已取消。')); };
+    if (req.aborted || res?.destroyed) onAbort();
     if (typeof req.once === 'function') req.once('aborted', onAbort);
     if (typeof res?.once === 'function') res.once('close', () => { if (!res.writableEnded) onAbort(); });
     return { signal: controller.signal, cleanup: () => req.removeListener?.('aborted', onAbort) };
@@ -255,7 +256,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     const presentationFile = field => [presentationUpload.single(field), uploadSecurityMiddleware];
     const writeLog = typeof logAction === 'function' ? logAction : () => {};
     require('./presentation-design').registerPresentationDesignRoutes(router, { authMiddleware, asyncHandler, writeLog });
-    require('./presentation-master').registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler, writeLog, runAiRequest });
+    require('./presentation-master').registerPresentationMasterRoutes(router, { authMiddleware, asyncHandler, writeLog, runAiRequest, requestAbortSignal });
     require('./presentation-storyline').registerPresentationStorylineRoutes(router, { authMiddleware, asyncHandler, writeLog });
     require('./presentation-native').registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler, writeLog });
     require('./presentation-layout').registerPresentationLayoutRoutes(router, { authMiddleware, asyncHandler, writeLog, runAiRequest });
@@ -456,7 +457,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
                 modelCfg ||= await resolvePresentationAiModel(req);
                 result = await callPresentationAi({ req, logAction: writeLog, messages: input, source: (options.source || 'presentation_ai') + (callOptions.sourceSuffix || ''),
                     auditAction: (options.auditAction || 'PPT AI操作') + (callOptions.auditSuffix || ''), maxTokens: callOptions.maxTokens || options.maxTokens || 4000,
-                    signal: abort.signal, modelCfg, jsonObject, timeoutMs: callOptions.timeoutMs });
+                    signal: abort.signal, modelCfg, jsonObject });
                 if (result.jsonObjectAccepted === false) jsonObject = false;
                 for (const key of Object.keys(usage)) usage[key] += Number(result.usage?.[key] || 0);
                 return result;

@@ -304,13 +304,17 @@ function getDagNodeRouteState(node, dagSpec, states) {
     return { routed: true, active: activeEdges.length > 0, activeEdges, inactiveEdges };
 }
 
+function toolExecutionTimeoutMs(toolName, run, defaultToolTimeoutMs) {
+    const toolMs = normalizePositiveInt(run.tool_timeout_ms, defaultToolTimeoutMs, 30000, 600000);
+    if (!['agent.llm', 'agent.content_review', 'agent.delegate', 'presentation.master', 'presentation.review',
+        'agent.image_generate', 'agent.text_to_speech'].includes(toolName)) return toolMs;
+    // 旧任务只保存了工具时限，保留与默认值不同的约束。新任务显式传入相同数值也要生效。
+    const metadata = typeof run.metadata === 'string' ? require('./agent-validators').parseJsonObject(run.metadata) : run.metadata;
+    return metadata?.explicitToolTimeout || toolMs !== defaultToolTimeoutMs ? toolMs : Infinity;
+}
+
 function normalizeDagNodePolicy(node, run, defaultToolTimeoutMs, tool = null) {
-    const defaultTimeout = normalizePositiveInt(
-        run.tool_timeout_ms,
-        defaultToolTimeoutMs,
-        30000,
-        10 * 60 * 1000
-    );
+    const defaultTimeout = toolExecutionTimeoutMs(node.tool, run, defaultToolTimeoutMs);
     const requestedRetryLimit = normalizePositiveInt(node.retryLimit ?? node.retry_limit, 0, 0, 5);
     const unsafeReplay = tool?.side_effect === true && tool?.idempotent !== true;
     return {
@@ -330,6 +334,7 @@ module.exports = {
     getDagNodeRouteState,
     getPathValue,
     normalizeDagNodePolicy,
+    toolExecutionTimeoutMs,
     resolveDagInputValue,
     resolveDagNodeInput,
     resolveDagTemplateReference,

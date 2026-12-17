@@ -64,7 +64,7 @@ async function executePresentationTool(name, input, user, context = {}) {
         const tasks = require('./presentations/master/tasks'), action = input.action || 'start';
         if (action !== 'start' && !input.taskId) throw new Error('请提供完整制作任务的taskId。');
         const task = action === 'start' ? await tasks.start(user, { ...input, modelId: input.modelId || String(context.run?.chosen_model_id || context.run?.model_id || '') }, context)
-            : action === 'respond' ? await tasks.respond(user, input.taskId, input) : action === 'cancel' ? await tasks.cancel(user, input.taskId) : action === 'resume' ? await tasks.resume(user, input.taskId, input) : await tasks.get(user, input.taskId);
+            : action === 'respond' ? await tasks.respond(user, input.taskId, input) : action === 'cancel' ? await tasks.cancel(user, input.taskId) : action === 'resume' ? await tasks.resume(user, input.taskId, input, context.signal) : await tasks.get(user, input.taskId);
         if (!task) throw new Error('制作任务不存在或无权访问。');
         return { ...task, taskId: task.id, text: task.result?.message || task.progress?.message || '任务已登记，请查询实际制作结果。' };
     }

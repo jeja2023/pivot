@@ -6,14 +6,14 @@
     const state = { jobs: [], detail: null, activeJobId: '', status: '', page: 1, limit: 12, total: 0, capabilities: null, timer: null, polling: false, activePresetId: '', pagePlan: [], pagePlanHistory: [], pagePlanFuture: [] };
 
     const FALLBACK_OPERATIONS = {
-        merge: { label: '合并 PDF', inputMode: 'combine', accept: 'pdf' },
+        merge: { label: '合并 PDF', inputMode: 'combine', minFiles: 2, accept: 'pdf' },
         split: { label: '拆分页面', inputMode: 'single-or-batch', supportsPages: true },
         rotate: { label: '旋转页面', inputMode: 'single-or-batch', supportsPages: true },
         delete_pages: { label: '删除页面', inputMode: 'single-or-batch', supportsPages: true },
         reorder: { label: '重排页面', inputMode: 'single-or-batch', supportsOrder: true },
         extract_text: { label: '提取文本', inputMode: 'single-or-batch', supportsPages: true, supportsOcrFallback: true },
         pdf_to_images: { label: 'PDF 转图片', inputMode: 'single-or-batch', supportsPages: true, supportsDpi: true },
-        images_to_pdf: { label: '图片转 PDF', inputMode: 'combine', accept: 'image' },
+        images_to_pdf: { label: '图片转 PDF', inputMode: 'combine', minFiles: 1, accept: 'image' },
         searchable_pdf: { label: '生成可搜索 PDF', inputMode: 'single', supportsPages: true },
         watermark: { label: '添加水印', inputMode: 'single-or-batch', supportsPages: true, supportsWatermark: true },
         page_numbers: { label: '添加页码', inputMode: 'single-or-batch', supportsPages: true, supportsPageNumbers: true },
@@ -88,7 +88,8 @@
     function currentOperation() { return document.getElementById('pdf-operation-select')?.value || 'merge'; }
     function isDetailOpen() { return !document.getElementById('pdf-detail-panel')?.classList.contains('hidden'); }
     const icon = (body, size = 15, sw = 2) => `<svg width="${size}" height="${size}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="${sw}" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${body}</svg>`;
-    let outputPreviewer = null;
+    let outputPreviewer = null, organizer;
+    let detailSequence = 0, listSequence = 0, loadingDetail = 0;
     async function openOutputPreview(el) {
         if (!outputPreviewer) {
             let mod = window.Pivot?.moduleApi?.('apps.pdfPreview');
@@ -103,7 +104,7 @@
         return outputPreviewer.open({ outputId: id, fileName: el.dataset.outputName || '', mimeType: el.dataset.outputMime || '', downloadUrl: `${API}/outputs/${encodeURIComponent(id)}/download`, previewUrl: `${API}/outputs/${encodeURIComponent(id)}/preview` });
     }
     const canPreviewOutput = output => /^(pdf|docx?|xlsx?|png|jpe?g|webp|bmp|gif|txt|md|markdown|json|csv|log)$/i.test(String(output?.fileName || output?.outputType || '').split('.').pop());
-    function closeDetail() { outputPreviewer?.close?.(); document.getElementById('pdf-detail-panel')?.classList.add('hidden'); }
+    function closeDetail() { detailSequence++; organizer?.closePagePlan(); outputPreviewer?.close?.(); document.getElementById('pdf-detail-panel')?.classList.add('hidden'); }
     function openDetail() { document.getElementById('pdf-detail-panel')?.classList.remove('hidden'); }
 
     function renderOperationOptions() {
@@ -153,7 +154,8 @@
                     <form id="pdf-tools-form" class="doc-tool-form" novalidate>
                         <label class="doc-tool-field doc-tool-field-wide"><span>处理方式</span><select id="pdf-operation-select" class="form-input" name="operation">${renderOperationOptions()}</select></label>
                         <section class="pdf-quick-presets" aria-labelledby="pdf-quick-presets-title"><div class="pdf-quick-presets-head"><div><strong id="pdf-quick-presets-title">快速方案 <span>可选</span></strong><small>一键填入常用处理方式与推荐参数，之后仍可自行调整。</small></div></div><div id="pdf-quick-presets" class="pdf-quick-presets-list" role="group" aria-label="PDF 快速方案">正在读取可用方案…</div></section>
-                        <label class="doc-tool-field doc-tool-field-wide"><span>文件</span><input id="pdf-files-input" class="form-input" type="file" name="files" accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp" multiple><small id="pdf-file-hint" class="pdf-tool-hint">合并与图片转 PDF 可组合多个文件；其它操作默认单文件。</small></label>
+                        <label class="doc-tool-field doc-tool-field-wide"><span>文件</span><input id="pdf-files-input" class="form-input" type="file" name="files" accept=".pdf,.png,.jpg,.jpeg,.webp,.bmp" multiple><small id="pdf-file-hint" class="pdf-tool-hint">合并与图片转 PDF 可组合多个文件，其他操作默认单文件。</small></label>
+                        <ol id="pdf-input-order" class="pdf-input-order doc-tool-field-wide hidden" aria-label="文件处理顺序"></ol>
                         <label class="doc-tool-field doc-tool-field-wide hidden" data-pdf-option="batch"><span>多文件处理方式</span><select id="pdf-mode-input" class="form-input"><option value="single">一次处理一个文件</option><option value="batch">批量分别处理每个文件</option></select></label>
                         <label class="doc-tool-field doc-tool-field-wide hidden" data-pdf-option="pages"><span>页面范围</span><input id="pdf-pages-input" class="form-input" name="pages" type="text" placeholder="例如 1-3,5"><small class="pdf-tool-hint">范围必须在文件实际页数内；留空表示全部页面。</small></label>
                         <div class="doc-tool-field-row hidden" data-pdf-option="ocr-fallback"><label class="doc-tool-field doc-tool-field-wide pdf-tool-checkbox"><input id="pdf-ocr-fallback" type="checkbox"><span>无文本页自动 OCR 兜底</span></label><small class="pdf-tool-hint">默认仅提取 PDF 内嵌文本层；若包含扫描件或照片页，勾选后将对无文本页面自动调用 OCR 识别。</small></div>
@@ -225,7 +227,8 @@
         show('ocr-fallback', Boolean(meta.supportsOcrFallback));
         show('order', Boolean(meta.supportsOrder));
         show('rotate', selected === 'rotate');
-        show('render', Boolean(meta.supportsDpi));
+        show('render', Boolean(meta.supportsDpi || meta.supportsPages || meta.supportsOrder || meta.supportsPagePlan));
+        document.getElementById('pdf-dpi-input')?.closest('label')?.classList.toggle('hidden', !meta.supportsDpi);
         show('watermark', Boolean(meta.supportsWatermark));
         show('numbers', Boolean(meta.supportsPageNumbers));
         show('crop', Boolean(meta.supportsCrop));
@@ -242,7 +245,7 @@
         const hint = document.getElementById('pdf-file-hint');
         if (hint) hint.textContent = meta.available === false
             ? (meta.unavailableReason || `${meta.label}在当前部署不可用。`)
-            : (meta.inputMode === 'combine' ? `${meta.label}需要组合多个文件，文件顺序将决定输出顺序。` : (meta.inputMode === 'exact-two' ? `${meta.label}需要且只能选择两份 PDF。` : (meta.inputMode === 'single' ? `${meta.label}一次只能处理一个文件。` : '默认一次处理一个文件；选择批量后会分别生成每个文件的结果。')));
+            : (meta.inputMode === 'combine' ? `${meta.label}至少选择 ${meta.minFiles || 2} 个文件。可拖动或用前移、后移按钮调整顺序。` : (meta.inputMode === 'exact-two' ? `${meta.label}需要且只能选择两份 PDF。` : (meta.inputMode === 'single' ? `${meta.label}一次只能处理一个文件。` : '默认一次处理一个文件；选择批量后会分别生成每个文件的结果。')));
     }
 
     function applyPreset(presetId) {
@@ -322,7 +325,7 @@
         const outputs = detail.outputs || [];
         return [
             allowed.download && outputs.length > 1 ? `<button class="btn-primary" type="button" data-pdf-job-download="${esc(jobId)}">下载全部结果</button>` : '',
-            allowed.retry ? `<button class="btn-secondary" type="button" data-pdf-job-retry="${esc(jobId)}">重试</button>` : '',
+            allowed.retry ? `<button class="btn-secondary" type="button" data-pdf-job-retry="${esc(jobId)}">${detail.job.status === 'partial_success' && detail.job.config?.mode === 'batch' ? '重试未完成文件' : '重试'}</button>` : '',
             allowed.reprocess ? `<button class="btn-secondary" type="button" data-pdf-job-reprocess="${esc(jobId)}">再次处理</button>` : '',
             allowed.cancel ? `<button class="btn-secondary" type="button" data-pdf-job-cancel="${esc(jobId)}">取消</button>` : '',
             allowed.delete ? `<button class="btn-danger-outline" type="button" data-pdf-job-delete="${esc(jobId)}">删除</button>` : ''
@@ -334,9 +337,21 @@
         const files = (preflight.files || []).map(file => {
             const name = file.originalName || '文件';
             const warnings = (file.warnings || []).map(w => `<span class="pdf-preflight-warning-pill">${esc(w)}</span>`).join('');
-            return `<div class="pdf-preflight-row"><div class="pdf-preflight-row-main"><span class="pdf-preflight-file-icon">${icon('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline>', 14)}</span><strong class="pdf-preflight-filename" title="${esc(name)}">${esc(name)}</strong></div><div class="pdf-preflight-row-meta"><span class="pdf-preflight-page-pill">${Number(file.pageCount || 0)} 页</span>${warnings}</div></div>`;
+            return `<div class="pdf-preflight-row"><div class="pdf-preflight-row-main"><span class="pdf-preflight-file-icon">${icon('<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline>', 14)}</span><strong class="pdf-preflight-filename" title="${esc(name)}">${esc(name)}</strong></div><div class="pdf-preflight-row-meta"><span class="pdf-preflight-page-pill">${file.requiresPassword ? '需要密码' : Number(file.pageCount || 0) + ' 页'}</span>${warnings}</div></div>`;
         }).join('');
         return `<section class="pdf-detail-section pdf-preflight-section"><div class="pdf-section-head"><h4 class="pdf-section-title">${icon('<circle cx="12" cy="12" r="10"></circle><line x1="12" y1="16" x2="12" y2="12"></line><line x1="12" y1="8" x2="12.01" y2="8"></line>')}<span>文件预检</span></h4><span class="pdf-section-tag">共 ${Number(preflight.totalPages || 0)} 页 · ${preflight.mode === 'batch' ? '批量分别处理' : '单次处理'}</span></div>${files ? `<div class="pdf-preflight-list">${files}</div>` : '<div class="pdf-detail-empty-card">暂无可用预检信息。</div>'}</section>`;
+    }
+
+    function outputSummary(output) {
+        const quality = output.quality || {};
+        const facts = [];
+        if (output.pageCount) facts.push(`共 ${output.pageCount} 页`);
+        if (typeof quality.compliant === 'boolean') facts.push(quality.compliant ? '通过 PDF/A 验证' : '未通过 PDF/A 验证');
+        if (quality.sourceBytes != null) facts.push(`优化前 ${formatBytes(quality.sourceBytes)}，优化后 ${formatBytes(quality.outputBytes)}`);
+        if (quality.notice) facts.push(quality.notice);
+        if (quality.changedPages) facts.push(`改动 ${quality.changedPages.length} 页`);
+        if (quality.redactedPages != null) facts.push(`已遮盖 ${quality.redactedPages} 页，请逐页复核`);
+        return facts.length ? `<small class="pdf-output-summary">${esc(facts.join(' · '))}</small>` : '';
     }
 
     function renderOutputs(outputs) {
@@ -344,14 +359,21 @@
         return `<div class="pdf-output-card-list">${outputs.map(output => {
             const name = output.fileName || output.outputType || '输出文件';
             const badge = getFileFormatBadge(name);
-            return `<div class="pdf-output-card"><div class="pdf-output-card-main"><span class="pdf-file-format-badge is-${badge.type}">${badge.text}</span><div class="pdf-output-info"><strong class="pdf-output-name" title="${esc(name)}">${esc(name)}</strong><div class="pdf-output-meta"><span class="pdf-output-size">${formatBytes(output.fileSize)}</span>${output.outputType ? `<span class="pdf-output-kind">${esc(output.outputType)}</span>` : ''}</div></div></div><div class="pdf-output-card-actions">${canPreviewOutput(output) ? `<button class="btn-secondary pdf-output-preview-btn" type="button" data-pdf-output-preview="${esc(output.id)}" data-output-name="${esc(name)}" data-output-mime="${esc(output.mimeType || '')}" title="在线预览此文件">${icon('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle>', 13, 2.1)}<span>预览</span></button>` : ''}<button class="btn-primary pdf-output-dl-btn" type="button" data-pdf-output-download="${esc(output.id)}" data-output-name="${esc(name)}" title="下载此文件">${icon('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>', 13, 2.2)}<span>下载文件</span></button><div class="pdf-output-dispatch-btns"><button class="btn-secondary pdf-output-dispatch-btn" type="button" data-pdf-output-dispatch="${esc(output.id)}" data-pdf-dispatch-target="knowledge" title="流转到知识库"><span>发送到知识库</span></button><button class="btn-secondary pdf-output-dispatch-btn" type="button" data-pdf-output-dispatch="${esc(output.id)}" data-pdf-dispatch-target="regulations" title="流转到法规导入"><span>发送到法规导入</span></button>${pdfHandoff()?.chatButton?.(output, name) || ''}</div></div></div>`;
+            return `<div class="pdf-output-card"><div class="pdf-output-card-main"><span class="pdf-file-format-badge is-${badge.type}">${badge.text}</span><div class="pdf-output-info"><strong class="pdf-output-name" title="${esc(name)}">${esc(name)}</strong><div class="pdf-output-meta"><span class="pdf-output-size">${formatBytes(output.fileSize)}</span>${output.outputType ? `<span class="pdf-output-kind">${esc(output.outputType)}</span>` : ''}</div>${outputSummary(output)}</div></div><div class="pdf-output-card-actions">${canPreviewOutput(output) ? `<button class="btn-secondary pdf-output-preview-btn" type="button" data-pdf-output-preview="${esc(output.id)}" data-output-name="${esc(name)}" data-output-mime="${esc(output.mimeType || '')}" title="在线预览此文件">${icon('<path d="M1 12s4-8 11-8 11 8 11 8-4 8-11 8-11-8-11-8z"></path><circle cx="12" cy="12" r="3"></circle>', 13, 2.1)}<span>预览</span></button>` : ''}<button class="btn-primary pdf-output-dl-btn" type="button" data-pdf-output-download="${esc(output.id)}" data-output-name="${esc(name)}" title="下载此文件">${icon('<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"></path><polyline points="7 10 12 15 17 10"></polyline><line x1="12" y1="15" x2="12" y2="3"></line>', 13, 2.2)}<span>下载文件</span></button><div class="pdf-output-dispatch-btns"><button class="btn-secondary pdf-output-dispatch-btn" type="button" data-pdf-output-dispatch="${esc(output.id)}" data-pdf-dispatch-target="knowledge" title="流转到知识库"><span>发送到知识库</span></button><button class="btn-secondary pdf-output-dispatch-btn" type="button" data-pdf-output-dispatch="${esc(output.id)}" data-pdf-dispatch-target="regulations" title="流转到法规导入"><span>发送到法规导入</span></button>${pdfHandoff()?.chatButton?.(output, name) || ''}</div></div></div>`;
         }).join('')}</div>`;
     }
 
     function renderPages(detail) {
         const pages = detail?.pages || [];
-        if (!pages.length) return '';
-        return `<section class="pdf-detail-section pdf-pages-section"><div class="pdf-section-head"><h4 class="pdf-section-title">${icon('<rect x="3" y="3" width="18" height="18" rx="2" ry="2"></rect><circle cx="8.5" cy="8.5" r="1.5"></circle><polyline points="21 15 16 10 5 21"></polyline>')}<span>页面与 OCR 复核</span></h4><button class="btn-secondary doc-tool-row-action pdf-pages-plan-btn" type="button" data-pdf-open-page-plan>${icon('<line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><line x1="3" y1="6" x2="3.01" y2="6"></line><line x1="3" y1="12" x2="3.01" y2="12"></line><line x1="3" y1="18" x2="3.01" y2="18"></line>', 13)}<span>打开页面工作区</span></button></div><div class="pdf-page-grid">${pages.map(page => `<button class="pdf-page-card" type="button" data-pdf-page-preview="${esc(page.id)}" title="点击放大预览第 ${Number(page.pageNumber || 1)} 页"><div class="pdf-page-card-thumb"><img src="${API}/pages/${encodeURIComponent(page.id)}/image" alt="第 ${Number(page.pageNumber || 1)} 页预览" loading="lazy"><span class="pdf-page-zoom-hint">${icon('<circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line><line x1="11" y1="8" x2="11" y2="14"></line><line x1="8" y1="11" x2="14" y2="11"></line>', 14)}</span></div><div class="pdf-page-card-footer"><span class="pdf-page-num">第 ${Number(page.pageNumber || 1)} 页</span>${page.confidence === null ? '' : `<span class="pdf-page-conf">${Math.round(Number(page.confidence || 0) * 100)}%</span>`}</div></button>`).join('')}</div></section>`;
+        const sources = (detail.preflight?.files || []).filter(file => file.kind === 'pdf' && file.fileId);
+        const canPlan = detail.job?.isOwner !== false && !['queued', 'processing'].includes(detail.job?.status)
+            && (sources.length || (pages.length && !detail.preflight?.files?.some(file => file.kind === 'image')));
+        if (!pages.length && !canPlan) return '';
+        const selector = sources.length ? `<label class="pdf-plan-source">编排原件<select id="pdf-plan-source" class="form-input">${sources.map((file, i) =>
+            `<option value="${esc(file.fileId)}">${i + 1}. ${esc(file.originalName)}</option>`).join('')}</select></label>` : '';
+        return `<section class="pdf-detail-section pdf-pages-section"><div class="pdf-section-head"><h4 class="pdf-section-title">页面整理${pages.length ? '与 OCR 复核' : ''}</h4></div>
+            ${canPlan ? `<div class="pdf-plan-source">${selector}<button class="btn-secondary" type="button" data-pdf-open-page-plan>打开页面工作区</button></div>` : ''}
+            <div class="pdf-page-grid">${pages.map(page => `<button class="btn-secondary pdf-page-card" type="button" data-pdf-page-preview="${esc(page.id)}" title="点击放大预览第 ${Number(page.pageNumber || 1)} 页"><div class="pdf-page-card-thumb"><img src="${API}/pages/${encodeURIComponent(page.id)}/image" alt="第 ${Number(page.pageNumber || 1)} 页预览" loading="lazy"><span class="pdf-page-zoom-hint">${icon('<circle cx="11" cy="11" r="8"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line><line x1="11" y1="8" x2="11" y2="14"></line><line x1="8" y1="11" x2="14" y2="11"></line>', 14)}</span></div><div class="pdf-page-card-footer"><span class="pdf-page-num">第 ${Number(page.pageNumber || 1)} 页</span>${page.confidence === null ? '' : `<span class="pdf-page-conf">${Math.round(Number(page.confidence || 0) * 100)}%</span>`}</div></button>`).join('')}</div></section>`;
     }
 
     function previewPage(pageId) {
@@ -363,56 +385,23 @@
         image.focus?.();
     }
 
-    function clonePagePlan(plan) { return JSON.parse(JSON.stringify(Array.isArray(plan) ? plan : [])); }
-    function planSourcePages() { return (state.detail?.pages || []).map(page => ({ sourcePage: Number(page.pageNumber || 0), rotation: 0, pageId: page.id, blank: false })).filter(item => item.sourcePage > 0); }
-    function rememberPagePlan() {
-        state.pagePlanHistory.push(clonePagePlan(state.pagePlan));
-        if (state.pagePlanHistory.length > 20) state.pagePlanHistory.shift();
-        state.pagePlanFuture = [];
-    }
-    function updatePagePlan(mutator) {
-        rememberPagePlan();
-        mutator(state.pagePlan);
-        renderPagePlan();
-    }
-    function pagePlanItemImage(item) {
-        if (item.blank) return '<div class="pdf-page-plan-blank" aria-label="空白页">空白页</div>';
-        return `<img src="${API}/pages/${encodeURIComponent(item.pageId || '')}/image" alt="源页 ${Number(item.sourcePage || 0)}" loading="lazy">`;
-    }
-    function renderPagePlan() {
-        const list = document.getElementById('pdf-page-plan-list');
-        const summary = document.getElementById('pdf-page-plan-summary');
-        if (!list || !summary) return;
-        const deleted = Math.max(planSourcePages().length - state.pagePlan.filter(item => !item.blank).length, 0);
-        summary.textContent = `当前输出 ${state.pagePlan.length} 页；删除 ${deleted} 页；草稿可撤销 ${state.pagePlanHistory.length} 步。`;
-        const planCardsHtml = state.pagePlan.map((item, index) => `<article class="pdf-page-plan-card" data-pdf-plan-index="${index}">${pagePlanItemImage(item)}<div class="pdf-page-plan-card-info"><strong>${item.blank ? '空白页' : `源页 ${Number(item.sourcePage || 0)}`}</strong><small>${item.blank ? '将使用相邻页面尺寸' : `旋转 ${Number(item.rotation || 0)}°`}</small></div><div class="pdf-page-plan-card-actions"><button class="btn-secondary" type="button" data-pdf-plan-move="up" data-pdf-plan-index="${index}" ${index === 0 ? 'disabled' : ''}>前移</button><button class="btn-secondary" type="button" data-pdf-plan-move="down" data-pdf-plan-index="${index}" ${index === state.pagePlan.length - 1 ? 'disabled' : ''}>后移</button>${item.blank ? '' : `<button class="btn-secondary" type="button" data-pdf-plan-rotate data-pdf-plan-index="${index}">旋转</button>`}<button class="btn-danger-outline" type="button" data-pdf-plan-delete data-pdf-plan-index="${index}">删除</button></div></article>`).join('');
-        const emptyPlanHtml = '<p class="doc-tool-empty-small">草稿不能为空。请关闭后重新打开页面工作区。</p>';
-        html.setHtml(list, planCardsHtml || emptyPlanHtml);
-    }
-    function openPagePlanEditor() {
-        if (!(state.detail?.pages || []).length) { toast('当前任务没有可用页面预览；请先运行可生成页面预览的处理或重新上传。', 'warning'); return; }
-        state.pagePlan = planSourcePages();
-        state.pagePlanHistory = [];
-        state.pagePlanFuture = [];
-        renderPagePlan();
-        document.getElementById('pdf-page-plan-panel')?.classList.remove('hidden');
-    }
-    async function applyPagePlan() {
-        if (!state.activeJobId || !state.pagePlan.length) { toast('页面编排草稿不能为空。', 'warning'); return; }
-        if (!await confirmAction('创建页面编排版本', '将以当前任务的原始输入创建一个新版本。原始文件和旧结果不会被修改。确定继续吗？')) return;
-        await requestJson(`${API}/jobs/${encodeURIComponent(state.activeJobId)}/reprocess`, {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ config: { operation: 'page_plan', mode: 'single', pagePlan: state.pagePlan.map(({ sourcePage, rotation, blank }) => ({ sourcePage, rotation, blank })) } })
-        });
-        document.getElementById('pdf-page-plan-panel')?.classList.add('hidden');
-        toast('已创建页面编排的新版本。', 'success');
-        await loadJobs({ keepActive: false });
-    }
-
     function renderBatchItems(items) {
         if (!items?.length) return '';
-        return `<section class="pdf-detail-section pdf-batch-section"><div class="pdf-section-head"><h4 class="pdf-section-title">${icon('<rect x="2" y="7" width="20" height="14" rx="2" ry="2"></rect><path d="M16 21V5a2 2 0 0 0-2-2h-4a2 2 0 0 0-2 2v16"></path>')}<span>批量结果明细</span></h4><span class="pdf-section-tag">共 ${items.length} 个文件</span></div><div class="pdf-batch-list">${items.map(item => { const name = item.originalName || '文件'; return `<div class="pdf-batch-row"><div class="pdf-batch-row-main"><strong class="pdf-batch-filename" title="${esc(name)}">${esc(name)}</strong><span class="doc-tool-badge ${statusTone(item.status)}">${esc(statusLabel(item.status))}</span></div>${item.errorMessage ? `<div class="pdf-batch-err-box">${esc(item.errorMessage)}</div>` : ''}</div>`; }).join('')}</div></section>`;
+        const rows = items.map((item, index) => {
+            const name = item.originalName || '文件';
+            const notes = [
+                item.emptyTextPages?.length ? `未提取正文页：${item.emptyTextPages.join('、')}` : '',
+                item.ocrPages?.length ? `OCR 识别页：${item.ocrPages.join('、')}` : '',
+                ...(item.ocrFailures || []).map(failure => `第 ${failure.page} 页${failure.reason}`)
+            ].filter(Boolean);
+            return `<div class="pdf-batch-row"><div class="pdf-batch-row-main">
+                <strong class="pdf-batch-filename" title="${esc(name)}">${index + 1}. ${esc(name)}</strong>
+                <span class="doc-tool-badge ${statusTone(item.status)}">${esc(statusLabel(item.status))}</span></div>
+                ${item.errorMessage ? `<div class="pdf-batch-err-box">${esc(item.errorMessage)}</div>` : ''}
+                ${notes.length ? `<div class="pdf-batch-page-note">${esc(notes.join(' · '))}</div>` : ''}</div>`;
+        }).join('');
+        return `<section class="pdf-detail-section pdf-batch-section"><div class="pdf-section-head"><h4 class="pdf-section-title">批量结果明细</h4>
+            <span class="pdf-section-tag">共 ${items.length} 个文件</span></div><div class="pdf-batch-list">${rows}</div></section>`;
     }
 
     function renderDetail() {
@@ -456,7 +445,14 @@
         const fmtPages = list => { const p = (Array.isArray(list) ? list : []).map(Number).filter(n => Number.isSafeInteger(n) && n > 0); return p.length > 10 ? `${p.slice(0, 10).join('、')} 等共 ${p.length} 页` : p.join('、'); };
         const emptyPagesText = fmtPages(result.emptyTextPages);
         const ocrPagesText = fmtPages(result.ocrPages);
-        const extractNoticesHtml = `${emptyPagesText ? `<div class="pdf-overview-warn-banner">第 ${esc(emptyPagesText)} 页未检测到内嵌文本层（可能为扫描件或照片页），正文未提取；如需识别请勾选“无文本页自动 OCR 兜底”或改用文字识别。</div>` : ''}${ocrPagesText ? `<div class="pdf-overview-info-banner">已对第 ${esc(ocrPagesText)} 页自动执行 OCR 兜底识别。</div>` : ''}`;
+        const missingReason = result.ocrFailures?.length
+            ? result.ocrFailures.map(failure => `第 ${failure.page} 页${failure.reason}`).join('，')
+            : '未检测到可用正文，请使用文字识别或在提取文本时启用 OCR 兜底。';
+        const extractNoticesHtml = [
+            emptyPagesText ? `<div class="pdf-overview-warn-banner">未提取正文的页码：${esc(emptyPagesText)}。${esc(missingReason)}</div>` : '',
+            ocrPagesText ? `<div class="pdf-overview-info-banner">已对第 ${esc(ocrPagesText)} 页自动执行 OCR 兜底识别。</div>` : '',
+            result.qualityStatus === 'failed' ? '<div class="pdf-overview-warn-banner">验证报告已生成，文件未通过 PDF/A 验证。</div>' : ''
+        ].join('');
         const summaryBarHtml = `<section class="pdf-detail-overview-card"><div class="pdf-overview-status-wrap"><span class="doc-tool-badge ${statusTone(detail.job.status)} pdf-status-badge"><span class="pdf-status-pulse-dot"></span>${esc(statLabel)}</span><span class="pdf-overview-op-badge">${esc(opLabel)}</span>${detail.job.errorMessage ? `<div class="pdf-overview-err-banner">${esc(detail.job.errorMessage)}</div>` : ''}${extractNoticesHtml}</div>${actionsHtml ? `<div class="pdf-detail-actions">${actionsHtml}</div>` : ''}</section>`;
         const outputsSectionHtml = `<section class="pdf-detail-section pdf-outputs-section"><div class="pdf-section-head"><h4 class="pdf-section-title">${icon('<path d="M13 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9z"></path><polyline points="13 2 13 9 20 9"></polyline>')}<span>输出文件</span></h4><span class="pdf-section-tag">${(detail.outputs || []).length} 个产物</span></div>${renderOutputs(detail.outputs || [])}</section>`;
 
@@ -484,20 +480,49 @@
         syncOperationOptions();
     }
 
-    async function loadJobs({ keepActive = true } = {}) {
+    async function loadJobs({ keepActive = true, polling = false } = {}) {
+        const seq = ++listSequence;
+        const detailAtStart = detailSequence;
         const query = new URLSearchParams({ page: String(state.page), limit: String(state.limit) });
         if (state.status) query.set('status', state.status);
         const data = await requestJson(`${API}/jobs?${query.toString()}`);
+        if (seq !== listSequence) return;
         state.jobs = Array.isArray(data.data) ? data.data : [];
         state.total = Number(data.total || 0);
-        if (!keepActive || !state.jobs.some(item => String(item.id) === String(state.activeJobId))) { state.activeJobId = ''; state.detail = null; }
         renderJobs();
-        if (state.activeJobId && isDetailOpen()) await loadDetail(state.activeJobId, { silent: true, show: false }); else renderDetail();
+        if (detailAtStart !== detailSequence || (polling && loadingDetail)) return;
+        if (!keepActive) {
+            state.activeJobId = '';
+            state.detail = null;
+            closeDetail();
+        }
+        if (!state.activeJobId || !isDetailOpen()) { renderDetail(); return; }
+        const row = state.jobs.find(item => String(item.id) === state.activeJobId);
+        if (polling && state.detail?.job && row && row.status === state.detail.job.status) {
+            if (['queued', 'processing'].includes(row.status)) {
+                state.detail.job = { ...state.detail.job, ...row };
+                renderDetail();
+            }
+            return;
+        }
+        await loadDetail(state.activeJobId, { silent: true, show: false });
     }
 
     async function loadDetail(jobId, { silent = false, show = true } = {}) {
-        const data = await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}`,
-            !silent && show ? { headers: { 'X-Pivot-App-View': 'detail' } } : {});
+        const seq = ++detailSequence;
+        if (show) { organizer?.closePagePlan(); outputPreviewer?.close?.(); }
+        let data;
+        loadingDetail = seq;
+        try {
+            data = await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}`,
+                !silent && show ? { headers: { 'X-Pivot-App-View': 'detail' } } : {});
+        } catch (error) {
+            if (seq === detailSequence) throw error;
+            return null;
+        } finally {
+            if (loadingDetail === seq) loadingDetail = 0;
+        }
+        if (seq !== detailSequence) return null;
         state.detail = data;
         state.activeJobId = String(data.job?.id || jobId);
         render();
@@ -513,7 +538,7 @@
             if (element.checked) data.set(name, 'true');
             return;
         }
-        const value = String(element.value || '').trim();
+        const value = element.type === 'password' ? element.value : String(element.value || '').trim();
         if (value) data.set(name, value);
     }
 
@@ -529,7 +554,7 @@
     }
 
     async function submitJob(form) {
-        const files = pdfHandoff()?.resolveFiles?.(state) || Array.from(document.getElementById('pdf-files-input')?.files || []);
+        const files = organizer.files();
         if (!files.length) { toast('请选择需要处理的文件。', 'warning'); document.getElementById('pdf-files-input')?.focus(); return; }
         const data = new FormData();
         files.forEach(file => data.append('files', file));
@@ -543,7 +568,8 @@
         if (meta.supportsOcrFallback) opt('pdf-ocr-fallback', 'ocrFallback');
         if (meta.supportsOrder) opt('pdf-order-input', 'pageOrder');
         if (selectedOperation === 'rotate') opt('pdf-rotate-input', 'rotateDegrees');
-        if (meta.supportsDpi) optList([['pdf-dpi-input', 'dpi'], ['pdf-max-pages-input', 'maxToolPages']]);
+        if (meta.supportsDpi) opt('pdf-dpi-input', 'dpi');
+        if (meta.supportsDpi || ((meta.supportsPages || meta.supportsOrder || meta.supportsPagePlan) && document.getElementById('pdf-max-pages-input')?.value !== '100')) opt('pdf-max-pages-input', 'maxToolPages');
         if (meta.supportsWatermark) optList([['pdf-watermark-text', 'watermarkText'], ['pdf-watermark-position', 'watermarkPosition'], ['pdf-watermark-opacity', 'watermarkOpacity']]);
         if (meta.supportsPageNumbers) optList([['pdf-page-number-start', 'pageNumberStart'], ['pdf-page-number-position', 'pageNumberPosition'], ['pdf-skip-cover', 'skipCover']]);
         if (meta.supportsCrop) optList([['pdf-crop-left', 'cropLeft'], ['pdf-crop-right', 'cropRight'], ['pdf-crop-top', 'cropTop'], ['pdf-crop-bottom', 'cropBottom']]);
@@ -566,8 +592,12 @@
         if (button) { button.disabled = true; button.textContent = '正在创建'; }
         try {
             const created = await requestJson(`${API}/jobs`, { method: 'POST', body: data });
+            state.page = 1;
+            state.status = '';
+            document.getElementById('pdf-status-filter').value = '';
             state.activeJobId = String(created.job?.id || '');
             form.reset();
+            organizer.selectFiles([]);
             pdfHandoff()?.clear?.(state, { keepReturn: true });
             state.activePresetId = '';
             renderQuickPresets();
@@ -585,7 +615,7 @@
     }
 
     async function downloadJobOutputs(jobId) {
-        const detail = state.detail?.job?.id === Number(jobId) ? state.detail : await loadDetail(jobId, { silent: true, show: false });
+        const detail = await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}`);
         const outputs = detail?.outputs || [];
         if (!outputs.length) { toast('该任务暂无可下载输出。', 'warning'); return; }
         if (outputs.length === 1) return downloadOutput(outputs[0].id, outputs[0].fileName);
@@ -603,8 +633,6 @@
         return false;
     }
 
-    async function retryJob(jobId) { await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}/retry`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); toast('任务已重新排队。', 'success'); await loadJobs({ keepActive: true }); }
-    async function reprocessJob(jobId) { if (!await confirmAction('再次处理 PDF', '将创建一个新的处理版本，当前结果会保留。确定继续吗？')) return; await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}/reprocess`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' }); toast('已创建新的处理版本。', 'success'); await loadJobs({ keepActive: false }); }
     async function cancelJob(jobId) { if (!await confirmAction('取消 PDF 任务', '系统会停止后续步骤并清理尚未发布的结果。确定取消吗？')) return; await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}/cancel`, { method: 'POST' }); toast('已请求取消任务。'); await loadJobs({ keepActive: true }); }
     async function deleteJob(jobId) { if (!await confirmAction('删除 PDF 任务', '将删除该任务及其不再被引用的文件，此操作不可恢复。确定删除吗？')) return; await requestJson(`${API}/jobs/${encodeURIComponent(jobId)}`, { method: 'DELETE' }); if (String(state.activeJobId) === String(jobId)) { state.activeJobId = ''; state.detail = null; closeDetail(); } toast('PDF 任务已删除。', 'success'); await loadJobs({ keepActive: false }); }
     async function dispatchOutput(outputId, target) {
@@ -619,10 +647,14 @@
     function bindEvents(view) {
         if (view.dataset.bound === '1') return;
         view.dataset.bound = '1';
+        organizer.bind(view);
         view.addEventListener('submit', event => { if (event.target?.id === 'pdf-tools-form') { event.preventDefault(); submitJob(event.target).catch(error => toast(error.message || '创建任务失败。', 'error')); } });
         view.addEventListener('change', event => {
             if (event.target?.id === 'pdf-operation-select') { clearActivePreset(); syncOperationOptions(); }
-            else if (event.target?.id === 'pdf-files-input') pdfHandoff()?.clear?.(state);
+            else if (event.target?.id === 'pdf-files-input') {
+                pdfHandoff()?.clear?.(state);
+                organizer.selectFiles();
+            }
             else if (event.target?.closest?.('#pdf-tools-form')) clearActivePreset();
             if (event.target?.id === 'pdf-status-filter') { state.status = event.target.value; state.page = 1; loadJobs({ keepActive: false }).catch(error => toast(error.message, 'error')); }
         });
@@ -637,22 +669,13 @@
             if (closest('[data-pdf-close-preview]')) return void document.getElementById('pdf-page-preview-panel')?.classList.add('hidden');
             const outputPreview = closest('[data-pdf-output-preview]');
             if (outputPreview) return void openOutputPreview(outputPreview).catch(error => toast(error.message || '打开预览失败。', 'error'));
-            if (closest('[data-pdf-close-page-plan]')) return void document.getElementById('pdf-page-plan-panel')?.classList.add('hidden');
-            if (closest('[data-pdf-open-page-plan]')) return void openPagePlanEditor();
-            if (closest('[data-pdf-plan-undo]')) { if (state.pagePlanHistory.length) { state.pagePlanFuture.push(clonePagePlan(state.pagePlan)); state.pagePlan = state.pagePlanHistory.pop(); renderPagePlan(); } return; }
-            if (closest('[data-pdf-plan-redo]')) { if (state.pagePlanFuture.length) { state.pagePlanHistory.push(clonePagePlan(state.pagePlan)); state.pagePlan = state.pagePlanFuture.pop(); renderPagePlan(); } return; }
-            if (closest('[data-pdf-plan-blank]')) return void updatePagePlan(plan => plan.push({ blank: true, sourcePage: 0, rotation: 0 }));
-            if (closest('[data-pdf-plan-apply]')) return void applyPagePlan().catch(error => toast(error.message || '页面编排创建失败。', 'error'));
-            const move = closest('[data-pdf-plan-move]'); if (move) return void updatePagePlan(plan => { const index = Number(move.dataset.pdfPlanIndex); const target = move.dataset.pdfPlanMove === 'up' ? index - 1 : index + 1; if (Number.isInteger(index) && target >= 0 && Boolean(plan[target])) [plan[index], plan[target]] = [plan[target], plan[index]]; });
-            const rotatePlan = closest('[data-pdf-plan-rotate]'); if (rotatePlan) return void updatePagePlan(plan => { const item = plan[Number(rotatePlan.dataset.pdfPlanIndex)]; if (item) item.rotation = (Number(item.rotation || 0) + 90) % 360; });
-            const deletePlan = closest('[data-pdf-plan-delete]'); if (deletePlan) return void updatePagePlan(plan => { const index = Number(deletePlan.dataset.pdfPlanIndex); if (plan.length > 1 && Number.isInteger(index)) plan.splice(index, 1); else toast('页面编排不能删除为零页。', 'warning'); });
             if (closest('#pdf-refresh-btn')) return void loadJobs({ keepActive: true }).catch(error => toast(error.message, 'error'));
             const output = closest('[data-pdf-output-download]'); if (output) return void downloadOutput(output.dataset.pdfOutputDownload, output.dataset.outputName).catch(error => toast(error.message, 'error'));
             const dispatch = closest('[data-pdf-output-dispatch]'); if (dispatch) return void dispatchOutput(dispatch.dataset.pdfOutputDispatch, dispatch.dataset.pdfDispatchTarget).catch(error => toast(error.message, 'error'));
             const chatOut = closest('[data-pdf-output-chat]'); if (chatOut) return void pdfHandoff()?.sendOutputToChat?.(chatOut.dataset.pdfOutputChat, chatOut.dataset.outputName, state, API, toast).catch(error => toast(error.message, 'error'));
             const download = closest('[data-pdf-job-download]'); if (download) return void downloadJobOutputs(download.dataset.pdfJobDownload).catch(error => toast(error.message, 'error'));
-            const retry = closest('[data-pdf-job-retry]'); if (retry) return void retryJob(retry.dataset.pdfJobRetry).catch(error => toast(error.message, 'error'));
-            const reprocess = closest('[data-pdf-job-reprocess]'); if (reprocess) return void reprocessJob(reprocess.dataset.pdfJobReprocess).catch(error => toast(error.message, 'error'));
+            const retry = closest('[data-pdf-job-retry]'); if (retry) return void organizer.retryJob(retry.dataset.pdfJobRetry).catch(error => toast(error.message, 'error'));
+            const reprocess = closest('[data-pdf-job-reprocess]'); if (reprocess) return void organizer.reprocessJob(reprocess.dataset.pdfJobReprocess).catch(error => toast(error.message, 'error'));
             const cancel = closest('[data-pdf-job-cancel]'); if (cancel) return void cancelJob(cancel.dataset.pdfJobCancel).catch(error => toast(error.message, 'error'));
             const remove = closest('[data-pdf-job-delete]'); if (remove) return void deleteJob(remove.dataset.pdfJobDelete).catch(error => toast(error.message, 'error'));
             const pagePreview = closest('[data-pdf-page-preview]'); if (pagePreview) return void previewPage(pagePreview.dataset.pdfPagePreview);
@@ -664,13 +687,19 @@
         state.timer = window.setInterval(async () => {
             const view = document.getElementById('pdf-tools-view');
             if (state.polling || document.hidden || !view || view.closest('.hidden, [hidden], [aria-hidden="true"]') || window.Pivot.legacy.getAppsSessionValue?.('pivot_apps_active_app') !== 'pdf-tools') return;
-            if (!state.jobs.some(job => ['queued', 'processing'].includes(job.status))) return;
+            if (!state.jobs.some(job => ['queued', 'processing'].includes(job.status)) && !(isDetailOpen() && ['queued', 'processing'].includes(state.detail?.job?.status))) return;
             state.polling = true;
-            try { await loadJobs({ keepActive: true }); } catch (_error) {} finally { state.polling = false; }
+            try { await loadJobs({ keepActive: true, polling: true }); } catch (_error) {} finally { state.polling = false; }
         }, 4000);
     }
 
     async function showPdfToolsApp() {
+        if (!organizer) {
+            if (!window.Pivot.moduleApi?.('apps.pdfOrganizer')?.create) await window.Pivot.loadScriptOnce('/chat/apps-workbench-pdf-organizer.js');
+            organizer = window.Pivot.moduleApi('apps.pdfOrganizer').create({
+                API, state, html, esc, pdfHandoff, toast, confirmAction, requestJson, loadJobs, loadDetail
+            });
+        }
         const view = ensureView();
         window.Pivot.legacy.PivotDataAnalysis?.resetAiWorkspace?.();
         window.Pivot.legacy.setAppsSessionValue?.('pivot_apps_active_app', 'pdf-tools');
@@ -684,7 +713,13 @@
         await loadJobs({ keepActive: true });
     }
 
-    const applyHandoff = handoff => pdfHandoff()?.apply?.(handoff, { state, operations, syncOperationOptions }) || false;
+    function applyHandoff(handoff) {
+        const accepted = pdfHandoff()?.apply?.(handoff, { state, operations, syncOperationOptions });
+        if (accepted) {
+            organizer?.selectFiles(state.handoffFiles);
+        }
+        return Boolean(accepted);
+    }
     window.Pivot.legacy.PivotPdfTools = { ready: true, state, showPdfToolsApp, applyHandoff, loadJobs, loadDetail };
     window.Pivot.legacy.showPdfToolsApp = showPdfToolsApp;
 })();

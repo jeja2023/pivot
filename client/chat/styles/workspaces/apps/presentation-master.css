@@ -2171,6 +2171,102 @@
     background: color-mix(in srgb, var(--surface) 88%, var(--bg-side));
 }
 
+.presentation-master-diagnostics .presentation-master-quality-warnings {
+    margin: 4px 0;
+    padding: 0;
+    gap: 0;
+    border-radius: var(--radius-sm, 6px);
+    border: 1px solid color-mix(in srgb, var(--warning) 28%, var(--border));
+    border-left: 3px solid var(--warning);
+    background: color-mix(in srgb, var(--warning) 5%, var(--surface));
+    overflow: hidden;
+}
+
+.presentation-master-quality-warnings-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    font-size: 0.76rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--text-main);
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    transition: background-color 0.15s ease;
+}
+
+.presentation-master-quality-warnings-summary::-webkit-details-marker {
+    display: none;
+}
+
+.presentation-master-quality-warnings-summary:hover {
+    background: color-mix(in srgb, var(--warning) 9%, transparent);
+}
+
+.presentation-master-quality-warnings-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+
+.presentation-master-quality-warnings-title::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    flex-shrink: 0;
+    margin-right: 2px;
+    border-right: 1.5px solid var(--warning);
+    border-bottom: 1.5px solid var(--warning);
+    transform: rotate(-45deg);
+    transition: transform 0.15s ease;
+}
+
+.presentation-master-quality-warnings[open] .presentation-master-quality-warnings-title::before {
+    transform: rotate(45deg);
+}
+
+.presentation-master-quality-warnings-count {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--warning) 14%, transparent);
+    color: color-mix(in srgb, var(--warning) 85%, var(--text-main));
+    font-size: 0.68rem;
+    font-weight: 600;
+    line-height: 1.35;
+}
+
+.presentation-master-quality-warnings-note {
+    flex-shrink: 0;
+    font-size: 0.72rem;
+    font-weight: 400;
+    color: var(--text-muted);
+}
+
+.presentation-master-quality-warnings-list {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 10px 8px;
+    border-top: 1px solid color-mix(in srgb, var(--warning) 18%, var(--border));
+    background: color-mix(in srgb, var(--surface) 92%, var(--bg-side));
+}
+
+.presentation-master-quality-warnings-list .presentation-master-task-summary {
+    font-size: 0.74rem;
+    line-height: 1.45;
+    color: var(--text-main);
+}
+
+.presentation-master-quality-warnings-list .presentation-master-task-summary::before {
+    background: var(--warning);
+}
+
 .presentation-master-visual-theme {
     display: flex;
     align-items: center;
@@ -2425,6 +2521,57 @@
 
 .presentation-master-outline-page-meta {
     color: var(--text-muted);
+}
+
+details.presentation-master-outline-page-meta {
+    margin-top: 2px;
+}
+
+details.presentation-master-outline-page-meta > summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    padding: 3px 8px 3px 6px;
+    border-radius: 6px;
+    font-size: 0.73rem;
+    font-weight: 500;
+    line-height: 1.4;
+    color: var(--text-muted);
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+details.presentation-master-outline-page-meta > summary::-webkit-details-marker {
+    display: none;
+}
+
+details.presentation-master-outline-page-meta > summary::before {
+    content: "";
+    width: 5px;
+    height: 5px;
+    flex-shrink: 0;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(-45deg);
+    transition: transform 0.15s ease;
+}
+
+details.presentation-master-outline-page-meta[open] > summary::before {
+    transform: rotate(45deg);
+}
+
+details.presentation-master-outline-page-meta > summary:hover {
+    color: var(--text-main);
+    background: color-mix(in srgb, var(--primary) 8%, transparent);
+}
+
+details.presentation-master-outline-page-meta > :not(summary) {
+    margin-top: 4px;
+    margin-left: 6px;
+    padding-left: 10px;
+    border-left: 2px solid var(--border);
 }
 
 .presentation-master-outline-page-actual {

@@ -5,6 +5,7 @@ const path = require('node:path');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { documentRoot } = require('../document-processing/paths');
+const { downmix } = require('./downmix');
 
 const run = promisify(execFile);
 const MAX_BYTES = 256 * 1024 ** 2;
@@ -68,11 +69,13 @@ async function command(executable, args, { signal, timeout = 15000 } = {}) {
 
 async function inspect(file, extension, signal) {
     const raw = await command('ffprobe', ['-v', 'error', '-max_alloc', '67108864', ...inputArgs(extension),
-        '-select_streams', 'a:0', '-show_entries', 'format=duration:stream=index,duration', '-of', 'json', file], { signal });
+        '-select_streams', 'a:0', '-show_entries', 'format=duration:stream=index,duration,channels', '-of', 'json', file], { signal });
     const info = JSON.parse(raw);
     if (!info.streams?.length) throw failure('文件没有可读取的音轨。');
     const duration = Math.max(Number(info.format?.duration) || 0, Number(info.streams[0].duration) || 0);
     if (duration > MAX_SECONDS) throw failure('单个文件最长支持 2 小时，请拆分后转写。');
+    const channels = info.streams[0].channels;
+    return Number.isInteger(channels) && channels > 0 ? Math.min(channels, 8) : 1;
 }
 
 async function storeUpload(file, id, extension) {
@@ -91,25 +94,26 @@ async function prepareMedia(job, signal, runPrepared) {
     const playback = path.join(dir, 'play.mp3');
     const source = assetPath(job.id, job.extension, 'source');
     try {
-        await inspect(source, job.extension, signal);
+        const channels = await inspect(source, job.extension, signal);
         await command('ffmpeg', ['-v', 'error', '-nostdin', '-xerror', '-max_alloc', '67108864', '-filter_threads', '1',
             ...inputArgs(job.extension), '-threads', '1', '-i', source, '-map', '0:a:0', '-map_metadata', '-1', '-map_chapters', '-1',
-            '-vn', '-sn', '-dn', '-af', 'aresample=async=1:first_pts=0', '-ac', '1', '-ar', String(SAMPLE_RATE),
+            '-vn', '-sn', '-dn', '-af', 'aresample=async=1:first_pts=0', '-ac', String(channels), '-ar', String(SAMPLE_RATE),
             '-t', String(MAX_SECONDS + 1), '-c:a', 'pcm_s16le', '-f', 's16le', raw], { signal, timeout: 180000 });
         const stat = await fs.stat(raw);
-        if (!stat.size || stat.size % 2 || stat.size > MAX_SECONDS * BYTE_RATE) {
+        if (!stat.size || stat.size % (channels * 2) || stat.size > MAX_SECONDS * BYTE_RATE * channels) {
             throw failure('音轨为空或超过 2 小时，请检查文件后重新上传。');
         }
+        const recovered = channels > 1 ? await downmix(raw, stat.size, channels, BYTE_RATE, signal) : [];
         const preview = assetPath(job.id, job.extension, 'preview');
-        if (!await fs.stat(preview).then(info => info.isFile(), () => false)) {
+        if (recovered.length || !await fs.stat(preview).then(info => info.isFile(), () => false)) {
             await command('ffmpeg', ['-v', 'error', '-nostdin', '-f', 's16le',
                 '-ar', String(SAMPLE_RATE), '-ac', '1', '-i', raw, '-map_metadata', '-1', '-c:a', 'libmp3lame',
                 '-q:a', '5', playback], { signal, timeout: 180000 });
             signal.throwIfAborted();
-            try { await fs.link(playback, preview); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+            await fs.rename(playback, preview);
         }
         const handle = await fs.open(raw, 'r');
-        try { return await runPrepared(handle, Math.floor(stat.size / 32)); }
+        try { return await runPrepared(handle, Math.floor(stat.size / (32 * channels)), recovered); }
         finally { await handle.close(); }
     } finally {
         // 路径由当前任务在受控目录下创建，清理时不会使用上传文件名。

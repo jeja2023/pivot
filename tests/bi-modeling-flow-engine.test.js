@@ -54,3 +54,26 @@ test('服务端阻断多余输入和向来源节点接线，不能忽略连线�
     assert.throws(() => normalizeFlowGraph({ nodes: [{ id: 'join', kind: 'join' }], edges: [...sources].map((id, index) => ({ id: `e${index}`, fromNodeId: id, toNodeId: 'join' })) }, { definitionNodeIds: sources }), error => error.code === 'ANALYSIS_MODEL_FLOW_INVALID');
     assert.throws(() => normalizeFlowGraph({ nodes: [{ id: 'src', kind: 'source' }], edges: [{ id: 'e', fromNodeId: 'fact', toNodeId: 'src' }] }, { definitionNodeIds: sources }), error => error.code === 'ANALYSIS_MODEL_FLOW_INVALID');
 });
+
+test('各类算子在数量上限保留完整配置，超限明确拒绝', () => {
+    for (const [kind, field, limit, item] of [
+        ['filter','conditions',20,{ field: 'x' }], ['formula','fields',20,{ name: 'n', expression: '1' }],
+        ['join','keyPairs',6,{ leftField: 'x', rightField: 'y' }], ['aggregate','groupBy',12,'x'],
+        ['aggregate','aggregations',20,{ fn: 'count' }], ['select','columns',120,{ field: 'x' }]
+    ]) {
+        const graph = n => normalizeFlowGraph({ nodes: [{ id: 'op', kind, config: { [field]: Array(n).fill(item) } }] });
+        assert.equal(graph(limit).nodes[0].config[field].length, limit);
+        assert.throws(() => graph(limit + 1), /最多/);
+    }
+    const list = n => normalizeFlowGraph({ nodes: [{ id: 'f', kind: 'filter', config: { conditions: [{ operator: 'in', field: 'x', value: Array(n).fill('1').join(',') }] } }] });
+    assert.doesNotThrow(() => list(200));
+    assert.throws(() => list(201), /200/);
+});
+
+test('目标节点之外未配置完成的公式不阻止运行，接入链路后必须补全', () => {
+    const graph = normalizeFlowGraph({ nodes: [{ id: 'op', kind: 'filter' }, { id: 'later', kind: 'formula', config: { fields: [{ name: '待填', expression: '' }] } }],
+        edges: [{ fromNodeId: 'fact', toNodeId: 'op' }, { fromNodeId: 'op', toNodeId: 'later' }] }, { definitionNodeIds: new Set(['fact']) });
+    const nodes = [{ id: 'fact', role: 'fact', datasetId: 'ds' }];
+    assert.deepEqual(resolveExecutionPlan('op', nodes, graph).ordered.map(item => item.id), ['fact', 'op']);
+    assert.throws(() => resolveExecutionPlan('later', nodes, graph), /表达式/);
+});

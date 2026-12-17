@@ -68,14 +68,14 @@ async function bumpMemoryRevision(userId, trx) {
     return { ...gate, revision };
 }
 
-async function isLongTermMemoryEnabled(userId) {
-    return (await getMemoryGateState(userId)).enabled;
+async function isLongTermMemoryEnabled(userId, executor) {
+    return (await getMemoryGateState(userId, executor)).enabled;
 }
 
-async function setLongTermMemoryEnabled(userId, enabled) {
+async function setLongTermMemoryEnabled(userId, enabled, executor) {
     const now = getBeijingTimestamp();
     const desired = enabled === true;
-    await transaction(async trx => {
+    const apply = async trx => {
         await bumpMemoryRevision(userId, trx);
         await trx.queryOne(`
             INSERT INTO user_settings (user_id, key, value, updated_at)
@@ -90,7 +90,10 @@ async function setLongTermMemoryEnabled(userId, enabled) {
                 WHERE user_id = ? AND status = ?
             `, [MEMORY_JOB_STATUS.skipped, 'MEMORY_DISABLED', now, now, Number(userId), MEMORY_JOB_STATUS.queued]);
         }
-    });
+    };
+    if (executor) await apply(executor);
+    else await transaction(apply);
+    require('./memory-quality').invalidateMemoryQualityCache(userId);
     return desired;
 }
 

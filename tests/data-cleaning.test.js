@@ -309,6 +309,10 @@ test('数据清洗会保留原数据集、生成派生数据集并保存可回�
         assert.equal(replay.dataset.rowCount, 2);
         assert.notEqual(replay.dataset.id, applied.dataset.id);
 
+        const recent = await listDatasetArtifacts(userId, source.id);
+        assert.equal(recent[0].cleaning.outputDatasetId, replay.dataset.id);
+        // 旧版本按秒保存时间，时间相同的清洗记录也应保持重跑在前。
+        await execute("UPDATE analysis_artifacts SET created_at='2026-01-01 00:00:00' WHERE user_id=? AND dataset_id=? AND type='cleaning'", [userId, source.id]);
         const artifacts = await listDatasetArtifacts(userId, source.id);
         assert.equal(artifacts[0].type, 'cleaning');
         assert.equal(artifacts[0].cleaning.outputDatasetId, replay.dataset.id);

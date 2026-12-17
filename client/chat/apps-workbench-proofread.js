@@ -113,18 +113,19 @@ function getOfficialWritingProofreadIssues() {
 
     // 4. 标题与文种一致性
     const docType = getOfficialWritingDocType();
-    const firstLine = draft.split(/\r?\n/).find(line => line.trim()) || '';
+    const firstLine = officialWritingState.meta?.documentTitle || draft.split(/\r?\n/).find(line => line.trim()) || '';
     const allTypes = ['通知', '请示', '报告', '函', '会议纪要', '通报', '意见', '决定', '批复', '公告', '通告', '纪要'];
     if (firstLine.trim() && docType !== '其他公文') {
         const titleType = allTypes.find(type => firstLine.includes(type));
-        const start = draft.indexOf(firstLine);
+        const start = Math.max(0, draft.indexOf(firstLine));
+        const end = draft.includes(firstLine) ? start + firstLine.length : start;
         if (titleType && titleType !== docType && !(docType === '会议纪要' && titleType === '纪要')) {
             issues.push({
                 id: 'title-doctype',
                 kind: '文种一致性',
                 level: '中',
                 start,
-                end: start + firstLine.length,
+                end,
                 excerpt: compactTextPreview(firstLine, 30),
                 suggestion: `标题文种“${titleType}”与所选文种“${docType}”不一致，请确认文种或修改标题。`
             });
@@ -134,7 +135,7 @@ function getOfficialWritingProofreadIssues() {
                 kind: '文种一致性',
                 level: '低',
                 start,
-                end: start + firstLine.length,
+                end,
                 excerpt: compactTextPreview(firstLine, 30),
                 suggestion: `标题未体现文种“${docType}”，建议在标题中明确，如“关于……的${docType}”。`
             });
@@ -149,7 +150,7 @@ function renderOfficialWritingProofread() {
     const draft = String(officialWritingState.draft || '');
     const draftText = draft.trim();
     const hasChecked = Boolean(officialWritingUiState.proofreadCheckedAt)
-        && officialWritingUiState.proofreadDraftSnapshot === draft;
+        && officialWritingUiState.proofreadDraftSnapshot === officialWritingDocument.reviewDigest(officialWritingState);
     const issues = hasChecked ? getOfficialWritingProofreadIssues() : [];
     setText('official-writing-proofread-count', `${issues.length} 项`);
     if (status) {
@@ -193,7 +194,7 @@ function renderOfficialWritingProofread() {
 function markOfficialWritingProofreadChecked() {
     syncOfficialWritingStateFromInputs();
     officialWritingUiState.proofreadCheckedAt = new Date().toISOString();
-    officialWritingUiState.proofreadDraftSnapshot = String(officialWritingState.draft || '');
+    officialWritingUiState.proofreadDraftSnapshot = officialWritingDocument.reviewDigest(officialWritingState);
     return renderOfficialWritingProofread();
 }
 
@@ -270,7 +271,7 @@ function openOfficialWritingDrawer(view = 'suggestions') {
         const isActive = button.dataset.officialWritingDrawerTab === tab;
         button.classList.toggle('active', isActive);
         button.setAttribute('aria-selected', isActive ? 'true' : 'false');
-        button.tabIndex = isActive ? 0 : -1;
+        button.removeAttribute('tabindex');
     });
     const meta = OFFICIAL_WRITING_DRAWER_META[tab];
     if (title) title.textContent = meta[0];
@@ -281,6 +282,7 @@ function openOfficialWritingDrawer(view = 'suggestions') {
     renderOfficialWritingSuggestions();
     renderOfficialWritingReferences();
     renderOfficialWritingProofread();
+    if (tab === 'comments') renderOfficialWritingComments();
     if (tab === 'versions') renderOfficialWritingVersions();
     if (tab === 'elements') { hydrateOfficialWritingMetaForm(); renderOfficialWritingAttachments(); }
     setText('official-writing-standard-description', getOfficialWritingStandard() + ' · 基础检查规则 ' + officialWritingDocument.STANDARD_VERSION + '。检查范围：标题、占位、日期、表达及所选文种要素；请结合本单位要求核对。');
@@ -459,8 +461,9 @@ function addOfficialWritingSuggestion(payload, { openDrawer = true } = {}) {
     return suggestion;
 }
 
-function saveOfficialWritingVersion(stage = '') {
+async function saveOfficialWritingVersion(stage = '') {
     syncOfficialWritingStateFromInputs();
+    const doc = getActiveOfficialWritingDoc();
     if (!officialWritingState.draft.trim() && !officialWritingState.source.trim()) {
         showToast('暂无正文或材料，无法保存版本', 'warning');
         return;
@@ -473,6 +476,7 @@ function saveOfficialWritingVersion(stage = '') {
         name,
         stage: stageLabel || '普通版本',
         source: officialWritingState.source,
+        references: officialWritingDocument.referenceSnapshot(officialWritingState),
         draft: officialWritingState.draft,
         createdAt: new Date().toISOString()
     });
@@ -486,8 +490,9 @@ function saveOfficialWritingVersion(stage = '') {
     officialWritingState.versions = compact.versions;
     officialWritingState.autoSaves = compact.autoSaves;
     officialWritingState.materialVersions = compact.materialVersions;
-    saveOfficialWritingState({ immediate: true, saveReason: 'version_snapshot' });
+    const saving = saveOfficialWritingState({ immediate: true, saveReason: 'version_snapshot' });
     renderOfficialWritingWorkspace();
+    if (!await saving || doc !== getActiveOfficialWritingDoc()) return;
     showToast(stageLabel ? `${stageLabel}已生成` : '版本已保存');
 }
 
@@ -501,19 +506,23 @@ function loadOfficialWritingVersion(versionId) {
     const { draft, source } = officialWritingState;
     const targetDraft = version.draft || '';
     const targetSource = withSource ? resolveOfficialWritingVersionSource(version) : source;
+    const targetReferences = withSource ? officialWritingDocument.restoreReferences(version, targetSource) : [];
+    const sourceChanged = withSource && JSON.stringify(officialWritingDocument.referenceSnapshot(officialWritingState))
+        !== JSON.stringify(officialWritingDocument.referenceSnapshot({ source: targetSource, references: targetReferences }));
     const combinedPreview = (text, material) => withSource ? `${text}\n\n原材料\n${material}` : text;
     openOfficialWritingResultPreview('');
-    officialWritingVersionPreview = { docId: doc.id, owner: getOfficialWritingOwner(), versionId, draft, source, targetDraft, targetSource, withSource };
+    officialWritingVersionPreview = { docId: doc.id, owner: getOfficialWritingOwner(), versionId, draft, source, targetDraft, targetSource, withSource,
+        referenceDigest: officialWritingDocument.digest(JSON.stringify(officialWritingState.references)) };
     setText('official-writing-result-title', '恢复版本预览');
     setText('official-writing-result-original-title', '当前稿');
     setText('official-writing-result-text-title', '待恢复版本');
     setText('official-writing-result-original', combinedPreview(draft, source));
     setText('official-writing-result-text', combinedPreview(targetDraft, targetSource));
-    setText('official-writing-result-status', `恢复「${version.name || '历史版本'}」的${withSource ? '正文和原材料' : '正文'}。恢复前会保存当前稿，可在版本记录找回。`);
+    setText('official-writing-result-status', `恢复「${version.name || '历史版本'}」的${withSource ? '正文和原材料' : '正文'}。恢复前会保存当前稿，可在版本记录找回。${withSource && !version.references ? '该旧版本没有来源记录，恢复后请重新核对材料依据。' : ''}`);
     renderOfficialWritingResultDifference(draft, targetDraft);
     const apply = document.getElementById('official-writing-result-apply-btn');
     if (apply) {
-        apply.disabled = draft === targetDraft && source === targetSource;
+        apply.disabled = draft === targetDraft && source === targetSource && !sourceChanged;
         apply.textContent = '确认恢复';
     }
 }
@@ -525,7 +534,8 @@ async function confirmOfficialWritingVersionRestore() {
     const doc = getActiveOfficialWritingDoc();
     const version = [...officialWritingState.versions, ...(officialWritingState.autoSaves || [])].find(item => item.id === preview.versionId);
     if (!version || (version.draft || '') !== preview.targetDraft || doc?.id !== preview.docId || getOfficialWritingOwner() !== preview.owner
-        || (preview.withSource && resolveOfficialWritingVersionSource(version) !== preview.targetSource)
+        || (preview.withSource && (resolveOfficialWritingVersionSource(version) !== preview.targetSource
+            || officialWritingDocument.digest(JSON.stringify(officialWritingState.references)) !== preview.referenceDigest))
         || officialWritingState.draft !== preview.draft || (preview.withSource && officialWritingState.source !== preview.source)) {
         closeOfficialWritingResultPreview();
         return showToast('当前稿或历史版本已变化，请重新预览后恢复', 'warning');
@@ -533,12 +543,20 @@ async function confirmOfficialWritingVersionRestore() {
     const restoredState = { ...officialWritingState };
     if (!recordOfficialWritingAutoSave({ force: true, state: restoredState })) return showToast('当前稿超出历史保存上限，请先导出备份，再缩小正文或材料后恢复', 'warning');
     restoredState.draft = preview.targetDraft;
-    if (preview.withSource) restoredState.source = preview.targetSource;
+    if (preview.withSource) {
+        restoredState.source = preview.targetSource;
+        restoredState.references = officialWritingDocument.restoreReferences(version, preview.targetSource);
+    }
+    const packed = sanitizeOfficialWritingState(restoredState);
+    if (!packed.autoSaves.some(item => item.id === restoredState.autoSaves[0]?.id)
+        || officialWritingDocument.bytes(packed) > officialWritingDocument.MAX_STATE_BYTES) {
+        return showToast('恢复结果无法同时保留当前稿，请先备份并精简内容', 'warning');
+    }
     preview.saving = true;
     const apply = document.getElementById('official-writing-result-apply-btn');
     if (apply) apply.disabled = true;
     setText('official-writing-result-status', '正在保存恢复结果…');
-    const saved = await scheduleOfficialWritingDocumentSave(doc, { immediate: true, saveReason: 'version_restore', restoredState });
+    const saved = await scheduleOfficialWritingDocumentSave(doc, { immediate: true, saveReason: 'version_restore', restoredState: packed });
     preview.saving = false;
     if (getActiveOfficialWritingDoc() !== doc || getOfficialWritingOwner() !== preview.owner) return;
     if (!saved) {
@@ -550,6 +568,7 @@ async function confirmOfficialWritingVersionRestore() {
             : '恢复未能确认，当前稿已保留。请重新确认恢复。');
         return;
     }
+    invalidateOfficialWritingComparison();
     pushOfficialWritingUndoSnapshot();
     officialWritingState = doc.state;
     setOfficialWritingTextareaValue('draft', restoredState.draft);
@@ -566,11 +585,27 @@ function getVersionCompareText(value) {
     return version?.draft || '';
 }
 
+let officialWritingComparisonSequence = 0;
+function invalidateOfficialWritingComparison() {
+    ++officialWritingComparisonSequence;
+    const doc = getActiveOfficialWritingDoc();
+    if (doc) delete doc._compareInput;
+    setText('official-writing-diff-summary', '选择基准和目标后点击“对比”查看差异');
+    document.getElementById('official-writing-diff-result')?.replaceChildren();
+    const button = document.getElementById('official-writing-compare-btn');
+    if (button) button.disabled = false;
+}
+
 async function compareOfficialWritingVersions() {
     const trigger = document.getElementById('official-writing-compare-btn');
     if (trigger?.disabled) return;
-    if (trigger) trigger.disabled = true;
     syncOfficialWritingStateFromInputs();
+    invalidateOfficialWritingComparison();
+    if (trigger) trigger.disabled = true;
+    const doc = getActiveOfficialWritingDoc();
+    const sequence = officialWritingComparisonSequence;
+    doc._compareInput = JSON.stringify([doc.state.source, doc.state.draft, doc.state.versions.map(v => v.id)]);
+    const current = () => sequence === officialWritingComparisonSequence && doc === getActiveOfficialWritingDoc() && isOfficialWritingEditorBound();
     const left = getVersionCompareText(document.getElementById('official-writing-base-version')?.value || 'source');
     const right = getVersionCompareText(document.getElementById('official-writing-target-version')?.value || 'draft');
     let data;
@@ -578,8 +613,10 @@ async function compareOfficialWritingVersions() {
         const response = await apiFetch(`${API_BASE}/apps/official-writing/compare`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ before: left, after: right, exportDocx: true }) });
         data = await response.json();
         if (!response.ok) throw new Error(data.error || '文档比较失败。');
-    } catch (error) { showToast(error.message || '文档比较失败，请稍后重试。', 'error'); return; }
-    finally { if (trigger) trigger.disabled = false; }
+    } catch (error) { if (current()) showToast(error.message || '文档比较失败，请稍后重试。', 'error'); return; }
+    finally { if (trigger && current()) trigger.disabled = false; }
+    if (!current() || left !== getVersionCompareText(document.getElementById('official-writing-base-version')?.value || 'source')
+        || right !== getVersionCompareText(document.getElementById('official-writing-target-version')?.value || 'draft')) return;
     const diff = data.comparison;
     const summary = document.getElementById('official-writing-diff-summary');
     const result = document.getElementById('official-writing-diff-result');

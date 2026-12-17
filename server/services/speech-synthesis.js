@@ -31,7 +31,7 @@ async function synthesizeSpeech(user, input, { signal, method = 'post' } = {}) {
             if (new URL(target).href !== url.href) throw new Error('朗读服务不能重定向。');
             return assertSafeOutboundHost(url.hostname, { blockPrivate: false, failClosedDns: true });
         }, createAgents: ttsAgents,
-        responseType: method === 'post' ? 'arraybuffer' : 'json', timeout: 65000, signal, maxContentLength: 9 * 1024 * 1024 });
+        responseType: method === 'post' ? 'arraybuffer' : 'json', timeout: 0, signal, maxContentLength: 9 * 1024 * 1024 });
     if (method === 'post' && (!String(response.headers['content-type']).startsWith('audio/wav') || response.data.subarray(0, 4).toString() !== 'RIFF')) throw new Error('朗读服务返回的音频格式无效。');
     return response.data;
 }

@@ -3,7 +3,8 @@ const { getBeijingTimestamp } = require('../../time');
 const { getAccessibleModelAsync } = require('../models');
 const { callModelTextWithBudget } = require('../model-text-call');
 const { aiSemaphore } = require('../concurrency');
-const { parseModelJson } = require('../agent-content-review');
+const { normalizeBatchResult } = require('./semantic-results');
+const jobState = require('../../repositories/analysis-semantic-jobs');
 const {
     DEFAULT_BATCH_TOKEN_BUDGET,
     clampText,
@@ -46,10 +47,6 @@ const SEMANTIC_SPLIT_MAX_DEPTH = 8;
 const JOB_STALE_LOCK_MINUTES = Math.max(5, Number.parseInt(process.env.DATA_ANALYSIS_SEMANTIC_STALE_LOCK_MINUTES || '30', 10) || 30);
 const JOB_MAX_ATTEMPTS = Math.max(1, Math.min(5, Number.parseInt(process.env.DATA_ANALYSIS_SEMANTIC_MAX_ATTEMPTS || '3', 10) || 3));
 const JOB_WORKER_LIMIT = 1;
-// 一个批次要一次性产出数十条结论，输出耗时远高于交互式问答。
-// 沿用通用的 3 分钟默认超时会让慢端点在快要返回时被掐断并重试，
-// 白跑一次的代价比多等两分钟高得多，因此后台批次单独放宽并可配置。
-const SEMANTIC_REQUEST_TIMEOUT_MS = Math.max(60000, Math.min(900000, Number.parseInt(process.env.DATA_ANALYSIS_SEMANTIC_REQUEST_TIMEOUT_MS || '300000', 10) || 300000));
 let workerRunning = false;
 const activeJobControllers = new Map();
 
@@ -87,9 +84,11 @@ function serializeSemanticBatch(row) {
 
 function serializeSemanticJob(row, batches = []) {
     if (!row) return null;
+    const options = { ...jsonParse(row.options_json, {}) };
+    delete options.executionId;
     const totalBatches = Number(row.total_batches) || 0;
     const completedBatches = Number(row.completed_batches) || 0;
-    const progress = totalBatches ? Math.min(100, Math.round((completedBatches / totalBatches) * 100)) : (row.status === SEMANTIC_JOB_STATUS.succeeded ? 100 : 0);
+    const progress = row.status === SEMANTIC_JOB_STATUS.succeeded ? 100 : totalBatches ? Math.min(99, Math.round((completedBatches / totalBatches) * 100)) : 0;
     return {
         id: row.id,
         userId: row.user_id,
@@ -108,7 +107,7 @@ function serializeSemanticJob(row, batches = []) {
         failedBatches: Number(row.failed_batches) || 0,
         attempts: Number(row.attempts) || 0,
         maxAttempts: Number(row.max_attempts) || JOB_MAX_ATTEMPTS,
-        options: jsonParse(row.options_json, {}),
+        options,
         result: jsonParse(row.result_json, {}),
         report: row.report_text || '',
         lastError: row.last_error || '',
@@ -141,7 +140,9 @@ async function getSemanticJobDetail(userId, jobId, options = {}) {
     const batches = includeBatches
         ? await query(`SELECT * FROM analysis_semantic_batches WHERE job_id = ? ORDER BY batch_index ASC`, [row.id])
         : [];
-    return serializeSemanticJob(row, batches);
+    const job = serializeSemanticJob(row, batches);
+    if (job.status === SEMANTIC_JOB_STATUS.running) job.modelQueueMessage = require('../model-request-monitor').taskQueueMessage({ id: userId }, job.id);
+    return job;
 }
 
 async function listSemanticAnalysisJobs(userId, datasetId, options = {}) {
@@ -218,6 +219,7 @@ async function createSemanticAnalysisJob({ user, datasetId, textField, idField =
     const jobId = analysisId('sem');
     const outputTokens = normalizeMaxOutputTokens(maxOutputTokens);
     const options = {
+        sourceVersion: Number(dataset.source_version || 1),
         batchTokens: resolveEffectiveBatchTokens(model, batchTokens, outputTokens),
         maxOutputTokens: outputTokens,
         // 切分阶段就对齐模型输出上限，避免每个批次在分析时必然被二分成两次串行请求。
@@ -288,7 +290,8 @@ async function ensureSemanticBatches(job, batches) {
     // 可能把不完整任务误判为完成。这里同时兼容已存在的旧部分数据：校验既有边界，
     // 只补缺失批次，并拒绝不一致的批次规划。
     await transaction(async trx => {
-        const task = await trx.queryOne('SELECT id FROM analysis_semantic_jobs WHERE id = ? FOR UPDATE', [job.id]);
+        const task = await trx.queryOne('SELECT id, status, options_json FROM analysis_semantic_jobs WHERE id = ? FOR UPDATE', [job.id]);
+        if (job.options_json && (task?.status !== 'running' || task.options_json !== job.options_json)) return;
         if (!task) throw new Error('语义分析任务不存在，无法初始化批次。');
 
         const existing = await trx.query(`
@@ -357,210 +360,12 @@ async function ensureSemanticBatches(job, batches) {
             throw error;
         }
 
-        await trx.execute(`
-            UPDATE analysis_semantic_jobs
-            SET total_batches = ?, updated_at = ?
-            WHERE id = ?
-        `, [batches.length, getBeijingTimestamp(), job.id]);
+        await jobState.updateProgress(trx, job.id);
     });
 }
 
-async function claimSemanticJob() {
-    const now = getBeijingTimestamp();
-    const staleBefore = getBeijingTimestamp(new Date(Date.now() - JOB_STALE_LOCK_MINUTES * 60000));
-    const row = await queryOne(`
-        SELECT * FROM analysis_semantic_jobs
-        WHERE (
-            status = ? AND COALESCE(next_run_at, created_at) <= ?
-        ) OR (
-            status = ? AND locked_at IS NOT NULL AND locked_at < ?
-        )
-        ORDER BY COALESCE(next_run_at, created_at) ASC, created_at ASC
-        LIMIT 1
-    `, [SEMANTIC_JOB_STATUS.queued, now, SEMANTIC_JOB_STATUS.running, staleBefore]);
-    if (!row) return null;
-    const changes = await execute(`
-        UPDATE analysis_semantic_jobs
-        SET status = ?, locked_at = ?, attempts = attempts + 1,
-            started_at = COALESCE(started_at, ?), updated_at = ?
-        WHERE id = ? AND (
-            status = ? OR (status = ? AND locked_at IS NOT NULL AND locked_at < ?)
-        )
-    `, [SEMANTIC_JOB_STATUS.running, now, now, now, row.id, SEMANTIC_JOB_STATUS.queued, SEMANTIC_JOB_STATUS.running, staleBefore]);
-    return changes > 0 ? await queryOne('SELECT * FROM analysis_semantic_jobs WHERE id = ?', [row.id]) : null;
-}
-
-async function claimSemanticBatch(jobId, excludeIds = []) {
-    const now = getBeijingTimestamp();
-    const staleBefore = getBeijingTimestamp(new Date(Date.now() - JOB_STALE_LOCK_MINUTES * 60000));
-    // 本轮刚失败的批次先跳过，避免 worker 立刻重取同一批次形成紧密重试循环。
-    const excluded = Array.from(new Set(excludeIds.map(id => String(id || '')).filter(Boolean)));
-    const excludeClause = excluded.length ? ` AND id NOT IN (${excluded.map(() => '?').join(', ')})` : '';
-    const row = await queryOne(`
-        SELECT * FROM analysis_semantic_batches
-        WHERE job_id = ? AND (
-            (status = ? AND attempts < max_attempts) OR
-            (status = ? AND locked_at IS NOT NULL AND locked_at < ? AND attempts < max_attempts)
-        )${excludeClause}
-        ORDER BY batch_index ASC
-        LIMIT 1
-    `, [jobId, SEMANTIC_BATCH_STATUS.queued, SEMANTIC_BATCH_STATUS.running, staleBefore, ...excluded]);
-    if (!row) return null;
-    const changes = await execute(`
-        UPDATE analysis_semantic_batches
-        SET status = ?, locked_at = ?, attempts = attempts + 1,
-            started_at = COALESCE(started_at, ?), updated_at = ?
-        WHERE id = ? AND (
-            status = ? OR (status = ? AND locked_at IS NOT NULL AND locked_at < ?)
-        )
-    `, [SEMANTIC_BATCH_STATUS.running, now, now, now, row.id, SEMANTIC_BATCH_STATUS.queued, SEMANTIC_BATCH_STATUS.running, staleBefore]);
-    return changes > 0 ? await queryOne('SELECT * FROM analysis_semantic_batches WHERE id = ?', [row.id]) : null;
-}
-
-async function touchSemanticJob(jobId) {
-    await execute('UPDATE analysis_semantic_jobs SET locked_at = ?, updated_at = ? WHERE id = ? AND status = ?', [getBeijingTimestamp(), getBeijingTimestamp(), jobId, SEMANTIC_JOB_STATUS.running]);
-}
-
-async function finishSemanticBatch(batch, status, fields = {}) {
-    const terminal = [SEMANTIC_BATCH_STATUS.succeeded, SEMANTIC_BATCH_STATUS.failed, SEMANTIC_BATCH_STATUS.cancelled].includes(status);
-    await execute(`
-        UPDATE analysis_semantic_batches
-        SET status = ?, locked_at = NULL, last_error = ?, result_text = ?, result_json = ?,
-            completed_at = ?, updated_at = ?
-        WHERE id = ?
-    `, [
-        status,
-        fields.error || '',
-        fields.resultText || '',
-        JSON.stringify(fields.result || {}).slice(0, 30000),
-        terminal ? getBeijingTimestamp() : null,
-        getBeijingTimestamp(),
-        batch.id
-    ]);
-}
-
-async function markJobFailure(jobId, error, retry = false) {
-    const job = await queryOne('SELECT attempts, max_attempts FROM analysis_semantic_jobs WHERE id = ?', [jobId]);
-    const attempts = Number(job?.attempts || 1);
-    const maxAttempts = Number(job?.max_attempts || JOB_MAX_ATTEMPTS);
-    const shouldRetry = retry && attempts < maxAttempts;
-    const nextRunAt = shouldRetry ? getBeijingTimestamp(new Date(Date.now() + Math.min(3600, 15 * (2 ** Math.max(0, attempts - 1))) * 1000)) : null;
-    await execute(`
-        UPDATE analysis_semantic_jobs
-        SET status = ?, locked_at = NULL, last_error = ?, next_run_at = ?,
-            completed_at = ?, updated_at = ?
-        WHERE id = ?
-    `, [shouldRetry ? SEMANTIC_JOB_STATUS.queued : SEMANTIC_JOB_STATUS.failed, clampText(error, 1000), nextRunAt, shouldRetry ? null : getBeijingTimestamp(), getBeijingTimestamp(), jobId]);
-    return shouldRetry;
-}
-
-function semanticChunkIndexes(item) {
-    const raw = item?.chunk ?? item?.chunk_index ?? item?.chunkIndex ?? item?.part ?? item?.segment;
-    const text = String(raw ?? '1/1').trim();
-    const first = Number.parseInt(text.split('/')[0], 10);
-    if (!Number.isFinite(first)) return [0];
-    if (text.includes('/')) return [Math.max(0, first - 1)];
-    // Some providers emit chunk_index as 0-based while others omit the suffix
-    // and keep the contract's 1-based numbering. Accept both interpretations.
-    return first === 0 ? [0] : [first - 1, first];
-}
-
-function semanticItemIdentifiers(item) {
-    return [
-        item?.row_id,
-        item?.rowId,
-        item?.record_id,
-        item?.recordId,
-        item?.id,
-        item?.row_no,
-        item?.rowNo,
-        item?.index
-    ].map(value => String(value ?? '').trim()).filter(Boolean);
-}
-
-function semanticSegmentIdentifiers(segment) {
-    const rowId = String(segment.rowId ?? '').trim();
-    const rawId = rowId.includes('#') ? rowId.slice(0, rowId.lastIndexOf('#')).trim() : '';
-    return new Set([rowId, rawId, String(segment.rowNo ?? '').trim()].filter(Boolean));
-}
-
-function findMissingSemanticSegments(items, expectedSegments) {
-    const used = new Set();
-    const missing = [];
-    expectedSegments.forEach(segment => {
-        const identifiers = semanticSegmentIdentifiers(segment);
-        const matchIndex = items.findIndex((item, index) => {
-            if (used.has(index) || !semanticChunkIndexes(item).includes(Number(segment.chunkIndex || 0))) return false;
-            return semanticItemIdentifiers(item).some(identifier => identifiers.has(identifier));
-        });
-        if (matchIndex < 0) missing.push(segment);
-        else used.add(matchIndex);
-    });
-
-    // 如果通过显式标识未全部对齐，但模型严格返回了与预期分块数量一致且内容有效的 items 列表，
-    // 说明模型仅在字段名（如 row_id/chunk 格式）上做了微调，启用位置序保底匹配。
-    if (missing.length > 0 && Array.isArray(items) && items.length === expectedSegments.length && used.size === 0) {
-        return [];
-    }
-    return missing;
-}
-
-function normalizeBatchResult(content, expectedSegments = []) {
-    const parsed = parseModelJson(content);
-    const summary = parsed && typeof parsed === 'object'
-        ? (parsed.batch_summary || parsed.batchSummary || parsed.summary || parsed.report || '')
-        : '';
-    let items = Array.isArray(parsed)
-        ? parsed
-        : (Array.isArray(parsed?.items)
-            ? parsed.items
-            : (Array.isArray(parsed?.results)
-                ? parsed.results
-                : (Array.isArray(parsed?.records)
-                    ? parsed.records
-                    : (Array.isArray(parsed?.data) ? parsed.data : (Array.isArray(parsed?.issues) ? parsed.issues : [])))));
-
-    // 单分块兜底：若预期只有 1 个分块，而模型返回单对象格式（直接包含 result/analysis/detail 等）
-    if (expectedSegments.length === 1 && (!items || items.length === 0) && parsed && typeof parsed === 'object') {
-        const singleResult = parsed.result || parsed.analysis || parsed.detail || parsed.findings || parsed.content || summary || content;
-        if (singleResult) {
-            items = [{
-                row_id: expectedSegments[0].rowId,
-                row_no: expectedSegments[0].rowNo,
-                chunk: `${expectedSegments[0].chunkIndex + 1}/${expectedSegments[0].chunkCount}`,
-                result: singleResult
-            }];
-        }
-    }
-
-    // 单分块且只有 1 个 item 时，自动回填缺失的 row_id / chunk / result
-    if (expectedSegments.length === 1 && Array.isArray(items) && items.length === 1) {
-        const item = items[0];
-        if (item && typeof item === 'object') {
-            item.row_id = item.row_id || item.rowId || expectedSegments[0].rowId;
-            item.row_no = item.row_no || item.rowNo || expectedSegments[0].rowNo;
-            item.chunk = item.chunk || `${expectedSegments[0].chunkIndex + 1}/${expectedSegments[0].chunkCount}`;
-            item.result = item.result || item.analysis || item.content || item.detail || item.findings || summary || '';
-        }
-    }
-
-    const missing = findMissingSemanticSegments(items, expectedSegments);
-    const hasItems = Array.isArray(items) && items.length > 0;
-    if (!parsed || !hasItems || missing.length > 0) {
-        const missingSegments = missing.length ? missing : expectedSegments;
-        const missingCount = missingSegments.length;
-        const err = new Error(`模型未完整返回本批语义结果，缺少 ${missingCount} 个记录/分块。`);
-        err.code = 'SEMANTIC_BATCH_INCOMPLETE';
-        err.status = 502;
-        err.missingSegments = missingSegments;
-        err.partial = parsed && hasItems ? { ...(typeof parsed === 'object' ? parsed : {}), items } : null;
-        throw err;
-    }
-    return {
-        parsed: parsed ? { ...(typeof parsed === 'object' ? parsed : {}), batch_summary: summary, items } : { batch_summary: summary, items },
-        summary: clampText(summary || content || '模型未返回批次摘要。', 1800),
-        itemCount: items.length
-    };
+function markJobFailure(job, message, retry) {
+    return jobState.failJob(job, message, retry, JOB_MAX_ATTEMPTS);
 }
 
 function buildBatchMessages(job, batch, options) {
@@ -618,12 +423,11 @@ async function analyzeSemanticBatchSegments({ job, batch, segments, options, use
         modelCfg: model,
         user,
         messages,
-        source: 'data_analysis_semantic_batch',
+        source: 'data_analysis_semantic_batch', taskId: job.id,
         maxTokens: maxOutputTokens,
         maxOutputTokensCap: maxOutputTokens,
         temperature: 0.1,
-        signal: options.signal || null,
-        timeout: SEMANTIC_REQUEST_TIMEOUT_MS
+        signal: options.signal || null
     });
     try {
         const normalized = normalizeBatchResult(response.content, segments);
@@ -663,24 +467,18 @@ async function synthesizeSemanticReport(job, batchRows, user, model, { signal = 
         modelCfg: model,
         user,
         messages,
-        source: 'data_analysis_semantic_summary',
+        source: 'data_analysis_semantic_summary', taskId: job.id,
         maxTokens: options.maxOutputTokens || 1200,
         maxOutputTokensCap: options.maxOutputTokens || 1200,
         temperature: 0.15,
-        signal,
-        timeout: SEMANTIC_REQUEST_TIMEOUT_MS
+        signal
     });
     return output.content;
 }
 
 async function processSemanticBatch({ job, user, model, batches, options, stopSignal, deferredBatchIds = new Set() }) {
     if (stopSignal.stopped || options.signal?.aborted) return { claimed: false };
-    const currentJob = await queryOne('SELECT status FROM analysis_semantic_jobs WHERE id = ?', [job.id]);
-    if (!currentJob || currentJob.status !== SEMANTIC_JOB_STATUS.running || options.signal?.aborted) {
-        stopSignal.stopped = true;
-        return { claimed: false };
-    }
-    const batch = await claimSemanticBatch(job.id, Array.from(deferredBatchIds));
+    const batch = await jobState.claimBatch(job, Array.from(deferredBatchIds));
     if (!batch) return { claimed: false };
     const batchPayload = {
         ...batch,
@@ -688,7 +486,7 @@ async function processSemanticBatch({ job, user, model, batches, options, stopSi
     };
     if (!batchPayload.segments.length) {
         const error = new Error('无法恢复批次文本边界。');
-        await finishSemanticBatch(batch, SEMANTIC_BATCH_STATUS.failed, { error: error.message });
+        await jobState.finishBatch(job, batch, SEMANTIC_BATCH_STATUS.failed, { error: error.message });
         stopSignal.failure = { error, retry: false };
         stopSignal.stopped = true;
         return { claimed: true, ok: false };
@@ -702,35 +500,20 @@ async function processSemanticBatch({ job, user, model, batches, options, stopSi
             user,
             model
         });
-        await finishSemanticBatch(batch, SEMANTIC_BATCH_STATUS.succeeded, {
+        await jobState.finishBatch(job, batch, SEMANTIC_BATCH_STATUS.succeeded, {
             resultText: normalized.responseText,
             result: normalized
         });
-        await execute(`
-            UPDATE analysis_semantic_jobs
-            SET completed_batches = (SELECT COUNT(*) FROM analysis_semantic_batches WHERE job_id = ? AND status = ?),
-                succeeded_batches = (SELECT COUNT(*) FROM analysis_semantic_batches WHERE job_id = ? AND status = ?),
-                failed_batches = (SELECT COUNT(*) FROM analysis_semantic_batches WHERE job_id = ? AND status = ?),
-                locked_at = ?, updated_at = ?
-            WHERE id = ?
-        `, [job.id, SEMANTIC_BATCH_STATUS.succeeded, job.id, SEMANTIC_BATCH_STATUS.succeeded, job.id, SEMANTIC_BATCH_STATUS.failed, getBeijingTimestamp(), getBeijingTimestamp(), job.id]);
-        await touchSemanticJob(job.id);
         return { claimed: true, ok: true };
     } catch (err) {
         if (isAbortError(err, options.signal)) {
-            await finishSemanticBatch(batch, SEMANTIC_BATCH_STATUS.cancelled, { error: '任务已被用户取消。' });
+            await jobState.finishBatch(job, batch, SEMANTIC_BATCH_STATUS.cancelled, { error: '任务已被用户取消。' });
             stopSignal.stopped = true;
             return { claimed: true, ok: false, aborted: true };
         }
         const exhausted = Number(batch.attempts || 1) >= Number(batch.max_attempts || DEFAULT_BATCH_MAX_ATTEMPTS);
         const quotaOrContextError = ['INSUFFICIENT_QUOTA', 'SEMANTIC_CONTEXT_TOO_SMALL'].includes(err.code);
-        await finishSemanticBatch(batch, exhausted || quotaOrContextError ? SEMANTIC_BATCH_STATUS.failed : SEMANTIC_BATCH_STATUS.queued, { error: err.message || String(err) });
-        await execute(`
-            UPDATE analysis_semantic_jobs
-            SET failed_batches = (SELECT COUNT(*) FROM analysis_semantic_batches WHERE job_id = ? AND status = ?),
-                locked_at = ?, updated_at = ?
-            WHERE id = ?
-        `, [job.id, SEMANTIC_BATCH_STATUS.failed, getBeijingTimestamp(), getBeijingTimestamp(), job.id]);
+        await jobState.finishBatch(job, batch, exhausted || quotaOrContextError ? SEMANTIC_BATCH_STATUS.failed : SEMANTIC_BATCH_STATUS.queued, { error: err.message || String(err) });
         // 额度不足、上下文过小属于整任务级问题，必须立即停机；其余错误只让该批次退避，
         // 本轮继续消费剩余批次，任务收尾时统一按"仍有未完成批次"判定是否整体重试。
         if (exhausted || quotaOrContextError) {
@@ -750,10 +533,20 @@ async function processSemanticBatch({ job, user, model, batches, options, stopSi
     }
 }
 
+async function semanticSource(job, executor) {
+    const dataset = await getDatasetForUser(job.user_id, job.dataset_id, { write: true, executor });
+    const options = jsonParse(job.options_json, {});
+    if (Number(options.sourceVersion ?? 1) !== Number(dataset.source_version || 1)
+        || Number(job.total_rows) !== Number(dataset.row_count)) {
+        throw Object.assign(new Error('全量语义任务的来源版本或行数已变化，请重新创建任务。'), { code: 'ANALYSIS_SOURCE_CHANGED', status: 409 });
+    }
+    return dataset;
+}
+
 async function processSemanticAnalysisJob(job) {
     const user = await queryOne('SELECT id, username, nickname, unit, role, status, default_model_id FROM users WHERE id = ?', [job.user_id]);
     if (!user) throw new Error('任务所属用户不存在。');
-    const dataset = await getDatasetForUser(job.user_id, job.dataset_id);
+    const dataset = await semanticSource(job);
     const textColumn = getColumn(dataset, job.text_field);
     const idColumn = job.id_field ? getColumn(dataset, job.id_field) : null;
     const model = await resolveSemanticModel(job.model_id, user);
@@ -762,7 +555,7 @@ async function processSemanticAnalysisJob(job) {
     const rows = await loadSemanticRows(user, dataset, textColumn, idColumn);
     const batches = buildSemanticSegments(rows, options.batchTokens || DEFAULT_BATCH_TOKEN_BUDGET, options.maxSegmentsPerBatch);
     await ensureSemanticBatches(job, batches);
-    await execute(`UPDATE analysis_semantic_jobs SET analyzed_rows = ?, total_batches = ?, updated_at = ? WHERE id = ?`, [rows.length, batches.length, getBeijingTimestamp(), job.id]);
+    if (rows.length !== Number(job.total_rows)) throw Object.assign(new Error('来源实际行数与任务不符，请重新导入。'), { code: 'ANALYSIS_SOURCE_CHANGED' });
 
     const jobController = new AbortController();
     activeJobControllers.set(job.id, jobController);
@@ -784,8 +577,7 @@ async function processSemanticAnalysisJob(job) {
             batchConcurrency,
             globalAiMaxConcurrent: globalAiMax,
             modelEndpointConcurrency: Number.parseInt(model.max_concurrent, 10) || null,
-            effectiveConcurrency: Math.min(batchConcurrency, globalAiMax),
-            requestTimeoutMs: SEMANTIC_REQUEST_TIMEOUT_MS
+            effectiveConcurrency: Math.min(batchConcurrency, globalAiMax)
         }, '全量语义分析开始执行');
         const jobOptions = { ...options, signal: jobController.signal };
         const deferredBatchIds = new Set();
@@ -799,19 +591,20 @@ async function processSemanticAnalysisJob(job) {
 
         if (jobController.signal.aborted) return;
         if (stopSignal.failure) {
-            await markJobFailure(job.id, stopSignal.failure.error.message || String(stopSignal.failure.error), stopSignal.failure.retry);
+            await markJobFailure(job, stopSignal.failure.error.message || String(stopSignal.failure.error), stopSignal.failure.retry);
             return;
         }
-        const latestJob = await queryOne('SELECT status FROM analysis_semantic_jobs WHERE id = ?', [job.id]);
-        if (!latestJob || latestJob.status === SEMANTIC_JOB_STATUS.cancelled) return;
+        const latestJob = await queryOne("SELECT id FROM analysis_semantic_jobs WHERE id = ? AND status='running' AND options_json=?", [job.id, job.options_json]);
+        if (!latestJob) return;
 
         const failed = await queryOne('SELECT COUNT(*) AS count FROM analysis_semantic_batches WHERE job_id = ? AND status = ?', [job.id, SEMANTIC_BATCH_STATUS.failed]);
         const pending = await queryOne('SELECT COUNT(*) AS count FROM analysis_semantic_batches WHERE job_id = ? AND status != ?', [job.id, SEMANTIC_BATCH_STATUS.succeeded]);
         if (Number(failed?.count || 0) > 0 || Number(pending?.count || 0) > 0) {
-            await markJobFailure(job.id, Number(failed?.count || 0) > 0 ? '存在无法完成的语义分析批次。' : '语义分析批次尚未全部完成。', Number(failed?.count || 0) === 0);
+            await markJobFailure(job, Number(failed?.count || 0) > 0 ? '存在无法完成的语义分析批次。' : '语义分析批次尚未全部完成。', Number(failed?.count || 0) === 0);
             return;
         }
         const completedBatches = await query(`SELECT * FROM analysis_semantic_batches WHERE job_id = ? ORDER BY batch_index ASC`, [job.id]);
+        await semanticSource(job);
         const report = await synthesizeSemanticReport(job, completedBatches, user, model, { signal: jobController.signal });
         if (jobController.signal.aborted) return;
         const result = {
@@ -824,23 +617,24 @@ async function processSemanticAnalysisJob(job) {
                 completedBatches: completedBatches.length
             }
         };
-        await execute(`
-            UPDATE analysis_semantic_jobs
-            SET status = ?, locked_at = NULL, last_error = '', report_text = ?, result_json = ?,
-                completed_batches = ?, succeeded_batches = ?, failed_batches = 0,
-                completed_at = ?, updated_at = ?
-            WHERE id = ?
-        `, [SEMANTIC_JOB_STATUS.succeeded, report, JSON.stringify(result).slice(0, 100000), completedBatches.length, completedBatches.length, getBeijingTimestamp(), getBeijingTimestamp(), job.id]);
-        await recordArtifact({
-            userId: job.user_id,
-            datasetId: job.dataset_id,
-            type: 'ai_full_text_analysis',
-            title: `全量语义分析：${options.textFieldName || job.text_field}`,
-            content: JSON.stringify({ jobId: job.id, instruction: job.instruction, report, textField: job.text_field, idField: job.id_field, ...result }),
-            metadata: { jobId: job.id, totalBatches: batches.length, analyzedRows: rows.length }
+        await transaction(async trx => {
+            await semanticSource(job, trx);
+            const updated = await trx.execute(`UPDATE analysis_semantic_jobs
+                SET status='succeeded', locked_at=NULL, last_error='', report_text=?, result_json=?,
+                    completed_batches=?, succeeded_batches=?, failed_batches=0, analyzed_rows=total_rows,
+                    completed_at=NOW(), updated_at=NOW()
+                WHERE id=? AND status='running' AND options_json=?`,
+            [report, JSON.stringify(result), completedBatches.length, completedBatches.length, job.id, job.options_json]);
+            if (!updated) return;
+            await recordArtifact({
+                userId: job.user_id, datasetId: job.dataset_id, type: 'ai_full_text_analysis',
+                title: `全量语义分析：${options.textFieldName || job.text_field}`,
+                content: JSON.stringify({ jobId: job.id, instruction: job.instruction, textField: job.text_field, idField: job.id_field, ...result }),
+                metadata: { jobId: job.id, totalBatches: batches.length, analyzedRows: rows.length, sourceVersion: options.sourceVersion ?? 1 }
+            }, trx);
         });
     } finally {
-        activeJobControllers.delete(job.id);
+        if (activeJobControllers.get(job.id) === jobController) activeJobControllers.delete(job.id);
     }
 }
 
@@ -851,14 +645,14 @@ async function processSemanticAnalysisJobs(options = {}) {
         const limit = Math.max(1, Math.min(Number.parseInt(options.limit, 10) || JOB_WORKER_LIMIT, 2));
         const results = [];
         for (let index = 0; index < limit; index += 1) {
-            const job = await claimSemanticJob();
+            const job = await jobState.claimJob(JOB_STALE_LOCK_MINUTES);
             if (!job) break;
             try {
                 await processSemanticAnalysisJob(job);
                 results.push({ id: job.id, ok: true });
             } catch (err) {
-                const retryable = !['INSUFFICIENT_QUOTA', 'SEMANTIC_CONTEXT_TOO_SMALL'].includes(err.code);
-                const retry = await markJobFailure(job.id, err.message || String(err), retryable);
+                const retryable = !['INSUFFICIENT_QUOTA', 'SEMANTIC_CONTEXT_TOO_SMALL', 'ANALYSIS_SOURCE_CHANGED'].includes(err.code);
+                const retry = await markJobFailure(job, err.message || String(err), retryable);
                 logger.warn({ err: err.message, jobId: job.id, retry }, '全量语义分析任务执行失败');
                 results.push({ id: job.id, ok: false, retry, error: err.message || String(err) });
             }
@@ -877,30 +671,17 @@ function triggerSemanticAnalysisWorker() {
 
 async function retrySemanticAnalysisJob(userId, jobId) {
     const job = await getSemanticJobForUser(userId, jobId);
-    if (![SEMANTIC_JOB_STATUS.failed, SEMANTIC_JOB_STATUS.cancelled].includes(job.status)) {
-        const err = new Error('只有失败或已取消的任务可以重试。');
-        err.status = 409;
-        throw err;
-    }
-    const now = getBeijingTimestamp();
-    await execute(`UPDATE analysis_semantic_jobs SET status = ?, attempts = 0, last_error = '', locked_at = NULL, next_run_at = ?, completed_at = NULL, updated_at = ? WHERE id = ? AND user_id = ?`, [SEMANTIC_JOB_STATUS.queued, now, now, job.id, userId]);
-    await execute(`UPDATE analysis_semantic_batches SET status = CASE WHEN status = ? THEN ? ELSE status END, attempts = CASE WHEN status IN (?, ?, ?) THEN 0 ELSE attempts END, last_error = CASE WHEN status IN (?, ?, ?) THEN '' ELSE last_error END, locked_at = NULL, completed_at = NULL, updated_at = ? WHERE job_id = ?`, [SEMANTIC_BATCH_STATUS.succeeded, SEMANTIC_BATCH_STATUS.succeeded, SEMANTIC_BATCH_STATUS.failed, SEMANTIC_BATCH_STATUS.cancelled, SEMANTIC_BATCH_STATUS.running, SEMANTIC_BATCH_STATUS.failed, SEMANTIC_BATCH_STATUS.cancelled, SEMANTIC_BATCH_STATUS.running, now, job.id]);
+    await semanticSource(job);
+    await jobState.retryJob(userId, jobId);
     triggerSemanticAnalysisWorker();
-    return await getSemanticJobDetail(userId, job.id);
+    return getSemanticJobDetail(userId, jobId);
 }
 
 async function cancelSemanticAnalysisJob(userId, jobId) {
     const job = await getSemanticJobForUser(userId, jobId);
     const controller = activeJobControllers.get(job.id);
-    if (controller) {
-        try { controller.abort(); } catch (_e) {}
-        activeJobControllers.delete(job.id);
-    }
-    if ([SEMANTIC_JOB_STATUS.succeeded, SEMANTIC_JOB_STATUS.failed, SEMANTIC_JOB_STATUS.cancelled].includes(job.status)) return await getSemanticJobDetail(userId, job.id);
-    const now = getBeijingTimestamp();
-    await execute(`UPDATE analysis_semantic_jobs SET status = ?, locked_at = NULL, completed_at = ?, updated_at = ? WHERE id = ? AND user_id = ?`, [SEMANTIC_JOB_STATUS.cancelled, now, now, job.id, userId]);
-    await execute(`UPDATE analysis_semantic_batches SET status = ?, locked_at = NULL, updated_at = ? WHERE job_id = ? AND status IN (?, ?)`, [SEMANTIC_BATCH_STATUS.cancelled, now, job.id, SEMANTIC_BATCH_STATUS.queued, SEMANTIC_BATCH_STATUS.running]);
-    return await getSemanticJobDetail(userId, job.id);
+    if (await jobState.cancelJob(userId, jobId)) controller?.abort();
+    return getSemanticJobDetail(userId, jobId);
 }
 
 module.exports = {

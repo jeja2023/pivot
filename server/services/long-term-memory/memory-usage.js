@@ -64,7 +64,7 @@ async function recordMemoryUsage(userId, memories = [], options = {}) {
                 queryFingerprint,
                 index + 1,
                 Number(memory.score || 0),
-                String(memory.usageReason || options.reason || '').slice(0, 160),
+                String(options.reason || memory.usageReason || '').slice(0, 160),
                 now
             ]);
         }
@@ -88,6 +88,8 @@ async function compareMemoryRetrievalShadow(userId, queryText, candidateMemories
         SELECT * FROM memories
         WHERE user_id = ? AND status = ? AND (expires_at IS NULL OR expires_at > ?)
           AND (valid_from IS NULL OR valid_from <= ?)
+          AND (superseded_at IS NULL OR superseded_at > NOW())
+          AND NOT EXISTS (SELECT 1 FROM memory_source_evidence e WHERE e.memory_id=memories.id AND e.review_required_at IS NOT NULL)
           AND ${scopeFilter.scopeSql}
         ORDER BY salience DESC, confidence DESC, updated_at DESC
         LIMIT 200

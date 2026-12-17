@@ -42,7 +42,7 @@ function createMemorySnapshotExporter({ transaction, serializeMemory, normalizeM
             if (rows.length !== total) throw snapshotError('长期记忆导出快照行数不一致，请重试。');
             return {
                 exportedAt: getTimestamp(), version: 3, total, startOffset: 0, complete: true, nextOffset: null,
-                consistency: 'repeatable_read_snapshot', enabled: await isLongTermMemoryEnabled(userId), memories: rows.map(serializeMemory)
+                consistency: 'repeatable_read_snapshot', enabled: await isLongTermMemoryEnabled(userId, trx), memories: rows.map(serializeMemory)
             };
         });
     };

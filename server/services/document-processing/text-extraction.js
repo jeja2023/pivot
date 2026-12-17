@@ -84,6 +84,7 @@ async function processPdfPages(filePath, nativePages, safe, options, render) {
     const { pages, planned, overLimit } = plan;
     const tmpDir = planned.length ? await fs.promises.mkdtemp(path.join(os.tmpdir(), 'pivot-mixed-pdf-ocr-')) : '';
     async function recognize(pageNumber) {
+        await options.beforeOcrPage?.();
         const [rendered] = await render(filePath, { password: safe.password, desiredWidth: safe.desiredWidth, first: pageNumber, last: pageNumber, maxPages: 1 });
         safe.signal?.throwIfAborted();
         if (!rendered?.data) throw new Error('页面渲染失败');

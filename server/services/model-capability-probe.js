@@ -1,3 +1,4 @@
+const { auxiliaryTimeoutMs } = require('./model-timeouts');
 const { decryptSecret } = require('../security');
 const { callModelText, callModelStreamingWithTools, recordAgentModelUsage } = require('./agent-model');
 const { fitMessagesToContextBudget } = require('./context-budget');
@@ -48,11 +49,14 @@ async function evaluateModel(model, user, deps = {}) {
         } else {
             try {
                 const request = async input => {
+                    await deps.ensureCurrent?.();
                     const maxTokens = Math.min(256, Number(model.max_tokens) || 256);
                     const messages = fitMessagesToContextBudget(input, model, { maxOutputTokens: maxTokens }).messages;
                     const usageRef = {};
+                    const timeoutMs = auxiliaryTimeoutMs();
+                    const deadline = AbortSignal.timeout(timeoutMs);
                     const options = { user, usageRef, maxTokens, temperature: Number(model.temperature ?? 0), source: 'model_capability_probe',
-                        timeoutMs: 20000, firstResponseTimeoutMs: 20000, streamIdleTimeoutMs: 15000, signal: AbortSignal.timeout(20000) };
+                        timeoutMs, firstResponseTimeoutMs: timeoutMs, streamIdleTimeoutMs: timeoutMs, signal: deps.signal ? AbortSignal.any([deadline, deps.signal]) : deadline };
                     const value = useTool ? await tools(model, messages, [probeTool], { ...options, toolChoice: { type: 'function', function: { name: probeTool.name } } }) : await text(model, messages, options);
                     await record(user, model, messages, useTool ? JSON.stringify(value.toolCalls || []) : value, options.source, '', { usageRef, usage: value?.usage });
                     return usageRef.truncated || value?.finishReason === 'length' ? null : value;
@@ -62,6 +66,7 @@ async function evaluateModel(model, user, deps = {}) {
                     : await request([{ role: 'user', content: prompt }]).then(value => value != null && accepts(value));
                 result = passed ? { status: 'passed', reason: '' } : { status: 'failed', reason: '返回结果未达到固定样例的判定要求。' };
             } catch (error) {
+                deps.signal?.throwIfAborted();
                 result = { status: 'unavailable', reason: error.code === 'INSUFFICIENT_QUOTA'
                     ? '当前模型用量不足，请在额度恢复后重试。' : '模型请求未完成，请检查端点、协议或配置后重试。' };
             }
@@ -71,7 +76,7 @@ async function evaluateModel(model, user, deps = {}) {
     return results;
 }
 
-async function probeModelCapabilities(model, user, profile) {
+async function probeModelCapabilities(model, user, profile, context = {}) {
     const conflict = message => Object.assign(new Error(message), { status: 409 });
     if (active.has(model.id)) throw conflict('该模型正在验证，请稍后查看结果。');
     active.add(model.id);
@@ -79,7 +84,8 @@ async function probeModelCapabilities(model, user, profile) {
         let apiKey;
         try { apiKey = model.api_key ? decryptSecret(model.api_key, 'models.api_key') : ''; }
         catch (_) { throw conflict('请重新保存模型密钥后验证。'); }
-        const evidence = await evaluateModel({ ...model, api_key: apiKey }, user, { profile });
+        const evidence = await evaluateModel({ ...model, api_key: apiKey }, user, { ...context, profile });
+        await context.ensureCurrent?.();
         const saved = await saveModelCapabilityEvidence(model, evidence);
         if (!saved) throw conflict('验证期间模型配置或验证记录已更新，请刷新后重试。');
         return capabilityEvidence(saved);
