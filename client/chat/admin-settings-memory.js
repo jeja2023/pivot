@@ -470,14 +470,18 @@ function renderMemoryMergeSuggestions(suggestions = []) {
         return;
     }
     PivotSafeHtml.setHtml(body, suggestions.map(item => `
-        <div class="memory-merge-row">
+        <div class="memory-merge-row" data-memory-merge-row-target="${escapeHtml(String(item.primary?.id || ''))}" data-memory-merge-row-source="${escapeHtml(String(item.duplicate?.id || ''))}">
             <div class="memory-merge-copy">
-                <span>${escapeHtml(ENHANCED_MEMORY_TYPE_LABELS[item.primary?.type] || item.primary?.type || '记忆')}</span>
-                <strong>${Math.round(Number(item.score || 0) * 100)}%</strong>
-                <p>${escapeHtml(item.primary?.content || '')}</p>
-                <p>${escapeHtml(item.duplicate?.content || '')}</p>
+                <div class="memory-merge-meta">
+                    <span class="memory-merge-type">${escapeHtml(ENHANCED_MEMORY_TYPE_LABELS[item.primary?.type] || item.primary?.type || '记忆')}</span>
+                    <strong class="memory-merge-score">相似度 ${Math.round(Number(item.score || 0) * 100)}%</strong>
+                </div>
+                <p class="memory-merge-item"><em class="memory-merge-role is-keep">保留 #${escapeHtml(String(item.primary?.id || ''))}</em>${escapeHtml(item.primary?.content || '')}</p>
+                <p class="memory-merge-item"><em class="memory-merge-role is-merge">并入 #${escapeHtml(String(item.duplicate?.id || ''))}</em>${escapeHtml(item.duplicate?.content || '')}</p>
             </div>
-            <button class="btn-primary" data-memory-merge-target="${item.primary?.id}" data-memory-merge-source="${item.duplicate?.id}">合并</button>
+            <div class="memory-merge-action">
+                <button type="button" class="btn-primary" data-memory-merge-target="${escapeHtml(String(item.primary?.id || ''))}" data-memory-merge-source="${escapeHtml(String(item.duplicate?.id || ''))}">合并此组</button>
+            </div>
         </div>
     `).join(''));
 }

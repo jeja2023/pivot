@@ -109,6 +109,23 @@ async function getMemoryJobSummary(userId) {
     };
 }
 
+function dedupeMemoryMergeSuggestions(suggestions = [], limit = 20) {
+    const sorted = [...suggestions].sort((a, b) => Number(b.score || 0) - Number(a.score || 0));
+    const seenDuplicates = new Set();
+    const deduped = [];
+    for (const item of sorted) {
+        const duplicateId = item?.duplicate?.id;
+        const primaryId = item?.primary?.id;
+        if (!duplicateId || !primaryId || duplicateId === primaryId) continue;
+        // 同一条待并入记忆只保留相似度最高的一组建议，避免两两组合重复出现。
+        if (seenDuplicates.has(duplicateId) || seenDuplicates.has(primaryId)) continue;
+        seenDuplicates.add(duplicateId);
+        deduped.push(item);
+        if (deduped.length >= limit) break;
+    }
+    return deduped;
+}
+
 async function getMemoryMergeSuggestions(userId, options = {}) {
     const limit = Math.max(1, Math.min(Number.parseInt(options.limit, 10) || 20, 100));
     const candidateLimit = Math.max(limit * 3, 60);
@@ -162,7 +179,7 @@ async function getMemoryMergeSuggestions(userId, options = {}) {
             }
         }
     }
-    return suggestions.sort((a, b) => b.score - a.score).slice(0, limit);
+    return dedupeMemoryMergeSuggestions(suggestions, limit);
 }
 
 async function getMemoryQualitySummary(userId, isLongTermMemoryEnabled) {
@@ -221,6 +238,7 @@ async function getMemoryQualitySummary(userId, isLongTermMemoryEnabled) {
 }
 
 module.exports = {
+    dedupeMemoryMergeSuggestions,
     getMemorySummary,
     getMemoryJobSummary,
     getMemoryMergeSuggestions,

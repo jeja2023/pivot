@@ -357,19 +357,49 @@ document.getElementById('memory-source-close')?.addEventListener('click', () => 
 document.getElementById('memory-merge-close')?.addEventListener('click', () => {
     try { callSettingsMemoryAction('closeMemoryMergeModal'); } catch (_) {}
 });
+document.getElementById('memory-merge-refresh')?.addEventListener('click', async () => {
+    try { await callSettingsMemoryAction('openMemoryMergeSuggestionsModal'); } catch (e) { showToast(e.message || '合并建议加载失败', 'error'); }
+});
 document.getElementById('memory-merge-body')?.addEventListener('click', async (event) => {
     const button = event.target?.closest?.('[data-memory-merge-target]');
-    if (!button) return;
+    if (!button || button.disabled) return;
+    const targetId = String(button.dataset.memoryMergeTarget || '');
+    const sourceId = String(button.dataset.memoryMergeSource || '');
+    const row = button.closest('.memory-merge-row');
+    const actionWrap = button.closest('.memory-merge-action');
+    const originalText = button.textContent;
     button.disabled = true;
+    button.textContent = '合并中…';
     try {
-        await callSettingsMemoryAction('mergeMemoryPair', button.dataset.memoryMergeTarget, button.dataset.memoryMergeSource);
-        showToast('长期记忆已合并');
+        await callSettingsMemoryAction('mergeMemoryPair', targetId, sourceId);
+        showToast(`已将记忆 #${sourceId} 并入 #${targetId}`);
+        // 原地更新当前行与受已删除源记忆影响的关联行，避免整页闪白重刷造成“全部被合并”的误解。
+        if (row) row.classList.add('is-merged');
+        if (actionWrap) {
+            const done = document.createElement('span');
+            done.className = 'memory-merge-done-badge';
+            done.textContent = `已合并 (#${sourceId} → #${targetId})`;
+            actionWrap.replaceChildren(done);
+        }
+        document.querySelectorAll('#memory-merge-body .memory-merge-row:not(.is-merged)').forEach(otherRow => {
+            const otherTarget = otherRow.dataset.memoryMergeRowTarget || '';
+            const otherSource = otherRow.dataset.memoryMergeRowSource || '';
+            if (otherTarget === sourceId || otherSource === sourceId) {
+                otherRow.classList.add('is-merged');
+                const wrap = otherRow.querySelector('.memory-merge-action');
+                if (wrap) {
+                    const note = document.createElement('span');
+                    note.className = 'memory-merge-done-badge is-stale';
+                    note.textContent = `记忆 #${sourceId} 已并入`;
+                    wrap.replaceChildren(note);
+                }
+            }
+        });
         await callSettingsMemoryAction('loadMemories');
-        await callSettingsMemoryAction('openMemoryMergeSuggestionsModal');
     } catch (e) {
-        showToast(e.message || '记忆合并失败', 'error');
-    } finally {
         button.disabled = false;
+        button.textContent = originalText;
+        showToast(e.message || '记忆合并失败', 'error');
     }
 });
 ['memory-edit-modal', 'memory-source-modal', 'memory-merge-modal'].forEach(id => {

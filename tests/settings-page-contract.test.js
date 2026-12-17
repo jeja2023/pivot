@@ -327,4 +327,25 @@ test('设置页侧栏导航分组标题左对齐、具备图标与键盘焦点�
     assert.equal(tabIds[tabIds.length - 1], 'logs', '审计日志保持在监控与审计分组末项');
 });
 
+test('长期记忆合并建议按待并入记忆去重且单组合并后原地更新不整页闪刷', () => {
+    const { dedupeMemoryMergeSuggestions } = require('../server/services/long-term-memory/memory-quality');
+    const deduped = dedupeMemoryMergeSuggestions([
+        { score: 0.9, primary: { id: 1 }, duplicate: { id: 2 } },
+        { score: 0.82, primary: { id: 2 }, duplicate: { id: 3 } },
+        { score: 0.75, primary: { id: 1 }, duplicate: { id: 3 } },
+        { score: 0.7, primary: { id: 4 }, duplicate: { id: 5 } }
+    ], 10);
+    assert.deepEqual(deduped.map(item => [item.primary.id, item.duplicate.id]), [[1, 2], [1, 3], [4, 5]]);
+
+    const memoryUi = read('client/chat/admin-memory-ui.js');
+    const memorySettings = read('client/chat/admin-settings-memory.js');
+    const html = read('client/chat/partials/settings/memories.html');
+    assert.match(html, /id="memory-merge-refresh"/);
+    assert.match(memorySettings, /保留 #\$\{escapeHtml/);
+    assert.match(memorySettings, /并入 #\$\{escapeHtml/);
+    assert.match(memorySettings, />合并此组<\/button>/);
+    assert.match(memoryUi, /已将记忆 #\$\{sourceId\} 并入 #\$\{targetId\}/);
+    assert.doesNotMatch(memoryUi, /mergeMemoryPair[\s\S]*?openMemoryMergeSuggestionsModal/);
+});
+
 

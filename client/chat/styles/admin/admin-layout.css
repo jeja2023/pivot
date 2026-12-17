@@ -892,35 +892,87 @@
     color: #64748b;
     font-size: 0.84rem;
 }
+#memory-merge-modal .memory-merge-header-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-left: auto;
+    flex-shrink: 0;
+}
 #memory-merge-modal .memory-merge-row {
     display: grid;
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 12px;
     align-items: center;
     padding: 12px 14px;
-    border-top: 1px solid #edf2f7;
+    border-top: 1px solid var(--border);
+}
+#memory-merge-modal .memory-merge-row.is-merged {
+    opacity: 0.72;
+    background: var(--bg-side);
 }
 #memory-merge-modal .memory-merge-row:first-child {
     border-top: 0;
 }
 #memory-merge-modal .memory-merge-copy {
-    display: grid;
-    grid-template-columns: auto auto minmax(0, 1fr);
-    gap: 8px;
-    align-items: start;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    min-width: 0;
 }
-#memory-merge-modal .memory-merge-copy span,
-#memory-merge-modal .memory-merge-copy strong {
+#memory-merge-modal .memory-merge-meta {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+#memory-merge-modal .memory-merge-type,
+#memory-merge-modal .memory-merge-score {
     font-size: 0.72rem;
-    color: #047857;
+    color: var(--primary);
     white-space: nowrap;
 }
-#memory-merge-modal .memory-merge-copy p {
-    grid-column: 1 / -1;
+#memory-merge-modal .memory-merge-item {
     margin: 0;
-    color: #334155;
+    color: var(--text-main);
     font-size: 0.82rem;
-    line-height: 1.45;
+    line-height: 1.5;
+    word-break: break-word;
+}
+#memory-merge-modal .memory-merge-role {
+    display: inline-flex;
+    align-items: center;
+    margin-right: 6px;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-style: normal;
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.35;
+    vertical-align: baseline;
+}
+#memory-merge-modal .memory-merge-role.is-keep {
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    color: var(--primary);
+}
+#memory-merge-modal .memory-merge-role.is-merge {
+    background: color-mix(in srgb, var(--warning) 14%, var(--surface));
+    color: color-mix(in srgb, var(--warning) 85%, var(--text-main));
+}
+#memory-merge-modal .memory-merge-done-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 4px 10px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--success) 12%, var(--surface));
+    color: var(--success);
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+#memory-merge-modal .memory-merge-done-badge.is-stale {
+    background: var(--bg-side);
+    color: var(--text-muted);
+    border: 1px solid var(--border);
 }
 .memory-edit-modal,
 .settings-workspace-view .memory-edit-modal {
