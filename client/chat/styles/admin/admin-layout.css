@@ -473,24 +473,84 @@
 .settings-workspace-view .memories-tab .memory-toolbar {
     display: flex;
     align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
     gap: 8px;
 }
-.settings-workspace-view .memories-tab .memory-toggle {
-    height: 34px;
-    padding: 0 10px;
-    font-size: 0.78rem;
-    font-weight: 700;
-    border-radius: 7px;
+.settings-workspace-view .memories-tab .memory-toolbar-group {
     display: inline-flex;
     align-items: center;
+    gap: 6px;
 }
-.settings-workspace-view .memories-tab .memory-toolbar .btn-secondary {
-    height: 34px;
-    min-height: 34px;
-    padding: 0 14px;
-    font-size: 0.8rem;
-    font-weight: 700;
+.settings-workspace-view .memories-tab .memory-toolbar-links {
+    gap: 2px;
+    padding: 2px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--bg-side);
+}
+.settings-workspace-view .memories-tab .memory-toolbar-links .btn-secondary {
+    height: 28px;
+    min-height: 28px;
+    padding: 0 10px;
+    border: 1px solid transparent;
+    border-radius: 6px;
+    background: transparent;
+    color: var(--text-muted);
+    font-size: 0.76rem;
+    font-weight: 500;
+    box-shadow: none;
+}
+.settings-workspace-view .memories-tab .memory-toolbar-links .btn-secondary:hover {
+    background: var(--surface);
+    border-color: var(--border);
+    color: var(--primary);
+}
+.settings-workspace-view .memories-tab .memory-toolbar-divider {
+    width: 1px;
+    height: 18px;
+    background: var(--border);
+    flex-shrink: 0;
+}
+.settings-workspace-view .memories-tab .memory-toggle {
+    height: 32px;
+    padding: 0 11px;
+    border: 1px solid var(--border);
+    border-radius: 8px;
+    background: var(--surface);
+    color: var(--text-main);
+    font-size: 0.78rem;
+    font-weight: 600;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    cursor: pointer;
+    user-select: none;
+    transition: border-color 0.15s ease, background-color 0.15s ease, color 0.15s ease;
+}
+.settings-workspace-view .memories-tab .memory-toggle:has(input:checked) {
+    border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+    background: color-mix(in srgb, var(--primary) 8%, var(--surface));
+    color: var(--primary);
+}
+.settings-workspace-view .memories-tab .memory-toggle input[type="checkbox"] {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    accent-color: var(--primary);
+    cursor: pointer;
+}
+.settings-workspace-view .memories-tab .memory-toolbar-actions .btn-secondary {
+    height: 32px;
+    min-height: 32px;
+    padding: 0 11px;
     border-radius: 7px;
+    font-size: 0.78rem;
+    font-weight: 500;
+}
+.settings-workspace-view .memories-tab .memory-toolbar-actions .btn-secondary:hover {
+    border-color: var(--primary);
+    color: var(--primary);
 }
 .settings-workspace-view .memory-governance-shell {
     display: flex;
