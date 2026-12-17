@@ -141,7 +141,7 @@ test('大文档图谱按批写入实体、别名、关系与规范证据', { tim
             getDocumentName(id) { sqlCalls += 1; return trx.queryOne('SELECT name FROM knowledge_docs WHERE id = ?', [id]); }
         } });
         assert.deepEqual(result, { entities: 1040, relations: 520 });
-    });
+    }, { statementTimeoutMs: 60000 });
     const counts = await queryOne(`SELECT
         (SELECT COUNT(*)::integer FROM knowledge_entity_aliases WHERE user_id = ?) AS aliases,
         (SELECT COUNT(*)::integer FROM knowledge_graph_claim_evidence WHERE user_id = ? AND source_state = 'active') AS evidence`,

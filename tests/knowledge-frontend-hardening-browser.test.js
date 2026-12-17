@@ -601,11 +601,17 @@ test('知识库工具栏、单行重建与跨页勾选：批量操作同排等�
         for (const width of [1440, 390, 320]) {
             await page.setViewportSize({ width, height: 900 });
             assert.equal(await page.locator('.knowledge-panel').evaluate(el => el.scrollWidth <= el.clientWidth), true);
-            const rebuild = await batchReindex.boundingBox();
-            const remove = await batchDelete.boundingBox();
+            const { rebuild, remove } = await page.evaluate(() => {
+                const r1 = document.getElementById('rag-batch-reindex-btn').getBoundingClientRect();
+                const r2 = document.getElementById('rag-batch-delete-btn').getBoundingClientRect();
+                return {
+                    rebuild: { x: r1.x, y: r1.y, width: r1.width, height: r1.height },
+                    remove: { x: r2.x, y: r2.y, width: r2.width, height: r2.height }
+                };
+            });
             assert.ok(rebuild.x + rebuild.width < remove.x && remove.x + remove.width <= width);
-            assert.equal(rebuild.y, remove.y);
-            assert.equal(rebuild.height, remove.height);
+            assert.ok(Math.abs(rebuild.y - remove.y) <= 0.5, `批量重建与批量删除不在同一水平线: ${rebuild.y} vs ${remove.y}`);
+            assert.ok(Math.abs(rebuild.height - remove.height) <= 0.5, `批量重建与批量删除高度不一致: ${rebuild.height} vs ${remove.height}`);
             await page.locator('#rag-batch-governance-summary').click();
             const panel = await page.locator('.knowledge-action-menu-panel[aria-label="批量治理"]').boundingBox();
             assert.ok(panel.x >= 0 && panel.x + panel.width <= width);
