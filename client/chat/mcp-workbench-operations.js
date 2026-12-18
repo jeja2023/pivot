@@ -208,7 +208,8 @@
         ].join('');
     }
 
-    function renderOperations(items = []) {
+    function renderOperations(items = [], offset = 0) {
+        const startIndex = Math.max(Number(offset) || 0, 0);
         const rows = Array.isArray(items) && items.length
             ? items.map((item, index) => {
                 const rawToolName = String(item.tool_name || '').trim();
@@ -226,7 +227,7 @@
                 const timeText = formatOperationTime(item.created_at);
                 return `
                     <tr class="mcp-operation-table-row">
-                        <td class="text-center mcp-op-col-index">${index + 1}</td>
+                        <td class="text-center mcp-op-col-index">${startIndex + index + 1}</td>
                         <td class="mcp-op-col-tool" title="${escape(toolTooltip)}"><strong>${escape(toolTitle)}</strong></td>
                         <td class="text-center mcp-op-col-source" title="${escape(sourceText)}">${escape(sourceText)}</td>
                         <td class="text-center mcp-op-col-policy" title="${escape(policyText)}"><span class="mcp-op-badge ${escape(policyClass)}">${escape(policyText)}</span></td>

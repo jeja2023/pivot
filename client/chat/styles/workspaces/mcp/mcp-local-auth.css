@@ -241,6 +241,31 @@
     font-weight: 700;
 }
 
+.mcp-local-browser-grant .form-input {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 5px 8px;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    background: var(--surface);
+    color: var(--text-main);
+    font-family: inherit;
+    font-size: 0.72rem;
+    font-weight: 400;
+    line-height: 1.4;
+}
+
+.mcp-local-browser-grant input.form-input,
+.mcp-local-browser-grant select.form-input {
+    height: 30px;
+    min-height: 30px;
+    padding: 0 8px;
+}
+
+.mcp-local-browser-grant select.form-input {
+    padding-right: 26px;
+}
+
 .mcp-local-browser-grant textarea {
     min-height: 64px;
     resize: vertical;

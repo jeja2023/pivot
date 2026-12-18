@@ -99,14 +99,21 @@ async function recordToolInvocationEvent(data = {}, deps = {}) {
 async function listToolInvocationEventsForUser(user, options = {}, deps = {}) {
     const read = deps.query || query;
     const limit = Math.min(Math.max(Number(options.limit) || 60, 1), 500);
+    const offset = Math.max(Math.floor(Number(options.offset) || 0), 0);
     const rows = await read(`
         SELECT * FROM tool_invocation_events
         WHERE actor_id = ?
-        ORDER BY created_at DESC LIMIT ?
-    `, [user?.id || 0, limit]);
+        ORDER BY created_at DESC LIMIT ? OFFSET ?
+    `, [user?.id || 0, limit, offset]);
     return rows.map(row => ({ ...row, policy_reason_codes: row.policy_reason_codes || [],
         chain: row.status === 'success' ? { stage: 'execution', status: 'succeeded', reasonCode: 'TOOL_EXECUTED' }
             : require('./tool-chain-status').failureStage({ code: row.error_code }) }));
+}
+
+async function countToolInvocationEventsForUser(user, deps = {}) {
+    const readOne = deps.queryOne || queryOne;
+    const row = await readOne('SELECT COUNT(*) AS total FROM tool_invocation_events WHERE actor_id = ?', [user?.id || 0]);
+    return Number(row?.total || 0);
 }
 
 async function getToolInvocationEventForUser(id, user, deps = {}) {
@@ -115,6 +122,7 @@ async function getToolInvocationEventForUser(id, user, deps = {}) {
 }
 
 module.exports = {
+    countToolInvocationEventsForUser,
     listToolInvocationEventsForUser,
     getToolInvocationEventForUser,
     recordToolInvocationEvent

@@ -1,3 +1,17 @@
+## [v0.9.8] - 2026-12-19
+
+### 工具库治理分页、本机授权表单与 MCP 弹窗排版优化
+
+优化了本机授权中心的下拉框与输入框尺寸字体，统一修复了多个 MCP 弹窗头部副标题的排版样式，并为工具库「运行与治理」页面的工具运行记录表接入了全局统一的服务端分页控件。
+
+- **本机授权中心表单优化**　在 `mcp-local-auth.css` 中补齐 `.mcp-local-browser-grant` 下 `select.form-input` 与 `input.form-input` 的样式约束（高度 `30px`、`font-size: 0.72rem`、主题背景与边框），避免直接继承过大的全局表单控件样式。
+- **MCP 弹窗头部副标题规范化**　在 `mcp-forms.css` 中补充通用的 `.mcp-edit-header p` 副标题样式（`0.78rem`、次级文字色与 `4px` 上间距），同步修复「导入 API 操作」「API 操作管理 (OpenAPI 3)」「连接账户管理」「可用工具目录」等弹窗文字过大、紧贴标题的问题，并将头部背景替换为主题变量 `var(--surface)`。
+- **工具运行与治理表格分页**　后端 `tool-invocation-events` 与 `GET /api/tools/operations` 新增 `offset` / `page` 分页参数与 `total` 计数返回（未传 `page` 时保持原有 `limit=60` 兼容）；前端工具运行记录表接入全局统一 `renderWorkspacePagination` 分页控件，默认每页 15 条，支持跨页连续序号与末页越界自动钳制。
+
+**升级与回退**　从 v0.9.7 升级只需更新服务端与前端静态资源并重启，无新增数据库迁移、依赖或配置。
+
+**开发验证**　`npm run build:chat-css` 与 `node scripts/check_chat_assets.js` 通过（35 个模板片段，98 个样式导入）；改动 JS 文件 ESLint 检查 0 error，0 warning。未运行浏览器实机翻页或数据库集成测试。
+
 ## [v0.9.7] - 2026-12-18
 
 ### 本机编程工作区跨模块开发与独立审查

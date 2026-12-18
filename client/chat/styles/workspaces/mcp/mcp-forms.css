@@ -372,19 +372,27 @@
 
 .mcp-edit-header {
     display: flex;
-    align-items: center;
+    align-items: flex-start;
     justify-content: space-between;
     gap: 12px;
     padding: 16px 20px 14px;
     border-bottom: 1px solid var(--border);
-    background: #ffffff;
+    background: var(--surface);
 }
 
 .mcp-edit-header h3 {
     margin: 0;
     font-size: 1.05rem;
     font-weight: 800;
+    line-height: 1.3;
     color: var(--text-main);
+}
+
+.mcp-edit-header p {
+    margin: 4px 0 0;
+    font-size: 0.78rem;
+    line-height: 1.45;
+    color: var(--text-muted);
 }
 
 .mcp-edit-form {

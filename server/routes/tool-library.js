@@ -22,7 +22,7 @@ const {
     reviewToolkitRelease,
     validateToolkitRelease
 } = require('../services/toolkit-supply-chain');
-const { listToolInvocationEventsForUser, getToolInvocationEventForUser } = require('../services/tool-invocation-events');
+const { countToolInvocationEventsForUser, listToolInvocationEventsForUser, getToolInvocationEventForUser } = require('../services/tool-invocation-events');
 const toolTasks = require('../services/tool-tasks');
 const {
     createToolEvalSuite,
@@ -291,7 +291,15 @@ function createToolLibraryRouter({ authMiddleware, logAction }) {
     }));
 
     router.get('/tools/operations', authMiddleware, asyncHandler(async (req, res) => {
-        res.json({ data: await listToolInvocationEventsForUser(req.user, { limit: safeLimit(req.query.limit, 60, 500) }) });
+        const hasPage = req.query.page !== undefined;
+        const limit = safeLimit(req.query.limit, hasPage ? 15 : 60, 500);
+        const requestedPage = Math.max(Math.floor(Number(req.query.page) || 1), 1);
+        const offset = hasPage ? (requestedPage - 1) * limit : Math.max(Math.floor(Number(req.query.offset) || 0), 0);
+        const [data, total] = await Promise.all([
+            listToolInvocationEventsForUser(req.user, { limit, offset }),
+            countToolInvocationEventsForUser(req.user)
+        ]);
+        res.json({ data, total, page: requestedPage, limit });
     }));
 
     router.get('/tools/operations/summary', authMiddleware, asyncHandler(async (req, res) => {

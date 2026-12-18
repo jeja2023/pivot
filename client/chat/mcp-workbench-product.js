@@ -586,18 +586,45 @@
     const operationToolDisplayName = rawName => operationsApi().operationToolDisplayName?.(rawName) || '';
     const operationErrorLabel = item => operationsApi().operationErrorLabel?.(item) || '-';
     const renderOperationSummary = summary => operationsApi().renderOperationSummary?.(summary) || '';
-    const renderOperations = items => operationsApi().renderOperations?.(items) || '';
+    const renderOperations = (items, offset = 0) => operationsApi().renderOperations?.(items, offset) || '';
+    const OPERATIONS_PAGE_SIZE = 15;
+    let operationsPage = 1;
 
-    async function loadOperations() {
+    async function loadOperations(options = {}) {
         const summaryBox = document.getElementById('mcp-tool-operations-summary');
         const listBox = document.getElementById('mcp-tool-operations');
+        const paginationBox = document.getElementById('mcp-tool-operations-pagination');
         if (!summaryBox && !listBox) return;
-        const [summaryResponse, operationsResponse] = await Promise.all([apiFetch(`${API_BASE}/tools/operations/summary`), apiFetch(`${API_BASE}/tools/operations?limit=80`)]);
+        const requestedPage = Number(options?.page);
+        if (Number.isFinite(requestedPage) && requestedPage >= 1) {
+            operationsPage = Math.floor(requestedPage);
+        }
+        const [summaryResponse, operationsResponse] = await Promise.all([
+            apiFetch(`${API_BASE}/tools/operations/summary`),
+            apiFetch(`${API_BASE}/tools/operations?page=${operationsPage}&limit=${OPERATIONS_PAGE_SIZE}`)
+        ]);
         const summary = await summaryResponse.json().catch(() => ({}));
         const operations = await operationsResponse.json().catch(() => ({}));
         if (!summaryResponse.ok || !operationsResponse.ok) throw new Error(summary.error || operations.error || '工具运行记录加载失败');
+        const items = Array.isArray(operations.data) ? operations.data : [];
+        const total = Number.isFinite(Number(operations.total)) ? Number(operations.total) : items.length;
+        const limit = Math.max(Number(operations.limit) || OPERATIONS_PAGE_SIZE, 1);
+        const totalPages = Math.max(Math.ceil(total / limit), 1);
+        if (operationsPage > totalPages) {
+            operationsPage = totalPages;
+            return loadOperations({ page: operationsPage });
+        }
+        const offset = (operationsPage - 1) * limit;
         if (summaryBox) PivotSafeHtml.setHtml(summaryBox, renderOperationSummary(summary.data || {}));
-        if (listBox) PivotSafeHtml.setHtml(listBox, renderOperations(operations.data || []));
+        if (listBox) PivotSafeHtml.setHtml(listBox, renderOperations(items, offset));
+        if (paginationBox) {
+            window.Pivot.legacy.renderWorkspacePagination?.(paginationBox, {
+                total,
+                page: operationsPage,
+                limit,
+                onPageChange(nextPage) { void loadOperations({ page: nextPage }); }
+            });
+        }
     }
 
     async function describeTool(button) {
