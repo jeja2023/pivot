@@ -143,5 +143,6 @@ test('真实分析图表到PPT可重复接续、导出原生图表和明细，�
     const blockedFeed = await require('../server/services/chat-task-feed').getChatTaskFeed(runId, user);
     assert.equal(blockedFeed.knowledgeAccess.current, false);
     assert.equal(blockedFeed.artifacts.length, 0);
-    assert.doesNotMatch(JSON.stringify(blockedFeed), /华东|华南|180/);
+    // 排除随机 UUID 的 run.id，避免十六进制字符偶发包含 "180" 触发误报。
+    assert.doesNotMatch(JSON.stringify({ ...blockedFeed, run: { ...blockedFeed.run, id: '' } }), /华东|华南|180/);
 });
