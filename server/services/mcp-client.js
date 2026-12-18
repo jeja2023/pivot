@@ -176,7 +176,7 @@ async function listPersistentLocalConnectorTools(user) {
             idempotent: !mutating,
             concurrency: mutating ? 'exclusive' : 'read',
             localWorkspaceConnector: true,
-            ...(tool.name === 'workspace.git_worktree' ? { timeout: { default_seconds: 360, max_seconds: 600 } } : {}),
+            ...(['workspace.git_worktree', 'workspace.analyze', 'workspace.test', 'workspace.install'].includes(tool.name) ? { timeout: { default_seconds: 360, max_seconds: 600 } } : {}),
             localDevice: { online: true, devices: workspaceDevices.map(device => ({ deviceId: device.deviceId, deviceName: device.deviceName, grants: { local_workspace: device.grants.local_workspace } })) }
         }));
     });
@@ -846,6 +846,8 @@ async function executeMcpTool(fullName, input, user, options = {}) {
             const result = hasDirectLocalTool
                 ? await executeLocalDeviceMcpTool(toolName, input || {}, user)
                 : await executeConnectorTool(toolName, input || {}, user, {
+                    workspaceRunId: options.run?.id || options.runId,
+                    workspaceDelivery: options.workspaceDelivery,
                     executionGrant: options.executionGrant,
                     executionGrantExpected: options.executionGrantExpected
                 });

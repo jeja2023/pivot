@@ -4,10 +4,31 @@
     const byId = id => document.getElementById(id);
     const queueLabels = { interactive: '交互请求', background: '后台任务 · 排队不限时', auxiliary: '辅助调用 · 共用预算' };
     const stages = { global: '全局排队', endpoint: '端点排队', preparing: '准备请求', waiting: '等待模型返回', streaming: '接收模型输出' };
-    let owner, controller, page = 1, current = [], stopping = '';
+    let owner, controller, page = 1, current = [], stopping = '', expanded = false, toggleBound = false;
     const visible = () => typeof isSuperAdminUser === 'function' && isSuperAdminUser()
-        && byId('monitor-services-panel')?.getAttribute('aria-hidden') === 'false'
         && !byId('tab-content-monitor')?.classList.contains('hidden');
+
+    function syncExpanded() {
+        const body = byId('monitor-requests-body');
+        const toggle = byId('monitor-requests-toggle');
+        if (body) body.classList.toggle('hidden', !expanded);
+        if (toggle) {
+            toggle.setAttribute('aria-expanded', String(expanded));
+            toggle.textContent = expanded ? '收起' : '展开查看';
+        }
+    }
+
+    function bindToggle() {
+        if (toggleBound) return;
+        const toggle = byId('monitor-requests-toggle');
+        if (!toggle) return;
+        toggleBound = true;
+        toggle.addEventListener('click', () => {
+            expanded = !expanded;
+            syncExpanded();
+            api.legacy.scheduleSettingsWorkspaceScale?.();
+        });
+    }
 
     function duration(ms) {
         const seconds = Math.floor(ms / 1000);
@@ -23,7 +44,11 @@
         current = [];
         stopping = '';
         page = 1;
-        byId('monitor-requests')?.classList.add('hidden');
+        expanded = false;
+        const panel = byId('monitor-requests');
+        panel?.classList.add('hidden');
+        panel?.classList.remove('has-active', 'has-warning');
+        syncExpanded();
         byId('monitor-requests-list')?.replaceChildren();
         byId('monitor-requests-pages')?.replaceChildren();
     }
@@ -144,6 +169,8 @@
         if (!panel || !visible() || !account) return clear();
         if (owner !== account) clear();
         owner = account;
+        bindToggle();
+        syncExpanded();
         controller?.abort();
         const loading = controller = new AbortController();
         const list = byId('monitor-requests-list'), count = byId('monitor-requests-count'), pager = byId('monitor-requests-pages');
@@ -157,7 +184,11 @@
             const data = await response.json();
             if (!valid()) return;
             panel.classList.remove('hidden');
-            count.textContent = '实例 ' + data.instance + ' · 共 ' + data.total + ' 条 · 排队 ' + data.queued + ' · 提醒 ' + data.warnings;
+            panel.classList.toggle('has-active', Number(data.total) > 0);
+            panel.classList.toggle('has-warning', Number(data.warnings) > 0);
+            count.textContent = Number(data.total) > 0
+                ? '共 ' + data.total + ' 条 · 排队 ' + data.queued + ' · 提醒 ' + data.warnings + '（实例 ' + data.instance + '）'
+                : '当前无进行中的模型请求（实例 ' + data.instance + '）';
             const focused = list.contains(document.activeElement) && document.activeElement.dataset.requestId;
             current = data.rows;
             page = data.page;
@@ -168,7 +199,8 @@
         } catch (_) {
             if (!valid()) return;
             panel.classList.remove('hidden');
-            count.textContent = '';
+            panel.classList.remove('has-active', 'has-warning');
+            count.textContent = '暂时无法读取模型请求';
             current = [];
             list.replaceChildren(textNode('p', '暂时无法读取模型请求，请刷新指标后重试。', 'monitor-empty'));
             pager.replaceChildren();

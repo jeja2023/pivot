@@ -8,6 +8,7 @@ const { normalizeDefinition, verifyWorkerSignature } = require('../server/servic
 const WORKERS = Object.freeze([
     ['code', 'PIVOT_AGENT_CODE_WORKER_IMAGE', 'PIVOT_AGENT_CODE_WORKER_COMMAND', 'node,/runner/runner.js'],
     ['terminal', 'PIVOT_AGENT_TERMINAL_WORKER_IMAGE', 'PIVOT_AGENT_TERMINAL_WORKER_COMMAND', 'node,/runner/runner.js'],
+    ['workspace', 'PIVOT_AGENT_WORKSPACE_WORKER_IMAGE', 'PIVOT_AGENT_WORKSPACE_WORKER_COMMAND', 'pivot-workspace-runner'],
     ['foreach', 'PIVOT_AGENT_FOREACH_WORKER_IMAGE', 'PIVOT_AGENT_FOREACH_WORKER_COMMAND', 'node,/runner/agent-foreach-worker.js'],
     ['ppt_master', 'PIVOT_PPT_MASTER_IMAGE', '', 'python,/runner/runner.py']
 ]);

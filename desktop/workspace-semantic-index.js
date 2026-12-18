@@ -610,6 +610,9 @@ async function findPythonWorkspaceReferences(root, input = {}) {
 }
 
 module.exports = {
+    semanticCacheRoot,
+    collectTypeScriptSymbols,
+    fallbackPythonSymbols,
     clearWorkspaceSemanticIndexCache,
     findPythonWorkspaceDefinition,
     findPythonWorkspaceReferences,

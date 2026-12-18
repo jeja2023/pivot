@@ -10,8 +10,13 @@ function renderMonitorEndpointLists(endpoints = {}) {
     if (legacyEl && !listEls.includes(legacyEl)) listEls.push(legacyEl);
     if (listEls.length === 0) return;
 
-    const html = runtimeEndpoints.length
-        ? runtimeEndpoints.map(item => {
+    const isEndpointWarning = item => item.monitor?.status === 'unreachable'
+        || Number(item.circuitOpenMs || 0) > 0
+        || Number(item.consecutiveFailures || 0) > 0;
+    const sortedEndpoints = [...runtimeEndpoints].sort((a, b) => Number(isEndpointWarning(b)) - Number(isEndpointWarning(a)));
+
+    const html = sortedEndpoints.length
+        ? sortedEndpoints.map(item => {
             const concurrencyStatus = item.concurrency || {};
             const circuit = Number(item.circuitOpenMs || 0) > 0 ? ` · 熔断 ${formatMsDuration(item.circuitOpenMs)}` : '';
             const failures = Number(item.consecutiveFailures || 0) > 0 ? ` · 失败 ${formatMetricNumber(item.consecutiveFailures)}` : '';

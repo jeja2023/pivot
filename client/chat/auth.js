@@ -243,6 +243,7 @@ window.Pivot.legacy.logout = async ({ forced = false } = {}) => {
     window.Pivot.api?.clearProactiveTokenRefresh?.();
     window.Pivot.legacy.stopAnnouncements?.();
     window.Pivot.authSession?.broadcast?.('logout');
+    window.Pivot.moduleApi('apps.modeling3d')?.suspend?.();
     window.Pivot.ArtifactViewer?.close?.();
     window.Pivot.moduleApi('chat.voicePlatform')?.cancelLoad?.();
     window.Pivot.moduleApi('chat.realtimeVoice')?.stopRealtimeVoice?.();

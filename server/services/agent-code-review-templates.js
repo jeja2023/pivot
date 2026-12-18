@@ -22,7 +22,7 @@ function listCodeReviewTemplates() {
 function codeReviewToolCatalog(catalog) {
     return (Array.isArray(catalog) ? catalog : []).filter(tool => {
         // 只接受既有连接器的只读动作，裸工作区工具和可执行入口不能成为模板权限。
-        if (tool?.localWorkspaceConnector !== true || !/^mcp\.\d+\.workspace\.(inspect|read|search|symbols|definition|references|git_status|git_diff)$/.test(tool?.name || '') || tool.side_effect === true) return false;
+        if (tool?.localWorkspaceConnector !== true || !/^mcp\.\d+\.workspace\.(inspect|read|search|symbols|definition|references|analyze|git_conflicts|git_status|git_diff)$/.test(tool?.name || '') || tool.side_effect === true) return false;
         const capabilities = [...resolveRegisteredToolCapabilities(tool.name), ...(Array.isArray(tool.capabilities) ? tool.capabilities : [])];
         return capabilities.every(item => item === 'filesystem.read_workspace');
     });

@@ -23,9 +23,6 @@ test('服务与资源展示模型排队和推理，窄屏确认停止时只提�
     await page.evaluate(() => {
         const doc = window.document;
         doc.getElementById('tab-content-monitor').classList.remove('hidden');
-        doc.getElementById('monitor-overview-panel').classList.add('hidden');
-        doc.getElementById('monitor-services-panel').classList.remove('hidden');
-        doc.getElementById('monitor-services-panel').setAttribute('aria-hidden', 'false');
         window.API_BASE = '/api';
         window.Pivot.legacy.currentUser = { id: 1 };
         window.canManage = true;
@@ -53,6 +50,8 @@ test('服务与资源展示模型排队和推理，窄屏确认停止时只提�
     const refresh = () => page.evaluate(() => window.Pivot.moduleApi('settings.modelRequests').refresh());
     await refresh();
     const list = page.locator('#monitor-requests-list'), buttons = list.getByRole('button');
+    await expect(list).toBeHidden();
+    await page.locator('#monitor-requests-toggle').click();
     await expect(buttons).toHaveCount(2);
     await expect(list).toContainText('30 分 20 秒');
     await expect(list).toContainText('超长等待');

@@ -12,7 +12,8 @@ const DEFAULT_POLL_MS = 1000;
 const DEFAULT_CLAIM_LIMIT = 30;
 const CLAIM_TIMEOUT_MS = 90 * 1000;
 const MUTATING_WORKSPACE_TOOLS = new Set([
-    'workspace.patch', 'workspace.install', 'workspace.git_worktree', 'workspace.git_worktree_remove',
+    'workspace.git_sync', 'workspace.git_resolve',
+    'workspace.patch', 'workspace.git_worktree', 'workspace.git_worktree_remove',
     'workspace.git_merge', 'workspace.git_abort_merge', 'workspace.git_commit', 'workspace.git_push', 'workspace.git_pr'
 ]);
 

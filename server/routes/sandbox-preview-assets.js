@@ -35,7 +35,8 @@ function registerSandboxPreviewAssets(app) {
         }
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-        res.setHeader('Cache-Control', asset.filePath.endsWith('highcharts.js') ? 'private, no-store' : 'public, max-age=31536000, immutable');
+        const mutable = req.path.startsWith('/common/sandbox-assets/model/') || asset.filePath.endsWith('highcharts.js');
+        res.setHeader('Cache-Control', mutable ? 'private, no-store' : 'public, max-age=31536000, immutable');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         if (asset.mimeType) res.setHeader('Content-Type', asset.mimeType);
         return res.sendFile(asset.filePath);

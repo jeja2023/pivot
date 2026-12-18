@@ -398,10 +398,6 @@ window.Pivot.legacy.exportCompliancePackage = () => window.Pivot.moduleApi('sett
 window.Pivot.legacy.openMonitorRoutesModal = () => {
     const routesCard = document.getElementById('monitor-routes-panel-card');
     if (routesCard) {
-        const overviewTab = document.getElementById('monitor-overview-tab');
-        if (overviewTab && !overviewTab.classList.contains('active')) {
-            overviewTab.click();
-        }
         routesCard.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         routesCard.classList.remove('is-highlighted');
         void routesCard.offsetWidth;

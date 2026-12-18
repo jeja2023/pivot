@@ -92,7 +92,7 @@ function hasEvidence(observations = []) {
     });
 }
 
-function verifyTaskOutcome({ taskContract, goal = '', answer = '', observations = [], evidence = [], partial = false, reason = '', semanticVerification = null } = {}) {
+function verifyTaskOutcome({ runId, taskContract, goal = '', answer = '', observations = [], evidence = [], partial = false, reason = '', semanticVerification = null } = {}) {
     const contract = normalizeTaskContract(taskContract, goal);
     const output = text(answer, 2_000_000);
     const acceptance = contract.acceptance;
@@ -114,7 +114,13 @@ function verifyTaskOutcome({ taskContract, goal = '', answer = '', observations 
     if (acceptance.artifactRequired) add('artifact_required', hasArtifact, hasArtifact ? (artifactNames.join('、') || '已生成受控文件') : '尚未生成要求的文件');
     if (acceptance.requireSemanticVerification) add('deliverables_verified', semanticVerification?.passed === true, semanticVerification?.reason || (semanticVerification?.missing || []).join('；'));
     acceptance.requiredArtifacts.forEach(required => add('required_artifact', artifactNames.includes(required), required));
-    const evidenceFound = semanticVerification?.reason !== 'source_revoked' && (hasEvidence(observations) || semanticVerification?.verifiedSourceImages?.length > 0 || (Array.isArray(evidence) && evidence.length > 0));
+    const workspaceChecks = require('./workspace-verification').verifyWorkspaceChecks(observations, runId);
+    for (const tree of workspaceChecks) add('workspace_checks', tree.passed, tree.worktreeName + '，' + (tree.gaps.join('；') || '检查通过'));
+    const evidenceFound = semanticVerification?.reason !== 'source_revoked' && (workspaceChecks.some(tree => tree.passed && tree.checks.length)
+        || hasEvidence(observations) || semanticVerification?.verifiedSourceImages?.length > 0 || (Array.isArray(evidence) && evidence.length > 0));
+    if (!acceptance.requireSemanticVerification && ['verification_evidence_incomplete', 'verification_context_limit'].includes(semanticVerification?.reason)) {
+        add('verification_evidence', false, '完整核验证据不可用，请恢复后重新验收');
+    }
     if (semanticVerification?.reason === 'source_revoked') add('knowledge_sources_current', false, '资料来源已变化或不可访问');
     if (acceptance.requireEvidence) add('evidence', evidenceFound, evidenceFound ? '已提供可核验来源' : '缺少引用来源与佐证');
     const hardFailures = rules.filter(rule => rule.hard && !rule.passed);
@@ -125,6 +131,7 @@ function verifyTaskOutcome({ taskContract, goal = '', answer = '', observations 
         taskContract: contract,
         outcomeStatus,
         hardFailures: hardFailures.map(rule => rule.key),
+        ...(workspaceChecks.length ? { workspaceChecks } : {}),
         rules,
         artifactNames,
         observationCount: Array.isArray(observations) ? observations.length : 0,
@@ -134,6 +141,7 @@ function verifyTaskOutcome({ taskContract, goal = '', answer = '', observations 
 
 function taskVerificationFailureMessage(report = {}) {
     const labels = {
+        workspace_checks: '工作区修改、测试或代码差异尚未通过核验', verification_evidence: '核验证据不完整',
         final_answer_non_empty: '未生成有效答案', evidence: '缺少可核验的资料来源',
         required_phrase: '缺少要求的内容', forbidden_phrase: '包含禁止的内容', min_length: '答复内容不完整',
         valid_json: '结果格式不符合要求', output_schema: '结果结构不符合要求',
@@ -192,6 +200,7 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
     }
     signal?.throwIfAborted();
     const report = verifyTaskOutcome({
+        runId,
         taskContract: contract,
         goal: run?.goal || '',
         answer,
@@ -202,6 +211,12 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
         semanticVerification
     });
     if (semanticVerification) report.semanticVerification = semanticVerification;
+    if (runId && run?.user_id && !partial && !evidenceFailure && semanticVerification?.reason !== 'source_revoked'
+        && (report.workspaceChecks?.length || observations.some(item => item.tool === 'mcp.0.workspace.git_merge'))) {
+        await require('./workspace-review').reviewWorkspaceChanges(report, {
+            run, user: user || { id: run.user_id }, observations, signal, budget
+        }, deps.workspaceReview);
+    }
     if (/^[a-f0-9]{64}$/.test(String(run?.executionModelIdentity || ''))) report.executionModelIdentity = run.executionModelIdentity;
     if (require('./agent-verification-repair').canAttemptVerificationRepair(report, { ...repairOptions, budget })) {
         report.taskContract.repairAttempts += 1;

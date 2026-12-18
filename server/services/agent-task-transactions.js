@@ -132,6 +132,15 @@ function assertRollbackEffectsSafe(current, { finalizing = false } = {}) {
     }
 }
 
+function isConfirmedWorkspacePreview(effect) {
+    const output = effect.result?.structuredContent;
+    return effect.commitMode === 'preview' && effect.status === 'staged' && !effect.errorInfo?.outcomeUncertain
+        && /^mcp\.workspace\.(?:git_worktree|patch|git_sync|git_resolve|git_commit)$/.test(effect.effectType)
+        && effect.request?.toolName === 'mcp.0.' + output?.action && effect.effectType === 'mcp.' + output?.action
+        && output?.workspaceDeviceId && /^[a-f0-9]{64}$/.test(output.workspace?.revision || '')
+        && effect.resourceKeys.includes('workspace-worktree:' + output.worktreeName);
+}
+
 function createTaskTransactionStore(deps = {}) {
     const runTransaction = deps.transaction || transaction;
     const now = deps.now || (() => getBeijingTimestamp());
@@ -217,12 +226,17 @@ function createTaskTransactionStore(deps = {}) {
             const current = await loadTransaction(trx, String(transactionId), user?.id, true);
             if (!current) throw transactionNotFound();
             if (['planned','executing'].includes(current.status)) return current;
-            if (current.status !== 'needs_input' || current.effects.some(effect => !['cancelled','compensated'].includes(effect.status))) {
+            const remaining = current.effects.filter(effect => !['cancelled', 'compensated'].includes(effect.status));
+            if (current.status !== 'needs_input' || remaining.some(effect => !isConfirmedWorkspacePreview(effect))) {
                 throw transactionError('任务仍有待核对的外部动作或工作区预览，请先在事务详情完成处理，再继续。', 'AGENT_TASK_RESUME_EFFECT_REVIEW_REQUIRED', 409);
             }
             await assertTaskRunAvailable(trx, current);
             const contract = require('./agent-verification').normalizeTaskContract(taskContract, current.taskContract?.goal || '');
-            // 此专用入口只恢复没有未决副作用的等待输入事务，不放开通用状态 API。
+            // 只恢复已明确落地的同任务工作树预览。未确认操作、待合并和其他外部动作仍需人工核对。
+            for (const effect of remaining) {
+                await acquireLeases(trx, { transactionId: current.id, effectId: effect.id, runId: current.runId,
+                    tenantId: current.tenantId, userId: current.userId, resourceKeys: effect.resourceKeys, now: now() });
+            }
             const snapshot = { ...current.workspaceSnapshot, inputResume: { at: now(), priorVerification: current.verification, contractRevision: contract.revision } };
             await trx.execute("UPDATE agent_task_transactions SET status = 'executing', task_contract = ?::jsonb, verification = '{}'::jsonb, workspace_snapshot = ?::jsonb, failure_reason = '', updated_at = ? WHERE id = ? AND status = 'needs_input'", [JSON.stringify(contract), JSON.stringify(snapshot), now(), current.id]);
             return loadTransaction(trx, current.id, user.id, false);

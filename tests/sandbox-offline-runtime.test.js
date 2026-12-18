@@ -176,6 +176,9 @@ test('registerSandboxPreviewAssets 附带沙箱跨源头并拒绝越权路径与
 test('模型可用清单与经典脚本、模块映射均来自实际资源', () => {
     const { applyChatLanguageInstruction } = require('../server/services/chat-helpers');
     const prompt = applyChatLanguageInstruction([])[0].content;
+    assert.match(prompt, /直接在对话中要求生成三维交互网页/);
+    assert.match(prompt, /应用中心打开“三维建模”/);
+    assert.doesNotMatch(prompt, /对话＋菜单打开“三维模型”/);
     const preview = buildOfflineSandboxDocument('<script type="module">import React from "react"</script>');
     const imports = JSON.parse(preview.html.match(/<script type="importmap">(.+?)<\/script>/)[1]).imports;
     for (const lib of SANDBOX_OFFLINE_LIBRARIES) {
@@ -348,4 +351,73 @@ test('Highcharts 默认禁用，预览和内部离线分发分别生效', async 
             assert.equal(standalone.html.includes(url), false);
         }
     }
+});
+
+test('三维离线打包递归补齐空间索引和 Three.js，普通页面不加载三维库', async () => {
+    const allowed = buildAllowedAssetMap();
+    for (const name of ['GLTF', 'OBJ', 'STL', 'PLY', 'USDZ']) {
+        const spec = 'three/addons/exporters/' + name + 'Exporter.js';
+        assert.equal(resolveOfflineLibraryUrl(spec, { mode: 'module' }).rel, spec);
+        assert.ok(allowed.has(spec));
+    }
+    const loaded = [];
+    const fetchLocal = url => {
+        const rel = url.slice('/common/sandbox-assets/'.length);
+        loaded.push(rel);
+        return fs.readFileSync(allowed.get(rel), 'utf8');
+    };
+    await buildStandaloneOfflineHtml('<script type="module">import { Brush } from "three-bvh-csg";</script>', fetchLocal);
+    assert.deepEqual(loaded.sort(), ['three-bvh-csg/index.mjs', 'three-mesh-bvh/index.mjs', 'three/three.module.min.mjs'].sort());
+    const source = '<script src="https://cdn.jsdelivr.net/npm/three-bvh-csg@0.0.19/build/index.umd.cjs"></script>';
+    assert.deepEqual(buildOfflineSandboxDocument(source).mappedLibraries.map(lib => lib.id), ['three','three-mesh-bvh','three-bvh-csg']);
+    assert.deepEqual(buildOfflineSandboxDocument('<script>void 0</script>').mappedLibraries, []);
+});
+
+test('三维文件校验允许小型静态网格，拒绝假扩展、越界索引、非有限坐标和外部资源', async () => {
+    const { validFile } = require('../client/common/sandbox-delivery');
+    const file = (type, data) => validFile(new Blob([data], { type: 'model/' + type }));
+    const vertices = 'v 0 0 0\nv 1 0 0\nv 0 1 0\n';
+    assert.ok(await file('obj', vertices + 'f -3 -2 -1'));
+    assert.equal(await file('obj', vertices + 'f 1 2 4'), false);
+    assert.equal(await file('obj', 'mtllib remote.mtl\n' + vertices + 'f 1 2 3'), false);
+    assert.equal(await file('obj', '<html>无效模型</html>'), false);
+    const stl = 'solid test\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid test';
+    assert.ok(await file('stl', stl));
+    assert.equal(await file('stl', stl.replace('vertex 1', 'vertex NaN')), false);
+    const bin = Buffer.alloc(134);
+    bin.writeUInt32LE(2, 80);
+    assert.equal(await file('stl', bin), false);
+    bin.writeUInt32LE(1, 80);
+    bin.writeFloatLE(Infinity, 96);
+    assert.equal(await file('stl', bin), false);
+    const ply = 'ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n';
+    assert.ok(await file('ply', ply));
+    assert.equal(await file('ply', ply.replace('3 0 1 2','3 0 1 100')), false);
+    assert.equal(await file('vnd.usdz+zip', Buffer.alloc(128)), false);
+    assert.equal(await file('gltf-binary', 'glTF 1234567890'), false);
+    const payload = Buffer.alloc(39);
+    payload.writeFloatLE(1, 12);
+    payload.writeFloatLE(1, 28);
+    payload.set([0,1,2],36);
+    const model = {
+        asset: { version: '2.0' }, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
+        meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],
+        accessors: [{ bufferView: 0, count: 3, type: 'VEC3', componentType: 5126 },
+            { bufferView: 1, count: 3, type: 'SCALAR', componentType: 5121 }],
+        bufferViews: [{ buffer: 0, byteLength: 36 }, { buffer: 0, byteOffset: 36, byteLength: 3 }],
+        buffers: [{ byteLength: 39, uri: 'data:application/octet-stream;base64,' + payload.toString('base64') }]
+    };
+    const valid = () => file('gltf+json', JSON.stringify(model));
+    assert.ok(await valid());
+    model.nodes[0].children = [0];
+    assert.equal(await valid(), false);
+    delete model.nodes[0].children;
+    model.images = [{ uri: 'https://example.com/texture.png' }];
+    assert.equal(await valid(), false);
+    delete model.images;
+    payload[38] = 3;
+    model.buffers[0].uri = 'data:application/octet-stream;base64,' + payload.toString('base64');
+    assert.equal(await valid(), false);
+    model.buffers[0].uri = 'mesh.bin';
+    assert.equal(await valid(), false);
 });

@@ -1,10 +1,10 @@
 {
   "bundle": "pivot-offline-sandbox-vendors",
   "bundler": "esbuild@0.28.2",
-  "buildSha256": "0ea8b27b060af59dffb2bf8fb255777d3dbe19f3903b86b9aea44ae977658339",
-  "extrasSha256": "a0a9d1888290042b6142fbac1a70b99bed2977cc1890decbf61e345e688f7d2a",
-  "catalogSha256": "dc2c107928e8fba7667fd56fa3b5ac5ecff7ecfebd13a3ff3e838ac3dd5c4c7e",
-  "noticesSha256": "458c60ba4d28b5364e2878833f80ec5cb33de7cb3cc36403caa6c1fdc8433c30",
+  "buildSha256": "66fe13fea563f5d02958b391ec9c22ae94a4b41ea82e266fa150d05b8cc3c083",
+  "extrasSha256": "0ea09c230590108343b8e143ef70e04deaf280f33825fa17fa4650e83d7dbcb4",
+  "catalogSha256": "b8e08419f047c754d7542c8ff62d11ec0353e20e0f14fdb17db4aa3d5b9c26de",
+  "noticesSha256": "c73d73d752be1510fce6559b611a7736c7eb24c0b8cb1883569996ab7f10a5b1",
   "policySha256": "212e185b47b82fc539f129a6399e163a70eee99ab4ae7b37467ebe31a0d3333c",
   "packages": [
     {
@@ -131,6 +131,16 @@
       "name": "p5",
       "version": "1.11.13",
       "license": "LGPL-2.1"
+    },
+    {
+      "name": "three-mesh-bvh",
+      "version": "0.10.1",
+      "license": "MIT"
+    },
+    {
+      "name": "three-bvh-csg",
+      "version": "0.0.19",
+      "license": "MIT"
     },
     {
       "name": "konva",
@@ -280,7 +290,7 @@
     }
   ],
   "files": {
-    "LICENSES.txt": "29a4542853045c2f3c96b1b268b36a2f0daa3e96a303c871266b1689ea8773c5",
+    "LICENSES.txt": "b974b3bc738f5ae7d46a504bf1623224b2fae75bf385fcb70615eec40c373054",
     "alpinejs/alpine.min.js": "ec12bbfe1107631b4947819a300ba3a10d648ce440902b66e791f97c044c23fe",
     "animejs/anime.esm.min.mjs": "411b4755c1d08717611ce3ef3091728d47f9fa69cd9bff00df902ab798131244",
     "animejs/anime.umd.min.js": "212e4fcd42cfdeaed3e764c0ea8edd070b21937869ade64d5bb60ebaafefd3b8",
@@ -396,6 +406,10 @@
     "tabler/tabler.min.js": "b112059ba10df9cc86a17898641a3fc8ee0e02c0fdb61018a193fe166c62ab1b",
     "tabler/tabler.min.mjs": "c6fee6c66c932dc1507b7058772e97e5bb6f8688d3a870f4ccd218c42b713bee",
     "tailwindcss/browser.min.js": "2d0753619d37bb4452761b874ffc6ae6429e9e051eb26f44c5ac83c7362fc7b1",
+    "three-bvh-csg/index.js": "b7a4558f26475e33e51d25dd6d238559096caac287e512204fc4d3485498027a",
+    "three-bvh-csg/index.mjs": "106f372f1af7a8d2516782b67041edec7dc6441af032f2fd460ccc8ffb26b91c",
+    "three-mesh-bvh/index.js": "af31a24846847327af3d2998b7f57f48f8b33882da930eb255193df5146b240e",
+    "three-mesh-bvh/index.mjs": "7477c9cf9f453f70cc4d289c4acd80783ad4435901aeb86c492fd346ea5cc873",
     "three/addons/controls/ArcballControls.mjs": "e5ab62707aa46c58568fa9e04cd65547e3bf12760d93ba8ba1d6ebe547c66760",
     "three/addons/controls/DragControls.mjs": "efc808cfb41e09f40e50e6bd26bd2c6e960761bb7e5f1ce315c631ec5b0f86b4",
     "three/addons/controls/FlyControls.mjs": "699fbb17bac81923d0befeb52a1e69874ae6785b2d86541ab0a0cf2379ac1908",
@@ -405,6 +419,11 @@
     "three/addons/controls/TrackballControls.mjs": "3b64fd4ece8cf2d12f769968423e9068dc18942974fc77ea3cc1554719605973",
     "three/addons/controls/TransformControls.mjs": "890d6598736bc05a0776d7947c5c47653e35f6f80d2242fd4e3990146ec6e01d",
     "three/addons/environments/RoomEnvironment.mjs": "9de10ad0555df65aa696fad81d044c9cf2282296ac3308d1d866e23d73f6cd6e",
+    "three/addons/exporters/GLTFExporter.mjs": "fe04acc0e438e65522b77585774dd0c5285687aecd382ce4eac816886368d2e0",
+    "three/addons/exporters/OBJExporter.mjs": "13b4bd1fd8186aa53fe44e6f28a83bd2d97d8ceb2a38f2acf12d29ac75b523a5",
+    "three/addons/exporters/PLYExporter.mjs": "5f5b95cdcbcfcb54769aa264d3284bf64a67203eeb10558de7459d7fe44d164c",
+    "three/addons/exporters/STLExporter.mjs": "0d16a9b7161622c05374ff7380fe031058a5ad5cfbb1e5a599afc8ad95deb5ef",
+    "three/addons/exporters/USDZExporter.mjs": "d0d11ed0cda2a8bc76f7d8c643f8a4f40ec38026469e8cc483d619349a5a4bc9",
     "three/addons/geometries/RoundedBoxGeometry.mjs": "3a207603ac5ad0eed115041bf8d0e7f880cccd8125e31af3c08f5b9371bc9c57",
     "three/addons/geometries/TextGeometry.mjs": "5c87e7f5cefbd6d31cf9a32bb9a4bea2e2677bfce49a7dec26f98362ddc6b6e1",
     "three/addons/libs/lil-gui.module.min.mjs": "cf4602e4687750c76c03f6e1e141769a6c409cf9a58ab9519924e52d4d519ec0",
@@ -417,6 +436,7 @@
     "three/addons/loaders/HDRLoader.mjs": "424af6e9e384114f03cd9be79e49dbc670f6144c69334f549599194ca501831f",
     "three/addons/loaders/MTLLoader.mjs": "1d181383bd1a5b544197dfda45652e3ec10fc2b2d4bc8533bc08bc06cd36cc8e",
     "three/addons/loaders/OBJLoader.mjs": "1187115a00c3fd2a7c635bc4c6a618cfb0f700af57cf38b2c40c13517b3a0e72",
+    "three/addons/loaders/PLYLoader.mjs": "d15f295b9f7c07e29537f325c7d9268901695e097dbdfbc51caccb1a81138ef7",
     "three/addons/loaders/RGBELoader.mjs": "221fbbc153ae4caf0df98165a8f8be194d3d0e29c060ab7721ce9fbaa7e2a174",
     "three/addons/loaders/STLLoader.mjs": "84a9678767746615686b1483efda4268a18554ce92f695a6694ea1a8ae62d646",
     "three/addons/loaders/SVGLoader.mjs": "b06f121241862cf03688a36f93e3a636bfab55479445879faa0f1e9e6b11672f",

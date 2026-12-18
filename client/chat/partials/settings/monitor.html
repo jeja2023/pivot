@@ -1,16 +1,11 @@
 <section id="tab-content-monitor" class="admin-tab-content admin-only hidden">
-    <div class="settings-page-head monitor-page-head">
+    <header class="settings-page-head monitor-page-head">
         <div class="monitor-head-title-wrap">
             <h3>系统监控</h3>
-            <p>系统运行健康、硬件利用率、服务负载与请求指标监控。</p>
+            <p>系统运行健康、硬件算力利用率、知识检索服务与接口延迟实时监控。</p>
         </div>
         <div class="settings-page-actions monitor-head-actions">
-            <div class="settings-subnav" role="tablist" aria-label="系统监控分区">
-                <button id="monitor-overview-tab" type="button" class="settings-subtab active" role="tab" aria-controls="monitor-overview-panel" aria-selected="true" tabindex="0" data-quality-tab="monitor" data-quality-section="overview">运行概览</button>
-                <button id="monitor-services-tab" type="button" class="settings-subtab" role="tab" aria-controls="monitor-services-panel" aria-selected="false" tabindex="-1" data-quality-tab="monitor" data-quality-section="services">服务与资源</button>
-            </div>
             <div class="monitor-head-meta">
-                <button class="btn-secondary btn-xs" type="button" data-automation-jump="quality" data-automation-return="monitor">自动化运行质量</button>
                 <span class="monitor-status-pill">
                     <span class="monitor-status-dot"></span>
                     <span id="monitor-updated-at" class="monitor-updated-at" role="status">等待刷新</span>
@@ -19,9 +14,91 @@
                 <button id="monitor-refresh-btn" type="button" class="btn-secondary" title="立即拉取最新指标">刷新指标</button>
             </div>
         </div>
-    </div>
-    <section id="monitor-overview-panel" role="tabpanel" aria-labelledby="monitor-overview-tab" data-quality-panels="monitor" data-quality-panel="overview">
-        <div id="monitor-summary-grid" class="monitor-grid"></div>
+    </header>
+
+    <div id="monitor-summary-grid" class="monitor-grid"></div>
+
+    <section id="monitor-requests" class="stat-card monitor-panel-card monitor-panel-requests hidden" aria-labelledby="monitor-requests-title">
+        <div class="monitor-requests-bar">
+            <div class="monitor-requests-bar-left">
+                <span class="monitor-requests-dot" aria-hidden="true"></span>
+                <h4 id="monitor-requests-title">进行中的模型请求</h4>
+                <span id="monitor-requests-count" class="monitor-badge-subtle">当前无进行中的模型请求</span>
+            </div>
+            <button id="monitor-requests-toggle" type="button" class="btn-secondary btn-xs" aria-expanded="false" aria-controls="monitor-requests-body">展开查看</button>
+        </div>
+        <div id="monitor-requests-body" class="monitor-requests-body hidden">
+            <p class="monitor-panel-description">只显示当前实例。推理满 10 分钟提示，满 30 分钟告警，均不会自动中断。非流式等待期间可能没有数据。</p>
+            <div id="monitor-requests-list"></div>
+            <div id="monitor-requests-pages" class="pagination workspace-pagination"></div>
+        </div>
+    </section>
+
+    <section id="monitor-services-panel" class="monitor-section">
+        <div class="monitor-section-head">
+            <div class="monitor-section-title">
+                <span class="monitor-section-dot" aria-hidden="true"></span>
+                <h4>硬件资源与核心服务</h4>
+            </div>
+            <span class="monitor-section-note">资源为本实例可见范围；GPU 仅代表本机探针，远端模型状态见端点列表</span>
+        </div>
+        <div class="monitor-panels">
+            <div class="stat-card monitor-panel-card monitor-panel-gpu">
+                <div class="monitor-panel-head">
+                    <h4>GPU 与并发保护</h4>
+                    <span class="monitor-badge-subtle">算力探针</span>
+                </div>
+                <div id="monitor-gpu-list" class="monitor-list"></div>
+            </div>
+            <div class="stat-card monitor-panel-card monitor-panel-resource">
+                <div class="monitor-panel-head">
+                    <h4>系统资源</h4>
+                    <span class="monitor-badge-subtle">主机硬件</span>
+                </div>
+                <div id="monitor-resource-list" class="monitor-list"></div>
+            </div>
+            <div class="stat-card monitor-panel-card monitor-panel-rag">
+                <div class="monitor-panel-head">
+                    <h4>知识库、检索与智能路由</h4>
+                    <span class="monitor-badge-subtle">RAG &amp; 路由</span>
+                </div>
+                <p class="monitor-panel-description">检索计数为本实例启动以来；Embedding 趋势与智能路由按各自时间窗口统计</p>
+                <div class="monitor-rag-grid">
+                    <div class="monitor-rag-col monitor-rag-subblock">
+                        <div class="monitor-subblock-head">
+                            <h5>检索与存储</h5>
+                            <span class="monitor-badge-subtle">实例统计</span>
+                        </div>
+                        <div id="monitor-rag-storage-list" class="monitor-list"></div>
+                    </div>
+                    <div class="monitor-rag-col monitor-rag-subblock monitor-rag-routing-col">
+                        <div class="monitor-subblock-head">
+                            <h5>检索与工具路由</h5>
+                            <span class="monitor-badge-subtle">全局 24 小时</span>
+                        </div>
+                        <div id="monitor-routing-quality" class="monitor-list"></div>
+                    </div>
+                </div>
+                <div id="monitor-rag-latency-trend" class="monitor-rag-latency-trend"></div>
+            </div>
+            <div class="stat-card monitor-panel-card monitor-panel-endpoints">
+                <div class="monitor-panel-head">
+                    <h4>模型端点状态</h4>
+                    <span class="monitor-badge-subtle">连接健康</span>
+                </div>
+                <div id="monitor-service-endpoint-list" class="monitor-list js-monitor-endpoint-list"></div>
+            </div>
+        </div>
+    </section>
+
+    <section id="monitor-overview-panel" class="monitor-section">
+        <div class="monitor-section-head">
+            <div class="monitor-section-title">
+                <span class="monitor-section-dot" aria-hidden="true"></span>
+                <h4>运行健康与负载</h4>
+            </div>
+            <span class="monitor-section-note">健康探针、任务队列、实例事件循环与异常告警</span>
+        </div>
         <div class="monitor-panels">
             <div class="stat-card monitor-panel-card monitor-panel-health">
                 <div class="monitor-panel-head">
@@ -55,114 +132,72 @@
                         <button type="button" class="btn-secondary btn-xs observability-toggle-btn" id="observability-toggle-btn" data-static-action="toggle-observability-webhook" title="配置 Webhook 推送地址">配置推送</button>
                     </div>
                 </div>
-                <div id="observability-webhook-panel" class="observability-webhook-drawer hidden">
-                    <div class="observability-webhook-tip">
-                        <span>慢 SQL、模型超时、RAG 延迟及熔断异常将自动推送至该地址（支持企业微信、飞书、钉钉机器人等）。留空保存可停用。</span>
-                    </div>
-                    <div class="observability-webhook-inline">
-                        <input id="observability-webhook-url" class="form-input" placeholder="Webhook 推送地址 (如 https://qyapi.weixin.qq.com/...)" title="Webhook 推送地址">
-                        <button id="observability-webhook-save" class="btn-secondary" type="button">保存</button>
-                    </div>
-                </div>
-                <p class="monitor-panel-description">最近 12 条事件，包含已恢复记录；模型探针详情见“服务与资源”。</p>
+                <p class="monitor-panel-description">最近 12 条事件，包含已恢复记录；模型探针详情见上方“模型端点状态”。</p>
                 <div id="monitor-observability-list" class="monitor-list"></div>
             </div>
-            <div id="monitor-routes-panel-card" class="stat-card monitor-panel-card monitor-panel-routes">
-                <div class="monitor-panel-head">
-                    <h4>热点接口性能与调用明细</h4>
-                    <span class="monitor-badge-subtle">最近 10 分钟</span>
-                </div>
-                <p class="monitor-panel-description">按调用频次与平均耗时汇总本实例当前统计窗口内各核心业务接口的运行状态；数据随监控面板同步刷新。</p>
-                <div class="table-container monitor-routes-table-wrap">
-                    <table class="data-table compact-table monitor-routes-table">
-                        <colgroup>
-                            <col class="col-route-idx">
-                            <col class="col-route-name">
-                            <col class="col-route-method">
-                            <col class="col-route-path">
-                            <col class="col-route-status">
-                            <col class="col-route-requests">
-                            <col class="col-route-latency">
-                        </colgroup>
-                        <thead>
-                            <tr>
-                                <th class="text-center">序号</th>
-                                <th>接口功能</th>
-                                <th class="text-center">方法</th>
-                                <th>路由路径</th>
-                                <th class="text-center">状态</th>
-                                <th class="text-center">请求量</th>
-                                <th class="text-center">平均延迟</th>
-                            </tr>
-                        </thead>
-                        <tbody id="monitor-routes-list-body">
-                            <tr>
-                                <td colspan="7" class="text-center monitor-table-empty">正在加载接口数据...</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
+        </div>
+    </section>
+
+    <section class="monitor-section">
+        <div class="monitor-section-head">
+            <div class="monitor-section-title">
+                <span class="monitor-section-dot" aria-hidden="true"></span>
+                <h4>接口性能与调用明细</h4>
+            </div>
+            <span class="monitor-section-note">本实例最近 10 分钟核心业务接口频次与延迟</span>
+        </div>
+        <div id="monitor-routes-panel-card" class="stat-card monitor-panel-card monitor-panel-routes">
+            <div class="monitor-panel-head">
+                <h4>热点接口性能与调用明细</h4>
+                <span class="monitor-badge-subtle">最近 10 分钟</span>
+            </div>
+            <p class="monitor-panel-description">按调用频次与平均耗时汇总本实例当前统计窗口内各核心业务接口的运行状态；数据随监控面板同步刷新。</p>
+            <div class="table-container monitor-routes-table-wrap">
+                <table class="data-table compact-table monitor-routes-table">
+                    <colgroup>
+                        <col class="col-route-idx">
+                        <col class="col-route-name">
+                        <col class="col-route-method">
+                        <col class="col-route-path">
+                        <col class="col-route-status">
+                        <col class="col-route-requests">
+                        <col class="col-route-latency">
+                    </colgroup>
+                    <thead>
+                        <tr>
+                            <th class="text-center">序号</th>
+                            <th>接口功能</th>
+                            <th class="text-center">方法</th>
+                            <th>路由路径</th>
+                            <th class="text-center">状态</th>
+                            <th class="text-center">请求量</th>
+                            <th class="text-center">平均延迟</th>
+                        </tr>
+                    </thead>
+                    <tbody id="monitor-routes-list-body">
+                        <tr>
+                            <td colspan="7" class="text-center monitor-table-empty">正在加载接口数据...</td>
+                        </tr>
+                    </tbody>
+                </table>
             </div>
         </div>
     </section>
-    <section id="monitor-services-panel" class="hidden" role="tabpanel" aria-labelledby="monitor-services-tab" aria-hidden="true" data-quality-panels="monitor" data-quality-panel="services">
-        <p class="monitor-empty monitor-services-tip">资源为本实例可见范围；GPU 仅代表本机探针，远端模型状态见端点列表。用量按北京时间统计。</p>
-        <div class="monitor-panels">
-            <section id="monitor-requests" class="stat-card monitor-panel-card hidden" aria-labelledby="monitor-requests-title">
-                <div class="monitor-panel-head">
-                    <h4 id="monitor-requests-title">进行中的模型请求</h4>
-                    <span id="monitor-requests-count" class="monitor-badge-subtle"></span>
-                </div>
-                <p class="monitor-panel-description">只显示当前实例。推理满 10 分钟提示，满 30 分钟告警，均不会自动中断。非流式等待期间可能没有数据。</p>
-                <div id="monitor-requests-list"></div>
-                <div id="monitor-requests-pages" class="pagination workspace-pagination"></div>
-            </section>
-            <div class="stat-card monitor-panel-card monitor-panel-gpu">
-                <div class="monitor-panel-head">
-                    <h4>GPU 与并发保护</h4>
-                    <span class="monitor-badge-subtle">算力探针</span>
-                </div>
-                <div id="monitor-gpu-list" class="monitor-list"></div>
+
+    <div id="observability-webhook-panel" class="observability-webhook-modal hidden" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="observability-webhook-modal-title">
+        <div class="observability-webhook-modal-card">
+            <div class="observability-webhook-modal-head">
+                <h4 id="observability-webhook-modal-title">配置异常告警推送</h4>
+                <button type="button" class="btn-secondary btn-xs" data-static-action="toggle-observability-webhook" aria-label="关闭弹窗">关闭</button>
             </div>
-            <div class="stat-card monitor-panel-card monitor-panel-resource">
-                <div class="monitor-panel-head">
-                    <h4>系统资源</h4>
-                    <span class="monitor-badge-subtle">主机硬件</span>
-                </div>
-                <div id="monitor-resource-list" class="monitor-list"></div>
+            <p class="observability-webhook-tip">慢 SQL、模型超时、RAG 延迟及熔断异常将自动推送至该地址（支持企业微信、飞书、钉钉机器人等）。留空保存可停用。</p>
+            <div class="observability-webhook-modal-body">
+                <input id="observability-webhook-url" class="form-input" placeholder="Webhook 推送地址 (如 https://qyapi.weixin.qq.com/...)" title="Webhook 推送地址">
             </div>
-            <div class="stat-card monitor-panel-card monitor-panel-rag">
-                <div class="monitor-panel-head">
-                    <h4>知识库、检索与向量服务</h4>
-                    <span class="monitor-badge-subtle">RAG 性能</span>
-                </div>
-                <p class="monitor-panel-description">检索计数为本实例启动以来；Embedding 趋势与诊断按各自时间窗口统计</p>
-                <div id="monitor-rag-storage-list" class="monitor-list"></div>
-                <div id="monitor-rag-latency-trend" class="monitor-rag-latency-trend"></div>
-            </div>
-            <div class="stat-card monitor-panel-card">
-                <div class="monitor-panel-head">
-                    <h4>检索与工具路由</h4>
-                    <span class="monitor-badge-subtle">全局 24 小时</span>
-                </div>
-                <div id="monitor-routing-quality" class="monitor-list"></div>
-            </div>
-            <div class="stat-card monitor-panel-card monitor-panel-models">
-                <div class="monitor-panel-head">
-                    <h4>消息与模型用量</h4>
-                    <span class="monitor-badge-subtle">Token 消耗</span>
-                </div>
-                <div id="monitor-usage-summary" class="monitor-list"></div>
-                <h5>今日模型 Token 分布（前 8 项）</h5>
-                <div id="monitor-model-list" class="monitor-list"></div>
-            </div>
-            <div class="stat-card monitor-panel-card monitor-panel-endpoints">
-                <div class="monitor-panel-head">
-                    <h4>模型端点状态</h4>
-                    <span class="monitor-badge-subtle">连接健康</span>
-                </div>
-                <div id="monitor-service-endpoint-list" class="monitor-list js-monitor-endpoint-list"></div>
+            <div class="observability-webhook-modal-actions">
+                <button type="button" class="btn-secondary" data-static-action="toggle-observability-webhook">取消</button>
+                <button id="observability-webhook-save" class="btn-primary" type="button">保存</button>
             </div>
         </div>
-    </section>
+    </div>
 </section>

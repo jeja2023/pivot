@@ -28,6 +28,10 @@ function failureStage(error = {}) {
 }
 
 function resultStage(output) {
+    const value = output?.structuredContent || output;
+    if (['workspace.test', 'workspace.install'].includes(value?.action) && value.result?.version === 2 && value.result.passed === false) {
+        return { stage: 'execution', status: 'failed', reasonCode: 'WORKSPACE_CHECK_FAILED', message: '工作区检查未通过，请查看诊断和复测结果。' };
+    }
     if (output?.knowledgeSourceVersion === 1) return { stage: 'knowledge', status: output.retrieval?.status || 'blocked', reasonCode: output.retrieval?.reasonCode || 'KNOWLEDGE_NO_RELIABLE_MATCH',
         message: output.matches?.length ? '已获得可引用片段，尚不代表资料全文覆盖。' : '未获得可靠资料，本次检索不能提供回答依据。' };
     if (output?.artifactId && output?.renditionId) return { stage: 'delivery', status: 'succeeded', reasonCode: 'ARTIFACT_REGISTERED', message: '文件已生成，内容核验及预览状态需分别确认。' };

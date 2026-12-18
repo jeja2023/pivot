@@ -46,10 +46,6 @@
             ['待写入记录', number(writes.pending)], ['写入异常队列', number(writes.failedQueues), writes.failedQueues > 0],
             ['丢弃写入（启动以来）', number(writes.dropped), writes.dropped > 0]
         ]));
-        set('monitor-usage-summary', rows([
-            ['今日消息', number(data.tokens?.todayMessages)], ['今日 Token', formatTokenCount(data.tokens?.today)],
-            ['累计 Token', formatTokenCount(data.tokens?.total)], ['活跃用户（15 分钟）', number(data.activeUsers)]
-        ]));
         renderRouting(data);
     }
     function renderRouting(data) {

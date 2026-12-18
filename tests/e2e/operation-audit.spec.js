@@ -2,7 +2,7 @@
 /* global window, document */
 const { test, expect } = require('@playwright/test');
 
-test('应用中心的九个入口逐项记录，后台刷新目录不会重复登记', async ({ page }) => {
+test('应用中心的各个入口逐项记录，后台刷新目录不会重复登记', async ({ page }) => {
     test.setTimeout(150000);
     const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD } });
     expect(login.ok()).toBeTruthy();
@@ -13,7 +13,8 @@ test('应用中心的九个入口逐项记录，后台刷新目录不会重复�
         if (req.url().endsWith('/visits') && req.url().includes('/api/apps/')) history.push(new URL(req.url()).pathname.split('/')[3]);
     });
     const apps = (await (await page.request.get('/api/apps/catalog')).json()).apps;
-    expect(apps).toHaveLength(9);
+    expect(apps).toHaveLength(10);
+    expect(apps.some(app => app.id === 'modeling-3d')).toBe(true);
     for (const app of apps) {
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ home:true }));
         const visit = page.waitForResponse('**/api/apps/' + app.id + '/visits', { timeout: 20000 });

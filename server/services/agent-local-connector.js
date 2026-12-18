@@ -120,11 +120,11 @@ async function listConnectorDevices(user) {
     return [...grouped.values()];
 }
 
-async function getConnectorGrant(user, deviceId, grantType) {
+async function getConnectorGrant(user, deviceId, grantType, executor = { queryOne }) {
     const tenant = await assertTenantContext(user);
-    return await queryOne(`
+    return await executor.queryOne(`
         SELECT * FROM agent_local_connector_grants
-        WHERE device_id = ? AND tenant_id = ? AND user_id = ? AND grant_type = ? AND revoked_at IS NULL
+        WHERE device_id = ? AND tenant_id = ? AND user_id = ? AND grant_type = ? AND revoked_at IS NULL FOR SHARE
     `, [deviceId, tenant.tenantId, user.id, grantType]);
 }
 
@@ -186,6 +186,27 @@ async function consumeConnectorExecutionGrant(toolName, input, user, options = {
     return verified.summary;
 }
 
+// 只沿同账号的真实续跑关系回溯，避免普通重跑、子任务或模型传入的标识继承写权限。
+async function workspaceOwner(user, deviceId, runId) {
+    if (!runId) return '';
+    const { getRunForUser } = require('../repositories/agent-runs');
+    const seen = new Set();
+    while (seen.size < 128 && !seen.has(runId)) {
+        seen.add(runId);
+        const row = await getRunForUser(runId, user.id);
+        if (!row) break;
+        const metadata = parseJson(row.metadata) || {};
+        if (row.parent_run_id && row.parent_run_id === metadata.resumedFromRunId && row.parent_run_id === metadata.resumeContext?.sourceRunId) {
+            runId = row.parent_run_id;
+            continue;
+        }
+        const scope = metadata.goalKind === 'goal' && metadata.goalId && metadata.goalVersion
+            ? ['goal', metadata.goalId, metadata.goalVersion] : ['run', row.id];
+        return hash(JSON.stringify([String(user.id), deviceId, scope]));
+    }
+    throw connectorError('任务不存在或续跑关系不可用，请重新核对授权。', 'LOCAL_WORKSPACE_RUN_REQUIRED', 403);
+}
+
 async function createConnectorTask(toolName, input = {}, user, options = {}) {
     const grantType = grantTypeForTool(toolName);
     if (!grantType) throw connectorError('不支持的本机连接器工具。', 'LOCAL_CONNECTOR_TOOL_INVALID');
@@ -209,7 +230,28 @@ async function createConnectorTask(toolName, input = {}, user, options = {}) {
     if (toolName === 'workspace.patch' && (!safeInput.worktreeName || parseJson(grant.metadata_json, {}).editVersion !== 2)) {
         throw connectorError('请升级桌面客户端并在 Pivot 创建的隔离工作树内修改代码。', 'LOCAL_WORKSPACE_EDIT_VERSION_REQUIRED', 409);
     }
+    if (['workspace.test', 'workspace.install'].includes(toolName) && parseJson(grant.metadata_json, {}).checkVersion !== 2) {
+        throw connectorError('请升级完整桌面客户端，配置离线开发镜像并等待设备同步。', 'LOCAL_WORKSPACE_CHECK_VERSION_REQUIRED', 409);
+    }
     const executionGrant = await consumeConnectorExecutionGrant(toolName, input, user, options);
+    if (grantType === 'local_workspace') {
+        if (toolName === 'workspace.inspect' && options.revisionOnly === true) safeInput.revisionOnly = true;
+        const project = parseJson(grant.metadata_json, {}).projectVersion === 3;
+        if (!project && (['workspace.analyze', 'workspace.git_conflicts', 'workspace.git_sync', 'workspace.git_resolve'].includes(toolName)
+            || executionGrant && toolName !== 'workspace.restore_snapshot')) {
+            throw connectorError('请升级完整桌面客户端并等待设备同步工程协议。', 'LOCAL_WORKSPACE_PROJECT_VERSION_REQUIRED', 409);
+        }
+        if (safeInput.worktreeName || safeInput.name || toolName === 'workspace.git_merge') {
+            safeInput.workspaceOwner = await workspaceOwner(user, deviceId, executionGrant?.runId || options.workspaceRunId);
+        }
+        if (toolName === 'workspace.git_merge') {
+            if (!options.workspaceDelivery || options.workspaceDelivery.device !== deviceId || !safeInput.workspaceOwner || safeInput.worktreeName) {
+                throw connectorError('只能合并已经独立审查并由用户确认的任务提交。', 'LOCAL_WORKSPACE_DELIVERY_REQUIRED', 403);
+            }
+            safeInput.delivery = options.workspaceDelivery;
+        }
+    }
+    if (['workspace.test', 'workspace.install'].includes(toolName)) safeInput.resources = executionGrant.resources;
     const inputJson = JSON.stringify(safeInput);
     const id = crypto.randomUUID();
     const now = getBeijingTimestamp();
@@ -281,10 +323,15 @@ async function completeConnectorTask(user, taskId, input = {}) {
             WHERE id = ? AND tenant_id = ? AND user_id = ? FOR UPDATE
         `, [now, now, taskId, tenant.tenantId, user.id]);
         if (!task) throw connectorError('本机连接器任务不存在。', 'LOCAL_CONNECTOR_TASK_NOT_FOUND', 404);
-        if (task.device_id !== deviceId || task.state !== 'claimed' || task.claim_token_hash !== hash(input.claimToken || '') || (task.grant_type === 'local_desktop_control' && task.lease_is_current !== true)) {
+        if (task.device_id !== deviceId || task.state !== 'claimed' || task.claim_token_hash !== hash(input.claimToken || '') || (['local_desktop_control', 'local_workspace'].includes(task.grant_type) && task.lease_is_current !== true)) {
             throw connectorError('连接器任务凭据无效或已被重新领取。', 'LOCAL_CONNECTOR_CLAIM_INVALID', 403);
         }
-        const result = input.result ?? null;
+        let result = input.result ?? null;
+        if (task.grant_type === 'local_workspace') {
+            const current = await getConnectorGrant(user, deviceId, 'local_workspace', trx);
+            if (!current) throw connectorError('工作区授权已撤销，请重新授权后检查。', 'LOCAL_CONNECTOR_GRANT_REQUIRED', 403);
+            result = { ...result, workspaceDeviceId: deviceId };
+        }
         const { workspaceEventForConnectorTask, enqueueWorkspaceMemorySourceEvent } = require('./workspace-memory-source-lifecycle');
         const workspaceEvent = workspaceEventForConnectorTask(task, result || {});
         await trx.execute(`

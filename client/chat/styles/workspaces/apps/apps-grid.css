@@ -299,7 +299,7 @@
     font-variant-numeric: tabular-nums;
 }
 
-/* 应用网格：统一 3 列等宽卡片 */
+/* 应用网格默认三列，四项分组在宽屏上同排展示。 */
 .apps-home-view .apps-grid,
 .apps-grid {
     display: grid;
@@ -509,7 +509,7 @@
     height: 19px;
 }
 
-/* 9 大场景专属主题配色 */
+/* 应用卡片按场景区分图标配色。 */
 .app-card-icon-mindmaps {
     background: color-mix(in srgb, var(--chart-blue) 12%, var(--surface));
     border-color: color-mix(in srgb, var(--chart-blue) 28%, var(--border));
@@ -534,6 +534,7 @@
     color: var(--chart-blue);
 }
 
+.app-card-icon-modeling-3d,
 .app-card-icon-data-modeling {
     background: color-mix(in srgb, var(--primary) 14%, var(--surface));
     border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
@@ -812,6 +813,22 @@ body.dark-mode .app-card-switch-thumb,
 }
 
 /* 响应式断点适配 */
+@media (min-width: 1250px) {
+    .apps-category[data-app-count="4"] .apps-grid {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .apps-category[data-app-count="4"] .app-card-desc {
+        -webkit-line-clamp: 3;
+        line-clamp: 3;
+    }
+}
+
+@media (min-width: 1121px) and (max-width: 1249px) {
+    .apps-category[data-app-count="4"] .apps-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
 @media (max-width: 1120px) {
     .apps-hub-layout {
         grid-template-columns: minmax(0, 1fr);

@@ -26,5 +26,7 @@ test('capability Worker preflight requires trusted, locally preloaded production
         const ready = preflightCapabilityWorkers(env, { inspectImage: () => ({ present: true }) });
         assert.equal(ready.ready, true);
         assert.equal(ready.workers.find(item => item.name === 'code').trustMode, 'signed_manifest');
+        const wrong = preflightCapabilityWorkers({ ...env, PIVOT_AGENT_WORKSPACE_WORKER_IMAGE: image }, { inspectImage: () => ({ present: true }) });
+        assert.ok(wrong.blockers.includes('workspace:signature'));
     } finally { fs.rmSync(root, { recursive: true, force: true }); }
 });

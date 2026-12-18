@@ -52,12 +52,14 @@ test('隔离数据库的 Agent 经授权账本、连接器队列和桌面执行�
         const { queryOne, execute } = require('../server/db/client');
         const { issueDeviceChallenge, registerLocalDevice } = require('../server/services/agent-local-devices');
         const { heartbeatConnector, claimConnectorTask, completeConnectorTask } = require('../server/services/agent-local-connector');
-        const { createTaskTransaction, transitionTaskTransaction, getTaskTransactionForUser, recordTaskTransactionVerification } = require('../server/services/agent-task-transactions');
+        const { createTaskTransaction, transitionTaskTransaction, getTaskTransactionForUser } = require('../server/services/agent-task-transactions');
         const { executeAndCommitTaskTransaction } = require('../server/services/agent-task-effect-executor');
         const { executeToolByName } = require('../server/services/agent-tool-runtime');
         const { formatToolList } = require('../server/services/agent-tool-catalog');
         const { setTimeout: delay } = require('node:timers/promises');
         const { root, tree, grant, env, initialize } = fixture(t);
+        const docker = env.PIVOT_CAPABILITY_WORKER_ENABLED === 'true' && env.PIVOT_AGENT_WORKSPACE_WORKER_IMAGE;
+        if (docker) fs.writeFileSync(path.join(root, 'feature.test.js'), "require('node:assert').equal(require('./业务/入口.js').enabled, true);\n");
         initialize();
         const previous = process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET;
         process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET = crypto.randomBytes(32).toString('hex');
@@ -103,17 +105,24 @@ test('隔离数据库的 Agent 经授权账本、连接器队列和桌面执行�
             try { return (await Promise.all([invocation, poll()]))[0]; }
             finally { done = true; }
         }
+        let stepIndex = 0;
         function invoke(action, input) {
             const name = 'mcp.0.workspace.' + action;
             assert.ok(tools.some(tool => tool.name === name), name);
             const invocation = executeToolByName(name, { deviceId, ...input }, user, tools, {
-                run, taskTransactionId: tx.id, stepId: action, autonomous: true, approvalGranted: true, allowApproval: true
+                run, taskTransactionId: tx.id, stepId: action + ++stepIndex, stepIndex, autonomous: true, approvalGranted: true, allowApproval: true
             });
             return action === 'git_merge' ? invocation : withDevice(invocation).then(result => result.structuredContent);
         }
         const worktreeName = 'demo';
-        const created = await invoke('git_worktree', { name: worktreeName, branch: 'codex/demo' });
+        const check = { worktreeName, command: 'node_test', args: ['feature.test.js'] };
+        const { createConnectorTask } = require('../server/services/agent-local-connector');
+        await assert.rejects(createConnectorTask('workspace.test', { ...check, deviceId }, user), { code: 'LOCAL_WORKSPACE_CHECK_VERSION_REQUIRED' });
+        await heartbeatConnector(user, { deviceId, grants: { local_workspace: { authorized: true, editVersion: 2, checkVersion: 2, projectVersion: 3 } } });
+        await assert.rejects(createConnectorTask('workspace.test', { ...check, deviceId }, user), { code: 'AGENT_EXECUTION_GRANT_REQUIRED' });
+        const created = await invoke('git_worktree', { name: worktreeName, branch: 'codex/demo', steps: [{ title: '修复入口', paths: ['业务/入口.js'], check: { command: 'node_test', args: ['feature.test.js'] } }] });
         assert.equal(created.worktreeName, worktreeName);
+        if (docker) assert.equal((await invoke('test', check)).result.exitCode, 1);
         const file = '业务/入口.js';
         const read = await invoke('read', { path: file, worktreeName });
         const output = await invoke('patch', { worktreeName, changes: [
@@ -123,11 +132,47 @@ test('隔离数据库的 Agent 经授权账本、连接器队列和桌面执行�
         assert.equal(current.workspaceSnapshot.shadowWorktrees[0].archiveDigest, output.recoverySnapshot.archiveDigest);
         assert.match(fs.readFileSync(path.join(tree, file), 'utf8'), /true/);
         assert.match(fs.readFileSync(path.join(root, file), 'utf8'), /false/);
+        const { buildAgentResumeContext } = require('../server/services/agent-checkpoints');
+        const resume = await buildAgentResumeContext(run.id);
+        const restored = resume.observations.find(item => item.tool === 'task.workspace_resume').output.trees[0];
+        assert.equal(restored.worktreeName, worktreeName);
+        assert.equal(restored.lastTool, 'mcp.0.workspace.patch');
+        assert.equal(restored.plan.steps[0].status, 'changed');
+        const transactions = require('../server/services/agent-task-transactions');
+        await transactions.recordTaskTransactionVerification(tx.id, user, { outcomeStatus: 'needs_input' });
+        const continued = await transactions.resumeTaskTransactionAfterInput(tx.id, user, { goal: run.goal });
+        assert.equal(continued.status, 'executing');
+        assert.ok(continued.resourceLeases.every(lease => !lease.releasedAt));
+        const { loadVerificationEvidence } = require('../server/services/agent-verification-evidence');
+        const { verifyTaskOutcome } = require('../server/services/agent-verification');
+        const verify = async () => verifyTaskOutcome({ answer: '已完成', runId: run.id, observations: await loadVerificationEvidence(run.id, user, []) });
+        assert.equal((await verify()).outcomeStatus, 'needs_input');
+        if (docker) {
+            assert.equal(restored.checks[0].passed, false);
+            assert.equal((await invoke('test', check)).result.exitCode, 0);
+            await invoke('git_diff', { worktreeName });
+            const report = await verify();
+            assert.equal(report.outcomeStatus, 'verified', JSON.stringify(report.rules));
+            assert.equal(report.workspaceChecks[0].checks[0].failures, 1);
+        }
         await invoke('git_commit', { worktreeName, paths: [file], message: '修复示例' });
+        await invoke('git_diff', { worktreeName });
         const pending = await invoke('git_merge', { branch: 'codex/demo' });
         assert.equal(pending.staged, true);
         assert.match(fs.readFileSync(path.join(root, file), 'utf8'), /false/);
-        await recordTaskTransactionVerification(tx.id, user, { outcomeStatus: 'verified' });
+        const report = await require('../server/services/agent-verification').verifyAndRecordTaskOutcome({
+            runId: run.id, run: { ...run, metadata: { taskTransactionId: tx.id } }, user,
+            taskContract: { acceptance: { minLength: 1 } }, answer: '完成入口修复，等待审核。', observations: []
+        }, { workspaceReview: { getModel: async () => ({ id: 1 }),
+            callModelJson: async () => ({ passed: true, summary: '修复入口开关。', findings: [] }) } });
+        if (!docker) {
+            assert.equal(report.outcomeStatus, 'needs_input');
+            await assert.rejects(transactions.resumeTaskTransactionAfterInput(tx.id, user, {}), { code: 'AGENT_TASK_RESUME_EFFECT_REVIEW_REQUIRED' });
+            return;
+        }
+        assert.equal(report.outcomeStatus, 'verified', JSON.stringify(report.rules));
+        assert.equal(report.workspaceChecks[0].review.passed, true);
+        assert.equal(report.taskTransaction.status, 'awaiting_commit');
         await execute("UPDATE agent_runs SET status = 'awaiting_commit', tool_policy = 'all' WHERE id = ?", [run.id]);
         await withDevice(executeAndCommitTaskTransaction(tx.id, user));
         assert.match(fs.readFileSync(path.join(root, file), 'utf8'), /true/);
@@ -234,8 +279,13 @@ test('桌面确认期间撤销授权会阻止创建工作树，目录和分支�
     });
     const result = await manager.grantLocalAuthorization('local_workspace');
     assert.equal(result.status.grants.local_workspace.editVersion, 2);
+    assert.equal(result.status.grants.local_workspace.projectVersion, 3);
+    await assert.rejects(manager.executeLocalMcpTool({ toolName: 'workspace.git_merge', connectorTask: true,
+        input: { branch: 'codex/demo', workspaceOwner: 'first', delivery: {} } }), { code: 'LOCAL_WORKSPACE_CONNECTOR_REQUIRED' });
+    await assert.rejects(manager.executeLocalMcpTool({ toolName: 'workspace.git_merge', input: { branch: 'codex/demo' } },
+        { connectorTask: true }), { code: 'LOCAL_WORKSPACE_CONNECTOR_REQUIRED' });
     await assert.rejects(manager.executeLocalMcpTool({ toolName: 'workspace.git_worktree',
-        input: { branch: 'codex/demo', name: 'demo' } }), /授权已变化/);
+        input: { branch: 'codex/demo', name: 'demo' } }, { connectorTask: true }), /授权已变化/);
     assert.equal(fs.existsSync(path.join(root, '.pivot-worktrees')), false);
     assert.equal(execFileSync('git', ['branch', '--list', 'codex/demo'], { cwd: root, encoding: 'utf8', windowsHide: true }), '');
 });

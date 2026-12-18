@@ -1,6 +1,7 @@
 const assert = require('node:assert/strict');
 const test = require('node:test');
 const {
+    addResolvedHostAliases,
     isPublicRemoteHostname,
     isLocalModelHost,
     isLocalModelHostAsync,
@@ -51,4 +52,27 @@ test('主机规范化正确处理多种格式', () => {
     assert.equal(normalizeHostAlias('https://[::1]:8000/'), '::1');
     assert.equal(normalizeHostAlias('192.168.1.200:11434'), '192.168.1.200');
     assert.equal(normalizeHostAlias('localhost'), 'localhost');
+});
+
+
+test('本服务自有域名与容器宿主机别名会被解析为本地 IP，用于识别同服务器模型', async () => {
+    const prevContainer = process.env.PIVOT_RUNNING_IN_CONTAINER;
+    process.env.PIVOT_RUNNING_IN_CONTAINER = 'true';
+    try {
+        const names = new Set(['localhost', '127.0.0.1', 'host.docker.internal', 'pivot.company.com', 'api.openai.com']);
+        const lookedUp = [];
+        await addResolvedHostAliases(names, async host => {
+            lookedUp.push(host);
+            if (host === 'pivot.company.com') return [{ address: '192.168.10.20' }];
+            if (host === 'host.docker.internal') return [{ address: '172.17.0.1' }];
+            return [];
+        });
+        assert.deepEqual(lookedUp.sort(), ['host.docker.internal', 'pivot.company.com']);
+        assert.equal(isLocalModelHost('http://192.168.10.20:8000/v1', names), true);
+        assert.equal(isLocalModelHost('http://172.17.0.1:11434/v1', names), true);
+        assert.equal(isLocalModelHost('https://api.deepseek.com/v1', names), false);
+    } finally {
+        if (prevContainer === undefined) delete process.env.PIVOT_RUNNING_IN_CONTAINER;
+        else process.env.PIVOT_RUNNING_IN_CONTAINER = prevContainer;
+    }
 });

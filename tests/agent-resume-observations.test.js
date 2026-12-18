@@ -3,6 +3,16 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { resolveResumeObservations } = require('../server/services/agent-runtime/resume-observations');
 
+test('首次工作区操作回执未确认时保留核对提示和旧运行的恢复来源', async () => {
+    const stored = { sourceRunId: 'prior', latestStepIndex: 6, observations: [{ tool: 'read' }] };
+    const reminder = { tool: 'task.workspace_resume', output: { executed: false } };
+    const result = await resolveResumeObservations({ id: 'next', started_at: 'prior' }, { resumeContext: stored },
+        async () => ({ checkpointCount: 0, latestStepIndex: 0, observations: [reminder] }));
+    assert.equal(result.latestStepIndex, 6);
+    assert.equal(result.sourceRunId, 'prior');
+    assert.deepEqual(result.observations, [...stored.observations, reminder]);
+});
+
 test('同任务崩溃安全回队从真实检查点恢复先前观察，保留原修复原因', async () => {
     const current = { checkpointCount: 3, latestStepIndex: 4, observations: [{ tool: 'read', output: { value: 9 } }] };
     const result = await resolveResumeObservations({ id: 'resume', started_at: '2026-11-09 14:00:00' }, { resumeContext: { previousError: '先前错误', latestStepIndex: 2 } }, async id => { assert.equal(id, 'resume'); return current; });

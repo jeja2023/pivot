@@ -5,6 +5,11 @@
     const bindings = new WeakMap();
     const limit = 16 * 1024 * 1024;
     const extensions = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['application/pdf', 'pdf']]);
+    const models = new Map([
+        ['model/gltf-binary', 'glb'], ['model/gltf+json', 'gltf'], ['model/obj', 'obj'],
+        ['model/stl', 'stl'], ['model/ply', 'ply'], ['model/vnd.usdz+zip', 'usdz']
+    ]);
+    for (const [type, ext] of models) extensions.set(type, ext);
     const office = typeof module === 'object' && module.exports
         ? require('./sandbox-office')
         : scope.Pivot.moduleApi('chat.sandboxOffice');
@@ -20,13 +25,18 @@
             const ext = String(name || '').split('.').pop().toLowerCase();
             const target = formats.find(([, extension]) => extension === ext);
             // 兼容 ExcelJS、SheetJS 和 FileSaver 使用通用二进制类型的写法，宿主仍须检查文件内容。
+            const model = target?.[0].startsWith('model/');
+            if (model && typeof file === 'string') file = new Blob([file]);
             if (file instanceof ArrayBuffer || ArrayBuffer.isView(file)) file = new Blob([file]);
+            if (model && file instanceof Blob && ['text/plain', 'application/json', 'application/sla', 'application/vnd.ms-pki.stl'].includes(file.type.split(';')[0])) {
+                file = file.slice(0, file.size, target[0]);
+            }
             if (target && file instanceof Blob && ['', 'application/octet-stream', 'application/zip'].includes(file.type)) {
                 file = file.slice(0, file.size, target[0]);
             }
             if (!(file instanceof Blob) || !file.size || file.size > maxBytes
                 || !formats.some(([type]) => type === file.type)) {
-                throw new Error('请导出不超过 16 MiB 的 PNG、JPEG、PDF、XLSX、DOCX 或 PPTX 文件。');
+                throw new Error('请导出不超过 16 MiB 的图片、PDF、办公文件或受支持的三维模型。');
             }
             if (token) {
                 parent.postMessage({ type: 'pivot-sandbox-export', token, file, name: String(name || '').slice(0, 100) }, '*');
@@ -91,6 +101,13 @@
     async function validFile(file) {
         if (!(file instanceof Blob) || !extensions.has(file.type) || file.size < 12 || file.size > limit) return false;
         const extension = extensions.get(file.type);
+        if (models.has(file.type)) {
+            try {
+                const { inspectModel } = await import('./sandbox-model-formats.mjs');
+                inspectModel(await file.arrayBuffer(), extension, office.directory);
+                return true;
+            } catch (_) { return false; }
+        }
         if (office.formats[extension]) return office.validate(file, extension);
         const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
         const tail = new Uint8Array(await file.slice(-16).arrayBuffer());
@@ -109,6 +126,7 @@
         const frame = Array.from(document.querySelectorAll('iframe[sandbox]')).find(el => el.contentWindow === event.source);
         const binding = bindings.get(frame);
         const host = scope.Pivot.legacy;
+        const notify = scope.Pivot.moduleApi('chat.ui')?.showToast || host.showToast;
         const current = () => binding && frame.isConnected && bindings.get(frame) === binding
             && frame.contentWindow === event.source && data.token === binding.token
             && binding.userId === host.currentUser?.id && binding.current();
@@ -117,8 +135,15 @@
         confirming = true;
         try {
             const file = data.file;
+            const modelExt = models.get(file?.type);
+            if (modelExt && (typeof data.name !== 'string' || !data.name.toLowerCase().endsWith('.' + modelExt))) {
+                notify?.('三维文件名与格式不符，请使用匹配的扩展名。', 'warning');
+                return;
+            }
             if (!await validFile(file)) {
-                if (current()) host.showToast?.('导出内容无效，请选择不超过 16 MiB 的 PNG、JPEG、PDF、XLSX、DOCX 或 PPTX。', 'warning');
+                if (current()) notify?.(modelExt
+                    ? '三维导出未通过检查，请使用单文件静态三角网格，去除外部引用并控制在 16 MiB 以内。'
+                    : '导出内容无效，请选择不超过 16 MiB 的图片、PDF 或办公文件。', 'warning');
                 return;
             }
             if (!current()) return;
@@ -136,7 +161,7 @@
             link.click();
             setTimeout(() => URL.revokeObjectURL(link.href), 30000);
         } catch (_) {
-            if (current()) host.showToast?.('导出失败，请重新运行沙箱并重试。', 'error');
+            if (current()) notify?.('导出失败，请重新运行沙箱并重试。', 'error');
         } finally {
             confirming = false;
         }

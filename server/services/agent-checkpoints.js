@@ -129,6 +129,13 @@ async function beginAgentToolCheckpoint(runId, data = {}) {
     const operationKey = String(data.operationKey).slice(0, 255);
     const inputHash = String(data.inputHash || checkpointInputHash(data.input));
     const toolName = String(data.toolName).slice(0, 128);
+    let input = data.input || {};
+    // 大补丁正文已有事务记录，检查点保留目标与完整输入哈希，避免截断时连工作树和回执也丢失。
+    if (/^mcp\.0\.workspace\.(?:patch|git_resolve)$/.test(toolName) && JSON.stringify(input).length > 60000) {
+        input = { worktreeName: input.worktreeName || input.worktree_name, deviceId: input.deviceId || input.device_id,
+            path: input.path, expectedDigest: input.expectedDigest, contentOmitted: true,
+            changes: Array.isArray(input.changes) ? input.changes.map(({ path, to, op, expectedDigest }) => ({ path, to, op, expectedDigest })) : undefined };
+    }
     const result = await transaction(async trx => {
         const run = await trx.queryOne('SELECT id, user_id, tenant_id, status, deleted_at FROM agent_runs WHERE id = ? FOR UPDATE', [runId]);
         if (!run || (data.user?.id && Number(data.user.id) !== Number(run.user_id))) {
@@ -164,7 +171,7 @@ async function beginAgentToolCheckpoint(runId, data = {}) {
                 error.code = 'AGENT_RECOVERY_REQUIRES_APPROVAL'; error.category = 'policy'; error.operationKey = operationKey; throw error;
             }
             await trx.execute("UPDATE agent_run_checkpoints SET status = 'pending', attempt = COALESCE(attempt, 1) + 1, state = ? WHERE operation_key = ?", [
-                serializeCheckpointState({ toolName, input: data.input || {}, inputHash, recovery: true, approvalGranted: data.approvalGranted === true }), operationKey
+                serializeCheckpointState({ toolName, input, inputHash, recovery: true, approvalGranted: data.approvalGranted === true }), operationKey
             ]);
             return { created: false, replay: false, checkpointId: existing.checkpoint_id, recovered: true, attempt: Number(existing.attempt || 1) + 1 };
         }
@@ -176,7 +183,7 @@ async function beginAgentToolCheckpoint(runId, data = {}) {
             ) VALUES (?, ?, ?, 'tool', 'pending', ?, ?, ?, ?, ?, ?, 1)
         `, [
             checkpointId, runId, Math.max(Number(data.stepIndex) || 0, 0),
-            serializeCheckpointState({ toolName, input: data.input || {}, inputHash }),
+            serializeCheckpointState({ toolName, input, inputHash }),
             data.createdAt || getBeijingTimestamp(), operationKey, toolName, inputHash, Boolean(data.idempotent)
         ]);
         return { created: true, replay: false, checkpointId, attempt: 1 };
@@ -297,6 +304,39 @@ async function buildAgentResumeContext(runId) {
             error: item.state.errorMessage || item.state.output?.error || '执行失败'
         }))
         .slice(-5);
+    // 最近窗口可能只剩工具发现和读取。单独保留原工作树与检查目标，恢复后仍需重新核对代码。
+    const workspace = new Map();
+    for (const { state, status } of allCheckpoints) {
+        if (!/^mcp\.0\.workspace\.(?:git_worktree|patch|test|install|git_diff|git_worktree_remove|git_commit|git_sync|git_resolve|analyze|inspect)$/.test(state.toolName)) continue;
+        const result = state.output?.structuredContent || state.output;
+        const name = state.input?.worktreeName || state.input?.name || result?.worktreeName;
+        if (!name) continue;
+        const deviceId = result?.workspaceDeviceId || state.input?.deviceId;
+        const key = JSON.stringify([deviceId, name]);
+        if (state.toolName.endsWith('.git_worktree_remove') && result?.removed) { workspace.delete(key); continue; }
+        const tree = workspace.get(key) || { worktreeName: name, deviceId, checks: {} };
+        tree.lastTool = state.toolName;
+        tree.lastStatus = status;
+        const plan = result?.plan || result?.project?.plan;
+        if (plan?.steps?.length) tree.plan = plan;
+        if (result?.requiresResolution) tree.conflicts = result.conflicts;
+        if (result?.remaining) tree.conflicts = result.remaining;
+        if (state.toolName.endsWith('.test')) {
+            const { command, args, postgres } = state.input;
+            tree.checks[checkpointInputHash({ command, args, postgres })] = {
+                command, args, postgres, passed: status === 'completed' && result?.result?.passed === true,
+                kind: result?.result?.diagnostic?.kind, locations: result?.result?.diagnostic?.locations
+            };
+        }
+        workspace.set(key, tree);
+    }
+    if (workspace.size) {
+        if (observations.length === 20) observations.shift();
+        observations.push({ tool: 'task.workspace_resume', output: { executed: false,
+            message: '请先查看原工作树及差异。未确认的写入须核对现场，不得直接重放。根据上次诊断继续修复，重新检查当前代码。',
+            trees: [...workspace.values()].slice(-8).map(tree => ({ ...tree, checks: Object.values(tree.checks).slice(-12) }))
+        } });
+    }
     const latest = checkpoints[checkpoints.length - 1] || null;
     return {
         sourceRunId: runId,

@@ -12,15 +12,24 @@ async function untrackedFiles(root, git) {
         .split('\0').filter(Boolean);
 }
 
+async function workspaceChanges(root, git, base = 'HEAD') {
+    const tracked = await git(root, ['diff', '--no-ext-diff', '--no-textconv', '--no-renames', '--name-status', '-z', base, '--']);
+    const fields = tracked.split('\0');
+    const changes = [];
+    for (let i = 0; i + 1 < fields.length; i += 2) {
+        changes.push({ path: fields[i + 1], status: fields[i] });
+    }
+    return [...changes, ...(await untrackedFiles(root, git)).map(file => ({ path: file, status: 'A', untracked: true }))];
+}
+
 async function changedWorkspacePaths(root, git) {
-    const tracked = await git(root, ['diff', '--no-ext-diff', '--no-renames', '--name-only', '-z', 'HEAD', '--']);
-    return [...tracked.split('\0').filter(Boolean), ...await untrackedFiles(root, git)];
+    return (await workspaceChanges(root, git)).map(change => change.path);
 }
 
 async function workspaceDiff(root, task, git, extensions) {
     if (task.base) return git(root, ['diff', '--no-ext-diff', task.base + '...HEAD']);
     if (!task.worktreeName) return git(root, ['diff', '--no-ext-diff']);
-    let diff = await git(root, ['diff', '--no-ext-diff', 'HEAD', '--']);
+    let diff = await git(root, ['diff', '--no-ext-diff', '--no-textconv', task.baseline || 'HEAD', '--']);
     // Git 默认不展示新建的未跟踪文件，补充受支持文本的预览，不改变暂存区。
     for (const relative of await untrackedFiles(root, git)) {
         if (!extensions.has(path.extname(relative).toLowerCase()) || isSensitiveSnapshotFile(relative)) continue;
@@ -104,4 +113,4 @@ async function restoreGitFiles(root, git, env, head, excluded, target, result) {
     }
 }
 
-module.exports = { changedWorkspacePaths, restoreGitFiles, workspaceDiff };
+module.exports = { changedWorkspacePaths, restoreGitFiles, workspaceChanges, workspaceDiff };

@@ -13,7 +13,17 @@ const { normalizeCodeFile } = require('../server/services/agent-code-renditions'
 const { registerSandboxPreviewAssets } = require('../server/routes/sandbox-preview-assets');
 const { inputPromptMarkup, answerInputPrompt } = require('./helpers/code-input-prompt');
 
-async function fixture(run) {
+async function fixture(run, { models = false, viewport = { width: 1280, height: 900 } } = {}) {
+    let modelMarkup = '';
+    let modelScripts = [];
+    if (models) {
+        const { loadChatWorkspaceTemplate } = require('../server/chat-template');
+        modelMarkup = '<div id="app"><div class="chat-container" data-active-workspace="apps">'
+            + loadChatWorkspaceTemplate('apps') + '</div></div>';
+        const workspace = await fs.readFile('client/chat/app-workspaces.js', 'utf8');
+        const group = workspace.match(/const WORKSPACE_SCRIPT_GROUPS = \{\s*apps: \[([\s\S]*?)\]/)[1];
+        modelScripts = Array.from(group.matchAll(/'([^']+\.js)'/g), match => match[1]);
+    }
     const app = express(); const calls = []; const files = new Map();
     app.use(express.json({ limit: '3mb' }));
     app.use(helmet({ crossOriginEmbedderPolicy: false, hsts: false, contentSecurityPolicy: { directives: {
@@ -22,9 +32,21 @@ async function fixture(run) {
         'img-src': ["'self'", 'data:', 'blob:'], 'frame-src': ["'self'", 'blob:'], 'connect-src': ["'self'"], 'upgrade-insecure-requests': null
     } } }));
     registerSandboxPreviewAssets(app);
+    if (models) {
+        app.get('/api/apps/catalog', (_req, res) => res.json({ canManage: false, apps: [
+            { id: 'mindmaps', enabled: true }, { id: 'presentations', enabled: true },
+            { id: 'official-writing', enabled: true }, { id: 'modeling-3d', enabled: true },
+            { id: 'data-analysis', enabled: true }, { id: 'data-modeling', enabled: true },
+            { id: 'ocr', enabled: true }, { id: 'transcription', enabled: true },
+            { id: 'pdf-tools', enabled: true }, { id: 'regulations', enabled: true }
+        ] }));
+        app.get('/api/agents/workflows', (_req, res) => res.json({ data: [] }));
+        app.post('/api/apps/modeling-3d/visits', (_req, res) => { calls.push({ route: 'model-visit' }); res.json({ success: true }); });
+    }
     app.use('/common', express.static(path.resolve('client/common'))); app.use('/chat', express.static(path.resolve('client/chat')));
     app.get('/fixture.js', (_req, res) => res.type('js').send(`
         window.API_BASE = '/api'; window.apiFetch = (url, options) => fetch(url, options); window.showToast = message => { document.getElementById('notice').textContent = message; };
+        window.Pivot.exposeModule('chat.ui', { showToast: window.showToast });
         window.Pivot.legacy.currentUser = { id: 1 };
         window.prompt = () => { throw new Error('当前环境不支持原生 prompt()'); };
         const device = { available: true, registered: true, deviceId: 'code-device', grants: [{ grantId: 'code-dir', allowedFormats: [] }] };
@@ -42,15 +64,16 @@ async function fixture(run) {
     app.post('/api/agents/deliveries', (req, res) => { calls.push({ route: 'delivery', body: req.body }); res.json({ intent: { id: '交付测试' } }); });
     app.get('/', (_req, res) => res.send(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
         <link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.shell.css">
+        ${models ? '<link rel="stylesheet" href="/chat/chat.workspace.apps.css">' : ''}
         ${['/common/vendor/marked.min.js', '/common/vendor/purify.min.js', '/chat/pivot-core.js', '/chat/safe-html.js', '/common/code-formats.js',
-        '/common/sandbox-edition.js', '/common/sandbox-library-catalog.js', '/common/sandbox-office.js', '/common/sandbox-delivery.js', '/common/sandbox-preview-telemetry.js', '/common/sandbox-offline-runtime.js', '/chat/render-code-preview.js', '/chat/artifact-renderer.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js'].map(src => `<script defer src="${src}"></script>`).join('')}
-        </head><body><div id="confirm-container" class="hidden"><h2 id="confirm-title"></h2><p id="confirm-message"></p>
+        '/common/sandbox-edition.js', '/common/sandbox-library-catalog.js', '/common/sandbox-office.js', '/common/sandbox-delivery.js', '/common/sandbox-preview-telemetry.js', '/common/sandbox-offline-runtime.js', '/chat/render-code-preview.js', '/chat/artifact-renderer.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js', ...modelScripts].map(src => `<script defer src="${src}"></script>`).join('')}
+        </head><body>${modelMarkup}<div id="confirm-container" class="modal-overlay hidden"><h2 id="confirm-title"></h2><p id="confirm-message"></p>
             <button id="confirm-ok-btn">确认</button><button id="modal-confirm-cancel">取消</button></div>${inputPromptMarkup}<main class="text-body" id="answer"></main><p id="notice"></p></body></html>`));
     app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
     const service = app.listen(0, '127.0.0.1'); await new Promise(resolve => service.once('listening', resolve));
     const browser = await chromium.launch({ headless: true });
     try {
-        const context = await browser.newContext({ viewport: { width: 1280, height: 900 } });
+        const context = await browser.newContext({ viewport });
         const page = await context.newPage();
         await page.goto(`http://127.0.0.1:${service.address().port}/`);
         await page.waitForFunction(() => (
@@ -58,6 +81,15 @@ async function fixture(run) {
             && window.Pivot?.moduleApi('chat.codeDelivery')?.downloadCodeBlock
             && window.pivotDesktop?.getDeliveryStatus
         ));
+        if (models) {
+            await page.evaluate(async () => {
+                document.body.classList.add('is-main-workspace-full');
+                document.body.dataset.activeWorkspace = 'apps';
+                const panel = document.getElementById('apps-workbench-modal');
+                panel.classList.remove('hidden');
+                await window.Pivot.moduleApi('workspaces.implementations').openAppsWorkbench({ home: true });
+            });
+        }
         await run({ page, calls });
     } finally { await browser.close(); service.closeAllConnections(); await new Promise(resolve => service.close(resolve)); }
 }
@@ -907,3 +939,223 @@ test('动画库模块共享 GSAP 实例，p5 支持构造器模式', { timeout: 
         assert.equal(await view.locator('output:not(:empty)').textContent({ timeout: 18000 }), '76/12/true/function');
     });
 }));
+
+test('三维建模从应用中心卡片打开，六种格式均经确认导出，五种可重新打开', { timeout: 110000 }, async () => fixture(async ({ page, calls }) => {
+    const errors = [];
+    const external = [];
+    page.on('pageerror', error => errors.push(error.message));
+    page.on('request', req => {
+        if ((req.method() !== 'GET' && new URL(req.url()).pathname !== '/api/apps/modeling-3d/visits') || (/^https?:/.test(req.url()) && new URL(req.url()).origin !== new URL(page.url()).origin)) external.push(req.url());
+    });
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const frame = page.frameLocator('#modeling-3d-view iframe');
+    const status = frame.locator('#status');
+    const save = frame.locator('#save');
+    const { validFile } = require('../client/common/sandbox-delivery');
+    const types = { glb: 'model/gltf-binary', gltf: 'model/gltf+json', obj: 'model/obj', stl: 'model/stl', ply: 'model/ply', usdz: 'model/vnd.usdz+zip' };
+    try {
+        await frame.locator('#save:enabled').waitFor({ timeout: 14000 });
+        assert.equal(await page.locator('#modeling-3d-view iframe').getAttribute('sandbox'), 'allow-scripts');
+        assert.equal(await page.locator('#apps-home-view').isVisible(), false);
+        assert.ok((await page.locator('#modeling-3d-view iframe').boundingBox()).height > 650);
+        assert.equal(await page.locator('#apps-workspace-title').textContent(), '三维建模');
+        assert.equal(calls.filter(item => item.route === 'model-visit').length, 1);
+        assert.match(await frame.locator('#stats').textContent(), /80 × 16 × 48/);
+        await frame.locator('#width').fill('72');
+        await frame.locator('#diameter').fill('80');
+        await frame.locator('#generate').click();
+        assert.match(await status.textContent(), /工具直径/);
+        assert.match(await frame.locator('#stats').textContent(), /80 × 16 × 48/);
+        await frame.locator('#diameter').fill('20');
+        await frame.locator('#generate').click();
+        await frame.locator('#scale').fill('2');
+        await frame.locator('#angle').fill('90');
+        await frame.locator('#transform').click();
+        assert.match(await frame.locator('#stats').textContent(), /96 × 32 × 144/);
+        await frame.locator('#wire').click();
+        assert.equal(await frame.locator('#wire').getAttribute('aria-pressed'), 'true');
+        const results = {};
+        for (const [ext,type] of Object.entries(types)) {
+            await frame.locator('#format').selectOption(ext);
+            await save.click();
+            await page.locator('#confirm-ok-btn').waitFor({ timeout: 9000 }).catch(async () => {
+                throw new Error(ext + ' 导出没有确认框，' + await page.locator('#notice').textContent());
+            });
+            assert.ok((await page.locator('#confirm-message').textContent()).includes('.' + ext));
+            const [download] = await Promise.all([page.waitForEvent('download', { timeout: 7000 }), page.locator('#confirm-ok-btn').click({ timeout: 5000 })]);
+            const bytes = await fs.readFile(await download.path());
+            assert.ok(await validFile(new Blob([bytes], { type })), ext);
+            if (ext === 'stl') {
+                // 复核导出零件的闭合边，避免仅验证包围盒而漏掉孔壁裂缝。
+                const edges = new Map();
+                const point = offset => [0, 4, 8].map(k => Math.round(bytes.readFloatLE(offset + k) * 10000)).join(',');
+                for (let p = 84; p < bytes.length; p += 50) {
+                    const triangle = [12, 24, 36].map(k => point(p + k));
+                    for (let j = 0; j < 3; j++) {
+                        const key = [triangle[j], triangle[(j + 1) % 3]].sort().join('|');
+                        edges.set(key, (edges.get(key) || 0) + 1);
+                    }
+                }
+                assert.ok(edges.size > 30);
+                assert.ok([...edges.values()].every(n => n === 2));
+            }
+            results[ext] = { name: '本机零件.' + ext, mimeType: type, buffer: bytes };
+            await page.waitForTimeout(1050);
+        }
+        for (const [ext,file] of Object.entries(results)) {
+            if (ext === 'usdz') continue;
+            await frame.locator('#file').setInputFiles(file);
+            await frame.getByText(file.name, { exact: true }).waitFor({ timeout: 5000 });
+            assert.match(await frame.locator('#stats').textContent(), /96 × 32 × 144/);
+        }
+        await frame.locator('#file').setInputFiles({ name: '坏文件.glb', mimeType: types.glb, buffer: Buffer.from('glTF') });
+        await frame.locator('#status[data-error]').waitFor({ timeout: 3000 });
+        assert.equal(await frame.locator('#model-name').textContent(), '本机零件.ply');
+        assert.deepEqual(external, []);
+        assert.deepEqual(errors, []);
+        await page.locator('#apps-back-btn').click();
+        await page.locator('#apps-home-view').waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#modeling-3d-view iframe').count(), 0);
+        assert.equal(await page.locator('[data-app-id="modeling-3d"]').evaluate(el => el === document.activeElement), true);
+    } catch (error) {
+        throw new Error(error.message + '；' + await status.textContent({ timeout: 1000 }).catch(() => '页面未完成启动') + '；' + errors.join('、'), { cause: error });
+    }
+}, { models: true }));
+
+test('三维模型窄屏可操作，账号切换后无法继续下载', { timeout: 50000 }, async () => fixture(async ({ page }) => {
+    const downloads = [];
+    page.on('download', file => downloads.push(file.suggestedFilename()));
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const frame = page.frameLocator('#modeling-3d-view iframe');
+    await frame.locator('#save:enabled').waitFor({ timeout: 12000 });
+    assert.equal(await frame.locator('body').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    const iframeBox = await page.locator('#modeling-3d-view iframe').boundingBox();
+    assert.ok(iframeBox.height > 500 && iframeBox.x + iframeBox.width <= 360);
+    assert.ok((await frame.locator('canvas').boundingBox()).height > 100);
+    await frame.locator('#shape').selectOption('round');
+    await frame.locator('#operation').selectOption('add');
+    await frame.locator('#generate').click();
+    assert.match(await frame.locator('#stats').textContent(), /80 × 28 × 80/);
+    await frame.locator('#save').click();
+    await page.locator('#confirm-ok-btn').waitFor({ timeout: 8000 });
+    await page.evaluate(() => {
+        window.Pivot.legacy.currentUser = { id: 7 };
+        document.dispatchEvent(new window.CustomEvent('pivot:app-shown'));
+    });
+    await page.locator('#confirm-ok-btn').click();
+    await page.waitForTimeout(150);
+    assert.equal(await page.locator('#modeling-3d-view iframe').count(), 0);
+    assert.deepEqual(downloads, []);
+}, { models: true, viewport: { width: 360, height: 740 } }));
+
+test('三维布尔运算、空间索引与导出器在预览及离线 HTML 使用同一 Three.js', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    await verifySandboxPair(page, `<output></output>
+    <script type="module">
+        import { BoxGeometry, CylinderGeometry, Mesh } from 'three';
+        import { Brush, Evaluator, SUBTRACTION, ADDITION, INTERSECTION, computeMeshVolume } from 'three-bvh-csg';
+        import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+        const base = new Brush(new BoxGeometry(4, 2, 4));
+        const tool = new Brush(new CylinderGeometry(1, 1, 4, 48));
+        base.updateMatrixWorld();
+        tool.updateMatrixWorld();
+        const ev = new Evaluator();
+        ev.useGroups = false;
+        const parts = [SUBTRACTION, ADDITION, INTERSECTION].map(op=>ev.evaluate(base,tool,op));
+        const binary = await new GLTFExporter().parseAsync(parts[0], { binary: true });
+        document.querySelector('output').textContent = [base instanceof Mesh, ...parts.map(p=>Math.round(computeMeshVolume(p))),new DataView(binary).getUint32(0,true)===0x46546c67].join('/');
+    </script>`, async view => {
+        assert.equal(await view.locator('output:not(:empty)').textContent({ timeout: 14000 }), 'true/26/38/6/true');
+    });
+}));
+
+test('三维经典脚本按顺序加载核心及空间索引，布尔工具可生成实体', { timeout: 45000 }, async () => fixture(async ({ page }) => {
+    await verifySandboxPair(page, `<output></output><script src="three-bvh-csg"></script>
+        <script>
+            const shape = new ThreeBvhCsg.Brush(new THREE.BoxGeometry(3,2,1));
+            const bvh = new MeshBVHLib.MeshBVH(shape.geometry);
+            document.querySelector('output').textContent = [shape instanceof THREE.Mesh,typeof bvh.raycast,ThreeBvhCsg.computeMeshVolume(shape)].join('/');
+        </script>`, async view => {
+        assert.equal(await view.locator('output:not(:empty)').textContent({ timeout: 9000 }), 'true/function/6');
+    });
+}));
+
+test('三维模型拒绝伪造下载，确认取消后不保存，画布可用键盘关闭', { timeout: 40000 }, async () => fixture(async ({ page }) => {
+    const downloads = [];
+    page.on('download', result => downloads.push(result.suggestedFilename()));
+    await page.emulateMedia({ colorScheme: 'dark' });
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const view = page.frameLocator('#modeling-3d-view iframe');
+    await view.locator('#save:enabled').waitFor({ timeout: 12000 });
+    await view.locator('canvas').evaluate(() => window.PivotExport.save('纯文本不能作为模型下载', '错误.obj'));
+    await page.getByText(/三维导出未通过检查/).waitFor({ timeout: 5000 });
+    assert.equal(await page.locator('#confirm-ok-btn').isVisible(), false);
+    await page.waitForTimeout(1050);
+    await view.locator('#save').click();
+    await page.locator('#modal-confirm-cancel').click({ timeout: 7000 });
+    await view.locator('canvas').press('ArrowRight');
+    await view.locator('canvas').press('Escape');
+    await page.locator('#modeling-3d-view').waitFor({ state: 'hidden', timeout: 4000 });
+    assert.deepEqual(downloads, []);
+}, { models: true }));
+
+test('三维建模支持应用搜索和常用入口直达，关闭应用后卸载并阻止重新进入', { timeout: 45000 }, async () => fixture(async ({ page, calls }) => {
+    const card = page.getByRole('button', { name: '打开三维建模', exact: true });
+    assert.equal(await card.count(), 1);
+    assert.equal(await page.locator('#modeling-3d-view iframe').count(), 0);
+    assert.equal(await page.locator('script[src*="apps-workbench-modeling-3d"]').count(), 0);
+    await page.locator('#apps-search-input').fill('STL');
+    assert.equal(await page.locator('#apps-grid [data-app-id]').count(), 1);
+    assert.ok(await card.isVisible());
+    await page.locator('#apps-filter-clear').click();
+    assert.equal(await page.locator('.apps-category[aria-label="实用工具"] [data-app-id="modeling-3d"]').count(), 0);
+    assert.equal(await page.locator('.apps-category[aria-label="办公创作"] [data-app-id="modeling-3d"]').count(), 1);
+    const openDirect = () => page.evaluate(() => window.Pivot.moduleApi('workspaces.implementations').openAppsWorkbench({ app: 'modeling-3d' }));
+    await openDirect();
+    await page.frameLocator('#modeling-3d-view iframe').locator('#save:enabled').waitFor({ timeout: 13000 });
+    assert.equal(await page.evaluate(() => window.Pivot.moduleApi('workspaces.apps').getStoredAppsActiveApp()), 'modeling-3d');
+    await page.evaluate(() => window.Pivot.moduleApi('apps.availability').refresh());
+    assert.equal(calls.filter(item => item.route === 'model-visit').length, 1);
+    await page.route('**/api/apps/catalog', route => route.fulfill({ json: { apps: [{ id: 'mindmaps', enabled: true }], canManage: false } }));
+    await page.evaluate(() => window.Pivot.moduleApi('apps.availability').refresh());
+    assert.equal(await page.locator('#modeling-3d-view iframe').count(), 0);
+    assert.equal(await card.count(), 0);
+    await openDirect();
+    assert.ok(await page.locator('#apps-home-view').isVisible());
+    assert.equal(await page.locator('#modeling-3d-view iframe').count(), 0);
+    assert.equal(calls.filter(item => item.route === 'model-visit').length, 1);
+}, { models: true }));
+
+test('三维建模延迟加载时切换账号，不打开旧账号的画布', { timeout: 40000 }, async () => fixture(async ({ page, calls }) => {
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    await page.route('**/chat/apps-workbench-modeling-3d.js*', async route => {
+        await hold;
+        await route.continue();
+    });
+    const requested = page.waitForRequest('**/chat/apps-workbench-modeling-3d.js*', { timeout: 8000 });
+    await page.locator('[data-app-id="modeling-3d"]').click();
+    await requested;
+    await page.evaluate(() => { window.Pivot.legacy.currentUser = { id: 88 }; });
+    release();
+    await page.waitForFunction(() => typeof window.Pivot.moduleApi('apps.modeling3d')?.show === 'function');
+    assert.equal(await page.locator('#modeling-3d-view iframe').count(), 0);
+    assert.equal(calls.filter(item => item.route === 'model-visit').length, 0);
+}, { models: true }));
+
+test('三维建模直达加载期间返回首页，旧响应不会覆盖应用中心', { timeout: 35000 }, async () => fixture(async ({ page, calls }) => {
+    let release;
+    const hold = new Promise(resolve => { release = resolve; });
+    await page.route('**/chat/apps-workbench-modeling-3d.js*', async route => {
+        await hold;
+        await route.continue();
+    });
+    const requested = page.waitForRequest('**/chat/apps-workbench-modeling-3d.js*', { timeout: 8000 });
+    const direct = page.evaluate(() => window.Pivot.moduleApi('workspaces.implementations').openAppsWorkbench({ app: 'modeling-3d' }));
+    await requested;
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.implementations').openAppsWorkbench({ home: true }));
+    release();
+    await direct;
+    assert.ok(await page.locator('#apps-home-view').isVisible());
+    assert.equal(await page.locator('#modeling-3d-view iframe').count(), 0);
+    assert.equal(calls.filter(item => item.route === 'model-visit').length, 0);
+}, { models: true }));

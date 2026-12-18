@@ -1,8 +1,10 @@
 # 离线 HTML 沙箱
 
-适用版本为 [v0.8.60](../../CHANGELOG.md#离线交互网页与办公文件导出)。[操作帮助](../../使用帮助.md#27-查看与保存回答里的成果) · [升级与回退](../生产环境离线部署.md#v0860-升级与回退) · [第三方声明](../licenses/THIRD_PARTY_NOTICES.md)
+[v0.9.6 应用入口调整](../../CHANGELOG.md#三维建模独立应用与对话入口调整) · [v0.9.3 三维建模更新](../../CHANGELOG.md#轻量三维建模与本地模型预览) · [操作示例](../../使用帮助.md#311-三维建模) · [升级与回退](../生产环境离线部署.md#v096-升级与回退) · [问题排查](../deployment/日志审计与运维.md#排查轻量三维建模与导出) · [第三方声明](../licenses/THIRD_PARTY_NOTICES.md)
 
-默认清单含 61 个库，另有 42 个 Three.js 扩展入口和 16 个 GSAP 插件。构建清单单独登记 54 个 npm 包、175 个资源文件，约 52.56 MiB。运行时还复用项目的 ECharts、Mermaid、KaTeX、Marked、DOMPurify、Highlight.js，并为 Three.js 随附的 lil-gui 提供独立入口。扩展和插件不重复计入库总数。Highcharts 属于可选组件，未计入默认清单。
+离线交互网页与办公导出始于 [v0.8.60](../../CHANGELOG.md#离线交互网页与办公文件导出)。以下清单按 v0.9.6 默认构建统计。
+
+默认清单含 63 个库，另有 48 个 Three.js 扩展入口和 16 个 GSAP 插件。构建清单单独登记 56 个 npm 包、185 个资源文件，约 53.28 MiB。运行时还复用项目的 ECharts、Mermaid、KaTeX、Marked、DOMPurify、Highlight.js，并为 Three.js 随附的 lil-gui 提供独立入口。扩展和插件不重复计入库总数。Highcharts 属于可选组件，未计入默认清单。
 
 聊天中的 HTML 代码块默认静态预览，用户点击「离线沙箱运行」才运行脚本。「下载离线版」将已识别的脚本和模块装入一个 HTML 文件，可用本地浏览器打开。源码下载保留原始内容。独立文件脱离 Pivot 隔离环境，打开前请确认代码可信。
 
@@ -19,6 +21,60 @@
 | 地图 | `world-atlas` 经典脚本提供 `worldAtlas.countries110m`，模块默认导出同一份 TopoJSON。配合 `d3` 和 `topojson-client` 绘制。兼容常见 jsDelivr 和 unpkg 上 world-atlas 2 的 countries-110m.json 固定地址，数据来自本地。底图仅供示意，不含在线瓦片和高精度行政边界。 |
 | 音乐与日历 | `tone` 提供 `Tone` 和模块导出，用户点击后再调用 `await Tone.start()`。使用内置合成器或自带音频数据。`fullcalendar` 使用标准版全局 `FullCalendar.Calendar`。 |
 | 导出 | `html-to-image` 可用全局 `htmlToImage` 或模块导出。`jspdf` 经典入口为 `new jspdf.jsPDF()`。中文 PDF 文本需要自行嵌入字体，也可将页面转成 PNG 后插入 PDF。 |
+
+### 轻量三维建模与本地预览
+
+从「应用中心 → 三维建模」或个人工作台已添加的常用入口进入。应用标识为 `modeling-3d`，与「数据建模」的开关相互独立。页面只在浏览器的隔离框架中读取选定文件，不会提交到附件接口，也不会把文件发给模型。离开应用会清除本次编辑，需保留时请先导出。WebGL 2 不可用时请检查浏览器硬件加速。
+
+- **按参数生成**　可选长方体或圆柱体，单位与数值沿用当前模型坐标。圆柱工具与主体居中，支持贯穿孔、凸台和保留相交部分。更改参数后点击「按参数生成」会替换当前模型，不能直接在导入的任意网格上钻孔。
+- **查看与调整**　拖动旋转，滚轮或双指缩放。键盘聚焦画布后可用方向键和加减键。包围盒按 X、Y、Z 顺序显示。缩放倍数和竖轴旋转相对原始模型生效，点击「应用调整」后才会用于导出。视角、辅助网格和线框不会写入模型文件。
+- **导入**　支持不超过 16 MiB、最多 30 万个三角面的单文件静态网格。GLB 与 glTF 2.0 使用单个内嵌缓冲区，贴图限内嵌 PNG、JPEG。OBJ 使用单文件几何，不读取外置 MTL。STL 支持文本或二进制，PLY 支持常见三角面结构。暂不处理外部引用、压缩扩展、骨骼动画、纯点云或工程图纸。
+- **导出**　GLB、内嵌 glTF、OBJ、STL、PLY 可重新载入，USDZ 只导出。不同格式可能丢失材质或贴图，优先选 GLB。尺寸没有自动换算为毫米，打印或加工前请在专业软件中复核单位、孔径与网格闭合性。
+
+在交互式 HTML 里可以使用 `three-bvh-csg` 和 `three-mesh-bvh` 模块，或使用同名经典脚本。经典脚本提供 `ThreeBvhCsg` 与 `MeshBVHLib`，主库按依赖顺序补齐。所有导出器均从 `three/addons/exporters/` 导入，导出前应先更新世界矩阵，仅传入模型对象。以下示例在按钮点击时生成一个带孔长方体，下载后可在应用中心打开「三维建模」，点击「打开本地模型」查看。
+
+```html
+<button id="part">导出带孔零件</button>
+<script type="module">
+import { BoxGeometry, CylinderGeometry } from 'three';
+import { Brush, Evaluator, SUBTRACTION } from 'three-bvh-csg';
+import { GLTFExporter } from 'three/addons/exporters/GLTFExporter.js';
+document.querySelector('#part').onclick = async () => {
+    const base = new Brush(new BoxGeometry(80, 16, 48));
+    const cutter = new Brush(new CylinderGeometry(12, 12, 32, 48));
+    base.updateMatrixWorld();
+    cutter.updateMatrixWorld();
+    const evaluator = new Evaluator();
+    evaluator.useCDTClipping = true;
+    const part = evaluator.evaluate(base, cutter, SUBTRACTION);
+    const data = await new GLTFExporter().parseAsync(part, { binary: true });
+    PivotExport.save(data, '带孔零件.glb');
+};
+</script>
+```
+
+### 三维建模验证范围
+
+浏览器端沿用 Three.js 0.187.0。新增 `three-mesh-bvh@0.10.1` 和 `three-bvh-csg@0.0.19`，导入 PLY 时使用 `PLYLoader`。经典脚本会按依赖顺序加载，独立页面按需递归内联模块，空间索引、布尔工具和导出器共享同一份 Three.js。
+
+| 文件 | 本地打开 | 导出器 | 使用建议 |
+| --- | --- | --- | --- |
+| GLB | 支持 | `GLTFExporter` 二进制模式 | 优先用于单文件交换与回读 |
+| glTF | 支持内嵌数据 | `GLTFExporter` 文本模式 | JSON 内保留缓冲区和贴图，不能引用外置文件 |
+| OBJ | 支持单文件几何 | `OBJExporter` | 不加载外置材质库，跨软件使用时核对外观 |
+| STL | 支持文本和二进制 | `STLExporter` | 导出二进制网格，打印前核对单位与闭合性 |
+| PLY | 支持三角网格 | `PLYExporter` | 不支持仅含点云的文件 |
+| USDZ | 仅导出 | `USDZExporter` | 只验证本地导出器生成的包结构，未在原生增强现实设备验收 |
+
+v0.9.6 将入口迁至应用中心，保持原有网格处理和导出能力。迁移测试覆盖卡片搜索、常用入口直达、独立开关、访问记录、账号切换和延迟加载取消。
+
+初版 v0.9.3 开发回归覆盖 64 项用例，分布在沙箱运行时、浏览器预览、聊天输入菜单、对话流程与附件预览五组测试中。带孔零件开启线框并调整尺寸后，六种导出均经过确认，五种可读格式回读的包围盒均为 96 × 32 × 144。STL 样例核对每条无向边均属于两个三角面。测试也覆盖拒绝无效索引、非有限坐标、外部引用、伪造格式和取消下载后不交付。
+
+在配置好测试数据库的开发环境中，可用项目测试入口串行复核。
+
+```powershell
+node scripts/run_node_tests.js tests/app-availability.test.js tests/personal-workbench.test.js tests/attachment-office-preview-integration.test.js tests/chat-direct-answer-convergence.test.js tests/code-preview-browser.test.js tests/sandbox-offline-runtime.test.js tests/chat-input-menu.test.js
+```
 
 ### 更多模型常用写法
 
@@ -96,7 +152,7 @@ document.getElementById('save').onclick = async () => {
 </script>
 ```
 
-预览页可调用 `PivotExport.save(blob, 文件名)`，支持不超过 16 MiB 的 PNG、JPEG、PDF、XLSX、DOCX 和 PPTX。宿主页核验运行实例、账号、文件类型、大小和文件头尾标识，用户确认后才下载。文件内容由页面脚本生成，请核实来源。独立文件使用浏览器原生下载。
+预览页可调用 `PivotExport.save(blob, 文件名)`，支持不超过 16 MiB 的 PNG、JPEG、PDF、XLSX、DOCX、PPTX、GLB、glTF、OBJ、STL、PLY 和 USDZ。宿主页核验运行实例、账号、文件类型、大小和文件头尾标识，用户确认后才下载。文件内容由页面脚本生成，请核实来源。独立文件使用浏览器原生下载。
 
 ### 办公文件
 

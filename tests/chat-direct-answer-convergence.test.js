@@ -455,7 +455,7 @@ test('环境模板唯一声明且 dotenv 解析为 false，首页主输入进对
     assert.doesNotMatch(dagHtml + agentHtml, /data-automation-section="workbench"/);
 });
 
-test('第一步与清理收口：对话「＋」仅保留文件、文件夹与打开应用，清理斜杠指令与历史聊天任务卡', () => {
+test('第一步与清理收口：对话「＋」提供文件、文件夹、工作流与应用入口，清理斜杠指令与历史聊天任务卡', () => {
     const shell = readClient('client/chat/partials/workspaces/chat-shell.html');
     const mainJs = readClient('client/chat/app/main.js');
     const engineJs = readClient('client/chat/engine.js');
@@ -465,6 +465,7 @@ test('第一步与清理收口：对话「＋」仅保留文件、文件夹与�
     const panelHtml = panelMatch[0];
     assert.match(panelHtml, /id="upload-file-choice"/);
     assert.match(panelHtml, /id="upload-folder-choice"/);
+    assert.doesNotMatch(panelHtml, /open-model-preview|三维建模|三维模型/);
     assert.match(panelHtml, /id="open-apps-choice"/);
     assert.doesNotMatch(panelHtml, /data-chat-app-command=/);
     assert.doesNotMatch(shell, /id="chat-selected-app-pill"/);

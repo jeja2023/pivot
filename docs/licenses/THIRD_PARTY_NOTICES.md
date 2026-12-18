@@ -37,6 +37,7 @@
 | 沙箱交互及文件导出 | Tone.js 15.1.22、FullCalendar 标准版 6.1.22、html-to-image 1.11.13、jsPDF 4.2.1 | MIT。版本、发行文件摘要和附带声明见 `client/common/vendor/sandbox/provenance.json` 及 `LICENSES.txt`。 |
 | 沙箱绘图、时间轴、截图与代码兼容 | Fabric.js 7.4.0、Prism.js 1.30.0、Tabler Icons 3.59.0、html2canvas 1.4.1、vis-timeline 8.6.0、Plotly.js 4.3.1、htm 3.1.1 | MIT、Apache-2.0。vis-timeline 在 Apache-2.0 与 MIT 中选择 MIT，Tabler Icons 的本地 SVG 路径用于生成图标遮罩。 |
 | 沙箱 Office 文件 | ExcelJS 4.4.0、read-excel-file 9.3.29、write-excel-file 4.1.18、@e965/xlsx 0.20.3、docx 9.7.1、PptxGenJS 4.0.1、FileSaver.js 2.0.5 | MIT、Apache-2.0，附带组件许可见沙箱 LICENSES.txt。saxes 的 ISC 声明见 [saxes-ISC.txt](saxes-ISC.txt)。 |
+| Three.js 轻量建模、预览与导出 | three-mesh-bvh 0.10.1、three-bvh-csg 0.0.19、Three.js 自带 PLY 加载器和五个模型导出器 | MIT。空间索引和布尔运算的声明已合入沙箱许可，另见 [cdt2d 及附带组件](three-bvh-csg-cdt2d-MIT.txt) 和 [USDZ 使用的 fflate](fflate-MIT.txt)。 |
 | GSAP 3.15.1 及所列 16 个插件 | 内网 HTML 页动画与交互 | [GSAP 标准免费许可](https://gsap.com/community/standard-license/)，保留版权和专有声明。许可对特定与 Webflow 竞争的无代码动画构建工具有限制。 |
 | p5.js 1.11.13 | 创意编程与画布 | [LGPL-2.1](https://p5js.org/copyright/)，完整许可及可读库代码保留在 [p5.js](../../client/common/vendor/sandbox/p5/p5.js) 和模块入口内。2026-12-18 的改动内置语言包、取消远程翻译请求并提供模块导出，允许替换库。详见[对应上游源码与构建脚本](https://github.com/processing/p5.js/tree/d38a1e3b0f91bae070a0ad26258315198960ca0d)。 |
 | Highcharts 可选主库 | 仅在获授权的企业内网部署启用 | [Highsoft 授权协议](https://shop.highcharts.com/license)。默认构建不含此库。部署方核对产品、发行版本、使用与内部离线分发范围。 |

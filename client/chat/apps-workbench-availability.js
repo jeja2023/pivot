@@ -77,7 +77,7 @@
 
     function appMatchesQuery(app, query) {
         if (!query) return true;
-        const haystack = [app.name, app.description, app.category, ...(app.tags || [])].join(' ').toLowerCase();
+        const haystack = [app.name, app.description, app.category, ...(app.tags || []), ...(app.keywords || [])].join(' ').toLowerCase();
         return haystack.includes(query);
     }
 
@@ -295,7 +295,7 @@
             groups.get(category).push(app);
         }
         PivotSafeHtml.setHtml(grid, Array.from(groups, ([category, items]) => `
-            <section class="apps-category" data-app-count="${Math.min(items.length, 3)}" aria-label="${escapeAppsHtml(category)}">
+            <section class="apps-category" data-app-count="${items.length}" aria-label="${escapeAppsHtml(category)}">
                 <h3>${escapeAppsHtml(category)}<span class="apps-category-count">${items.length}</span></h3>
                 <div class="apps-grid">${items.map(renderCard).join('')}</div>
             </section>
@@ -333,7 +333,9 @@
                 syncRelatedEntrances();
                 const modelingVisible = !document.getElementById('data-analysis-view')?.classList.contains('hidden')
                     && document.querySelector('.data-analysis-panel')?.classList.contains('is-modeling-immersive');
-                const active = modelingVisible ? 'data-modeling' : getStoredAppsActiveApp();
+                const modelView = document.getElementById('modeling-3d-view');
+                const active = modelView && !modelView.classList.contains('hidden') ? 'modeling-3d'
+                    : modelingVisible ? 'data-modeling' : getStoredAppsActiveApp();
                 if (active && !isEnabled(active)) {
                     showAppsHome({ force: true });
                     showToast('该应用已关闭，已返回应用中心。', 'warning');

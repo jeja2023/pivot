@@ -94,6 +94,7 @@ test('聊天输入框默认使用智能自适应，并将资料和工具控制�
     assert.match(shell, /id="chat-route-override-state" hidden/);
     assert.match(shell, /id="upload-file-choice"/);
     assert.match(shell, /id="upload-folder-choice"/);
+    assert.doesNotMatch(shell, /open-model-preview|三维建模|三维模型/);
     assert.match(shell, /id="open-apps-choice"/);
     assert.doesNotMatch(shell, /data-chat-app-command=/);
     assert.doesNotMatch(shell, /id="chat-selected-app-pill"/);

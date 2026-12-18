@@ -1,4 +1,4 @@
-/* global showOcrAppFromRegistry, showPdfToolsAppFromRegistry, showPresentationsAppFromRegistry */
+/* global appsWorkbenchNavigationSequence:writable, showOcrAppFromRegistry, showPdfToolsAppFromRegistry, showPresentationsAppFromRegistry */
 // ===== 知识库检索接入 =====
 
 // 缓存知识库最近一次检索结果，供插入和引用操作复用。
@@ -529,7 +529,6 @@ function bindAppsWorkbenchEvents() {
     });
 }
 
-let appsWorkbenchNavigationSequence = 0;
 async function openAppsWorkbench(options = {}) {
     if (window.Pivot.moduleApi('apps.transcription')?.leave?.() === false) return false;
     const navigationSequence = ++appsWorkbenchNavigationSequence;
@@ -538,6 +537,7 @@ async function openAppsWorkbench(options = {}) {
     bindAppsWorkbenchEvents();
     const availability = window.Pivot.moduleApi('apps.availability');
     const targetApp = options?.app || getStoredAppsActiveApp();
+    if (!options?.home && targetApp !== 'modeling-3d') window.Pivot.moduleApi('apps.modeling3d')?.suspend?.();
     if (options?.home) {
         showAppsHome();
         await availability.refresh();
@@ -556,7 +556,17 @@ async function openAppsWorkbench(options = {}) {
     if (targetApp !== 'official-writing') void window.Pivot.moduleApi('apps.officialWriting')?.suspend?.();
     window.Pivot.moduleApi('apps.mindmaps')?.suspend?.();
     ['mindmaps-view', 'presentations-view', 'official-writing-view', 'ocr-view', 'pdf-tools-view'].forEach(id => document.getElementById(id)?.classList.add('hidden'));
-    if (targetApp === 'mindmaps') {
+    if (targetApp === 'modeling-3d') {
+        const isCurrent = () => navigationSequence === appsWorkbenchNavigationSequence;
+        try {
+            await window.Pivot.moduleApi('workspaces.apps').showModeling3dAppFromRegistry(isCurrent);
+        } catch (error) {
+            if (isCurrent()) {
+                showAppsHome();
+                showToast(error.message || '三维建模未能打开，请重试。', 'error');
+            }
+        }
+    } else if (targetApp === 'mindmaps') {
         window.Pivot.moduleApi('workspaces.apps').showMindmapsAppFromRegistry(options).catch(error => { showToast(error.message, 'error'); showAppsHome(); });
     } else if (targetApp === 'presentations') {
         try {

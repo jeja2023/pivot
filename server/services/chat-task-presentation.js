@@ -19,7 +19,9 @@ const STATUS_LABELS = Object.freeze({
 });
 const TOOL_LABELS = Object.freeze({
     'terminal.runtime': '执行工作区操作', 'workspace.read': '读取工作区文件', 'workspace.list': '查看工作区文件',
-    'workspace.patch': '修改工作区文件', 'workspace.install': '安装工作区依赖',
+    'workspace.patch': '修改工作区文件', 'workspace.install': '预检离线依赖', 'workspace.test': '运行隔离代码测试',
+    'workspace.analyze': '分析工程关联', 'workspace.git_conflicts': '查看 Git 冲突',
+    'workspace.git_sync': '同步主工作区提交', 'workspace.git_resolve': '解决工作树文本冲突',
     'agent.code': '执行受控代码', 'agent.python': '运行数据分析', 'agent.llm': '分析资料',
     'agent.delegate': '处理子任务', 'agent.skill_search': '查找可用技能', 'agent.skill_describe': '读取技能说明',
     'system.observe': '检查运行环境', 'tool.search': '查找可用工具', 'tool.describe': '读取工具说明',

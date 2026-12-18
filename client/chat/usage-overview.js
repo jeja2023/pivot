@@ -100,12 +100,14 @@
         const delta = node('small', cmp.text, 'ops-delta');
         delta.dataset.trend = cmp.trend;
 
-        const avgText = key === 'active'
-            ? (data.isPersonal
-                ? `覆盖率 ${data.daily.length ? Math.round(currentVal / data.daily.length * 100) : 0}%`
-                : `日均 ${decimal(data.daily.reduce((s, r) => s + r.active, 0) / Math.max(1, data.daily.length))} 人`)
-            : `日均 ${displayAvg(key, currentVal / Math.max(1, data.daily.length))}`;
-        const sub = node('span', `${avgText} · 上期 ${display(key, priorVal)}`, 'ops-stat-sub');
+        const subText = data.daily.length <= 1
+            ? `对比昨日 ${display(key, priorVal)}`
+            : `${key === 'active'
+                ? (data.isPersonal
+                    ? `覆盖率 ${data.daily.length ? Math.round(currentVal / data.daily.length * 100) : 0}%`
+                    : `日均 ${decimal(data.daily.reduce((s, r) => s + r.active, 0) / Math.max(1, data.daily.length))} 人`)
+                : `日均 ${displayAvg(key, currentVal / Math.max(1, data.daily.length))}`} · 上期 ${display(key, priorVal)}`;
+        const sub = node('span', subText, 'ops-stat-sub');
 
         const values = data.daily.map(row => row[key]);
         const max = Math.max(1, ...values);
@@ -385,7 +387,9 @@
             scopeBadge.hidden = false;
             scopeBadge.textContent = scope;
         }
-        el('period').textContent = `${period.start} 至 ${period.end}（北京时间）· 对比此前 ${period.length} 天`;
+        el('period').textContent = period.length === 1
+            ? `${period.start}（北京时间）· 对比昨日`
+            : `${period.start} 至 ${period.end}（北京时间）· 对比此前 ${period.length} 天`;
         if (el('days').value !== 'custom' || !el('start').value) {
             el('start').value = period.start;
             el('end').value = period.end;

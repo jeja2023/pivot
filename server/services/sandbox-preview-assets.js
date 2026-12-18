@@ -7,6 +7,13 @@ const CLIENT_ROOT = path.resolve(__dirname, '../../client');
 const SANDBOX_VENDOR_ROOT = path.join(CLIENT_ROOT, 'common', 'vendor', 'sandbox');
 const PROVENANCE_PATH = path.join(SANDBOX_VENDOR_ROOT, 'provenance.json');
 
+const MODEL_ASSETS = Object.freeze({
+    'model/theme.css': 'common/styles/theme.css',
+    'model/viewer.css': 'common/sandbox-model-viewer.css',
+    'model/viewer.mjs': 'common/sandbox-model-viewer.mjs',
+    'model/sandbox-model-formats.mjs': 'common/sandbox-model-formats.mjs'
+});
+
 const LEGACY_VENDOR_FILES = Object.freeze({
     'echarts/echarts.min.js': 'common/vendor/echarts.min.js',
     'mermaid/mermaid.min.js': 'common/vendor/mermaid/11.17.2/mermaid.min.js',
@@ -43,7 +50,7 @@ function buildAllowedAssetMap() {
             }
         }
     }
-    for (const [assetPath, clientRel] of Object.entries(LEGACY_VENDOR_FILES)) {
+    for (const [assetPath, clientRel] of Object.entries({ ...LEGACY_VENDOR_FILES, ...MODEL_ASSETS })) {
         const full = path.join(CLIENT_ROOT, clientRel);
         if (fs.existsSync(full)) allowed.set(assetPath, full);
     }

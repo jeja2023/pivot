@@ -35,7 +35,7 @@ test('应用全局开关持久保存，仅系统 admin 可修改，普通管理�
     };
     t.after(async () => {
         await new Promise(resolve => server.close(resolve));
-        for (const id of ['ocr', 'presentations', 'data-analysis', 'data-modeling']) await execute('DELETE FROM app_settings WHERE key = ?', [`app_enabled:${id}`]);
+        for (const id of ['ocr', 'presentations', 'data-analysis', 'data-modeling', 'modeling-3d']) await execute('DELETE FROM app_settings WHERE key = ?', [`app_enabled:${id}`]);
     });
 
     await t.test('旧数据默认开启，目录不缓存且仅 admin 收到管理权限', async () => {
@@ -45,7 +45,10 @@ test('应用全局开关持久保存，仅系统 admin 可修改，普通管理�
             const result = await call('/apps/catalog', actor);
             assert.equal(result.status, 200);
             assert.equal(result.body.canManage, actor === 'admin');
-            assert.equal(result.body.apps.length, 9);
+            assert.equal(result.body.apps.length, 10);
+            const modeling = result.body.apps.find(item => item.id === 'modeling-3d');
+            assert.equal(modeling.name, '三维建模');
+            assert.equal(modeling.pinnable, true);
             assert.equal(result.body.apps.some(item => item.id === 'transcription'), true);
         }
     });
@@ -85,6 +88,14 @@ test('应用全局开关持久保存，仅系统 admin 可修改，普通管理�
         assert.equal((await getAppCatalog(user)).apps.some(item => item.id === 'ocr'), true);
         assert.equal((await call('/apps/ocr/jobs', 'user')).status, 200);
         assert.equal(audits.at(-1).action, '开启应用');
+    });
+    await t.test('三维建模可单独关闭，禁用后访问与常用入口随目录撤销', async () => {
+        assert.equal((await call('/apps/modeling-3d/availability', 'user', false, 'PUT')).status, 403);
+        assert.equal((await call('/apps/modeling-3d/availability', 'admin', false, 'PUT')).status, 200);
+        assert.equal((await getAppCatalog(user)).apps.some(item => item.id === 'modeling-3d'), false);
+        assert.ok((await getAppCatalog(user)).apps.some(item => item.id === 'data-modeling'));
+        assert.equal((await call('/apps/modeling-3d/visits', 'user', undefined, 'POST')).status, 403);
+        assert.equal((await call('/apps/modeling-3d/availability', 'admin', true, 'PUT')).status, 200);
     });
     await t.test('应用访问按当前身份、应用开关和服务端目录写入', async () => {
         assert.equal((await call('/apps/ocr/visits','anonymous',undefined,'POST')).status,401);

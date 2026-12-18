@@ -27,4 +27,17 @@ function workspaceInstructions(root, relative, resolvePath, { summary = false } 
     return instructions;
 }
 
-module.exports = { workspaceInstructions };
+// 记忆随仓库版本演进，只作为历史依据。独立限制长度，避免挤占规范预览。
+function projectMemory(root, resolvePath) {
+    const file = 'docs/PIVOT_MEMORY.md';
+    const target = path.join(root, file);
+    if (!fs.existsSync(target)) return null;
+    try {
+        const checked = resolvePath(root, file);
+        if (path.relative(checked, target) || fs.lstatSync(checked).nlink !== 1) return null;
+        const { digest, content } = readWorkspaceFile(checked, { path: file, maxBytes: 512 * 1024 });
+        return { path: file, digest, content: content.slice(0, 6000), truncated: content.length > 6000 };
+    } catch (_) { return { path: file, unavailable: true }; }
+}
+
+module.exports = { workspaceInstructions, projectMemory };

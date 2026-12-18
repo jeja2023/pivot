@@ -42,7 +42,7 @@ function sanitizeLocalGrant(type, grant) {
     }
     if (type === 'local_workspace') {
         return {
-            type, authorized: true, resourceKind: 'git_workspace', editVersion: 2,
+            type, authorized: true, resourceKind: 'git_workspace', editVersion: 2, checkVersion: 2, projectVersion: 3,
             label: grant.label || localPathHint(grant.path) || '已授权 Git 工作区', pathHint: localPathHint(grant.path),
             provider: grant.provider || 'desktop', deviceName: grant.deviceName || os.hostname(),
             gitProvider: grant.gitProvider === 'github_cli' ? 'github_cli' : 'none',
@@ -259,7 +259,7 @@ function createLocalAuthorizationManager(options = {}) {
         } catch (_) { ocrWatchStop = null; }
     }
 
-    async function executeLocalMcpTool(payload = {}) {
+    async function executeLocalMcpTool(payload = {}, { connectorTask = false } = {}) {
         configureLocalAuthorizationEnvironment();
         const toolName = String(payload.toolName || payload.name || '').trim();
         if (toolName === 'ocr.watch.read') {
@@ -292,21 +292,36 @@ function createLocalAuthorizationManager(options = {}) {
             });
         }
         if (/^workspace\./.test(toolName)) {
+            // 工作树归属和审查回执只能来自主进程领取的任务。渲染进程传入的同名字段不构成授权。
+            if (!connectorTask || (toolName === 'workspace.git_merge' && (!payload.input?.delivery || !payload.input?.workspaceOwner))
+                || (['workspace.patch', 'workspace.git_commit'].includes(toolName) && !payload.input?.worktreeName)) {
+                throw Object.assign(new Error('请通过已授权的智能体工作区任务执行，并确认服务端和桌面端均已更新。'),
+                    { code: 'LOCAL_WORKSPACE_CONNECTOR_REQUIRED', status: 403 });
+            }
             const { runLocalWorkspaceTask } = require('./local-workspace-automation');
             const grant = readLocalAuthorizations().grants.local_workspace;
             const mainWindow = getMainWindow();
+            // 另一棵工作树的登记不改变当前权限，但授权和本次目标在确认前后必须一致。
+            const target = payload.input?.worktreeName || payload.input?.name || payload.input?.delivery?.worktreeName;
+            const scope = value => JSON.stringify([value?.path, value?.grantedAt, value?.gitProvider, value?.managedWorktrees?.[target]]);
+            const assertAuthorization = () => {
+                if (scope(readLocalAuthorizations().grants.local_workspace) !== scope(grant)) {
+                    throw new Error('代码工作区授权已变化，请重新核对授权和当前工作树。');
+                }
+            };
             return await runLocalWorkspaceTask({
                 toolName,
                 input: payload.input && typeof payload.input === 'object' ? payload.input : {},
                 grant,
-                workerDefinition: payload.workerDefinition || null,
-                env: process.env,
+                env: app?.isPackaged ? { ...process.env, PIVOT_CAPABILITY_WORKER_SIGNATURE_REQUIRED: 'true' } : process.env,
+                signal: payload.signal instanceof AbortSignal ? payload.signal : undefined,
+                assertAuthorization,
                 onManagedWorktreeCreated: async record => {
                     const store = readLocalAuthorizations();
                     const current = store.grants.local_workspace;
                     if (!current?.path || path.resolve(current.path) !== path.resolve(grant?.path || '')) throw new Error('代码工作区授权已变化，拒绝登记工作树。');
                     const managedWorktrees = current.managedWorktrees && typeof current.managedWorktrees === 'object' ? current.managedWorktrees : {};
-                    managedWorktrees[record.name] = { branch: record.branch, pathHint: record.pathHint, createdAt: new Date().toISOString() };
+                    managedWorktrees[record.name] = { ...record, createdAt: new Date().toISOString() };
                     current.managedWorktrees = managedWorktrees;
                     current.updatedAt = new Date().toISOString();
                     store.grants.local_workspace = current;
@@ -330,9 +345,7 @@ function createLocalAuthorizationManager(options = {}) {
                         detail: `${details.workspace || '代码工作区'}\n${Array.isArray(details.files) ? details.files.join('\n') : ''}`,
                         buttons: ['继续', '取消'], defaultId: 1, cancelId: 1, noLink: true
                     });
-                    if (response.response === 0 && JSON.stringify(readLocalAuthorizations().grants.local_workspace) !== JSON.stringify(grant)) {
-                        throw new Error('代码工作区授权已变化，请重新核对授权和当前工作树。');
-                    }
+                    if (response.response === 0) assertAuthorization();
                     return response.response === 0;
                 }
             });

@@ -37,7 +37,7 @@ function createWorkspace(prefix = 'pivot-workspace-') {
 
 test('code workspace contract accepts only bounded relative paths, managed worktree names, and registered test commands', () => {
     const names = localWorkspaceToolDefinitions().map(tool => tool.name);
-    assert.deepEqual(names, ['workspace.inspect', 'workspace.read', 'workspace.search', 'workspace.symbols', 'workspace.definition', 'workspace.references', 'workspace.patch', 'workspace.restore_snapshot', 'workspace.install', 'workspace.test', 'workspace.git_status', 'workspace.git_diff', 'workspace.git_worktree', 'workspace.git_worktree_remove', 'workspace.git_merge', 'workspace.git_abort_merge', 'workspace.git_commit', 'workspace.git_push', 'workspace.git_pr']);
+    assert.deepEqual(names, ['workspace.inspect', 'workspace.read', 'workspace.search', 'workspace.symbols', 'workspace.definition', 'workspace.references', 'workspace.patch', 'workspace.restore_snapshot', 'workspace.install', 'workspace.test', 'workspace.git_status', 'workspace.git_diff', 'workspace.analyze', 'workspace.git_conflicts', 'workspace.git_sync', 'workspace.git_resolve', 'workspace.git_worktree', 'workspace.git_worktree_remove', 'workspace.git_merge', 'workspace.git_abort_merge', 'workspace.git_commit', 'workspace.git_push', 'workspace.git_pr']);
     assert.throws(
         () => normalizeWorkspaceTask('workspace.read', { path: '../secret.txt' }),
         error => error.code === 'LOCAL_WORKSPACE_PATH_DENIED'
@@ -201,6 +201,10 @@ test('desktop workspace automation reads, searches, patches, commits, and fails 
         assert.equal(fs.existsSync(path.join(root, worktree.worktreeHint)), true);
         const worktreeRead = await runLocalWorkspaceTask({ toolName: 'workspace.read', input: { worktreeName: 'isolated-test', path: 'sample.js' }, grant, confirmAction });
         assert.match(worktreeRead.content, /value = 2/);
+        for (const [toolName, command] of [['workspace.test', 'npm_test'], ['workspace.install', 'npm_ci']]) {
+            await assert.rejects(runLocalWorkspaceTask({ toolName, input: { command, worktreeName: 'isolated-test' }, grant, confirmAction, env: {} }),
+                { code: 'LOCAL_WORKSPACE_WORKER_REQUIRED' });
+        }
         const removed = await runLocalWorkspaceTask({ toolName: 'workspace.git_worktree_remove', input: { name: 'isolated-test' }, grant, confirmAction, onManagedWorktreeRemoved });
         assert.equal(removed.removed, true);
         assert.equal(fs.existsSync(path.join(root, worktree.worktreeHint)), false);
@@ -219,13 +223,13 @@ test('desktop workspace automation reads, searches, patches, commits, and fails 
         assert.equal(aborted.aborted, true);
         await assert.rejects(
             () => runLocalWorkspaceTask({ toolName: 'workspace.test', input: { command: 'npm_test' }, grant, confirmAction }),
-            error => error.code === 'LOCAL_WORKSPACE_WORKER_REQUIRED'
+            error => error.code === 'LOCAL_WORKSPACE_CHECK_TREE_REQUIRED'
         );
         await assert.rejects(
             () => runLocalWorkspaceTask({ toolName: 'workspace.install', input: { command: 'npm_ci' }, grant, confirmAction }),
-            error => error.code === 'LOCAL_WORKSPACE_WORKER_REQUIRED'
+            error => error.code === 'LOCAL_WORKSPACE_CHECK_TREE_REQUIRED'
         );
-        assert.deepEqual(confirmed, ['workspace_patch', 'git_commit', 'git_worktree', 'git_worktree_remove', 'git_merge', 'git_abort_merge', 'workspace_test', 'workspace_install']);
+        assert.deepEqual(confirmed, ['workspace_patch', 'git_commit', 'git_worktree', 'workspace_test', 'workspace_install', 'git_worktree_remove', 'git_merge', 'git_abort_merge']);
     } finally {
         clearWorkspaceSemanticIndexCache(root);
         if (previousSemanticCacheRoot === undefined) delete process.env.PIVOT_AGENT_SEMANTIC_CACHE_ROOT;

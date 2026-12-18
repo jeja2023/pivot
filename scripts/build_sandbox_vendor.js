@@ -331,6 +331,7 @@ async function main() {
         }
     }
     prependNotice('three/addons/loaders/EXRLoader.mjs', notices.EXRLoader);
+    prependNotice('three/addons/exporters/USDZExporter.mjs', notices.USDZExporter);
     fs.writeFileSync(
         path.join(outRoot, 'LICENSES.txt'),
         (licenses.join('\n\n' + '='.repeat(60) + '\n\n') + '\n').replace(/\r\n/g, '\n'),

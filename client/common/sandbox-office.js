@@ -108,7 +108,7 @@
         }
     }
 
-    const api = { formats, validate };
+    const api = { formats, validate, directory };
     if (typeof module === 'object' && module.exports) module.exports = api;
     else scope.Pivot.exposeModule('chat.sandboxOffice', api);
 })(globalThis);

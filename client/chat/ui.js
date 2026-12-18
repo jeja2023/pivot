@@ -662,6 +662,7 @@ window.Pivot.exposeModule('chat.thinkingEffort', {
 });
 
 window.Pivot.exposeModule('chat.ui', {
+    showToast,
     applyUploadRuntimeLimits,
     closeImageViewer,
     compactCurrentSessionContext,

@@ -57,16 +57,17 @@ function deferredEffectForTool({ tool = {}, input = {}, operationKey = '' } = {}
     const workspaceTool = workspaceToolName(name);
     if (!workspaceTool) return null;
     const worktreeName = String(input.worktreeName || input.worktree_name || '').trim();
-    const previewTools = new Set(['workspace.patch', 'workspace.install', 'workspace.git_commit', 'workspace.git_worktree']);
+    const previewTools = new Set(['workspace.patch', 'workspace.git_commit', 'workspace.git_worktree', 'workspace.git_sync', 'workspace.git_resolve']);
     const commitTools = new Set(['workspace.git_merge', 'workspace.git_push', 'workspace.git_pr']);
     if (!previewTools.has(workspaceTool) && !commitTools.has(workspaceTool)) return null;
     if (previewTools.has(workspaceTool) && !worktreeName && workspaceTool !== 'workspace.git_worktree') {
-        const error = new Error('事务化代码修改、依赖安装和提交必须指定 Pivot 创建的影子工作树，不能直接写入主工作区。');
+        const error = new Error('事务化代码修改和提交必须指定 Pivot 创建的影子工作树，不能直接写入主工作区。');
         error.code = 'AGENT_WORKSPACE_SHADOW_REQUIRED';
         error.status = 409;
         throw error;
     }
-    const effectiveWorktreeName = worktreeName || String(input.name || '').trim();
+    const effectiveWorktreeName = workspaceTool === 'workspace.git_worktree'
+        ? String(input.name || input.branch?.replace(/[^A-Za-z0-9._-]/g, '-') || '').trim() : worktreeName;
     const resources = effectiveWorktreeName
         ? [`workspace-worktree:${effectiveWorktreeName}`]
         : ['workspace-primary'];
@@ -193,7 +194,9 @@ async function executeEffect(effect, user, transaction, run) {
             throw Object.assign(new Error('工作区交付操作与已审核任务不匹配。'), { code: 'AGENT_WORKSPACE_DELIVERY_INVALID', status: 403 });
         }
         // 提交可能晚于原审批数小时，按当前账号、设备和工具策略重新核验并签发短期授权。
-        const context = { source: 'task_transaction_commit', approvalGranted: true, operationKey: effect.id,
+        const workspaceDelivery = name.endsWith('.git_merge')
+            ? require('./workspace-verification').reviewedMerge(transaction.verification, request.input) : null;
+        const context = { source: 'task_transaction_commit', approvalGranted: true, operationKey: effect.id, workspaceDelivery,
             traceContext: { runId: transaction.runId, transactionId: transaction.id } };
         return require('./tool-policy-engine').invoke({
             actor: user, run, toolName: name, input: request.input || {}, options: context,

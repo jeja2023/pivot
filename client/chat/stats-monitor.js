@@ -94,7 +94,6 @@ const loadMonitorSummary = async function(options = {}) {
         window.Pivot.moduleApi('settings.monitorDashboard').render(data);
         const system = data.system || {};
         const processInfo = data.process || {};
-        const tokens = data.tokens || {};
         const memoryUsed = system.memory?.used || 0;
         const memoryTotal = system.memory?.total || 1;
         const memoryUsedRate = memoryTotal > 0 ? memoryUsed / memoryTotal : 0;
@@ -425,20 +424,6 @@ const loadMonitorSummary = async function(options = {}) {
             });
         }
 
-        const models = Array.isArray(tokens.byModel) ? tokens.byModel : [];
-        const visibleModels = models.slice(0, 8);
-        PivotSafeHtml.setHtml(document.getElementById('monitor-model-list'), visibleModels.length
-            ? [visibleModels.map(item => {
-                const modelName = item.model_name || '未知模型';
-                return `<div class="monitor-row monitor-model-token-row">
-                    <span class="monitor-model-token-name" title="${escapeHtml(modelName)}">${escapeHtml(modelName)}</span>
-                    <strong class="monitor-model-token-value" title="${Number(item.tokens || 0).toLocaleString()} Tokens">${formatTokenCount(item.tokens)}</strong>
-                </div>`;
-            }).join(''), models.length > visibleModels.length
-                ? `<div class="monitor-empty compact">另有 ${formatMetricNumber(models.length - visibleModels.length)} 个模型，已按 Token 消耗排序。</div>`
-                : ''].join('')
-            : '<div class="monitor-empty">今日暂无各模型 Token 消耗记录</div>');
-
         // 4. 数据与知识库渲染
         const ragStorageEl = document.getElementById('monitor-rag-storage-list');
         if (ragStorageEl) {
@@ -619,21 +604,41 @@ const saveObservabilityWebhook = async function() {
     if (!res.ok) return showToast(data.error || '告警设置保存失败', 'error');
     showToast('告警设置已保存', 'success');
     const drawer = document.getElementById('observability-webhook-panel');
-    if (drawer && input?.value?.trim()) {
+    if (drawer) {
         drawer.classList.add('hidden');
+        drawer.setAttribute('aria-hidden', 'true');
     }
     loadMonitorSummary();
 };
 
+let observabilityWebhookModalBound = false;
+
 const toggleObservabilityWebhookDrawer = function() {
     const drawer = document.getElementById('observability-webhook-panel');
     if (!drawer) return;
+    if (!observabilityWebhookModalBound) {
+        observabilityWebhookModalBound = true;
+        drawer.addEventListener('click', event => {
+            if (event.target === drawer) {
+                drawer.classList.add('hidden');
+                drawer.setAttribute('aria-hidden', 'true');
+            }
+        });
+        document.addEventListener('keydown', event => {
+            if (event.key === 'Escape' && !drawer.classList.contains('hidden')) {
+                drawer.classList.add('hidden');
+                drawer.setAttribute('aria-hidden', 'true');
+            }
+        });
+    }
     const isHidden = drawer.classList.contains('hidden');
     if (isHidden) {
         drawer.classList.remove('hidden');
+        drawer.setAttribute('aria-hidden', 'false');
         document.getElementById('observability-webhook-url')?.focus();
     } else {
         drawer.classList.add('hidden');
+        drawer.setAttribute('aria-hidden', 'true');
     }
 };
 

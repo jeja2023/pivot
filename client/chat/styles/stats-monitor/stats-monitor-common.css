@@ -132,27 +132,6 @@
 #monitor-gpu-list .monitor-empty {
     font-size: 0.76rem;
 }
-#monitor-model-list .monitor-row {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) auto;
-    column-gap: 12px;
-    align-items: start;
-}
-#monitor-model-list .monitor-row span {
-    width: auto;
-    flex: none;
-    min-width: 0;
-    max-width: none;
-    white-space: normal;
-    overflow-wrap: anywhere;
-    line-height: 1.35;
-    padding-top: 1px;
-    text-align: left;
-}
-#monitor-model-list .monitor-row strong {
-    justify-self: end;
-    text-align: right;
-}
 .monitor-row strong { 
     color: var(--text-main); font-size: 0.82rem; 
     white-space: nowrap; flex-shrink: 0; 

@@ -7,7 +7,7 @@ const {
 function overviewPeriod({ days, start, end }, now = new Date()) {
     const today = getBeijingDayBounds(now).start.slice(0, 10);
     if (days !== undefined) {
-        if (!['7', '30'].includes(days) || start !== undefined || end !== undefined) return null;
+        if (!['1', '7', '30'].includes(days) || start !== undefined || end !== undefined) return null;
         end = today;
         start = shiftDayString(today, 1 - Number(days));
     }

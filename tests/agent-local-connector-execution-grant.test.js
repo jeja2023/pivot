@@ -43,7 +43,7 @@ test('工作区执行计划仅为已登记的本机写操作签发授权，并�
         const input = { worktreeName: 'fixture' };
         const executionPlan = await buildToolExecutionPlan({ run, user, tool, input, context });
         const issued = issueToolExecutionGrant({ run, user, tool, input, context, executionPlan }, { secret });
-        const needsGrant = !/^workspace\.(inspect|read|search|symbols|definition|references|git_status|git_diff)$/.test(name);
+        const needsGrant = !/^workspace\.(inspect|read|search|symbols|definition|references|analyze|git_conflicts|git_status|git_diff)$/.test(name);
         assert.equal(Boolean(issued), needsGrant, name);
         if (!issued) continue;
         const options = { executionGrant: issued.token, executionGrantExpected: { runId: run.id, workspaceScopeId: 'run:workspace-test' } };

@@ -698,6 +698,7 @@ const {
                     continue;
                 }
                 const awaitingCommit = verification.taskTransaction?.status === 'awaiting_commit';
+                answer = require('../workspace-verification').workspaceDelivery(answer, verification, observations);
                 const finalStatus = awaitingCommit
                     ? 'awaiting_commit'
                     : verification.outcomeStatus === 'verified'

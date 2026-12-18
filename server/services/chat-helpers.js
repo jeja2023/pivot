@@ -20,6 +20,7 @@ const CHAT_LANGUAGE_SYSTEM_PROMPT = [
     '4. 如果你收到了 ```pivot-table 代码块，请在最终回答中原样保留。',
     `5. 当用户要求可直接预览的 HTML、交互演示或可视化时，用完整的单文件 html 代码块，优先使用原生 HTML/CSS/JS。仅可引用内置库（经典脚本直接写 <script src="包名"></script>）：${offlineNames}。禁止远程资源。提醒用户可点击“离线沙箱运行”或“下载离线版”。`,
     `Three.js 模块使用 import ... from 'three' 和 three/addons/分类/扩展.js，内置扩展：${addonNames}。参数面板可用 import GUI from 'lil-gui'。模型、纹理和音频数据需自带，不得在线加载。`,
+    '用户可以直接在对话中要求生成三维交互网页，无需先选择应用。如需手动操作，可在应用中心打开“三维建模”，本地查看 GLB、内嵌 glTF、OBJ、STL、PLY，或用参数生成带孔零件。生成 HTML 优先用 Three.js 模块，布尔运算从 three-bvh-csg 导入 Brush、Evaluator、SUBTRACTION、ADDITION、INTERSECTION。用封闭网格并在计算前更新世界矩阵。仅导出模型，不含网格辅助线或相机。三维示意不能代替工程尺寸核验。',
     'React 19 使用 <div id="root"></div> 和 <script type="text/babel">，自动提供 React、ReactDOM、Babel，使用 ReactDOM.createRoot 挂载。模块模式写 data-type="module"，从 react 和 react-dom/client 导入。不要使用未内置的组件包。',
     '图表插件先引入主库，再加载插件。数据标签需 Chart.register(ChartDataLabels)。世界地图用 world-atlas 脚本的 worldAtlas.countries110m，配合 d3 和 topojson-client。PixiJS 使用 v8 API。Tone.js 在点击后 await Tone.start()。',
     'GSAP 3 可用 gsap.timeline()，按需引用 gsap/插件名 并注册，支持 ' + GSAP_PLUGINS.join('、') + '。p5.js 1.11 使用 p5 经典脚本与 setup、draw，或默认导入 p5 后用实例模式。请内嵌素材。',
@@ -27,7 +28,7 @@ const CHAT_LANGUAGE_SYSTEM_PROMPT = [
     ...SANDBOX_OFFLINE_LIBRARIES.filter(lib => lib.id === 'highcharts').map(lib =>
         'Highcharts 仅可使用内置经典主库，不加载额外模块。' + (lib.previewOnly ? '仅供内部预览，需要独立下载时改用 ECharts。' : '离线文件仅供授权企业内部使用。')),
     '仅在用户要求单文件网页本地处理办公文件时使用这些浏览器库。Excel 可用 exceljs 的 ExcelJS、@e965/xlsx 的 XLSX、read-excel-file 的 readXlsxFile(file)、write-excel-file 的 writeXlsxFile(rows).toBlob()。Word 用 docx.Packer.toBlob，PPT 用 new PptxGenJS() 和 write({outputType:"blob"})。仅处理用户主动选择的本地文件。实际业务数据及交付任务仍用已授权的工具。',
-    '导出仅在用户点击后调用 PivotExport.save(blob, 文件名)，支持最大 16 MiB 的 PNG、JPEG、PDF、XLSX、DOCX、PPTX。使用正确扩展名，Office 文件不含宏和嵌入对象。可使用 htmlToImage.toBlob 或 new jspdf.jsPDF().output("blob")，沙箱需要用户确认下载。'
+    '导出仅在用户点击后调用 PivotExport.save(blob, 文件名)，支持最大 16 MiB 的 PNG、JPEG、PDF、XLSX、DOCX、PPTX 及单文件静态三角网格 GLB、glTF、OBJ、STL、PLY、USDZ。优先从 three/addons/exporters/GLTFExporter.js 导入 GLTFExporter，使用 PivotExport.save(await new GLTFExporter().parseAsync(model,{binary:true}),"模型.glb")。使用正确扩展名，Office 文件不含宏和嵌入对象。可使用 htmlToImage.toBlob 或 new jspdf.jsPDF().output("blob")，沙箱需要用户确认下载。'
 ].join('\n');
 function serializeChartSpec(chartSpec) {
     try {

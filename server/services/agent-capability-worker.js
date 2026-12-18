@@ -109,11 +109,18 @@ function normalizeDefinition(value = {}) {
 }
 function dockerCommand(env = process.env) { return String(env.PIVOT_CAPABILITY_WORKER_DOCKER || 'docker').trim() || 'docker'; }
 function isWorkerEnabled(env = process.env) { return String(env.PIVOT_CAPABILITY_WORKER_ENABLED || '').toLowerCase() === 'true'; }
-function buildWorkerDockerArguments(spec, { containerName, workspaceMount = null, limits = spec.limits } = {}) {
+function buildWorkerDockerArguments(spec, { containerName, workspaceMount = null, limits = spec.limits, workspaceCheck = false } = {}) {
     const effectiveLimits = { ...spec.limits, ...(limits || {}) };
     const mountSource = workspaceMount?.source ? String(workspaceMount.source) : '';
     const mountTarget = workspaceMount?.target ? String(workspaceMount.target) : '/workspace';
     const args = ['run', '--rm', '-i', '--pull', 'never', '--name', String(containerName || ''), '--network', 'none', '--read-only', '--cap-drop', 'ALL', '--security-opt', 'no-new-privileges', '--pids-limit', String(Number(effectiveLimits.pids) || 64), '--memory', `${effectiveLimits.memoryMb}m`, '--cpus', String(effectiveLimits.cpu), '--tmpfs', '/tmp:rw,noexec,nosuid,size=64m', '--user', '65532:65532', '--env', 'NVIDIA_VISIBLE_DEVICES=void', '--env', 'CUDA_VISIBLE_DEVICES='];
+    if (workspaceCheck) {
+        if (!mountSource || !workspaceMount.readOnly || mountTarget !== '/workspace') {
+            throw workerError('离线检查仅支持只读项目副本。', 'CAPABILITY_WORKER_MOUNT_INVALID');
+        }
+        // 依赖、数据库和浏览器输出共用受内存限额约束的临时盘。其它执行器沿用原有隔离参数。
+        args.push('--tmpfs', `/work:rw,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=${Math.floor(effectiveLimits.memoryMb * 0.75)}m`);
+    }
     if (mountSource) args.push('--mount', `type=bind,src=${mountSource},dst=${mountTarget}${workspaceMount.readOnly === true ? ',readonly' : ''}`, '--workdir', mountTarget);
     return [...args, spec.image, ...spec.command];
 }
@@ -141,22 +148,24 @@ async function runCapabilityWorker(definition, input, options = {}) {
     const workspaceMount = options.workspaceMount && typeof options.workspaceMount === 'object' ? options.workspaceMount : null;
     const mountSource = workspaceMount?.source ? String(workspaceMount.source) : '';
     const mountTarget = workspaceMount?.target ? String(workspaceMount.target) : '/workspace';
-    if (mountSource && (!require('path').isAbsolute(mountSource) || !/^\/[A-Za-z0-9._/-]{1,240}$/.test(mountTarget) || mountTarget.includes('..'))) {
+    if (mountSource && (!path.isAbsolute(mountSource) || /[,\r\n"]/.test(mountSource) || !/^\/[A-Za-z0-9._/-]{1,240}$/.test(mountTarget) || mountTarget.includes('..'))) {
         throw workerError('Capability Worker 工作区挂载配置无效。', 'CAPABILITY_WORKER_MOUNT_INVALID');
     }
-    const grantResources = verifiedGrant?.payload?.resources || null;
+    const workspaceCheck = options.workspaceCheck === true;
+    const grantResources = verifiedGrant?.payload?.resources || (workspaceCheck && options.workspaceResources) || null;
+    const maxPids = workspaceCheck ? 192 : 64;
     const effectiveLimits = {
         ...spec.limits,
         timeoutMs: grantResources ? Math.min(spec.limits.timeoutMs, Number(grantResources.timeoutMs) || spec.limits.timeoutMs) : spec.limits.timeoutMs,
         memoryMb: grantResources ? Math.min(spec.limits.memoryMb, Math.max(16, Math.floor((Number(grantResources.memoryBytes) || 0) / (1024 * 1024)))) : spec.limits.memoryMb,
-        pids: grantResources ? Math.min(64, Math.max(1, Number.parseInt(grantResources.pids, 10) || 64)) : 64
+        pids: grantResources ? Math.min(maxPids, Math.max(1, Number.parseInt(grantResources.pids, 10) || 64)) : maxPids
     };
     // Docker 默认不会将父进程 stdin 转发给容器；Worker 协议完全依赖 JSON stdin，
     // 因此必须显式开启 -i，且不启用 tty。此构建器也由 staging 隔离演练复用，
     // 防止演练的隔离标志与真实生产执行路径发生漂移。
     // 即使 image@sha256 被签名清单锁定，Docker 默认 pull=missing 仍会访问 registry；
     // 生产执行面只接受部署流水线验证并预置在受控节点的镜像，缺失即 fail-closed。
-    const args = buildWorkerDockerArguments(spec, { containerName, workspaceMount, limits: effectiveLimits });
+    const args = buildWorkerDockerArguments(spec, { containerName, workspaceMount, limits: effectiveLimits, workspaceCheck });
     const spawnProcess = options.spawn || spawn;
     return await new Promise((resolve, reject) => {
         const child = spawnProcess(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { PATH: process.env.PATH || '' } });
@@ -186,6 +195,7 @@ async function runCapabilityWorker(definition, input, options = {}) {
             if (options.signal.aborted) return abortHandler();
             options.signal.addEventListener?.('abort', abortHandler, { once: true });
         }
+        child.stdout.setEncoding('utf8');
         child.stdout.on('data', chunk => {
             output += chunk;
             if (Buffer.byteLength(output) > spec.limits.maxOutputBytes) {
@@ -200,6 +210,7 @@ async function runCapabilityWorker(definition, input, options = {}) {
             if (code !== 0) return finish(reject, workerError(`Capability Worker 执行失败：${error || `退出码 ${code}`}`, 'CAPABILITY_WORKER_FAILED', 502));
             try { finish(resolve, { ...JSON.parse(output), workerTrust: trust }); } catch (_) { finish(reject, workerError('Capability Worker 必须输出一个 JSON 对象。', 'CAPABILITY_WORKER_OUTPUT_INVALID', 502)); }
         });
+        child.stdin.on('error', () => { /* 启动失败时由进程退出事件统一报告。 */ });
         child.stdin.end(payload);
     });
 }

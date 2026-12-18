@@ -572,6 +572,7 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
                     continue;
                 }
                 const awaitingCommit = verification.taskTransaction?.status === 'awaiting_commit';
+                answer = require('./workspace-verification').workspaceDelivery(answer, verification, observations);
                 const finalStatus = awaitingCommit
                     ? 'awaiting_commit'
                     : verification.outcomeStatus === 'verified'

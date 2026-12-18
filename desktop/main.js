@@ -67,7 +67,7 @@ const getLocalMcpConnector = createLazyLocalMcpController({
     canPoll: () => getDeliveryController().canPoll(),
     ensureRegistered: deviceId => getDeliveryController().ensureRegistered(deviceId),
     getLocalAuthorizationStatus: () => localAuthManager.buildLocalAuthorizationStatus(),
-    executeLocalTool: payload => localAuthManager.executeLocalMcpTool(payload),
+    executeLocalTool: payload => localAuthManager.executeLocalMcpTool(payload, { connectorTask: true }),
     logger: console
 });
 const workerApprovals = createWorkerApprovalStore();

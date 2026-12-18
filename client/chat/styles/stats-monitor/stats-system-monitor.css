@@ -1210,3 +1210,575 @@
         justify-self: end;
     }
 }
+
+
+/* 单页融合布局与视觉层级优化 */
+#tab-content-monitor,
+.settings-workspace-view #tab-content-monitor {
+    gap: 16px;
+}
+
+#tab-content-monitor .monitor-page-head {
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--border);
+}
+
+#tab-content-monitor .monitor-section {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    width: 100%;
+    min-width: 0;
+}
+
+#tab-content-monitor .monitor-section-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    padding: 0 2px;
+}
+
+#tab-content-monitor .monitor-section-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+}
+
+#tab-content-monitor .monitor-section-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 50%;
+    background: var(--primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
+    flex-shrink: 0;
+}
+
+#tab-content-monitor .monitor-section-head h4 {
+    margin: 0;
+    font-size: 0.88rem;
+    font-weight: 700;
+    color: var(--text-main);
+    letter-spacing: 0.01em;
+}
+
+#tab-content-monitor .monitor-section-note {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    line-height: 1.4;
+}
+
+/* KPI 卡片升级 */
+#tab-content-monitor .monitor-grid {
+    gap: 10px;
+}
+
+#tab-content-monitor .monitor-card {
+    padding: 10px 12px 9px;
+    border-radius: var(--radius-md);
+    border-left: 3px solid color-mix(in srgb, var(--success) 75%, transparent);
+    background: linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--bg-side) 35%, var(--surface)) 100%);
+}
+
+#tab-content-monitor .monitor-card.is-warning {
+    border-left-color: var(--warning);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--warning) 6%, var(--surface)) 0%, var(--surface) 100%);
+}
+
+#tab-content-monitor .monitor-card.is-critical {
+    border-left-color: var(--danger);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--danger) 7%, var(--surface)) 0%, var(--surface) 100%);
+}
+
+/* 进行中的模型请求置顶强调 */
+#tab-content-monitor .monitor-panel-requests {
+    border-color: color-mix(in srgb, var(--primary) 35%, var(--border));
+    box-shadow: 0 2px 10px color-mix(in srgb, var(--primary) 8%, transparent);
+}
+
+/* 知识库、检索与智能路由融合通栏卡片 */
+#tab-content-monitor .monitor-panel-rag {
+    grid-column: 1 / -1;
+}
+
+#tab-content-monitor .monitor-rag-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    gap: 14px;
+    align-items: start;
+}
+
+#tab-content-monitor .monitor-rag-col {
+    min-width: 0;
+}
+
+#tab-content-monitor .monitor-rag-routing-col {
+    padding: 10px 12px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--bg-side) 65%, var(--surface));
+}
+
+#tab-content-monitor .monitor-subblock-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 8px;
+    padding-bottom: 6px;
+    border-bottom: 1px dashed var(--border);
+}
+
+#tab-content-monitor .monitor-subblock-head h5 {
+    margin: 0;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+@media (max-width: 960px) {
+    #tab-content-monitor .monitor-rag-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
+
+/* 慢查询与异常告警：单行横向紧凑排布 */
+#tab-content-monitor #monitor-observability-list .monitor-observability-row {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 6px 10px;
+    min-height: 32px;
+}
+
+#tab-content-monitor #monitor-observability-list .monitor-observability-item-left {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+}
+
+#tab-content-monitor #monitor-observability-list .monitor-observability-item-title {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    flex: 0 1 auto;
+    min-width: 0;
+    font-size: 0.76rem;
+}
+
+#tab-content-monitor #monitor-observability-list .monitor-observability-badges {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+#tab-content-monitor #monitor-observability-list .monitor-observability-item-source {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex: 0 2 auto;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+}
+
+#tab-content-monitor #monitor-observability-list .monitor-observability-item-right {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 10px;
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+
+#tab-content-monitor #monitor-observability-list .monitor-observability-item-duration,
+#tab-content-monitor #monitor-observability-list .monitor-observability-item-time {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 3px;
+    white-space: nowrap;
+}
+
+
+/* 模型端点状态：紧凑多列卡片网格，异常端点置顶高亮 */
+#tab-content-monitor #monitor-service-endpoint-list {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(290px, 1fr));
+    gap: 8px;
+}
+
+#tab-content-monitor #monitor-service-endpoint-list > .monitor-empty {
+    grid-column: 1 / -1;
+}
+
+#tab-content-monitor #monitor-service-endpoint-list .monitor-endpoint {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--bg-side) 55%, var(--surface));
+    min-width: 0;
+}
+
+#tab-content-monitor #monitor-service-endpoint-list .monitor-endpoint.is-warning {
+    border-color: color-mix(in srgb, var(--warning) 65%, var(--border));
+    background: color-mix(in srgb, var(--warning) 8%, var(--surface));
+}
+
+#tab-content-monitor #monitor-service-endpoint-list .monitor-endpoint .monitor-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 0;
+    border: 0;
+    min-width: 0;
+}
+
+#tab-content-monitor #monitor-service-endpoint-list .monitor-endpoint .monitor-row span {
+    min-width: 0;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+#tab-content-monitor #monitor-service-endpoint-list .monitor-endpoint .monitor-row strong {
+    max-width: 45%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.74rem;
+    color: var(--text-muted);
+    font-weight: 500;
+}
+
+#tab-content-monitor #monitor-service-endpoint-list .monitor-endpoint .monitor-empty {
+    margin: 0;
+    padding: 0;
+    text-align: left;
+    font-size: 0.72rem;
+    line-height: 1.35;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+
+/* 全局紧凑化微调：压缩纵向间距与卡片留白 */
+#tab-content-monitor,
+.settings-workspace-view #tab-content-monitor {
+    gap: 10px;
+}
+#tab-content-monitor .monitor-page-head {
+    padding-bottom: 6px;
+}
+#tab-content-monitor .monitor-section {
+    gap: 6px;
+}
+#tab-content-monitor .monitor-section-dot {
+    width: 6px;
+    height: 6px;
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 16%, transparent);
+}
+#tab-content-monitor .monitor-section-head h4 {
+    font-size: 0.82rem;
+}
+#tab-content-monitor .monitor-section-note {
+    font-size: 0.7rem;
+}
+#tab-content-monitor .monitor-grid {
+    gap: 6px;
+}
+#tab-content-monitor .monitor-card {
+    min-height: 54px;
+    padding: 7px 10px 6px;
+    gap: 2px;
+}
+#tab-content-monitor .monitor-card strong {
+    font-size: 1.04rem;
+    margin: 0;
+}
+.settings-workspace-view #tab-content-monitor .monitor-panels {
+    gap: 8px;
+}
+#tab-content-monitor .monitor-panel-card {
+    padding: 9px 11px;
+}
+#tab-content-monitor .monitor-panel-head {
+    margin-bottom: 4px;
+}
+#tab-content-monitor .monitor-panel-description {
+    margin: 0 0 6px;
+    font-size: 0.71rem;
+    line-height: 1.3;
+}
+#tab-content-monitor .monitor-row {
+    padding: 3px 0;
+}
+#tab-content-monitor .monitor-rag-grid {
+    gap: 10px;
+}
+#tab-content-monitor .monitor-rag-routing-col {
+    padding: 7px 10px;
+}
+#tab-content-monitor .monitor-subblock-head {
+    margin-bottom: 4px;
+    padding-bottom: 4px;
+}
+#tab-content-monitor #monitor-observability-list .monitor-observability-row {
+    gap: 8px;
+    padding: 4px 8px;
+    min-height: 26px;
+}
+#tab-content-monitor #monitor-service-endpoint-list {
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 6px;
+}
+#tab-content-monitor #monitor-service-endpoint-list .monitor-endpoint {
+    gap: 2px;
+    padding: 6px 8px;
+}
+
+
+/* 进行中的模型请求：固定单行状态条 + 点击展开 */
+#tab-content-monitor #monitor-requests {
+    padding: 6px 11px;
+    border-color: var(--border);
+    box-shadow: var(--shadow-sm);
+}
+
+#tab-content-monitor #monitor-requests.has-active {
+    border-color: color-mix(in srgb, var(--primary) 45%, var(--border));
+    background: linear-gradient(90deg, color-mix(in srgb, var(--primary) 6%, var(--surface)) 0%, var(--surface) 45%);
+}
+
+#tab-content-monitor #monitor-requests.has-warning {
+    border-color: color-mix(in srgb, var(--warning) 60%, var(--border));
+    background: linear-gradient(90deg, color-mix(in srgb, var(--warning) 8%, var(--surface)) 0%, var(--surface) 45%);
+}
+
+#tab-content-monitor .monitor-requests-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    min-height: 24px;
+}
+
+#tab-content-monitor .monitor-requests-bar-left {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 auto;
+    overflow: hidden;
+}
+
+#tab-content-monitor .monitor-requests-bar-left h4 {
+    margin: 0;
+    font-size: 0.78rem;
+    font-weight: 700;
+    color: var(--text-main);
+    white-space: nowrap;
+}
+
+#tab-content-monitor .monitor-requests-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: var(--text-muted);
+    opacity: 0.45;
+    flex-shrink: 0;
+}
+
+#tab-content-monitor #monitor-requests.has-active .monitor-requests-dot {
+    background: var(--primary);
+    opacity: 1;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 18%, transparent);
+}
+
+#tab-content-monitor #monitor-requests.has-warning .monitor-requests-dot {
+    background: var(--warning);
+    opacity: 1;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--warning) 20%, transparent);
+}
+
+#tab-content-monitor .monitor-requests-body {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--border);
+}
+
+#tab-content-monitor .monitor-requests-body.hidden {
+    display: none !important;
+}
+
+
+/* 同行面板严格等高对齐 + GPU 生产环境自适应紧凑展示 */
+.settings-workspace-view #tab-content-monitor .monitor-panels {
+    align-items: stretch;
+}
+
+#tab-content-monitor .monitor-panel-card {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    box-sizing: border-box;
+}
+
+#tab-content-monitor #monitor-observability-list {
+    max-height: 224px;
+    overflow-y: auto;
+    padding-right: 2px;
+}
+
+#tab-content-monitor #monitor-gpu-list .monitor-gpu-cards-wrap {
+    max-height: 160px;
+    overflow-y: auto;
+    padding-right: 2px;
+    margin-top: 6px;
+}
+
+#tab-content-monitor #monitor-gpu-list .monitor-hardware-banner {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-top: 6px;
+    padding: 6px 10px;
+    border: 1px dashed var(--border);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--bg-side) 60%, var(--surface));
+    color: var(--text-muted);
+}
+
+#tab-content-monitor #monitor-gpu-list .monitor-hardware-banner-head {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+    margin: 0;
+}
+
+#tab-content-monitor #monitor-gpu-list .monitor-hardware-banner-head svg {
+    width: 14px;
+    height: 14px;
+    color: var(--text-muted);
+}
+
+#tab-content-monitor #monitor-gpu-list .monitor-hardware-banner-head strong {
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--text-main);
+    white-space: nowrap;
+}
+
+#tab-content-monitor #monitor-gpu-list .monitor-hardware-banner p {
+    margin: 0;
+    font-size: 0.71rem;
+    color: var(--text-muted);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+
+/* 慢查询与异常告警 Webhook 配置弹窗 */
+#tab-content-monitor #observability-webhook-panel.observability-webhook-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 1200;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 16px;
+    background: color-mix(in srgb, var(--text-main) 42%, transparent);
+    backdrop-filter: blur(2px);
+}
+
+#tab-content-monitor #observability-webhook-panel.observability-webhook-modal.hidden {
+    display: none !important;
+}
+
+#tab-content-monitor .observability-webhook-modal-card {
+    width: 100%;
+    max-width: 480px;
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+    padding: 16px 18px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-lg, 12px);
+    background: var(--surface);
+    box-shadow: var(--shadow-md);
+}
+
+#tab-content-monitor .observability-webhook-modal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+}
+
+#tab-content-monitor .observability-webhook-modal-head h4 {
+    margin: 0;
+    font-size: 0.94rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+#tab-content-monitor .observability-webhook-modal-card .observability-webhook-tip {
+    margin: 0;
+    font-size: 0.78rem;
+    line-height: 1.5;
+    color: var(--text-muted);
+}
+
+#tab-content-monitor .observability-webhook-modal-body .form-input {
+    width: 100%;
+    box-sizing: border-box;
+}
+
+#tab-content-monitor .observability-webhook-modal-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 8px;
+}
+
+
+/* 知识库、检索与智能路由：上排双子块严格等高 + 下排趋势图通栏舒展 */
+#tab-content-monitor .monitor-rag-grid {
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
+    align-items: stretch;
+    gap: 8px;
+}
+
+#tab-content-monitor .monitor-rag-subblock {
+    display: flex;
+    flex-direction: column;
+    height: 100%;
+    padding: 8px 10px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--bg-side) 55%, var(--surface));
+    box-sizing: border-box;
+}
+
+#tab-content-monitor .monitor-panel-rag .monitor-rag-latency-trend {
+    margin-top: 8px;
+    padding: 6px 10px;
+}

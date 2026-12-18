@@ -176,6 +176,9 @@ test('首页使用本人发布的工作流、下一次计划时间和运行回�
     assert.ok(stats && goals && assistant);
     assert.equal('assistant' in result, false);
     assert.deepEqual(result.shortcuts, ['ocr', 'regulations', 'presentations']);
+    assert.ok(result.shortcutOptions.some(item => item.id === 'modeling-3d' && item.name === '三维建模'));
+    await updatePersonalWorkbenchShortcuts(owner, ['modeling-3d']);
+    assert.deepEqual((await getPersonalWorkbench(owner, { includeLegacy: false })).shortcuts, ['modeling-3d']);
     assert.deepEqual(result.automation.workflows.map(item => [item.name, item.version]), [['周报', 1]]);
     assert.deepEqual(result.automation.plans.map(item => [item.name, item.lastRunId, item.lastRunStatus]), [['周报计划', completedId, '已完成']]);
     assert.equal(result.inbox[0]?.runId, commitId);

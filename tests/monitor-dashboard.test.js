@@ -53,8 +53,6 @@ test('系统资源的磁盘与进程指标按卡片宽度从双列切换到单�
         await page.evaluate(() => {
             const document = window.document;
             document.getElementById('tab-content-monitor').classList.remove('hidden');
-            document.getElementById('monitor-overview-panel').classList.add('hidden');
-            document.getElementById('monitor-services-panel').classList.remove('hidden');
             window.isAdminUser = () => true;
             window.API_BASE = '/api';
             window.formatDateToCN = () => '';

@@ -104,12 +104,19 @@ const KNOWN_PUBLIC_MODEL_DOMAINS = new Set([
     'google.com', 'googleapis.com', 'github.com', 'huggingface.co', 'ollama.com'
 ]);
 
-function isPublicRemoteHostname(host) {
+function isKnownPublicModelDomain(host) {
     const normalized = normalizeHostAlias(host);
     if (!normalized || net.isIP(normalized)) return false;
     for (const domain of KNOWN_PUBLIC_MODEL_DOMAINS) {
         if (normalized === domain || normalized.endsWith(`.${domain}`)) return true;
     }
+    return false;
+}
+
+function isPublicRemoteHostname(host) {
+    const normalized = normalizeHostAlias(host);
+    if (!normalized || net.isIP(normalized)) return false;
+    if (isKnownPublicModelDomain(normalized)) return true;
     const parts = normalized.split('.');
     if (parts.length >= 2) {
         const tld = parts[parts.length - 1];
@@ -144,9 +151,20 @@ function shouldResolveHostAlias(host) {
     return normalized.includes('.');
 }
 
-async function addResolvedHostAliases(names) {
-    const hosts = Array.from(names).filter(shouldResolveHostAlias);
-    const results = await Promise.allSettled(hosts.map(host => lookupWithTimeout(host, { all: true, verbatim: true })));
+function shouldResolveLocalAlias(host) {
+    const normalized = normalizeHostAlias(host);
+    if (!normalized || net.isIP(normalized)) return false;
+    if (['localhost', 'loopback'].includes(normalized)) return false;
+    if (isKnownPublicModelDomain(normalized)) return false;
+    const disableDns = String(process.env.PIVOT_DISABLE_DNS_LOOKUP || '').trim().toLowerCase();
+    if (disableDns === 'true' || disableDns === '1') return false;
+    if (normalized === 'host.docker.internal') return isLikelyContainerRuntime();
+    return normalized.includes('.');
+}
+
+async function addResolvedHostAliases(names, lookupFn = lookupWithTimeout) {
+    const hosts = Array.from(names).filter(shouldResolveLocalAlias);
+    const results = await Promise.allSettled(hosts.map(host => lookupFn(host, { all: true, verbatim: true })));
     results.forEach(result => {
         if (result.status !== 'fulfilled') return;
         (result.value || []).forEach(record => {

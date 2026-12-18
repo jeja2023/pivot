@@ -1,6 +1,7 @@
 const officialWritingFormat = window.Pivot.moduleApi('apps.officialWritingFormat');
 const officialWritingDocument = window.Pivot.moduleApi('apps.officialWritingDocument');
-let transcriptionOpenEpoch = 0;
+// 卡片与常用入口共用导航序号，避免先发出的懒加载结果覆盖后一次选择。
+let appsWorkbenchNavigationSequence = 0;
 const PIVOT_APP_REGISTRY = [
     { id: 'mindmaps', name: '思维导图', category: '办公创作', description: '通过多种结构梳理思路，支持主题样式、自动保存、版本恢复、AI 生成与导入导出。', icon: 'git-branch', tags: ['多结构编辑', '历史版本', '导入导出'], status: 'available', openMode: 'inline' },
     {
@@ -20,6 +21,17 @@ const PIVOT_APP_REGISTRY = [
         description: '辅助起草、润色、局部修改和审校公文内容，支持发文要素与红头版记规范排版。',
         icon: 'file-text',
         tags: ['规范起草', '红头版头', '合规审校'],
+        status: 'available',
+        openMode: 'inline'
+    },
+    {
+        id: 'modeling-3d',
+        name: '三维建模',
+        category: '办公创作',
+        description: '在本机预览三维模型，按尺寸制作零件，调整大小和方向后导出。',
+        icon: 'modeling-3d',
+        tags: ['参数建模', '3D 预览', '模型导出'],
+        keywords: ['GLB', 'glTF', 'STL', 'OBJ', 'PLY', 'USDZ'],
         status: 'available',
         openMode: 'inline'
     },
@@ -398,7 +410,8 @@ function setAppsWorkbenchVisibility(open) {
         return;
     }
     panel.setAttribute('aria-hidden', 'true');
-    transcriptionOpenEpoch++;
+    appsWorkbenchNavigationSequence++;
+    window.Pivot.moduleApi('apps.modeling3d')?.suspend?.();
     window.Pivot.moduleApi('apps.transcription')?.suspend?.();
     if (appsWorkbenchFocus?.isConnected) appsWorkbenchFocus.focus?.();
     appsWorkbenchFocus = null;
@@ -445,6 +458,9 @@ function getAppIconSvg(icon) {
                 <path d="M17 16v-4"></path>
             </svg>
         `;
+    }
+    if (icon === 'modeling-3d') {
+        return '<svg viewBox="0 0 24 24" width="24" height="24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5m-9 5v10"></path></svg>';
     }
     if (icon === 'data-modeling') {
         return `
@@ -529,7 +545,8 @@ function setStoredAppsActiveApp(appId) {
 
 function showAppsHome({ force = false } = {}) {
     if (!force && window.Pivot.moduleApi('apps.transcription')?.leave?.() === false) return false;
-    transcriptionOpenEpoch++;
+    appsWorkbenchNavigationSequence++;
+    const restoreModelFocus = window.Pivot.moduleApi('apps.modeling3d')?.suspend?.();
     if (typeof cancelOfficialWritingAiTask === 'function') cancelOfficialWritingAiTask();
     if (officialWritingLibrary.activeId) syncOfficialWritingStateFromInputs({ immediate: true });
     window.Pivot.moduleApi('apps.mindmaps')?.suspend?.();
@@ -550,6 +567,10 @@ function showAppsHome({ force = false } = {}) {
     setAppsTitle('应用中心', '打开面向具体业务场景的工作台，常用能力会沉淀在这里，而不是挤在侧栏里。');
     setAppsWorkbenchState();
     renderAppsGrid();
+    if (restoreModelFocus && document.body.dataset.activeWorkspace === 'apps') {
+        const card = document.querySelector('[data-app-id="modeling-3d"]:not(:disabled)');
+        (card || document.getElementById('apps-search-input'))?.focus();
+    }
 }
 
 async function showOfficialWritingApp() {
@@ -652,6 +673,20 @@ async function showPdfToolsAppFromRegistry() {
     await window.Pivot.legacy.showPdfToolsApp?.();
 }
 
+async function showModeling3dAppFromRegistry(isCurrent) {
+    const availability = window.Pivot.moduleApi('apps.availability');
+    const owner = window.Pivot.legacy.currentUser?.id;
+    const active = () => isCurrent() && owner && owner === window.Pivot.legacy.currentUser?.id
+        && document.body.dataset.activeWorkspace === 'apps';
+    if (!active()) return;
+    await availability.ensureEnabled('modeling-3d');
+    if (!active()) return;
+    await window.Pivot.loadScriptOnce('/chat/apps-workbench-modeling-3d.js');
+    if (!active()) return;
+    if (!availability.isEnabled('modeling-3d')) throw new Error('三维建模已关闭，请返回应用中心。');
+    window.Pivot.moduleApi('apps.modeling3d').show();
+}
+
 async function showTranscriptionAppFromRegistry(options = {}, isCurrent = () => true) {
     await window.Pivot.moduleApi('apps.availability').ensureEnabled('transcription');
     await window.Pivot.loadScriptOnce('/chat/apps-workbench-transcription.js');
@@ -688,7 +723,8 @@ async function showMindmapsAppFromRegistry(options = {}) {
 
 function openRegisteredApp(appId) {
     if (window.Pivot.moduleApi('apps.transcription')?.leave?.() === false) return;
-    const openEpoch = ++transcriptionOpenEpoch;
+    const openEpoch = ++appsWorkbenchNavigationSequence;
+    if (appId !== 'modeling-3d') window.Pivot.moduleApi('apps.modeling3d')?.suspend?.();
     if (appId !== 'official-writing') void window.Pivot.moduleApi('apps.officialWriting')?.suspend?.();
     if (appId !== 'transcription') {
         window.Pivot.moduleApi('apps.transcription')?.suspend?.();
@@ -720,6 +756,12 @@ function openRegisteredApp(appId) {
                 handleFailure(error);
             });
     }
+    if (app.id === 'modeling-3d') {
+        const isCurrent = () => openEpoch === appsWorkbenchNavigationSequence;
+        showModeling3dAppFromRegistry(isCurrent)
+            .then(() => { if (isCurrent()) setAppsWorkbenchState(); })
+            .catch(error => { if (isCurrent()) handleFailure(error); });
+    }
     if (app.id === 'data-modeling') {
         showDataModelingAppFromRegistry()
             .then(() => setAppsWorkbenchState())
@@ -742,9 +784,9 @@ function openRegisteredApp(appId) {
             });
     }
     if (app.id === 'transcription') {
-        showTranscriptionAppFromRegistry({}, () => openEpoch === transcriptionOpenEpoch)
-            .then(() => { if (openEpoch === transcriptionOpenEpoch) setAppsWorkbenchState(); })
-            .catch(error => { if (openEpoch === transcriptionOpenEpoch) handleFailure(error); });
+        showTranscriptionAppFromRegistry({}, () => openEpoch === appsWorkbenchNavigationSequence)
+            .then(() => { if (openEpoch === appsWorkbenchNavigationSequence) setAppsWorkbenchState(); })
+            .catch(error => { if (openEpoch === appsWorkbenchNavigationSequence) handleFailure(error); });
     }
     if (app.id === 'pdf-tools') {
         showPdfToolsAppFromRegistry()
@@ -754,9 +796,9 @@ function openRegisteredApp(appId) {
             });
     }
     if (app.id === 'presentations') {
-        showPresentationsAppFromRegistry({}, () => openEpoch === transcriptionOpenEpoch)
-            .then(() => { if (openEpoch === transcriptionOpenEpoch) setAppsWorkbenchState(); })
-            .catch(error => { if (openEpoch === transcriptionOpenEpoch) handleFailure(error); });
+        showPresentationsAppFromRegistry({}, () => openEpoch === appsWorkbenchNavigationSequence)
+            .then(() => { if (openEpoch === appsWorkbenchNavigationSequence) setAppsWorkbenchState(); })
+            .catch(error => { if (openEpoch === appsWorkbenchNavigationSequence) handleFailure(error); });
     }
     if (app.id === 'mindmaps') showMindmapsAppFromRegistry().then(() => setAppsWorkbenchState()).catch(handleFailure);
 }
@@ -774,6 +816,7 @@ window.Pivot?.exposeModule?.('workspaces.apps', {
     showPresentationsAppFromRegistry,
     showMindmapsAppFromRegistry,
     showDataModelingAppFromRegistry,
+    showModeling3dAppFromRegistry,
     showTranscriptionAppFromRegistry
 }, [
     { globalName: 'getAppsSessionValue', exportName: 'getAppsSessionValue' },

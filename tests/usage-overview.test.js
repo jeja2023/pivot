@@ -6,6 +6,9 @@ const { overviewPeriod, loadOverview } = require('../server/services/usage-overv
 
 test('概览按北京时间跨年，限制自定义日期并拒绝非法输入', () => {
     const now = new Date('2025-12-31T16:01:00Z');
+    assert.deepEqual(overviewPeriod({ days: '1' }, now), {
+        start: '2026-01-01', end: '2026-01-01', previous: '2025-12-31', length: 1
+    });
     assert.deepEqual(overviewPeriod({ days: '7' }, now), {
         start: '2025-12-26', end: '2026-01-01', previous: '2025-12-19', length: 7
     });

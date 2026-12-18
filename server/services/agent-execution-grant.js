@@ -241,7 +241,9 @@ function issueToolExecutionGrant({ run = {}, user = {}, tool = {}, input = {}, e
         },
         workspace: { scopeId: workspaceScopeId, mode: 'rw', target: '/workspace' },
         network: { mode: 'deny', allowOrigins: [] },
-        resources: { timeoutMs: context.timeoutMs || input.timeoutMs || input.timeout_ms || 30_000 },
+        resources: /^mcp\.0\.workspace\.(?:test|install)$/.test(toolName)
+            ? { timeoutMs: context.timeoutMs || 120000, memoryBytes: 2 * 1024 * 1024 * 1024, pids: 192 }
+            : { timeoutMs: context.timeoutMs || input.timeoutMs || input.timeout_ms || 30_000 },
         approvalKey: context.approvalKey || context.operationKey || ''
     }, options);
 }

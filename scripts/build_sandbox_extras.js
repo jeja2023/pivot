@@ -5,7 +5,7 @@ const fs = require('node:fs');
 
 const { GSAP_PLUGINS } = require('../client/common/sandbox-library-catalog');
 const newPackages = [
-    'gsap', 'p5',
+    'gsap', 'p5', 'three-mesh-bvh', 'three-bvh-csg',
     'konva', 'chartjs-plugin-datalabels', 'chartjs-plugin-annotation', 'mathjs',
     'react', 'react-dom', '@babel/standalone', 'world-atlas', 'pixi.js',
     'echarts-gl', 'echarts-wordcloud', 'html-to-image', 'jspdf', 'tone', 'fullcalendar',
@@ -68,6 +68,13 @@ async function buildExtras(root, outRoot, build) {
         fs.mkdirSync(path.dirname(path.join(outRoot, file)), { recursive: true });
         fs.writeFileSync(path.join(outRoot, file), source);
     };
+    for (const name of ['three-mesh-bvh', 'three-bvh-csg']) {
+        await bundle(name + '/index.mjs', 'export * from "' + name + '";', { external: name === 'three-bvh-csg'
+            ? ['three', 'three-mesh-bvh'] : ['three'] });
+        // 沿用官方全局入口并兼容常见的 ThreeBvhCsg 拼写。
+        const alias = name === 'three-bvh-csg' ? '\nglobalThis.ThreeBvhCsg = globalThis.ThreBvhCsg;\n' : '';
+        emit(name + '/index.js', read(name + '/build/index.umd.cjs') + alias);
+    }
     // 单文件也保留可读源码和独立脚本边界，使用者可直接替换 p5。
     const languages = Object.fromEntries(['es', 'ko', 'zh', 'hi', 'ja'].map(lang => [
         lang, { translation: JSON.parse(read('p5/translations/' + lang + '/translation.json')) }
@@ -218,6 +225,8 @@ function collectNotices(root) {
         'p5': 'p5.js 1.11.13 — https://p5js.org/copyright/\n'
             + 'Upstream source and build scripts: https://github.com/processing/p5.js/tree/d38a1e3b0f91bae070a0ad26258315198960ca0d\n'
             + 'Pivot modified p5.js on 2026-12-18 to bundle translations, disable remote translation loading and add ES exports to the module entry. The readable library can be replaced independently.',
+        'three-bvh-csg': read('docs/licenses/three-bvh-csg-cdt2d-MIT.txt'),
+        'USDZExporter': read('docs/licenses/fflate-MIT.txt'),
         'lil-gui': read('docs/licenses/lil-gui-MIT.txt'),
         'EXRLoader': credits[0] + '\n\nfflate 0.8.3\n' + read('docs/licenses/fflate-MIT.txt'),
         'mathjs': npm('mathjs/NOTICE') + '\n' + npm('mathjs/lib/browser/math.js.LICENSE.txt')

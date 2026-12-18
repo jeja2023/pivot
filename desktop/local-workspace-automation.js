@@ -8,11 +8,13 @@ const {
     isLocalWorkspaceConnectorTool,
     normalizeWorkspaceGrant,
     normalizeWorkspaceTask,
+    requiresWorkspaceGrant,
     workspaceError
 } = require('../server/services/local-workspace-connector-tools');
-const { runCapabilityWorker } = require('../server/services/agent-capability-worker');
+const { excluded, inspectWorkspaceChecks, runWorkspaceCheck, workspaceSourceDigest } = require('./workspace-check');
 const { applyWorkspaceEdits, readWorkspaceFile } = require('./workspace-edits');
-const { workspaceInstructions } = require('./workspace-instructions');
+const { workspaceInstructions, projectMemory } = require('./workspace-instructions');
+const { withWorkspaceLock, projectPlan, projectState, conflictDetails, resolveConflict, commitWorkspace, mergeReviewed } = require('./workspace-project-state');
 const { changedWorkspacePaths, restoreGitFiles, workspaceDiff } = require('./workspace-git-files');
 const { createWorkspaceRecoverySnapshot, restoreWorkspaceRecoverySnapshot, snapshotRoot } = require('./workspace-recovery-snapshot');
 const {
@@ -26,7 +28,7 @@ const {
 
 const MAX_READ_BYTES = 512 * 1024;
 const MAX_OUTPUT_BYTES = 2 * 1024 * 1024;
-const SAFE_TEXT_EXTENSIONS = new Set(['.c', '.cc', '.cpp', '.cs', '.css', '.go', '.h', '.html', '.java', '.js', '.json', '.jsx', '.md', '.mjs', '.php', '.py', '.rb', '.rs', '.sh', '.sql', '.ts', '.tsx', '.txt', '.vue', '.xml', '.yaml', '.yml']);
+const SAFE_TEXT_EXTENSIONS = new Set(['.c', '.cc', '.cpp', '.cs', '.css', '.go', '.h', '.html', '.java', '.js', '.json', '.jsx', '.md', '.mjs', '.cjs', '.mts', '.cts', '.php', '.py', '.pyi', '.rb', '.rs', '.sh', '.sql', '.ts', '.tsx', '.txt', '.vue', '.xml', '.yaml', '.yml']);
 
 function workspaceAutomationError(message, code = 'LOCAL_WORKSPACE_EXECUTION_FAILED', status = 400) {
     const error = new Error(message);
@@ -201,7 +203,8 @@ async function workspaceSummary(root) {
     try { head = (await runGit(root, ['rev-parse', '--verify', 'HEAD'])).trim(); } catch (_) {}
     const fullStatus = (await runGit(root, ['status', '--porcelain=v1', '--untracked-files=all', '--', '.', ':(exclude).pivot-worktrees'])).split(/\r?\n/).filter(Boolean);
     // revision 只传播由当前已授权桌面端计算的摘要；服务端不会保存路径、文件名或源代码。
-    const revision = crypto.createHash('sha256').update(JSON.stringify({ head, branch, status: fullStatus })).digest('hex');
+    const memory = projectMemory(root, resolvePath)?.digest;
+    const revision = crypto.createHash('sha256').update(JSON.stringify({ head, branch, status: fullStatus, memory })).digest('hex');
     return { rootHint: path.basename(root), branch, head, revision, changedFiles: fullStatus.slice(0, 200), dirty: fullStatus.length > 0 };
 }
 
@@ -216,7 +219,8 @@ function resolveManagedWorktree(root, grant, name) {
     }
     const managedRoot = resolvePath(root, '.pivot-worktrees');
     const target = resolvePath(root, path.posix.join('.pivot-worktrees', name));
-    if (target === managedRoot || !isPathWithin(managedRoot, target) || !fs.existsSync(path.join(target, '.git'))) {
+    if (target === managedRoot || !isPathWithin(managedRoot, target) || path.relative(path.join(root, '.pivot-worktrees', name), target)
+        || !fs.existsSync(path.join(target, '.git'))) {
         throw workspaceAutomationError('指定的受控 Git 工作树不可用。', 'LOCAL_WORKSPACE_WORKTREE_NOT_FOUND', 404);
     }
     return target;
@@ -228,61 +232,31 @@ function prepareManagedWorktreeRoot(root) {
     return resolvePath(root, '.pivot-worktrees');
 }
 
-function workspaceWorkerDefinition(env = process.env) {
-    const image = String(env.PIVOT_AGENT_WORKSPACE_WORKER_IMAGE || '').trim();
-    if (!image) return null;
-    const command = String(env.PIVOT_AGENT_WORKSPACE_WORKER_COMMAND || 'pivot-workspace-runner')
-        .split(',').map(item => item.trim()).filter(Boolean).slice(0, 8);
-    return {
-        image,
-        command,
-        limits: {
-            cpu: Number(env.PIVOT_AGENT_WORKSPACE_WORKER_CPU || 1),
-            memoryMb: Number(env.PIVOT_AGENT_WORKSPACE_WORKER_MEMORY_MB || 1024),
-            timeoutMs: 120000,
-            maxOutputBytes: Number(env.PIVOT_AGENT_WORKSPACE_WORKER_MAX_OUTPUT_BYTES || MAX_OUTPUT_BYTES)
-        }
-    };
-}
-
-async function runWorkspaceTest(root, task, options = {}) {
-    const definitions = {
-        npm_test: ['npm', ['test']],
-        npm_run: ['npm', ['run', ...task.args]],
-        node_test: [process.execPath, ['--test', ...task.args]],
-        python_pytest: [process.platform === 'win32' ? 'python' : 'python3', ['-m', 'pytest', ...task.args]]
-    };
-    const [command, args] = definitions[task.command] || [];
-    if (!command) throw workspaceAutomationError('未登记的受控测试命令。', 'LOCAL_WORKSPACE_TEST_COMMAND_DENIED', 403);
-    const worker = options.workerDefinition;
-    if (!worker) throw workspaceAutomationError('运行代码测试需要已认证的隔离 Capability Worker。', 'LOCAL_WORKSPACE_WORKER_REQUIRED', 503);
-    return await runCapabilityWorker(worker, { version: 1, action: 'workspace_test', command, args, timeoutMs: 120000 }, {
-        env: options.env || process.env,
-        workspaceMount: { source: root, target: '/workspace', readOnly: true }
-    });
-}
-
-async function installWorkspaceDependencies(root, task, options = {}) {
-    const commands = {
-        npm_ci: ['npm', ['ci']],
-        npm_install: ['npm', ['install', '--ignore-scripts']],
-        pip_requirements: [process.platform === 'win32' ? 'python' : 'python3', ['-m', 'pip', 'install', '--requirement', 'requirements.txt']]
-    };
-    const [command, args] = commands[task.command] || [];
-    if (!command) throw workspaceAutomationError('未登记的受控依赖安装命令。', 'LOCAL_WORKSPACE_INSTALL_COMMAND_DENIED', 403);
-    const worker = options.workerDefinition;
-    if (!worker) throw workspaceAutomationError('安装依赖需要已认证的隔离 Capability Worker。', 'LOCAL_WORKSPACE_WORKER_REQUIRED', 503);
-    return await runCapabilityWorker(worker, { version: 1, action: 'workspace_install', command, args, timeoutMs: 120000 }, {
-        env: options.env || process.env,
-        workspaceMount: { source: root, target: '/workspace', readOnly: false }
-    });
-}
-
-async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, workerDefinition, env, onManagedWorktreeCreated, onManagedWorktreeRemoved } = {}) {
+async function runLocalWorkspaceTask(options = {}) {
+    const { toolName, input, grant } = options;
     if (!isLocalWorkspaceConnectorTool(toolName)) throw workspaceAutomationError('不支持的本机代码工作区任务。', 'LOCAL_WORKSPACE_TOOL_INVALID');
     const primaryRoot = resolveWorkspace(grant);
     const task = normalizeWorkspaceTask(toolName, input, normalizeWorkspaceGrant(grant));
+    const name = task.worktreeName || task.name;
+    const record = name && Object.hasOwn(grant.managedWorktrees || {}, name) ? grant.managedWorktrees[name] : null;
+    if (task.action === 'workspace.inspect' && input?.revisionOnly === true) {
+        const target = name ? resolveManagedWorktree(primaryRoot, grant, name) : primaryRoot;
+        return { action: task.action, revision: (await workspaceSummary(target)).revision, worktreeName: name || null };
+    }
+    if ((record?.owner && record.owner !== input?.workspaceOwner) || (record && !record.owner && input?.workspaceOwner && requiresWorkspaceGrant(toolName))) {
+        throw workspaceAutomationError('该工作树属于另一项任务，请使用原任务续跑或创建新工作树。', 'LOCAL_WORKSPACE_TASK_MISMATCH', 403);
+    }
+    const execute = () => executeWorkspaceTask({ ...options, primaryRoot, task, record });
+    return requiresWorkspaceGrant(task.action) ? withWorkspaceLock(primaryRoot, name, execute) : execute();
+}
+
+async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, assertAuthorization, onManagedWorktreeCreated, onManagedWorktreeRemoved, primaryRoot, task, record }) {
     const root = task.worktreeName ? resolveManagedWorktree(primaryRoot, grant, task.worktreeName) : primaryRoot;
+    const state = () => projectState(root, primaryRoot, record, runGit);
+    const confirmed = async details => { await confirm(confirmAction, details); assertAuthorization?.(); signal?.throwIfAborted(); };
+    if (record && task.worktreeName && record.branch && (await runGit(root, ['branch', '--show-current'])).trim() !== record.branch) {
+        throw workspaceAutomationError('受控工作树已切换分支，请先在本机核对。', 'LOCAL_WORKSPACE_BRANCH_CHANGED', 409);
+    }
     if (task.action === 'workspace.restore_snapshot') {
         await confirm(confirmAction, { kind: 'workspace_restore_snapshot', title: '确认恢复工作区快照', message: '将在 Pivot 受控新目录创建恢复副本，不会覆盖原工作区。', workspace: path.basename(root) });
         const recoveryRoot = path.join(snapshotRoot(env || process.env), 'restored', task.targetName);
@@ -294,7 +268,18 @@ async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, wo
     }
     if (task.action === 'workspace.inspect') {
         return { action: task.action, ...await workspaceSummary(root), worktreeName: task.worktreeName || null,
-            instructions: workspaceInstructions(root, task.path, resolvePath) };
+            projectMemory: projectMemory(root, resolvePath), ...(record?.steps ? { plan: (await state()).plan } : {}),
+            checks: inspectWorkspaceChecks(env), instructions: workspaceInstructions(root, task.path, resolvePath) };
+    }
+    if (task.action === 'workspace.analyze') {
+        const project = await state();
+        const analysis = await require('./workspace-project-index').analyzeWorkspace(root, task, { git: runGit, changed: project.files, env, signal });
+        assertAuthorization?.();
+        return { action: task.action, worktreeName: task.worktreeName || null, needsSync: project.needsSync, plan: project.plan, ...analysis };
+    }
+    if (task.action === 'workspace.git_conflicts') return conflictDetails(root, task, runGit, resolvePath, ensureTextFile);
+    if (task.action === 'workspace.git_resolve') {
+        return resolveConflict({ root, task, git: runGit, resolvePath, ensureTextFile, confirm: confirmed, summary: workspaceSummary });
     }
     if (task.action === 'workspace.read') {
         const file = resolvePath(root, task.path);
@@ -365,6 +350,9 @@ async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, wo
                 const workspace = await workspaceSummary(root);
                 const result = { action: task.action, changed, workspace, worktreeName: task.worktreeName || null };
                 if (task.worktreeName) {
+                    if (record?.steps) result.plan = (await state()).plan;
+                    // 大仓库或受保护文件仍可保留原有编辑与恢复能力，缺少摘要的修改不能作为测试通过的依据。
+                    result.sourceDigest = await workspaceSourceDigest(root, runGit, null, changed).catch(() => null);
                     const paths = await changedWorkspacePaths(root, runGit);
                     result.recoverySnapshot = createWorkspaceRecoverySnapshot({
                         root, primaryRoot, worktreeName: task.worktreeName, branch: workspace.branch, head: workspace.head,
@@ -375,16 +363,33 @@ async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, wo
             }
         });
     }
-    if (task.action === 'workspace.install') {
-        await confirm(confirmAction, { kind: 'workspace_install', title: '确认安装隔离依赖', message: `将在认证隔离 Worker 中运行 ${task.command}。`, workspace: path.basename(root) });
-        return { action: task.action, result: await installWorkspaceDependencies(root, task, { workerDefinition: workerDefinition || workspaceWorkerDefinition(env || process.env), env }), workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null };
-    }
-    if (task.action === 'workspace.test') {
-        await confirm(confirmAction, { kind: 'workspace_test', title: '确认运行隔离代码测试', message: `将在认证隔离 Worker 中运行 ${task.command}。`, workspace: path.basename(root) });
-        return { action: task.action, result: await runWorkspaceTest(root, task, { workerDefinition: workerDefinition || workspaceWorkerDefinition(env || process.env), env }), workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null };
+    if (task.action === 'workspace.install' || task.action === 'workspace.test') {
+        const test = task.action === 'workspace.test';
+        const label = [task.command, ...(task.args || [])].join(' ');
+        await confirm(confirmAction, { kind: test ? 'workspace_test' : 'workspace_install',
+            title: test ? '确认运行隔离代码测试' : '确认预检离线依赖',
+            message: `将在本机断网容器的临时副本中运行 ${label}。${task.postgres ? '将启动独立 PostgreSQL 测试库。' : ''}`,
+            workspace: path.basename(root) });
+        const result = await runWorkspaceCheck(root, task, { git: runGit, env, signal, assertAuthorization, resources: input.resources });
+        return { action: task.action, result, workspace: await workspaceSummary(root), worktreeName: task.worktreeName };
     }
     if (task.action === 'workspace.git_status') return { action: task.action, ...await workspaceSummary(root), worktreeName: task.worktreeName || null };
-    if (task.action === 'workspace.git_diff') return { action: task.action, diff: await workspaceDiff(root, task, runGit, SAFE_TEXT_EXTENSIONS), workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null };
+    if (task.action === 'workspace.git_diff') {
+        const digest = async () => task.worktreeName && !task.base ? workspaceSourceDigest(root, runGit).catch(() => null) : null;
+        const before = await digest();
+        const project = task.worktreeName && !task.base ? await state() : null;
+        if (project?.changes.some(change => excluded(change.path))) {
+            throw workspaceAutomationError('存在未纳入检查的受保护文件，请先在本机核对工作树。', 'LOCAL_WORKSPACE_DIFF_PROTECTED', 403);
+        }
+        const diff = await workspaceDiff(root, { ...task, baseline: project?.baseline }, runGit, SAFE_TEXT_EXTENSIONS);
+        const incomplete = project?.changes.some(change => !['A', 'M', 'D'].includes(change.status)
+            || !SAFE_TEXT_EXTENSIONS.has(path.extname(change.path).toLowerCase())
+            || change.untracked && fs.lstatSync(resolvePath(root, change.path)).size > MAX_READ_BYTES);
+        const sourceDigest = before && !incomplete && !/^Binary files .* differ$/m.test(diff) && before === await digest() ? before : null;
+        return { action: task.action, diff, sourceDigest, workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null,
+            ...(project ? { project } : {}),
+            ...(task.worktreeName && !task.base && !sourceDigest ? { warning: '未能确认稳定的检查副本，本次差异仅供查看，请核对仓库大小、链接和并发修改。' } : {}) };
+    }
     if (task.action === 'workspace.git_worktree') {
         if (typeof onManagedWorktreeCreated !== 'function') throw workspaceAutomationError('本机工作树登记通道不可用。', 'LOCAL_WORKSPACE_WORKTREE_REGISTRY_UNAVAILABLE', 409);
         await confirm(confirmAction, { kind: 'git_worktree', title: '确认创建隔离 Git 工作树', message: `将创建分支 ${task.branch} 的隔离工作树。`, workspace: path.basename(root) });
@@ -396,8 +401,10 @@ async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, wo
         try {
             const workspace = await workspaceSummary(target);
             const instructions = workspaceInstructions(target, '.', resolvePath);
-            await onManagedWorktreeCreated({ name: task.name, branch: task.branch, pathHint: path.relative(primaryRoot, target) });
-            return { action: task.action, branch: task.branch, worktreeName: task.name, worktreeHint: path.relative(primaryRoot, target), workspace, instructions };
+            await onManagedWorktreeCreated({ name: task.name, branch: task.branch, pathHint: path.relative(primaryRoot, target),
+                owner: input.workspaceOwner, steps: task.steps });
+            return { action: task.action, branch: task.branch, worktreeName: task.name, worktreeHint: path.relative(primaryRoot, target), workspace, instructions,
+                projectMemory: projectMemory(target, resolvePath), plan: projectPlan(task.steps) };
         } catch (error) {
             try { await runGit(primaryRoot, ['worktree', 'remove', target]); } catch (_) {}
             throw error;
@@ -416,7 +423,33 @@ async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, wo
         }
         return { action: task.action, name: task.name, removed: true, workspace: await workspaceSummary(primaryRoot) };
     }
+    if (task.action === 'workspace.git_sync') {
+        const before = await workspaceSummary(root);
+        const target = (await runGit(primaryRoot, ['rev-parse', '--verify', 'HEAD'])).trim();
+        if (before.dirty) throw workspaceAutomationError('请先提交工作树修改，再同步主工作区提交。', 'LOCAL_WORKSPACE_SYNC_DIRTY', 409);
+        await confirmed({ kind: 'git_sync', title: '确认同步主工作区', message: '将主工作区提交 ' + target + ' 合入并提交到隔离分支 ' + before.branch + '，冲突时暂停。', workspace: path.basename(root) });
+        if ((await workspaceSummary(root)).revision !== before.revision) throw workspaceAutomationError('确认期间工作树已变化，请重新核对。', 'LOCAL_WORKSPACE_SYNC_STALE', 409);
+        let conflicts = [];
+        try { await runGit(root, ['merge', '--no-edit', target]); }
+        catch (error) {
+            conflicts = (await conflictDetails(root, { ...task, path: '.' }, runGit, resolvePath, ensureTextFile)).conflicts;
+            if (!conflicts.length) throw error;
+        }
+        return { action: task.action, worktreeName: task.worktreeName, workspace: await workspaceSummary(root),
+            sourceDigest: conflicts.length ? null : await workspaceSourceDigest(root, runGit), conflicts, requiresResolution: conflicts.length > 0 };
+    }
     if (task.action === 'workspace.git_merge') {
+        if (input.delivery || input.workspaceOwner) {
+            const delivery = input.delivery;
+            const sourceRecord = grant.managedWorktrees?.[delivery?.worktreeName];
+            if (!delivery || task.worktreeName || !sourceRecord || sourceRecord.owner !== input.workspaceOwner || sourceRecord.branch !== task.branch) {
+                throw workspaceAutomationError('请先在本任务内完成检查和独立审查。', 'LOCAL_WORKSPACE_DELIVERY_REQUIRED', 403);
+            }
+            const source = resolveManagedWorktree(primaryRoot, grant, delivery.worktreeName);
+            return withWorkspaceLock(primaryRoot, delivery.worktreeName, () => mergeReviewed({
+                root, source, task, delivery, git: runGit, summary: workspaceSummary, extensions: SAFE_TEXT_EXTENSIONS, confirm: confirmed
+            }));
+        }
         await confirm(confirmAction, { kind: 'git_merge', title: '确认合并 Git 分支', message: `将分支 ${task.branch} 合并到当前工作区。发生冲突时不会自动覆盖。`, workspace: path.basename(root) });
         try {
             const output = await runGit(root, ['merge', '--no-commit', '--no-ff', task.branch]);
@@ -435,10 +468,7 @@ async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, wo
         return { action: task.action, aborted: true, workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null };
     }
     if (task.action === 'workspace.git_commit') {
-        await confirm(confirmAction, { kind: 'git_commit', title: '确认提交 Git 变更', message: `将提交 ${task.paths.length} 个已列出文件：${task.message}`, workspace: path.basename(root), files: task.paths });
-        await runGit(root, ['add', '--', ...task.paths]);
-        const commit = await runGit(root, ['commit', '--only', '--no-verify', '-m', task.message, '--', ...task.paths]);
-        return { action: task.action, paths: task.paths, commit, workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null };
+        return commitWorkspace(root, task, runGit, confirmed, workspaceSummary);
     }
     if (task.action === 'workspace.git_push') {
         await confirm(confirmAction, { kind: 'git_push', title: '确认推送 Git 分支', message: `将向远程 ${task.remote} 推送当前分支。`, workspace: path.basename(root) });
@@ -458,4 +488,4 @@ async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, wo
     throw workspaceError('未实现的本机代码工作区操作。', 'LOCAL_WORKSPACE_TOOL_INVALID');
 }
 
-module.exports = { MAX_READ_BYTES, SAFE_TEXT_EXTENSIONS, installWorkspaceDependencies, resolvePath, resolveWorkspace, runLocalWorkspaceTask, runWorkspaceTest, workspaceAutomationError, workspaceSummary, workspaceWorkerDefinition };
+module.exports = { MAX_READ_BYTES, SAFE_TEXT_EXTENSIONS, resolvePath, resolveWorkspace, runLocalWorkspaceTask, workspaceAutomationError, workspaceSummary };

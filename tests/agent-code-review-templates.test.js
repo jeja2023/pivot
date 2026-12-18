@@ -13,6 +13,10 @@ const { queryOne } = require('../server/db/client');
 const read = { name: 'mcp.7.workspace.read', title: '读取工作区', capabilities: ['filesystem.read_workspace'], risk: 'high', approvalRequired: true, side_effect: false, localWorkspaceConnector: true };
 const catalog = [read,
     { ...read, name: 'mcp.7.workspace.git_diff' },
+    { ...read, name: 'mcp.7.workspace.analyze' },
+    { ...read, name: 'mcp.7.workspace.git_conflicts' },
+    { ...read, name: 'mcp.7.workspace.git_resolve' },
+    { ...read, name: 'mcp.7.workspace.git_sync' },
     { ...read, name: 'workspace.read' },
     { ...read, name: 'mcp.7.workspace.patch' },
     { ...read, name: 'mcp.7.workspace.test' },
@@ -24,7 +28,8 @@ const catalog = [read,
 ];
 
 test('审查模板只允许当前目录的只读连接器动作，保留审批要求', () => {
-    assert.deepEqual(codeReviewToolCatalog(catalog).map(item => item.name), ['mcp.7.workspace.read', 'mcp.7.workspace.git_diff']);
+    assert.deepEqual(codeReviewToolCatalog(catalog).map(item => item.name), ['mcp.7.workspace.read', 'mcp.7.workspace.git_diff',
+        'mcp.7.workspace.analyze', 'mcp.7.workspace.git_conflicts']);
     assert.equal(codeReviewToolCatalog([]).length, 0);
     assert.throws(() => getCodeReviewTemplate('../code-review'), /不存在/);
     for (const template of listCodeReviewTemplates()) {

@@ -25,6 +25,12 @@
         'loaders/FontLoader.js',
         'loaders/OBJLoader.js',
         'loaders/STLLoader.js',
+        'loaders/PLYLoader.js',
+        'exporters/GLTFExporter.js',
+        'exporters/OBJExporter.js',
+        'exporters/STLExporter.js',
+        'exporters/PLYExporter.js',
+        'exporters/USDZExporter.js',
         'loaders/SVGLoader.js',
         'loaders/RGBELoader.js',
         'loaders/HDRLoader.js',
@@ -62,6 +68,14 @@
         {
             id: 'p5', name: 'p5.js', category: '创意编程', aliases: ['p5.js', 'p5js'],
             global: 'p5/p5.js', esm: 'p5/p5.mjs'
+        },
+        {
+            id: 'three-mesh-bvh', name: 'MeshBVH', category: '三维空间查询',
+            global: 'three-mesh-bvh/index.js', esm: 'three-mesh-bvh/index.mjs', requires: 'three'
+        },
+        {
+            id: 'three-bvh-csg', name: 'Three BVH CSG', category: '三维布尔运算',
+            global: 'three-bvh-csg/index.js', esm: 'three-bvh-csg/index.mjs', requires: 'three-mesh-bvh'
         },
         {
             id: 'three', name: 'Three.js', category: '3D / WebGL',

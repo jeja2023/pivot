@@ -9,6 +9,7 @@ const REASONS = Object.freeze({
     verification_not_recorded: '未记录交付核验报告'
 });
 const RULES = Object.freeze({ final_answer_non_empty: '未生成有效答案', evidence: '缺少可核验来源', required_phrase: '缺少要求的内容',
+    workspace_checks: '工作区检查未通过', verification_evidence: '核验证据不完整',
     forbidden_phrase: '包含禁止的内容', min_length: '答复长度不足', valid_json: '结果不是有效JSON', output_schema: '结果结构不符合要求',
     artifact_required: '尚未生成要求的文件', required_artifact: '缺少指定文件', deliverables_verified: '交付内容未通过独立核验', knowledge_sources_current: '资料来源已失效' });
 module.exports = { verificationReasonLabel: code => REASONS[code] || RULES[code] || '交付核验未通过' };

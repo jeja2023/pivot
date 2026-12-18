@@ -30,7 +30,7 @@ function operationKeyFor({ run, tool, input, context = {} }) {
 function isWorkspaceMutation(tool = {}, input = {}) {
     const name = String(tool.name || '').trim();
     if (name === 'terminal.runtime') return ['write', 'exec'].includes(String(input.action || 'exec').toLowerCase());
-    return requiresWorkspaceGrant(name) && !name.endsWith('workspace.test');
+    return requiresWorkspaceGrant(name) && !/workspace\.(?:test|install)$/.test(name);
 }
 
 function lifecycleHookPayload(payload = {}, context = {}) {

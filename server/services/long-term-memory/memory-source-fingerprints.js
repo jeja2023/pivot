@@ -155,7 +155,7 @@ async function resolveAuthorizedWorkspaceSource(user, input = {}, deps = {}) {
     const deviceId = await (deps.resolveConnectorDeviceForTool || connector.resolveConnectorDeviceForTool)(
         user, 'workspace.inspect', { deviceId: input.deviceId || input.device_id }, 'local_workspace'
     );
-    const result = await (deps.executeConnectorTool || connector.executeConnectorTool)('workspace.inspect', { deviceId, worktreeName }, user);
+    const result = await (deps.executeConnectorTool || connector.executeConnectorTool)('workspace.inspect', { deviceId, worktreeName }, user, { revisionOnly: true });
     const revision = lifecycle.workspaceResultRevision(result);
     if (!revision) throw sourceReviewError('受控工作区快照缺少版本摘要，不能作为记忆来源。', 'MEMORY_WORKSPACE_REVISION_REQUIRED', 422);
     const sourceRef = lifecycle.workspaceMemorySourceReference(deviceId, worktreeName);

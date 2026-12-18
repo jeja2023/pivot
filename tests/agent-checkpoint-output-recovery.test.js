@@ -55,6 +55,17 @@ test('oversized completed tool checkpoints replay the full CAS-backed output', a
         });
         assert.equal(replay.replay, true);
         assert.deepEqual(replay.output, output);
+        const patch = { operationKey: operationKey + '-patch', toolName: 'mcp.0.workspace.patch', stepIndex: 2,
+            input: { worktreeName: 'large', changes: [{ path: 'api.js', op: 'create', content: 'a'.repeat(130000) }] }, user };
+        await beginAgentToolCheckpoint(runId, patch);
+        const receipt = { action: 'workspace.patch', worktreeName: 'large', changed: [{ path: 'api.js' }] };
+        await completeAgentToolCheckpoint(patch.operationKey, receipt, { user });
+        assert.deepEqual((await beginAgentToolCheckpoint(runId, patch)).output, receipt);
+        const resume = await require('../server/services/agent-checkpoints').buildAgentResumeContext(runId);
+        assert.equal(resume.observations.find(item => item.tool === patch.toolName).input.contentOmitted, true);
+        assert.equal(resume.observations.at(-1).output.trees[0].worktreeName, 'large');
+        patch.input.changes[0].content = 'b'.repeat(130000);
+        await assert.rejects(beginAgentToolCheckpoint(runId, patch), { code: 'AGENT_OPERATION_INPUT_MISMATCH' });
     } finally {
         await execute('DELETE FROM agent_runs WHERE id = ?', [runId]);
         if (previousCasRoot === undefined) delete process.env.PIVOT_ARTIFACT_CAS_DIR;

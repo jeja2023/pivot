@@ -328,8 +328,7 @@
                     return before + '<script' + attrs + '>' + body + closing;
                 }
                 if (lib.global !== resolved.rel) return undefined;
-                if (loaded.has(lib.id) && ['gsap', 'p5'].includes(lib.id)) return '';
-                if (loaded.has(lib.id) && ['prismjs', 'vis-timeline'].includes(lib.id)) return '';
+                if (loaded.has(lib.id) && ['gsap', 'p5', 'prismjs', 'vis-timeline', 'three', 'three-mesh-bvh', 'three-bvh-csg'].includes(lib.id)) return '';
                 const css = ['prismjs', 'vis-timeline', '@tabler/icons'].includes(lib.id) ? requireStyle(lib.id) : '';
                 const before = css + (lib.requires ? requireGlobal(lib.requires) : '');
                 loaded.add(lib.id);
@@ -756,7 +755,10 @@
             moduleSpecifiers.set(spec, resolved);
             const dependency = resolved.id === 'three' && resolved.rel.startsWith('three/addons/')
                 ? 'three' : resolved.requires || LIBRARY_BY_ALIAS.get(resolved.id)?.requires;
-            if (dependency) moduleSpecifiers.set(dependency, resolveOfflineLibraryUrl(dependency, { mode: 'module', assetBase }));
+            // CSG、空间索引和各扩展必须使用同一份 Three.js 实例。
+            if (dependency && !moduleSpecifiers.has(dependency)) {
+                includeModule(dependency, resolveOfflineLibraryUrl(dependency, { mode: 'module', assetBase }));
+            }
         };
 
         // 1. 收集所有需要通过 importmap data: URI 提供的 ESM 模块（含 three/addons/... 具体子路径）
