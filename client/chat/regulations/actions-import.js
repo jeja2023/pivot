@@ -253,6 +253,7 @@
                         const stopBtn = document.getElementById('regulations-ai-stop-btn');
                         const history = state.aiTurns.filter(turn => !turn.streaming).slice(-4).map(turn => ({ question: turn.question, answer: turn.answer }));
                         const model = getRegulationsSelectedModelId() || undefined;
+                        const thinkingEffort = window.Pivot.legacy.PivotAppModels?.getSelectedThinkingEffort?.('regulations', modelSelector || 'regulations-ai-model') || undefined;
                         const scope = document.getElementById('regulations-ai-scope')?.value || state.aiScope;
                         state.aiScope = scope === 'document' && state.detail?.document?.id ? 'document' : 'library';
                         const documentId = state.aiScope === 'document' ? state.detail?.document?.id : undefined;
@@ -265,6 +266,7 @@
                             candidateLimit: 120,
                             history,
                             model,
+                            thinkingEffort,
                             documentId,
                             versionId,
                             articleIds,

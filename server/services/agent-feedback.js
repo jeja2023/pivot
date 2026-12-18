@@ -136,13 +136,6 @@ async function recordAgentRunOutcome(runId, status, options = {}) {
     if (metadata.automaticExecution) {
         const { recordRunOutcome } = require('../repositories/chat-conversation-turns');
         await recordRunOutcome(run.id, { status, verified: verificationPassed, learnedSkillAuto: metadata.learnedSkillAuto === true, totalTokens: Number(run.total_tokens || 0), durationMs: Math.max(0, Date.parse(run.completed_at || new Date()) - Date.parse(run.created_at)) });
-        const outcomeIds = new Set([metadata.automaticExecution.decisionId, metadata.automaticExecution.intentDecisionId].filter(Boolean));
-        for (const decisionId of outcomeIds) require('./decision-observability').recordDecisionOutcome({
-            id: `run_outcome_${require('node:crypto').createHash('sha256').update(`${run.id}:${status}:${decisionId}`).digest('hex')}`,
-            decisionId, source: 'runtime', eventType: 'execution', status: verificationPassed ? 'success' : 'failure',
-            reasonCode: verificationPassed ? 'delivery_verified' : 'delivery_not_verified', resultReference: run.id,
-            metadata: verificationPassed ? {} : { verification: require('./task-verification-details').verificationDetails(metadata.taskVerification) }
-        });
     }
     let failures = [];
     let successfulToolCalls = 0;

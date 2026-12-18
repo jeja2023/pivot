@@ -9,6 +9,7 @@ const { recordAgentEvent } = require('./agent-event-log');
 const { summarizeToolExecutionPlan } = require('./agent-tool-execution-plan');
 const { buildAgentAuditFields } = require('./agent-step-context');
 const { issueToolExecutionGrant } = require('./agent-execution-grant');
+const { requiresWorkspaceGrant } = require('./local-workspace-connector-tools');
 const { registerExecutionGrant } = require('./agent-execution-grant-ledger');
 const { beginPreviewTaskEffect, recordPreviewTaskEffect, stageDeferredToolEffect } = require('./agent-task-effect-executor');
 const { invokeAgentLifecycleHooks } = require('./agent-lifecycle-hooks');
@@ -29,10 +30,7 @@ function operationKeyFor({ run, tool, input, context = {} }) {
 function isWorkspaceMutation(tool = {}, input = {}) {
     const name = String(tool.name || '').trim();
     if (name === 'terminal.runtime') return ['write', 'exec'].includes(String(input.action || 'exec').toLowerCase());
-    return new Set([
-        'workspace.patch', 'workspace.install', 'workspace.git_worktree', 'workspace.git_worktree_remove',
-        'workspace.git_merge', 'workspace.git_abort_merge', 'workspace.git_commit', 'workspace.git_push', 'workspace.git_pr'
-    ]).has(name);
+    return requiresWorkspaceGrant(name) && !name.endsWith('workspace.test');
 }
 
 function lifecycleHookPayload(payload = {}, context = {}) {

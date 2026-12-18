@@ -204,13 +204,16 @@ test('运行中改为只规划立即暂停并收回能力，旧调度快照不�
     assert.ok(plan.policy.reasonCodes.includes('conversation_capability_scope'));
 });
 
-test('执行指标的首字时延与模型开销可查询，用户不能读取其他账号的指标', async () => {
+test('会话回合独立保存首字时延与模型开销，执行范围仍受账号限制', async () => {
     const { user, sessionId } = await fixture('execution-metrics');
     const turn = await ledger.claimTurn({ userId: user.id, sessionId, requestKey: 'metrics-check', inputHash: 'c'.repeat(64), content: '普通问题', modelId: null });
-    await ledger.updateTurn(turn, { decision: { action: 'direct_answer', policyVersion: 'metrics-test', durationMs: 1 }, outcome: { firstContentMs: 12, routerModelCalls: 0, totalTokens: 20 } });
-    const rows = await ledger.getExecutionMetrics(user.id);
-    assert.ok(rows.some(row => row.policy_version === 'metrics-test' && Number(row.p95_first_content_ms) === 12 && Number(row.router_model_calls) === 0));
-    assert.equal((await ledger.getExecutionMetrics(Number(user.id) + 99999)).length, 0);
+    await ledger.updateTurn(turn, { decision: { action: 'direct_answer', policyVersion: 'metrics-test', decisionId: 'legacy', intentDecisionId: 'legacy-intent', durationMs: 1 }, outcome: { firstContentMs: 12, routerModelCalls: 0, totalTokens: 20 } });
+    const row = await queryOne('SELECT decision, outcome FROM chat_conversation_turns WHERE id=? AND user_id=?', [turn.id, user.id]);
+    assert.equal(row.decision.action, 'direct_answer');
+    assert.equal('decisionId' in row.decision, false);
+    assert.equal('intentDecisionId' in row.decision, false);
+    assert.equal(row.outcome.firstContentMs, 12);
+    assert.equal(row.outcome.totalTokens, 20);
     assert.equal(await ledger.currentExecutionScope('not-owned', Number(user.id) + 99999), null);
     await ledger.releaseTurn(turn);
 });

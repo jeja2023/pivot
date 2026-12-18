@@ -464,6 +464,7 @@ const {
             const plannerContextConfig = {
                 ...(parseJsonObject(run.context_config) || {}),
                 ...plannerChatContext,
+                workspaceAvailable: toolList.some(tool => tool.localWorkspaceConnector === true),
                 agentProfileContext: getRunMetadata(run).agentProfileContext || '',
                 feedbackSignals: getRunMetadata(run).feedbackSignals || null,
                 projectContextPack: runtimeMetadata.projectContextPack,

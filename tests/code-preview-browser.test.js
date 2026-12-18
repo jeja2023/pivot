@@ -43,8 +43,9 @@ async function fixture(run) {
     app.get('/', (_req, res) => res.send(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
         <link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.shell.css">
         ${['/common/vendor/marked.min.js', '/common/vendor/purify.min.js', '/chat/pivot-core.js', '/chat/safe-html.js', '/common/code-formats.js',
-        '/common/sandbox-preview-telemetry.js', '/common/sandbox-offline-runtime.js', '/chat/render-code-preview.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js'].map(src => `<script defer src="${src}"></script>`).join('')}
-        </head><body>${inputPromptMarkup}<main class="text-body" id="answer"></main><p id="notice"></p></body></html>`));
+        '/common/sandbox-edition.js', '/common/sandbox-library-catalog.js', '/common/sandbox-office.js', '/common/sandbox-delivery.js', '/common/sandbox-preview-telemetry.js', '/common/sandbox-offline-runtime.js', '/chat/render-code-preview.js', '/chat/artifact-renderer.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js'].map(src => `<script defer src="${src}"></script>`).join('')}
+        </head><body><div id="confirm-container" class="hidden"><h2 id="confirm-title"></h2><p id="confirm-message"></p>
+            <button id="confirm-ok-btn">确认</button><button id="modal-confirm-cancel">取消</button></div>${inputPromptMarkup}<main class="text-body" id="answer"></main><p id="notice"></p></body></html>`));
     app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
     const service = app.listen(0, '127.0.0.1'); await new Promise(resolve => service.once('listening', resolve));
     const browser = await chromium.launch({ headless: true });
@@ -572,4 +573,337 @@ test('离线沙箱播放交互（100vh/innerHeight 舞台叠字幕与视口裁�
     await page.waitForTimeout(300);
     const afterLockedHeight = await page.locator('.code-preview-stage').evaluate(el => el.clientHeight);
     assert.equal(afterLockedHeight, beforeLockedHeight, '视口锁定舞台在播放越界动画元素时不得改变舞台高度');
+}));
+
+// 新增库必须同时通过实际隔离页和 file: 单文件验证。
+async function verifySandboxPair(page, source, check) {
+    const outbound = [];
+    const errors = [];
+    const observe = target => {
+        target.on('pageerror', error => errors.push(error.message.slice(0, 220)));
+        target.on('request', request => {
+            if (/^https?:/.test(request.url()) && !request.url().startsWith(new URL(page.url()).origin + '/')) outbound.push(request.url());
+        });
+    };
+    observe(page);
+    await show(page, 'html', source);
+    await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    const frame = page.frameLocator('.code-preview-frame-interactive');
+    const offlinePage = await page.context().newPage();
+    const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'pivot-sandbox-pair-'));
+    try {
+        await check(frame);
+        const [download] = await Promise.all([
+            page.waitForEvent('download'), clickCodeMoreItem(page, '[data-code-sandbox="download-offline"]')
+        ]);
+        const filename = path.join(directory, 'demo.html');
+        await download.saveAs(filename);
+        observe(offlinePage);
+        await offlinePage.route('http://**/*', route => route.abort());
+        await offlinePage.route('https://**/*', route => route.abort());
+        await offlinePage.goto(pathToFileURL(filename).href);
+        await check(offlinePage);
+        assert.deepEqual(outbound, []);
+        assert.deepEqual(errors, []);
+    } catch (error) {
+        error.message += '，页面错误：' + errors.join('、') + ' ' + await page.locator('.code-preview-banner').first().textContent();
+        throw error;
+    } finally {
+        await offlinePage.close();
+        await fs.rm(directory, { recursive: true, force: true });
+    }
+}
+
+test('新增离线库支持经典 JSX 与模块 JSX、React Hooks 和客户端入口', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    await verifySandboxPair(page, `<div id="a"></div><div id="b"></div>
+        <script type="text/babel">
+            const Counter = () => {const [n,set] = React.useState(0);return <button onClick={()=>set(n+1)}>{n}</button>};
+            ReactDOM.createRoot(document.getElementById("a")).render(<Counter/>);
+        </script>
+        <script data-type="module" type="text/jsx">
+            import { useState } from 'react';
+            import { jsx } from 'react/jsx-runtime';
+            import { createRoot } from 'react-dom/client';
+            function Demo(){ const [n,set]=useState(2);return <button onClick={()=>set(n+1)}>{n}</button> }
+            createRoot(document.getElementById("b")).render(jsx(Demo,{}));
+        </script>`, async view => {
+        for (const [id, value] of [['a', '1'], ['b', '3']]) {
+            const button = view.locator('#' + id + ' button');
+            await button.click({ timeout: 8000 });
+            assert.equal(await button.textContent(), value);
+        }
+    });
+}));
+
+test('新增离线库支持底图数据、控制面板、三维扩展与二维引擎', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    await verifySandboxPair(page, `<div id="stage"></div><output></output>
+        <script src="d3"></script><script src="topojson-client"></script>
+        <script type="module">
+            import GUI from 'lil-gui';
+            import { ArcballControls } from 'three/addons/controls/ArcballControls.js';
+            import { MTLLoader } from 'three/addons/loaders/MTLLoader.js';
+            import { EXRLoader } from 'three/addons/loaders/EXRLoader.js';
+            import { GPUComputationRenderer } from 'three/addons/misc/GPUComputationRenderer.js';
+            import * as SkeletonUtils from 'three/addons/utils/SkeletonUtils.js';
+            import Konva from 'konva';
+            import { Container } from 'pixi.js';
+            import { evaluate } from 'mathjs';
+            import { Frequency } from 'tone';
+            import { toPng } from 'html-to-image';
+            const params={n:1};new GUI().add(params,'n',0,10).setValue(3);
+            const atlas=await d3.json('https://cdn.jsdelivr.net/npm/world-atlas@2/countries-110m.json');
+            const features=topojson.feature(atlas,atlas.objects.countries).features;
+            const stage=new Konva.Stage({container:'stage',width:20,height:20});
+            stage.add(new Konva.Layer());
+            const valid=[ArcballControls,MTLLoader,EXRLoader,GPUComputationRenderer,SkeletonUtils.clone,toPng].every(x=>typeof x==='function');
+            document.querySelector('output').textContent=[features.length>150,params.n,valid,new Container().children.length,evaluate('3*7'),Frequency('A4').toFrequency(),stage.width()].join('/');
+        </script>`, async view => {
+        assert.equal(await view.locator('output:not(:empty)').textContent({ timeout: 9000 }), 'true/3/true/0/21/440/20');
+    });
+}));
+
+test('新增离线库支持图表插件、日历、数学计算和媒体全局入口', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    await verifySandboxPair(page, `<output></output><canvas></canvas><div id="cal"></div><div id="word"></div>
+        <script src="chartjs-plugin-datalabels"></script><script src="chartjs-plugin-annotation"></script>
+        <script src="echarts-wordcloud"></script><script src="echarts-gl"></script>
+        <script src="fullcalendar"></script><script src="mathjs"></script><script src="tone"></script>
+        <script src="pixi.js"></script><script src="konva"></script><script src="lil-gui"></script>
+        <script>
+            Chart.register(ChartDataLabels);
+            const chart = new Chart(document.querySelector('canvas'), {type:'bar',data:{labels:['甲'],datasets:[{data:[2]}]},options:{responsive:false,animation:false}});
+            const word = echarts.init(document.querySelector('#word'),null,{width:300,height:160});
+            word.setOption({series:[{type:'wordCloud',data:[{name:'测试',value:1}]}]});
+            new FullCalendar.Calendar(document.querySelector('#cal'), {initialView:'dayGridMonth'}).render();
+            const libs=[lil.GUI,Konva.Stage,PIXI.Container,Tone.Synth,echarts.SeriesModel.getClass('series','surface')];
+            document.querySelector('output').textContent=[chart.isPluginEnabled('datalabels'),chart.isPluginEnabled('annotation'),!!document.querySelector('.fc-daygrid-day'),word.getOption().series[0].type,math.evaluate('2^3'),libs.every(x=>typeof x==='function')].join('/');
+        </script>`, async view => {
+        assert.equal(await view.locator('output:not(:empty)').textContent({ timeout: 9000 }), 'true/true/true/wordCloud/8/true');
+    });
+}));
+
+test('新增离线库导出图片和 PDF 需要宿主确认且撤销后不能下载', { timeout: 45000 }, async () => fixture(async ({ page }) => {
+    await show(page, 'html', `<button id="png" disabled>图片</button><button id="pdf" disabled>文档</button>
+        <script src="html-to-image"></script><script src="jspdf"></script>
+        <script>
+            document.getElementById('png').onclick=async()=>PivotExport.save(await htmlToImage.toBlob(document.getElementById('png')),'图片.png');
+            document.getElementById('pdf').onclick=()=>new jspdf.jsPDF().save('报告.pdf');
+            document.getElementById('png').disabled=false;
+            document.getElementById('pdf').disabled=false;
+        </script>`);
+    await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    const frame = page.frameLocator('.code-preview-frame-interactive');
+    const downloads = [];
+    page.on('download', item => downloads.push(item.suggestedFilename()));
+    await frame.locator('#png').click();
+    await page.locator('#confirm-ok-btn').waitFor({ timeout: 5000 });
+    assert.deepEqual(downloads, []);
+    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#confirm-ok-btn').click()]);
+    assert.equal(download.suggestedFilename(), '图片.png');
+    await page.waitForTimeout(1050);
+    await frame.locator('#pdf').click();
+    await page.locator('#confirm-ok-btn').waitFor({ timeout: 5000 });
+    assert.match(await page.locator('#confirm-message').textContent(), /报告\.pdf/);
+    await page.evaluate(() => { window.Pivot.legacy.currentUser = { id: 2 }; });
+    await page.locator('#confirm-ok-btn').click();
+    await page.waitForTimeout(200);
+    assert.deepEqual(downloads, ['图片.png']);
+}));
+
+test('新增离线库支持交互空间的 JSX 默认组件，运行前仅显示源码', { timeout: 30000 }, async () => fixture(async ({ page }) => {
+    await page.evaluate(() => {
+        new window.Pivot.ArtifactRenderer().render('#answer', {
+            type: 'react',
+            content: 'import { useState } from "react";\nexport default function Demo(){const [v,set]=useState(1);return <button onClick={()=>set(v+1)}>{v}</button>}'
+        }, { showToolbar: false });
+    });
+    assert.equal(await page.locator('#answer iframe').count(), 0);
+    await page.getByRole('button', { name: '离线沙箱运行' }).click();
+    const control = page.frameLocator('.pivot-artifact-iframe').locator('#root button');
+    await control.click({ timeout: 8000 });
+    assert.equal(await control.textContent(), '2');
+}));
+
+test('扩展兼容库在沙箱和单文件中渲染图表、画板、图标、高亮与截图', { timeout: 90000 }, async () => fixture(async ({ page }) => {
+    await verifySandboxPair(page, `<output></output><div id="shot">内容</div><i class="ti ti-home"></i>
+        <canvas id="board" width="60" height="40"></canvas><div id="plot"></div><div id="line"></div>
+        <script src="https://cdn.plot.ly/plotly-2.35.2.min.js"></script>
+        <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3/dist/tabler-icons.min.css">
+        <script src="https://cdnjs.cloudflare.com/ajax/libs/fabric.js/5.3.0/fabric.min.js"></script>
+        <script src="prismjs"></script><script src="html2canvas"></script><script src="htm"></script>
+        <script src="https://unpkg.com/vis-timeline/standalone/umd/vis-timeline-graph2d.min.js"></script>
+        <script>
+        (async () => {
+            const board=new fabric.StaticCanvas('board'); board.add(new fabric.Rect({width:12,height:20}));
+            const syntax=Prism.highlight('a = 1',Prism.languages.python,'python');
+            const list=new vis.DataSet([{id:1,content:'事件',start:'2026-01-01'}]);
+            const timeline=new vis.Timeline(document.getElementById('line'),list,{height:100});
+            await Plotly.newPlot('plot',[{type:'scatter',x:[1,2],y:[2,3]}],{width:300,height:180},{displayModeBar:false});
+            const canvas=await html2canvas(document.getElementById('shot'),{logging:false});
+            const mask=getComputedStyle(document.querySelector('.ti'), '::before').maskImage;
+            document.querySelector('output').textContent=[board.size(),syntax.includes('token'),timeline.itemsData.length,
+                !!document.querySelector('#plot .scatterlayer'),canvas.width>0,mask.startsWith('url('),typeof htm].join('/');
+        })().catch(e=>{document.querySelector('output').textContent=e.message});
+        </script>`, async view => {
+        assert.equal(await view.locator('output:not(:empty)').textContent({ timeout: 14000 }), '1/true/1/true/true/true/function');
+    });
+}));
+
+const officeExample = `<output></output><button id="xlsx">导出工作簿</button>
+<button id="docx">导出文档</button><button id="pptx">导出演示</button><button id="sheet">导出表</button>
+<script src="exceljs"></script><script src="xlsx"></script><script src="read-excel-file"></script>
+<script src="write-excel-file"></script><script src="docx"></script><script src="pptxgenjs"></script>
+<script src="file-saver"></script>
+<script>
+(async () => {
+    const book = new ExcelJS.Workbook();
+    const tab = book.addWorksheet('示例');
+    tab.addRow(['名称','数量']); tab.addRow(['示例',42]);
+    const binary = await book.xlsx.writeBuffer();
+    const rows = await readXlsxFile(binary);
+    const sheet = XLSX.read(binary,{type:'array'});
+    const light = await writeXlsxFile([[{type:String,value:'离线'}]]).toBlob();
+    const again = new ExcelJS.Workbook();
+    await again.xlsx.load(await light.arrayBuffer());
+    const doc = new docx.Document({sections:[{children:[new docx.Paragraph('离线文档')]}]});
+    const slides = new PptxGenJS(); slides.addSlide().addText('离线演示',{x:1,y:1,w:5,h:1});
+    const presentation = await slides.write({outputType:'blob'});
+    const word = await docx.Packer.toBlob(doc);
+    document.querySelector('#xlsx').onclick=()=>saveAs(new Blob([binary]), '工作簿.xlsx');
+    document.querySelector('#docx').onclick=()=>PivotExport.save(word, '文档.docx');
+    document.querySelector('#pptx').onclick=()=>PivotExport.save(presentation, '演示.pptx');
+    document.querySelector('#sheet').onclick=()=>XLSX.writeFile(sheet,'数据.xlsx');
+    document.querySelector('output').textContent=[rows[1][1],sheet.Sheets['示例'].B2.v,
+        again.worksheets[0].getCell('A1').value,word.size>1000,presentation.size>1000].join('/');
+})().catch(e=>{document.querySelector('output').textContent=e.message});
+</script>`;
+
+test('办公兼容库跨库读写并在宿主确认后下载 XLSX、DOCX、PPTX', { timeout: 90000 }, async () => fixture(async ({ page }) => {
+    const JSZip = require('jszip');
+    await verifySandboxPair(page, officeExample, async view => {
+        assert.equal(await view.locator('output:not(:empty)').textContent({ timeout: 15000 }), '42/42/离线/true/true');
+        for (const [id, name, part] of [
+            ['xlsx','工作簿.xlsx','xl/workbook.xml'], ['sheet','数据.xlsx','xl/workbook.xml'],
+            ['docx','文档.docx','word/document.xml'], ['pptx','演示.pptx','ppt/presentation.xml']
+        ]) {
+            const embedded = typeof view.waitForEvent !== 'function';
+            const owner = embedded ? page : view;
+            const action = view.locator('#' + id);
+            if (embedded) {
+                await action.click({ timeout: 5000 });
+                await page.locator('#confirm-ok-btn').waitFor({ timeout: 5500 }).catch(async error => {
+                    throw new Error(name + ' 未出现确认框，' + await page.locator('#notice').textContent(), { cause: error });
+                });
+            }
+            const [file] = await Promise.all([
+                owner.waitForEvent('download', { timeout: 10000 }),
+                (embedded ? page.locator('#confirm-ok-btn') : action).click({ timeout: 5000 })
+            ]);
+            assert.equal(file.suggestedFilename(), name);
+            const bytes = await fs.readFile(await file.path());
+            const archive = await JSZip.loadAsync(bytes);
+            assert.ok(archive.file(part));
+            if (id === 'xlsx') {
+                const XLSX = require('@e965/xlsx');
+                assert.equal(XLSX.read(bytes).Sheets['示例'].B2.v, 42);
+            }
+            if (embedded) await page.waitForTimeout(1050);
+        }
+    });
+}));
+
+test('办公兼容库的 ESM 入口保留默认导出与命名导出', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    await verifySandboxPair(page, `<output></output><script type="module">
+        import ExcelJS, {Workbook} from 'exceljs';
+        import * as XLSX from 'xlsx';
+        import {Document, Packer} from 'docx';
+        import PptxGenJS from 'pptxgenjs';
+        import write from 'write-excel-file/browser';
+        import { readSheet } from 'read-excel-file/browser';
+        import { saveAs } from 'file-saver';
+        import { Rect } from 'fabric';
+        import html2canvas from 'html2canvas';
+        import htm from 'htm';
+        import { Timeline } from 'vis-timeline';
+        import Prism from 'prismjs';
+        const data = await write([[{type:Number,value:63}]]).toBlob();
+        const rows = await readSheet(data);
+        const supported = [Workbook, XLSX.read, Document, Packer.toBlob, PptxGenJS, saveAs, Rect, html2canvas, htm, Timeline, Prism.highlight];
+        document.querySelector('output').textContent=[Workbook===ExcelJS.Workbook,rows[0][0],supported.every(x=>typeof x==='function')].join('/');
+    </script>`, async view => {
+        assert.equal(await view.locator('output:not(:empty)').textContent({ timeout: 13000 }), 'true/63/true');
+    });
+}));
+
+test('办公导出拒绝伪造格式、超限目录、宏和不匹配的文档部件', { timeout: 45000 }, async () => fixture(async ({ page }) => {
+    const JSZip = require('jszip');
+    const type = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
+    const archive = async (part, extra, documentType = type) => {
+        const zip = new JSZip();
+        zip.file('_rels/.rels', '<Relationships><Relationship Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="xl/workbook.xml"/></Relationships>');
+        zip.file('[Content_Types].xml', '<Types><Override PartName="/xl/workbook.xml" ContentType="' + documentType + '.main+xml"/></Types>');
+        zip.file('xl/workbook.xml', part);
+        if (extra) zip.file(extra, '无效部件');
+        return zip.generateAsync({ type: 'nodebuffer', compression: 'DEFLATE' });
+    };
+    const sample = await archive('<workbook/>');
+    const check = data => page.evaluate(async ({ bytes, type }) => {
+        const file = new Blob([new Uint8Array(bytes)], { type });
+        return window.Pivot.moduleApi('chat.sandboxOffice').validate(file, 'xlsx');
+    }, { bytes: Array.from(data), type });
+    assert.equal(await check(sample), true);
+    const tooMany = Buffer.from(sample);
+    tooMany.writeUInt16LE(3000, tooMany.length - 14);
+    tooMany.writeUInt16LE(3000, tooMany.length - 12);
+    const cases = [
+        Buffer.from('PK\x03\x04普通压缩文件'),
+        tooMany,
+        await archive('<document/>'),
+        await archive('<workbook/>', 'xl/vbaProject.bin'),
+        await archive('<workbook/>', 'xl/embeddings/object.dat'),
+        await archive('<workbook/>', 'xl/../data.xml'),
+        await archive('<workbook/>', '', 'application/vnd.ms-excel.sheet.macroEnabled')
+    ];
+    for (const data of cases) assert.equal(await check(data), false);
+}));
+
+test('动画库的经典入口在隔离页和独立文件中绘制 p5 画布并运行 GSAP 插件', { timeout: 90000 }, async () => fixture(async ({ page }) => {
+    const source = `<output></output><div id="block">演示</div>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/gsap/3.12.5/ScrollTrigger.min.js"></script>
+    <script src="gsap/Flip"></script>
+    <script src="https://cdn.jsdelivr.net/npm/p5@1.11.13/lib/p5.min.js"></script>
+    <script>
+    function setup() {
+        createCanvas(90,60);
+        noLoop();
+        background(42);
+        gsap.registerPlugin(ScrollTrigger, Flip);
+        gsap.timeline({paused:true}).to('#block',{x:25,duration:1}).progress(1);
+        document.querySelector('output').textContent=[width,height,get(1,1)[0],gsap.getProperty('#block','x'),typeof ScrollTrigger.create,typeof Flip.getState].join('/');
+    }
+    </script>`;
+    await verifySandboxPair(page, source, async view => {
+        assert.equal(await view.locator('output:not(:empty)').textContent({ timeout: 18000 }), '90/60/42/25/function/function');
+    });
+}));
+
+test('动画库模块共享 GSAP 实例，p5 支持构造器模式', { timeout: 90000 }, async () => fixture(async ({ page }) => {
+    const source = `<output></output><script type="module">
+        import p5 from 'p5';
+        import gsap, {MotionPathPlugin as core} from 'gsap';
+        import MotionPathPlugin from 'gsap/MotionPathPlugin';
+        import { DrawSVGPlugin } from 'https://esm.sh/gsap@3.15.1/DrawSVGPlugin';
+        gsap.registerPlugin(MotionPathPlugin, DrawSVGPlugin);
+        new p5(sketch => {
+            sketch.setup=()=>{
+                sketch.createCanvas(76,50);
+                sketch.noLoop();
+                const item={x:0};
+                gsap.to(item,{x:12,duration:1,paused:true}).progress(1);
+                document.querySelector('output').textContent=[sketch.width,item.x,core===MotionPathPlugin,typeof DrawSVGPlugin.getLength].join('/');
+            };
+        });
+    </script>`;
+    await verifySandboxPair(page, source, async view => {
+        assert.equal(await view.locator('output:not(:empty)').textContent({ timeout: 18000 }), '76/12/true/function');
+    });
 }));

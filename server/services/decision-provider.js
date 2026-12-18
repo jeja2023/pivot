@@ -4,7 +4,6 @@
  * 业务动作决策的通用契约接口。
  * 仅在已通过 Pivot 权限检查的候选动作中进行选择与打分。
  */
-const crypto = require('crypto');
 
 const MAX_ACTIONS = 32;
 const MAX_DESCRIPTION_LENGTH = 400;
@@ -51,7 +50,6 @@ function sanitizeDecisionContext(context = {}) {
     const toolIntent = task.toolIntent && typeof task.toolIntent === 'object' ? task.toolIntent : {};
     return {
         contractVersion: 1,
-        decisionId: safeText(context.decisionId || '', 128),
         scenario: safeText(context.scenario || 'unknown', 80) || 'unknown',
         language: ['zh', 'en', 'unknown'].includes(String(context.language || '').toLowerCase())
             ? String(context.language).toLowerCase()
@@ -88,8 +86,4 @@ function redactRoutingText(value = '') {
         .slice(0, 512);
 }
 
-function createDecisionId(prefix = 'decision') {
-    return (safeText(prefix, 32) || 'decision') + '_' + crypto.randomUUID();
-}
-
-module.exports = { createDecisionId, normalizeActionId, redactRoutingText, sanitizeDecisionContext };
+module.exports = { normalizeActionId, redactRoutingText, sanitizeDecisionContext };

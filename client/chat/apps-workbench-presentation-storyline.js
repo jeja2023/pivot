@@ -273,8 +273,9 @@
         try {
             await window.Pivot?.legacy?.PivotAppModels?.refresh?.('presentations', 'presentation-story-model');
             const modelId = byId('presentation-story-model')?.value; if (!modelId) throw new Error('请先在模型设置中授权可用的演示模型。');
+            const thinkingEffort = window.Pivot?.legacy?.PivotAppModels?.getSelectedThinkingEffort?.('presentations', 'presentation-story-model') || undefined;
             if (!await helpers.flush() || state.active?.id !== id) return;
-            const data = await helpers.requestJson(url(id), post({ modelId, scope, slideId, instruction }));
+            const data = await helpers.requestJson(url(id), post({ modelId, ...(thinkingEffort ? { thinkingEffort } : {}), scope, slideId, instruction }));
             if (state.active?.id === id) { const token = ++sequence; void follow(data.task, id, token).catch(showError); }
         } finally { loading = false; byId('presentation-story-propose')?.toggleAttribute('disabled', !helpers.canEdit()); }
     }

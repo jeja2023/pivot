@@ -74,6 +74,7 @@ function deferredEffectForTool({ tool = {}, input = {}, operationKey = '' } = {}
         (Array.isArray(input.changes) ? input.changes : []).forEach(change => {
             const file = String(change?.path || '').trim();
             if (file) resources.push(`workspace-file:${effectiveWorktreeName}:${file}`);
+            if (change?.to) resources.push(`workspace-file:${effectiveWorktreeName}:${change.to}`);
         });
     }
     return {
@@ -140,12 +141,18 @@ function workspaceSnapshotForPreview(effect = {}, result = {}) {
     if (!String(effect.effectType || '').startsWith('mcp.workspace.') || String(effect.commitMode || '') !== 'preview') return null;
     const request = effect.request || {};
     const input = request.input || {};
+    result = result?.structuredContent ?? result;
+    const requested = String(input.worktreeName || input.worktree_name || input.name || '').trim();
+    if (requested && result?.worktreeName && result.worktreeName !== requested) {
+        throw Object.assign(new Error('返回的工作树与当前任务不匹配，请核对本机改动。'), { code: 'AGENT_WORKSPACE_SNAPSHOT_MISMATCH', status: 409 });
+    }
     const workspace = result?.workspace && typeof result.workspace === 'object' ? result.workspace : {};
     const worktreeName = String(result?.worktreeName || input.worktreeName || input.worktree_name || input.name || '').trim();
     const revision = String(workspace.revision || '');
     const archiveDigest = String(result?.recoverySnapshot?.archiveDigest || '');
     const restoreHandle = String(result?.recoverySnapshot?.restoreHandle || '');
-    if (!worktreeName || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(worktreeName) || !/^[a-f0-9]{64}$/i.test(revision)) {
+    if (!worktreeName || !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(worktreeName) || !/^[a-f0-9]{64}$/i.test(revision)
+        || ((archiveDigest || restoreHandle) && (!/^[a-f0-9]{64}$/.test(archiveDigest) || restoreHandle !== 'local-recovery:' + archiveDigest))) {
         const error = new Error('影子工作区预览未返回受控工作树标识，不能作为可恢复事务结果。');
         error.code = 'AGENT_WORKSPACE_SNAPSHOT_REQUIRED';
         error.status = 409;
@@ -161,7 +168,7 @@ function workspaceSnapshotForPreview(effect = {}, result = {}) {
     };
 }
 
-async function executeEffect(effect, user, transaction) {
+async function executeEffect(effect, user, transaction, run) {
     if (effect.effectType === 'workflow.notify') {
         const { executeWorkflowNotify } = require('./agent-tools-workflow-nodes');
         const request = effect.request || {};
@@ -180,11 +187,28 @@ async function executeEffect(effect, user, transaction) {
         });
     }
     if (effect.effectType.startsWith('mcp.workspace.')) {
-        const { executeMcpTool } = require('./mcp-client');
         const request = effect.request || {};
-        return await executeMcpTool(request.toolName, request.input || {}, user, {
-            source: 'task_transaction_commit',
-            traceContext: { runId: transaction.runId, transactionId: transaction.id }
+        const name = request.toolName;
+        if (!/^mcp\.0\.workspace\.git_(merge|push|pr)$/.test(name) || effect.effectType !== name.replace('mcp.0.', 'mcp.')) {
+            throw Object.assign(new Error('工作区交付操作与已审核任务不匹配。'), { code: 'AGENT_WORKSPACE_DELIVERY_INVALID', status: 403 });
+        }
+        // 提交可能晚于原审批数小时，按当前账号、设备和工具策略重新核验并签发短期授权。
+        const context = { source: 'task_transaction_commit', approvalGranted: true, operationKey: effect.id,
+            traceContext: { runId: transaction.runId, transactionId: transaction.id } };
+        return require('./tool-policy-engine').invoke({
+            actor: user, run, toolName: name, input: request.input || {}, options: context,
+            source: context.source, traceContext: context.traceContext
+        }, async ({ tool, input, executionPlan }) => {
+            const grant = require('./agent-execution-grant').issueToolExecutionGrant({ run, user, tool, input, executionPlan, context });
+            await require('./agent-execution-grant-ledger').registerExecutionGrant(grant);
+            const result = await require('./mcp-client').executeMcpTool(name, input, user, {
+                ...context, executionGrant: grant.token,
+                executionGrantExpected: { runId: transaction.runId, tool: name, workspaceScopeId: 'run:' + transaction.runId }
+            });
+            if (result?.structuredContent?.requiresResolution) {
+                throw Object.assign(new Error('合并存在冲突，请在本机处理或中止合并后再核对。'), { code: 'AGENT_WORKSPACE_MERGE_CONFLICT', status: 409 });
+            }
+            return result;
         });
     }
     const error = new Error(`没有登记副作用执行器：${effect.effectType}`);
@@ -217,7 +241,7 @@ async function executeAndCommitTaskTransaction(transactionId, user, commitEviden
         error.status = 409;
         throw error;
     }
-    const run = await queryOne('SELECT status, deleted_at, metadata FROM agent_runs WHERE id = ? AND user_id = ?', [transaction.runId, user?.id]);
+    const run = await queryOne('SELECT * FROM agent_runs WHERE id = ? AND user_id = ?', [transaction.runId, user?.id]);
     const metadata = require('./agent-validators').parseJsonObject(run?.metadata);
     const primary = metadata?.taskTransactionId || metadata?.task_transaction_id;
     if (!run || run.deleted_at || (primary && primary !== transaction.id) ||
@@ -241,7 +265,7 @@ async function executeAndCommitTaskTransaction(transactionId, user, commitEviden
         }
         await updateTaskEffect(effect.id, user, 'executing', { requireRunAwaitingCommit: true });
         try {
-            const result = await (deps.executeEffect || executeEffect)(effect, user, transaction);
+            const result = await (deps.executeEffect || executeEffect)(effect, user, transaction, run);
             await updateTaskEffect(effect.id, user, 'committed', { result, requireRunAwaitingCommit: true });
         } catch (error) {
             try {

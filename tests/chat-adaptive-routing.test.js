@@ -65,7 +65,7 @@ test('从知识库查的明确请求直接执行检索，跳过路由向量、�
         assert.equal(plan.timing.embeddingDurationMs, 0);
         assert.deepEqual(plan.execution.rag.scope.collectionIds, state.routeOverrides ? scope.collectionIds : []);
         assert.deepEqual(plan.execution.rag.scope.tagNames, state.routeOverrides ? scope.tagNames : []);
-        assert.equal(plan.decisions, null);
+        assert.equal('decisions' in plan, false);
     }
     const excluded = await router.resolveRoutePlan({ prompt, user: { id: 7 },
         state: { ragEnabled: true, ragPreference: 'auto', routeOverrides: { excludeRag: true } } });

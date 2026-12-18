@@ -14,7 +14,7 @@ const user = { id: 9 };
 const input = { prompt: '我们公司婚假有几天？', user, userMessageId: 11, sessionId: 'owned', modelCfg: { id: 8 } };
 const decision = { action: 'direct_answer', objective: input.prompt, requiredCapabilities: [], evidenceRefs: ['current_message'],
     routing: { knowledge: 'required', tools: 'none', retrievalQuery: input.prompt } };
-const modelDeps = raw => ({ config: { mode: 'active', timeoutMs: 1000, rolloutPercent: 100 }, callModelJson: async () => JSON.stringify(raw), recordDecision() {} });
+const modelDeps = raw => ({ config: { mode: 'active', timeoutMs: 1000, rolloutPercent: 100 }, callModelJson: async () => JSON.stringify(raw), resolveBusinessDecision: async () => null });
 
 test('日常组织问答与上下文追问进入同一次语义判断，携带完整检索问题', async () => {
     const first = await resolveChatIntent(input, modelDeps(decision));
@@ -110,7 +110,7 @@ test('检索纠正不暂停或清空任务能力，撤销执行授权才暂停',
         const result = await decideAutomaticChatExecution({ ...input, modelContent: prompt, userId: 9, sessionsRepository: { listMessages: async () => [] } }, {
             getConversationTasks: async () => [{ id: 'r', active: true }],
             updateMetadata: async (id, patch) => { const updated = patch({ capabilityConstraints: { capabilities: ['data.query'] } }); assert.deepEqual(updated.capabilityConstraints.capabilities, ['data.query']); order.push('metadata'); },
-            sendAgentControlMessage: async () => { order.push('steer'); }, pauseAgentRun: async () => { throw Error('检索调整不能暂停任务'); }, recordChatRouteCorrection: async () => []
+            sendAgentControlMessage: async () => { order.push('steer'); }, pauseAgentRun: async () => { throw Error('检索调整不能暂停任务'); }
         });
         assert.equal(result.reasonCode, 'natural_route_correction');
         assert.deepEqual(order, ['metadata', 'steer']);

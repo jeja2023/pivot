@@ -435,7 +435,8 @@
             const controller = explanation = new AbortController();
             let response;
             try {
-                response = await request(`/${job.id}/ai`, { ...json({ model: selector.value }), signal: controller.signal });
+                const thinkingEffort = window.Pivot.legacy.PivotAppModels?.getSelectedThinkingEffort?.('data-analysis', selector) || undefined;
+                response = await request(`/${job.id}/ai`, { ...json({ model: selector.value, thinkingEffort }), signal: controller.signal });
             } catch (error) {
                 if (controller.signal.aborted) return;
                 if (version === sequence && $('finance-ai')) $('finance-ai').textContent = `解读失败：${error.message}`;

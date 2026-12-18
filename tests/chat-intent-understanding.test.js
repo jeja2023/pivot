@@ -14,7 +14,7 @@ const availability = { status: 'available', tools: [tool] };
 const input = { prompt: '查询昨天的销售订单，只读查询，不要发送消息。', history: [], tasks: [], user: { id: 9 }, userMessageId: 11, sessionId: 'semantic-test', availability };
 const raw = { action: 'direct_answer', objective: '只读查询昨天销售订单，不发送消息', requiredCapabilities: ['data.sql.query'], constraints: ['只读查询，不发送消息'],
     routing: { knowledge: 'none', tools: 'read_only', retrievalQuery: '昨天销售系统的订单情况' }, acceptance: {}, evidenceRefs: ['current_message'] };
-const deps = value => ({ config, callModelJson: async () => value, recordDecision() {} });
+const deps = value => ({ config, callModelJson: async () => value, resolveBusinessDecision: async () => null });
 
 test('局部禁止发送或修改不会吞掉仍需完成的查询和资料分析', async () => {
     for (const prompt of [input.prompt, '读取日志分析原因，不要修改文件', '查询订单，不要发送', '先分析附件，不要写入文件']) {
@@ -140,7 +140,7 @@ test('超时即返回安全结果，忽略中断的迟到模型不能再改变�
     assert.equal(result.textOnlyFallback, true);
     complete(raw);
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(recorded, 1);
+    assert.equal(recorded, 0);
     const controller = new AbortController();
     controller.abort(new Error('用户取消'));
     await assert.rejects(resolveChatIntent({ ...input, signal: controller.signal }, { ...deps(null), callModelJson: async () => { throw Error('不应调用'); } }), /用户取消/);
@@ -150,7 +150,7 @@ test('学习偏好不能跳过语义澄清，降级为计划时同步关闭工�
     const clarified = await resolveChatIntent(input, { ...deps({ ...raw, action: 'clarify', question: '本次统计哪个地区？', missingFacts: ['统计地区'] }),
         resolveBusinessDecision: async () => ({ selectedActionId: 'direct_answer', policy: { applied: true } }) });
     assert.equal(clarified.action, 'clarify');
-    const planned = await resolveChatIntent(input, { ...deps({ ...raw, action: 'agent_run', routing: { tools: 'task', knowledge: 'required' } }),
+    const planned = await resolveChatIntent({ ...input, getDecisionTenantId: async () => 71 }, { ...deps({ ...raw, action: 'agent_run', routing: { tools: 'task', knowledge: 'required' } }),
         resolveBusinessDecision: async () => ({ selectedActionId: 'plan_only', policy: { applied: true } }) });
     assert.equal(planned.action, 'plan_only');
     assert.equal(planned.routing.tools, 'none');
@@ -158,21 +158,25 @@ test('学习偏好不能跳过语义澄清，降级为计划时同步关闭工�
     assert.equal(planned.delegated, false);
 });
 
-test('规则偏好收紧任务后只记录一份意图审计，保留当时允许的候选', async () => {
+test('规则偏好只能收紧任务，保留授权候选且不写入历史记录', async () => {
     const recorded = [];
+    let allowed;
     const { resolveRoutingDecision } = require('../server/services/decision-routing');
-    const planned = await resolveChatIntent(input, {
+    const planned = await resolveChatIntent({ ...input, getDecisionTenantId: async () => 71 }, {
         ...deps({ ...raw, action: 'agent_run', routing: { tools: 'task', knowledge: 'required' } }),
         recordDecision: decision => recorded.push(decision),
-        resolveBusinessDecision: (request, options) => resolveRoutingDecision({ ...request, env: {} }, {
-            ...options,
-            getDecisionPreference: async () => ({ id: 'saved-plan', actionId: 'plan_only' }),
-            recordDecision: decision => recorded.push(decision)
-        })
+        resolveBusinessDecision: request => {
+            assert.equal(request.tenantId, 71);
+            allowed = request.candidates.filter(candidate => candidate.allowed).map(candidate => candidate.id).sort();
+            return resolveRoutingDecision({ ...request, env: {} }, {
+                getDecisionPreference: async () => ({ id: 'saved-plan', actionId: 'plan_only' }),
+                recordDecision: decision => recorded.push(decision)
+            });
+        }
     });
     assert.equal(planned.action, 'plan_only');
-    assert.equal(recorded.length, 1);
-    assert.equal(recorded[0].decisionId, planned.decisionId);
-    assert.deepEqual(recorded[0].context.candidates.filter(candidate => candidate.allowed).map(candidate => candidate.id).sort(),
+    assert.deepEqual(recorded, []);
+    assert.equal('decisionId' in planned, false);
+    assert.deepEqual(allowed,
         ['agent_run', 'direct_answer', 'plan_only']);
 });

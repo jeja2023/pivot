@@ -16,9 +16,10 @@ const { buildAllowedAssetMap, registerSandboxPreviewAssets } = require('../serve
 
 test('所有内置离线库与 Three.js 扩展均在服务端白名单与磁盘文件中真实存在', () => {
     const allowed = buildAllowedAssetMap();
-    assert.ok(SANDBOX_OFFLINE_LIBRARIES.length >= 25, `内置离线库数量应不少于 25，实际=${SANDBOX_OFFLINE_LIBRARIES.length}`);
+    assert.equal(new Set(SANDBOX_OFFLINE_LIBRARIES.map(lib => lib.id)).size, SANDBOX_OFFLINE_LIBRARIES.length);
+    assert.equal(new Set(THREE_ADDONS).size, THREE_ADDONS.length);
     for (const lib of SANDBOX_OFFLINE_LIBRARIES) {
-        for (const field of ['global', 'esm', 'css']) {
+        for (const field of ['global', 'esm', 'css', 'darkCss']) {
             if (!lib[field]) continue;
             assert.ok(allowed.has(lib[field]), `服务端白名单缺少 ${lib.id}.${field}: ${lib[field]}`);
             assert.ok(fs.existsSync(allowed.get(lib[field])), `磁盘缺少离线库文件: ${lib[field]}`);
@@ -168,5 +169,182 @@ test('registerSandboxPreviewAssets 附带沙箱跨源头并拒绝越权路径与
     } finally {
         server.closeAllConnections();
         await new Promise(resolve => server.close(resolve));
+    }
+});
+
+test('模型可用清单与经典脚本、模块映射均来自实际资源', () => {
+    const { applyChatLanguageInstruction } = require('../server/services/chat-helpers');
+    const prompt = applyChatLanguageInstruction([])[0].content;
+    const preview = buildOfflineSandboxDocument('<script type="module">import React from "react"</script>');
+    const imports = JSON.parse(preview.html.match(/<script type="importmap">(.+?)<\/script>/)[1]).imports;
+    for (const lib of SANDBOX_OFFLINE_LIBRARIES) {
+        assert.ok(prompt.includes(lib.id), lib.id);
+        if (lib.global) assert.equal(resolveOfflineLibraryUrl(lib.id).rel, lib.global);
+        if (lib.esm) assert.equal(imports[lib.id], '/common/sandbox-assets/' + lib.esm);
+    }
+    assert.equal(imports['react-dom/client'], imports['react-dom']);
+    assert.equal(resolveOfflineLibraryUrl('react-dom/server', { mode: 'module' }), null);
+    assert.equal(resolveOfflineLibraryUrl('world-atlas/countries-10m.json'), null);
+    assert.equal(resolveOfflineLibraryUrl('https://unpkg.com/@babel/standalone@7/babel.min.js').id, '@babel/standalone');
+    assert.equal(resolveOfflineLibraryUrl('https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.28.0/babel.min.js').id, '@babel/standalone');
+    assert.equal(resolveOfflineLibraryUrl('https://esm.sh/react-dom@19/client', { mode: 'module' }).rel, 'react-dom/react-dom.min.mjs');
+});
+
+test('按需补齐 JSX、插件和地图依赖，普通页面不预取资源', async () => {
+    const source = '<script src="react"></script><script src="react-dom"></script><script type="text/babel">const x=<b/>;</script>';
+    const result = buildOfflineSandboxDocument(source);
+    assert.equal(result.html.match(/react\/react\.min\.js/g).length, 1);
+    assert.equal(result.html.match(/babel\/babel\.min\.js/g).length, 1);
+    assert.ok(result.html.indexOf('react/react.min.js') < result.html.indexOf('react-dom/react-dom.min.js'));
+    assert.deepEqual(analyzeHtmlForPreview('<script src="chartjs-plugin-annotation"></script>').detectedLibraries,
+        ['Chart.js', 'Chart.js Annotation']);
+    assert.deepEqual(analyzeHtmlForPreview('<script>d3.json("https://unpkg.com/world-atlas@2/countries-110m.json")</script>').detectedLibraries, ['World Atlas']);
+    assert.deepEqual(analyzeHtmlForPreview('<textarea>' + source + '</textarea>').detectedLibraries, []);
+    const empty = await buildStandaloneOfflineHtml('<div>普通内容</div>', () => assert.fail('普通页面不应读取任何库'));
+    assert.equal(empty.html, '<div>普通内容</div>');
+    const urls = [];
+    await buildStandaloneOfflineHtml('<script type="module">import {createRoot} from "react-dom/client";</script>',
+        async url => { urls.push(url); return ''; });
+    assert.deepEqual(urls.sort(), ['/common/sandbox-assets/react-dom/react-dom.min.mjs', '/common/sandbox-assets/react/react.min.mjs']);
+});
+
+test('沙箱宿主拒绝错误文件类型、伪造签名与超限内容', async () => {
+    const { validFile } = require('../client/common/sandbox-delivery');
+    assert.equal(await validFile(new Blob(['<html>无效</html>'], { type: 'text/html' })), false);
+    assert.equal(await validFile(new Blob(['<html>无效</html>'], { type: 'image/png' })), false);
+    assert.equal(await validFile(new Blob(['%PDF-1.4 incomplete'], { type: 'application/pdf' })), false);
+    const file = new Blob(['%PDF-1.4\n', new Uint8Array(16 * 1024 * 1024), '%%EOF'], { type: 'application/pdf' });
+    assert.equal(await validFile(file), false);
+    assert.equal(await validFile({ type: 'image/jpeg', size: 20 }), false);
+});
+
+test('办公与可视化 CDN、别名和样式映射到实际离线入口', async () => {
+    const allowed = buildAllowedAssetMap();
+    for (const [url, mode, expected] of [
+        ['https://cdn.plot.ly/plotly-latest.min.js', 'script', 'plotly/plotly.min.js'],
+        ['https://cdn.plot.ly/plotly-2.32.0.min.js', 'module', 'plotly/plotly.min.mjs'],
+        ['https://cdnjs.cloudflare.com/ajax/libs/prism/1.29.0/themes/prism-tomorrow.min.css', 'css', 'prismjs/prism-tomorrow.min.css'],
+        ['https://cdn.jsdelivr.net/npm/@tabler/icons-webfont@3/dist/tabler-icons.min.css', 'css', 'tabler/tabler.min.css'],
+        ['https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js', 'script', 'xlsx/xlsx.full.min.js'],
+        ['https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js', 'script', 'xlsx/xlsx.full.min.js'],
+        ['https://cdnjs.cloudflare.com/ajax/libs/FileSaver.js/2.0.5/FileSaver.min.js', 'script', 'file-saver/FileSaver.min.js'],
+        ['https://unpkg.com/vis-timeline/standalone/umd/vis-timeline-graph2d.min.js', 'script', 'vis-timeline/vis.min.js'],
+        ['https://cdn.jsdelivr.net/npm/pptxgenjs/dist/pptxgen.bundle.js', 'script', 'pptxgenjs/pptxgen.bundle.js'],
+        ['https://esm.sh/docx@9', 'module', 'docx/docx.min.mjs'],
+        ['https://unpkg.com/read-excel-file/bundle/read-excel-file.min.js', 'script', 'read-excel-file/read.min.js'],
+        ['https://cdn.jsdelivr.net/npm/write-excel-file@4/browser/+esm', 'module', 'write-excel-file/write.min.mjs']
+    ]) {
+        const resolved = resolveOfflineLibraryUrl(url, { mode });
+        assert.equal(resolved?.rel, expected, url);
+        assert.ok(allowed.has(expected));
+    }
+    assert.equal(resolveOfflineLibraryUrl('read-excel-file/node', { mode: 'module' }), null);
+    assert.equal(resolveOfflineLibraryUrl('write-excel-file/node', { mode: 'module' }), null);
+    const css = '<link rel="stylesheet" href="@tabler/icons"><link rel="stylesheet" href="prismjs">';
+    const result = await buildStandaloneOfflineHtml(css, async url => '/* ' + url.split('/').pop() + ' */');
+    assert.ok(result.html.includes('tabler.min.css'));
+    assert.ok(result.html.includes('prism.min.css'));
+    assert.ok(!result.html.includes('<link'));
+});
+
+test('GSAP 扩展按需补齐主库，专项许可限于登记的版本与包名', async () => {
+    const { GSAP_PLUGINS } = require('../client/common/sandbox-library-catalog');
+    const { reviewedLicense } = require('../scripts/sandbox-library-licenses');
+    const manifest = require('../client/common/vendor/sandbox/provenance.json');
+    for (const name of ['gsap', 'p5']) {
+        const entry = manifest.packages.find(pkg => pkg.name === name);
+        assert.ok(reviewedLicense(entry));
+        assert.equal(reviewedLicense({ ...entry, version: '0.0.0' }), false);
+        assert.equal(reviewedLicense({ ...entry, name: 'other' }), false);
+        assert.equal(reviewedLicense({ ...entry, license: 'MIT' }), false);
+    }
+    const allowed = buildAllowedAssetMap();
+    for (const name of GSAP_PLUGINS) {
+        const resolved = resolveOfflineLibraryUrl('https://cdn.jsdelivr.net/npm/gsap@3/dist/' + name + '.min.js');
+        assert.equal(resolved.rel, 'gsap/' + name + '.min.js');
+        assert.ok(allowed.has(resolved.rel));
+        assert.equal(resolveOfflineLibraryUrl('gsap/' + name, { mode: 'module' }).rel, 'gsap/' + name + '.mjs');
+    }
+    assert.equal(resolveOfflineLibraryUrl('gsap/unknown'), null);
+    assert.equal(resolveOfflineLibraryUrl('p5/lib/addons/p5.sound.min.js'), null);
+    const html = '<script src="gsap/ScrollTrigger"></script><script src="gsap"></script><script src="gsap/Flip"></script>';
+    const preview = buildOfflineSandboxDocument(html);
+    assert.equal(preview.html.match(/\/gsap\/gsap\.min\.js/g).length, 1);
+    assert.ok(preview.html.indexOf('/gsap/gsap.min.js') < preview.html.indexOf('/gsap/ScrollTrigger.min.js'));
+    const requested = [];
+    await buildStandaloneOfflineHtml('<script type="module">import Flip from "gsap/Flip";</script>', async url => {
+        requested.push(url);
+        return '';
+    });
+    assert.deepEqual(requested.sort(), ['/common/sandbox-assets/gsap/Flip.mjs', '/common/sandbox-assets/gsap/gsap.min.mjs']);
+    const p5 = await buildStandaloneOfflineHtml('<script src="p5"></script>', async url => fs.readFileSync(allowed.get(url.split('/sandbox-assets/')[1]), 'utf8'));
+    assert.match(p5.html, /GNU LESSER GENERAL PUBLIC LICENSE/);
+    assert.ok(p5.html.includes('p5.js v1.11.13'));
+    assert.ok(p5.html.includes('resources: Object.assign(fallbackResources,'));
+    assert.ok(!p5.html.includes('/translations/{{lng}}/'));
+});
+
+test('Highcharts 可选构建只读取本地包，并检查版本和摘要', () => {
+    const { highchartsInput, checkHighcharts } = require('../scripts/sandbox-library-licenses');
+    const os = require('node:os');
+    const path = require('node:path');
+    assert.equal(highchartsInput([]), null);
+    assert.throws(() => highchartsInput(['--highcharts-offline']), /已授权/);
+    assert.throws(() => highchartsInput(['--highcharts-dir=relative']), /绝对目录/);
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pivot-chart-fixture-'));
+    try {
+        const args = ['--highcharts-dir=' + dir];
+        fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify({ name: 'highcharts', version: '1.2.3' }));
+        const script = path.join(dir, 'highcharts.js');
+        fs.writeFileSync(script, '/* Highcharts JS v1.2.4 */');
+        assert.throws(() => highchartsInput(args), /不一致/);
+        fs.writeFileSync(script, '/* Highcharts JS v1.2.3 仅测试入口映射 */\nthrow new Error("构建不得执行第三方脚本");');
+        const { metadata } = highchartsInput(args);
+        assert.equal(metadata.mode, 'preview');
+        assert.equal(highchartsInput([...args, '--highcharts-offline']).metadata.mode, 'internal');
+        const files = { 'highcharts/highcharts.js': metadata.sha256 };
+        checkHighcharts({ files, highcharts: metadata });
+        assert.throws(() => checkHighcharts({ files }), /不一致/);
+        assert.throws(() => checkHighcharts({ files, highcharts: { ...metadata, sha256: '0'.repeat(64) } }), /不一致/);
+    } finally {
+        fs.rmSync(dir, { recursive: true, force: true });
+    }
+});
+
+test('Highcharts 默认禁用，预览和内部离线分发分别生效', async () => {
+    const vm = require('node:vm');
+    const url = 'https://code.highcharts.com/highcharts.js';
+    const source = '<script src="' + url + '"></script>';
+    for (const mode of [undefined, 'preview', 'internal']) {
+        const modules = { 'chat.sandboxEdition': mode ? { highcharts: { mode } } : {} };
+        const context = vm.createContext({
+            URL, Buffer,
+            Pivot: {
+                exposeModule: (key, api) => { modules[key] = api; },
+                moduleApi: key => modules[key]
+            }
+        });
+        for (const name of ['sandbox-library-catalog', 'sandbox-offline-runtime']) {
+            vm.runInContext(fs.readFileSync(require.resolve('../client/common/' + name), 'utf8'), context);
+        }
+        const runtime = modules['chat.sandboxOffline'];
+        const built = runtime.buildOfflineSandboxDocument(source);
+        assert.equal(built.mappedLibraries.length, mode ? 1 : 0);
+        assert.equal(built.unmappedExternalUrls.length, mode ? 0 : 1);
+        assert.equal(runtime.resolveOfflineLibraryUrl('https://code.highcharts.com/modules/exporting.js'), null);
+        if (mode !== 'internal') {
+            for (const html of [source, '<script src="highcharts"></script>',
+                '<script type="module">import h from "highcharts";</script>',
+                '<script type="importmap">{"imports":{"charts":"' + url + '"}}</script>']) {
+                await assert.rejects(runtime.buildStandaloneOfflineHtml(html, () => assert.fail('禁止读取授权包')), /未启用 Highcharts/);
+            }
+        } else {
+            const standalone = await runtime.buildStandaloneOfflineHtml(source, async path => {
+                assert.equal(path, '/common/sandbox-assets/highcharts/highcharts.js');
+                return '/* 测试用内网图表占位 */';
+            });
+            assert.ok(standalone.html.includes('测试用内网图表占位'));
+            assert.equal(standalone.html.includes(url), false);
+        }
     }
 });

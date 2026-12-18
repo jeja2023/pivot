@@ -165,8 +165,6 @@ async function createChatAgentHandoff({
                 delegated: automaticExecution.delegated === true,
                 continuation: automaticExecution.continuation === true,
                 source: 'chat_auto_execution',
-                decisionId: automaticExecution.decisionId || null,
-                intentDecisionId: automaticExecution.intentDecisionId || null,
                 intentDecision: {
                     version: Number(automaticExecution.version || 1),
                     intent: String(automaticExecution.intent || ''),

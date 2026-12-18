@@ -13,6 +13,12 @@ function getOfficialWritingTaskModelId(task = 'selection') {
     return window.Pivot.legacy.PivotAppModels?.getSelectedModel?.(scope, selectorId) || document.getElementById(selectorId)?.value || '';
 }
 
+function getOfficialWritingTaskThinkingEffort(task = 'selection') {
+    const scopes = { draft: ['official-writing-draft', 'official-writing-draft-model'], review: ['official-writing-review', 'official-writing-review-model'], selection: ['official-writing-selection', 'official-writing-selection-model'] };
+    const [scope, selectorId] = scopes[task] || scopes.selection;
+    return window.Pivot.legacy.PivotAppModels?.getSelectedThinkingEffort?.(scope, selectorId) || '';
+}
+
 function isOfficialWritingDrawerOpen() {
     return document.getElementById('official-writing-drawer')?.getAttribute('aria-hidden') === 'false';
 }
@@ -47,15 +53,18 @@ function visibleOfficialWritingAiText(value) {
         .replace(/<(?:t(?:h(?:i(?:n(?:k)?)?)?)?)?$/i, '').trim();
 }
 
-async function requestOfficialWritingAi(params, { stream = false, onDelta, signal, modelId } = {}) {
+async function requestOfficialWritingAi(params, { stream = false, onDelta, signal, modelId, thinkingEffort } = {}) {
     const useStream = stream && typeof createBrowserSseParser === 'function';
+    const resolvedThinkingEffort = thinkingEffort
+        || getOfficialWritingTaskThinkingEffort(params?.mode === 'draft' ? 'draft' : params?.mode === 'review' ? 'review' : 'selection')
+        || undefined;
     let full = '', finishReason = null, reader = null, finished = false;
     const result = (status, error = '') => ({ status, content: visibleOfficialWritingAiText(full), finish_reason: finishReason,
         partial: status !== 'complete', aborted: status === 'cancelled', error });
     try {
         const res = await apiFetch(`${API_BASE}/apps/official-writing/ai`, { method: 'POST', signal,
             headers: { 'Content-Type': 'application/json', ...(useStream ? { Accept: 'text/event-stream' } : {}) },
-            body: JSON.stringify({ ...params, model: modelId || undefined, stream: useStream }) });
+            body: JSON.stringify({ ...params, model: modelId || undefined, thinkingEffort: resolvedThinkingEffort, stream: useStream }) });
         if (!res.ok) throw new Error(formatOfficialWritingAiErrorMessage(await res.json().catch(() => ({})), res.status));
         if (!useStream) {
             const data = await res.json();

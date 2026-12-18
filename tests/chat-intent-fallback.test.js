@@ -10,7 +10,7 @@ const config = { mode: 'active', timeoutMs: 20, rolloutPercent: 100 };
 
 test('明确的脚本、写作和执行请求遇到意图故障后均只提供文本，不误问处理范围', async () => {
     for (const prompt of ['生成一个贪吃蛇的python脚本', '生成一个python脚本，内容是贪吃蛇游戏', '请分析附件并生成风险报告', '请修改项目代码并部署', '查询昨天订单并发送报告']) {
-        const result = await resolveChatIntent({ ...input, prompt }, { config, callModelJson: async () => { throw new Error('上游不可用'); }, recordDecision() {} });
+        const result = await resolveChatIntent({ ...input, prompt }, { config, callModelJson: async () => { throw new Error('上游不可用'); }, resolveBusinessDecision: async () => null });
         assert.equal(result.action, 'direct_answer', prompt);
         assert.equal(result.question, ''); assert.equal(result.delegated, false); assert.equal(result.continuationOf, null);
         assert.deepEqual(result.requiredCapabilities, []); assert.equal(result.routing.tools, 'none'); assert.equal(result.routing.knowledge, 'none');
@@ -21,10 +21,10 @@ test('明确的脚本、写作和执行请求遇到意图故障后均只提供�
 
 test('超时与无效契约仍有故障标记，不能恢复历史任务权限或仅规划限制', async () => {
     const result = await resolveChatIntent({ ...input, prompt: '继续修改并运行脚本', history: [{ role: 'user', content: '请修改项目代码' }], tasks: [{ id: 'old', active: true }] }, {
-        config, callModelJson: async () => new Promise(() => {}), recordDecision() {}
+        config, callModelJson: async () => new Promise(() => {}), resolveBusinessDecision: async () => null
     });
     assert.equal(result.failureCode, 'intent_timeout'); assert.equal(result.action, 'direct_answer'); assert.equal(result.continuation, false);
-    const invalid = await resolveChatIntent({ ...input, prompt: '生成一个脚本' }, { config, callModelJson: async () => '{', recordDecision() {} });
+    const invalid = await resolveChatIntent({ ...input, prompt: '生成一个脚本' }, { config, callModelJson: async () => '{', resolveBusinessDecision: async () => null });
     assert.equal(invalid.failureCode, 'intent_invalid_contract'); assert.equal(invalid.routing.allowAutomaticRead, false);
     const planned = buildIntentFallback({ action: 'plan_only', objective: '仅提供计划' });
     assert.equal(planned.action, 'plan_only'); assert.equal(planned.routing.tools, 'none');

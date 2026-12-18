@@ -251,6 +251,7 @@ if (corsOrigins.length > 0) {
 }
 app.use(express.json({ limit: '10mb' }));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
+app.use(require('./services/thinking-effort-context').thinkingEffortMiddleware);
 
 if (appConfig.compressionEnabled) {
     try {

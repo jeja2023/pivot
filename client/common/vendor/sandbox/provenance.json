@@ -1,7 +1,11 @@
 {
   "bundle": "pivot-offline-sandbox-vendors",
   "bundler": "esbuild@0.28.2",
-  "buildSha256": "4531cd60eef6b31b9c17394b0f705e7d2fe52984531de0a84b40f76f00e47a76",
+  "buildSha256": "0ea8b27b060af59dffb2bf8fb255777d3dbe19f3903b86b9aea44ae977658339",
+  "extrasSha256": "a0a9d1888290042b6142fbac1a70b99bed2977cc1890decbf61e345e688f7d2a",
+  "catalogSha256": "3693b031e71c67275a17f840e84dd02ab0f568e50a725d2c4ba85549730759a2",
+  "noticesSha256": "458c60ba4d28b5364e2878833f80ec5cb33de7cb3cc36403caa6c1fdc8433c30",
+  "policySha256": "212e185b47b82fc539f129a6399e163a70eee99ab4ae7b37467ebe31a0d3333c",
   "packages": [
     {
       "name": "three",
@@ -117,26 +121,239 @@
       "name": "cytoscape",
       "version": "3.34.4",
       "license": "MIT"
+    },
+    {
+      "name": "gsap",
+      "version": "3.15.1",
+      "license": "Standard 'no charge' license: https://gsap.com/standard-license."
+    },
+    {
+      "name": "p5",
+      "version": "1.11.13",
+      "license": "LGPL-2.1"
+    },
+    {
+      "name": "konva",
+      "version": "10.9.1",
+      "license": "MIT"
+    },
+    {
+      "name": "chartjs-plugin-datalabels",
+      "version": "2.2.0",
+      "license": "MIT"
+    },
+    {
+      "name": "chartjs-plugin-annotation",
+      "version": "3.1.0",
+      "license": "MIT"
+    },
+    {
+      "name": "mathjs",
+      "version": "15.3.0",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "react",
+      "version": "19.3.1",
+      "license": "MIT"
+    },
+    {
+      "name": "react-dom",
+      "version": "19.3.1",
+      "license": "MIT"
+    },
+    {
+      "name": "@babel/standalone",
+      "version": "7.29.20",
+      "license": "MIT"
+    },
+    {
+      "name": "world-atlas",
+      "version": "2.0.2",
+      "license": "ISC"
+    },
+    {
+      "name": "pixi.js",
+      "version": "8.23.0",
+      "license": "MIT"
+    },
+    {
+      "name": "echarts-gl",
+      "version": "2.1.0",
+      "license": "BSD-3-Clause",
+      "packageLicense": "MIT"
+    },
+    {
+      "name": "echarts-wordcloud",
+      "version": "2.1.0",
+      "license": "ISC"
+    },
+    {
+      "name": "html-to-image",
+      "version": "1.11.13",
+      "license": "MIT"
+    },
+    {
+      "name": "jspdf",
+      "version": "4.2.1",
+      "license": "MIT"
+    },
+    {
+      "name": "tone",
+      "version": "15.1.22",
+      "license": "MIT"
+    },
+    {
+      "name": "fullcalendar",
+      "version": "6.1.22",
+      "license": "MIT"
+    },
+    {
+      "name": "fabric",
+      "version": "7.4.0",
+      "license": "MIT"
+    },
+    {
+      "name": "prismjs",
+      "version": "1.30.0",
+      "license": "MIT"
+    },
+    {
+      "name": "@tabler/icons",
+      "version": "3.59.0",
+      "license": "MIT"
+    },
+    {
+      "name": "html2canvas",
+      "version": "1.4.1",
+      "license": "MIT"
+    },
+    {
+      "name": "vis-timeline",
+      "version": "8.6.0",
+      "license": "MIT"
+    },
+    {
+      "name": "plotly.js-dist-min",
+      "version": "4.3.1",
+      "license": "MIT"
+    },
+    {
+      "name": "htm",
+      "version": "3.1.1",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "exceljs",
+      "version": "4.4.0",
+      "license": "MIT"
+    },
+    {
+      "name": "read-excel-file",
+      "version": "9.3.29",
+      "license": "MIT"
+    },
+    {
+      "name": "write-excel-file",
+      "version": "4.1.18",
+      "license": "MIT"
+    },
+    {
+      "name": "@e965/xlsx",
+      "version": "0.20.3",
+      "license": "Apache-2.0"
+    },
+    {
+      "name": "docx",
+      "version": "9.7.1",
+      "license": "MIT"
+    },
+    {
+      "name": "pptxgenjs",
+      "version": "4.0.1",
+      "license": "MIT"
+    },
+    {
+      "name": "file-saver",
+      "version": "2.0.5",
+      "license": "MIT"
     }
   ],
   "files": {
-    "LICENSES.txt": "8dd0508e4d2fcc088d435f41b12cc8a05006d7214c52e2dcd4d4e16fd7672343",
+    "LICENSES.txt": "29a4542853045c2f3c96b1b268b36a2f0daa3e96a303c871266b1689ea8773c5",
     "alpinejs/alpine.min.js": "ec12bbfe1107631b4947819a300ba3a10d648ce440902b66e791f97c044c23fe",
     "animejs/anime.esm.min.mjs": "411b4755c1d08717611ce3ef3091728d47f9fa69cd9bff00df902ab798131244",
     "animejs/anime.umd.min.js": "212e4fcd42cfdeaed3e764c0ea8edd070b21937869ade64d5bb60ebaafefd3b8",
+    "babel/babel.min.js": "18d91ad2e9e4e00e295ff1834d838e6baf27311a4e23f6fc77cd85c38b9790a5",
     "cannon-es/cannon-es.esm.min.mjs": "aafa65bc1afb837302f5947cd91dfd753a36dfd1c3d13fb115d412fa7608be14",
     "cannon-es/cannon-es.global.min.js": "0a479c928207e3899e04cbe528e9c456b36df9e935cbc6a17848c9f3785a32c2",
     "canvas-confetti/confetti.browser.min.js": "a86e043cfe4d54ad522669d2479767fc659f7b57a46bba44972562b209225924",
     "canvas-confetti/confetti.module.min.mjs": "55a2c96ce55e4e399439609f19b29b5f8b75ba65fdd59307164fda3c1694c846",
     "chart.js/chart.umd.min.js": "aa7281a46b2bee72d57d87f710ff7d4e085b6c44681b0eb79556dd2513c96ea8",
+    "chartjs-plugin-annotation/plugin.min.js": "e6595152e6aa227e6797b1c8c9155244b5f17ccf7b8e2f804b249a526d88ea06",
+    "chartjs-plugin-datalabels/plugin.min.js": "a5cfa12cc8a867f3755039b13081ef7c52198b92464e2e300ac1a08cbe4cc942",
     "cytoscape/cytoscape.esm.min.mjs": "0d7e373a706f0f01d6fb7a6ccf04988c01307cee1c2f9bcc7b068e9f6b431e3f",
     "cytoscape/cytoscape.min.js": "081591ab735b2b6a3b31a3c60f8f3a3e2fee8c92939e0c7820ad1208571b6cd8",
     "d3/d3.min.js": "912111098ea99503a6f4967361d2bbdc9dbf58cf9c678c8e27e5b02d1a07f0c1",
     "d3/d3.min.mjs": "9d7cadffa2d832ec3c728c4239e4a01385f2dec3502da0b5741f9ae43c443ffd",
     "dayjs/dayjs.min.js": "0198dd0b1f760cded169c7e7ff7eaf56bc36c4c22c7c9b7c683e59437ed8700e",
+    "docx/docx.min.js": "abf3269f6406ea9e90548641c5ddf6850a2b1a2cfd0ee8cec59f85833702d276",
+    "docx/docx.min.mjs": "d78b57fb7e38250411e42df42d5284d306142e091fcdca5d100f9c4be74b31be",
+    "echarts-gl/echarts-gl.min.js": "b1c7cafb4d1904097f24f4cdc939ec76d55b6a881516b9380b57aa471b058259",
+    "echarts-wordcloud/echarts-wordcloud.min.js": "92aa8d72dd1bbe4659c0be0012b61bd800dd3b2c2341ee9ff60f84233777015f",
+    "exceljs/exceljs.min.js": "f49f3034fb989c56c8cd051bfd906914b930a5979798bb06d9806371b4eccdfd",
+    "exceljs/exceljs.min.mjs": "bfc1085392cd663b558d9a68aacd859ec10884099bd12edd9056078ad6bfad6c",
+    "fabric/fabric.min.js": "b0f8f362b4c9c8365b50298af7da52f034b65ca35a0a085306ec1e49448b4bd0",
+    "fabric/fabric.min.mjs": "5a9cfcabf76140beb3ca99742ea9e150e8eedd9ddc4be3b6d4e7d4d6b101eeb9",
+    "file-saver/FileSaver.min.js": "c0eb697a8eb0ccb8b122b43c86ffae975fe185d1003394da91cdd5a10127a9e2",
+    "file-saver/filesaver.min.mjs": "1e18e606f9e1c26d960830556b2838639f9faf173b53c52fc520ff2a02ac0efd",
+    "fullcalendar/index.global.min.js": "d8c8b7cb27c452f18648b6cf9adb97b2f13733c572007c0dc1614b2e6b72b610",
+    "gsap/CustomEase.min.js": "2cf6fd7afab6c4b24b32d233430026c74748dc9af7f0f56b1959cd8a03598028",
+    "gsap/CustomEase.mjs": "37a3bd88c757cbc4abc4f79380c1cc7fd5fc27dde9710f39c95b232436245722",
+    "gsap/Draggable.min.js": "cf1f8f938868978c14ad48ab4a20f6cf3c63df0281c50b37ee77f21f7e659912",
+    "gsap/Draggable.mjs": "0b85c3ce99daa83bc9c147ddf8d1ca26a8d088f7d10be0ad31d00ea6a877e814",
+    "gsap/DrawSVGPlugin.min.js": "e950c5fb54281dcc8b17212b6e5d2b1dc225c1f7e214192a804ca83a8a8ef2e6",
+    "gsap/DrawSVGPlugin.mjs": "49060ea102f9a000c743c422e685dde7dd05f15990f6b305cc85c0b07c457851",
+    "gsap/Flip.min.js": "6e9434933eb2b67373947cdb30e70fdba59b68bb8fa480df4251917c71574199",
+    "gsap/Flip.mjs": "f86c409c9433d9b93a89b5acfaaf5a9f5e41c66004cdf69c997b606b4ca0489f",
+    "gsap/InertiaPlugin.min.js": "d1585c42bcf34f645b47dae65b1ed11735a2e59524fd773996a0f9c0c0d66b65",
+    "gsap/InertiaPlugin.mjs": "1819d005a554ef73c2f2ed4e96870a80e0c93a3d260b4cf8cb3a4afad89ca644",
+    "gsap/MorphSVGPlugin.min.js": "94274c58a52c17643cedcd08144e3d8dc5b05dde975c39abf7069f9ee5884fe3",
+    "gsap/MorphSVGPlugin.mjs": "f2b156f3ec741457453384e0d50b6c3e128bef3bd911df3e53add645afa6496c",
+    "gsap/MotionPathPlugin.min.js": "695284c76e8a558f37ffd45a98ea790ccc6769d636e53a86406e457b248108d4",
+    "gsap/MotionPathPlugin.mjs": "590aade830a6eb68eab98ddcfd1692651f17126bb99f3a5e1701bbf9e3f6b0b8",
+    "gsap/Observer.min.js": "280fc4a647871104a193cdbccd936654b00a6a3ae95f23249490a5d71157cf06",
+    "gsap/Observer.mjs": "b5a71f27ed6b9b79351869e0b6bc77db04bb22fc2fd7942801ff31b7056ab049",
+    "gsap/Physics2DPlugin.min.js": "ed882572b63a76ea81b6132ec2ef13dfe19c0d2c50825f2c854469dc51175e1e",
+    "gsap/Physics2DPlugin.mjs": "76c207fd7e7e4ea0ab6dfe7a51597e90293a5880cb71a5ff02917d40c219973f",
+    "gsap/PhysicsPropsPlugin.min.js": "c1f21f6a8bc0e090b054237569fbb633179f2889953a400bd51ca24bb5cfaa7e",
+    "gsap/PhysicsPropsPlugin.mjs": "20857657c3ab89d7499799d8e2b7efda4fd20cfa3556390559e9cc12da3a4e52",
+    "gsap/PixiPlugin.min.js": "d713d46f206e4848dd1b56d8b14995c9c4ecfd0e0da02136749b0fabfcc9ce6e",
+    "gsap/PixiPlugin.mjs": "88f65fbbc5b5df1058163ce4b9eb143f2c1fab5d9f8f84106e095e4a26630a27",
+    "gsap/ScrambleTextPlugin.min.js": "bcc1f7000d31e460f777914977ac3c78d496c680ba188db1116c546527e1c695",
+    "gsap/ScrambleTextPlugin.mjs": "8d5fd933fbe898eb875e392567e1d2ec10646d283ace3229ff7a3b8b281d9aa0",
+    "gsap/ScrollToPlugin.min.js": "026fe4d97b240733e729286f744ac48382adb07f81ae62bd63f878afd7b5125b",
+    "gsap/ScrollToPlugin.mjs": "5cf127dc6080124d11ae297dfb88f3d5f89d9d1573d8dada4722a82714d34382",
+    "gsap/ScrollTrigger.min.js": "b5bb360661f478f0ff6ffa11500d8ce5e2b6aaf6f7288237cdca3aac9548035a",
+    "gsap/ScrollTrigger.mjs": "b35f161f123b4ea8a7195a8cd4a22a182df13aea1f74d7690d71cc196bbc2f82",
+    "gsap/SplitText.min.js": "7b299a6b26b36fd5ce1c0712f31d6d25f98f9a9860778c2d3a78ce8f880f2edf",
+    "gsap/SplitText.mjs": "62ecb31cd34a3929cf7eaf91e31d30d70592cef0c736e368b6bd7a099981d493",
+    "gsap/TextPlugin.min.js": "9511867ae7940c16c4ca18bf979406e26bfac99ef9847ab4fdfdb3a52c81efd0",
+    "gsap/TextPlugin.mjs": "f29a1537d584f629ae8a5590be3ecf51ca3b201420d75f1d5b203bb3b1fd6729",
+    "gsap/gsap.min.js": "a018bb6e82a25b7c151578ff8816b887f52e0daa627d8b482ad6f7d346ee307e",
+    "gsap/gsap.min.mjs": "bbdf348ceb7a8f5243abadc84d98ee81f23a4b3b34f7a3b04e472595b6b0945a",
+    "htm/htm.mjs": "4cf3980a32e978c7a014fa37ff197964b1a3b703f88dec0ef0fa59f10aaf9efc",
+    "htm/htm.umd.js": "bfed245089f63c6ea750a835b2f8a9f90b57bc5aca172ea4de90280c15e72b26",
+    "html-to-image/html-to-image.min.js": "f322a6286230c04f8b9ab659e3a1c832f19fb1f84fe9d8e8e0431ff25f4e2491",
+    "html-to-image/html-to-image.min.mjs": "7ac4410b3bda74652039b1587ba1e8f504bda964310fa913fd5a5f68f188a8f5",
+    "html2canvas/html2canvas.min.js": "30a8412e2473ecbc65d24f018f9e870a85959867a284fa6db3ff14a6d53d608d",
+    "html2canvas/html2canvas.min.mjs": "7c6d8716ce55d5354c0cd8926ec7abd5c33f31451331dbbfec236aacf38b6ca1",
     "js-yaml/js-yaml.esm.min.mjs": "1df3193c23cfe6e1dc1a4a58f221103ca20b28a835a4532cf8d403179c097d3f",
     "js-yaml/js-yaml.umd.min.js": "f6749a9b01645262815eb4852341fe40f7ff2a228805ec3f634ab8a8c4cbe61b",
+    "jspdf/jspdf.umd.min.js": "c54b68a9231a498f18dac814bd7a1b2ab58ad96a2a285124c3547d7ab6ead502",
     "jszip/jszip.min.js": "acc7e41455a80765b5fd9c7ee1b8078a6d160bbbca455aeae854de65c947d59e",
+    "konva/konva.min.js": "eb4bdab56a4c534d4f41f4eca0d74e4f4c8037b4d0dd503c69cc3f4e4b591fce",
+    "konva/konva.min.mjs": "0eb704ef1ae1ceab6a73c27a1ad447026ff0551112454ae00bb8cbbedef1fea9",
     "leaflet/images/layers-2x.png": "066daca850d8ffbef007af00b06eac0015728dee279c51f3cb6c716df7c42edf",
     "leaflet/images/layers.png": "1dbbe9d028e292f36fcba8f8b3a28d5e8932754fc2215b9ac69e4cdecf5107c6",
     "leaflet/images/marker-icon-2x.png": "00179c4c1ee830d3a108412ae0d294f55776cfeb085c60129a39aa6fc4ae2528",
@@ -144,17 +361,42 @@
     "leaflet/images/marker-shadow.png": "264f5c640339f042dd729062cfc04c17f8ea0f29882b538e3848ed8f10edb4da",
     "leaflet/leaflet.css": "337bfca5cabd03b39815b2700febe2b3b7edf55921c59cd49f88ecb328212303",
     "leaflet/leaflet.js": "db49d009c841f5ca34a888c96511ae936fd9f5533e90d8b2c4d57596f4e5641a",
+    "lil-gui/lil-gui.global.min.js": "2ba547568abf3b5111ebf2db264dd447757a733e03caadf4355a5857ba5b2eb4",
     "lodash/lodash.min.js": "a8d7e6291ad80256f976ace90824a71018d2f706992c9107b20bdced97bee27b",
     "lucide/lucide.min.js": "cedbcbf9aa0767bf5cce4a968430388d38e9995cc0b39dcec03dc8a7618c99ed",
+    "mathjs/math.min.js": "143dc6e105d2e242409d689e88a247f1ab3da547a27c4e41f792c2069d334409",
+    "mathjs/math.min.mjs": "98a02cd3ca95089d886ba1ffdb6a7d5c2262953dd6b4ef7e34e296d502df3c59",
     "matter-js/matter.min.js": "72d30be0f579eb02ce1e0b6f9d359a4f392e6837e5a26ba8be5dbee7f88e24ae",
+    "p5/p5.js": "60c4fe6b43b61f0756a4ac2524017822ec2113aad8fcea88cb8030f129d50190",
+    "p5/p5.mjs": "c035d735b8f705bf24a4d5e4a3d64439ff84caf9297b2cfe151a6cf0505848d6",
     "papaparse/papaparse.min.js": "e032656b2c709e9a756d5be817da9885d58b2313c43d432c414eb8534a752685",
+    "pixi.js/pixi.min.js": "4c790553c165c8f90c0c28b8892b41693b26c56ad0434439906c2575e463dc32",
+    "pixi.js/pixi.min.mjs": "916254f0622add212e6de7741625d867486c6bbb4bb7eb05dca1e91f7fed6970",
+    "plotly/plotly.min.js": "5e29e8e9917d2a87c4ce04c40486fd45aec2764997fdc436c532ad21f147f73f",
+    "plotly/plotly.min.mjs": "68e9f2e88193b7592f9ba5e430f21db82f13ce4db4a0704c9d9d61da006ddc0c",
+    "pptxgenjs/pptxgen.bundle.js": "1e85c0f87015cd985da6b519f4d0587af2e3165271a34dcdb7678efceaa323a5",
+    "pptxgenjs/pptxgen.min.mjs": "346696ef3a07c512362bde30dc0f769095ad0cd68eb1aaa3694e8b50d3129662",
+    "prismjs/prism-tomorrow.min.css": "a4839ff89120f129cb4410944f8bc4ca9a2a5e421c2b5b88a5c5b5f75bf17cc5",
+    "prismjs/prism.min.css": "9ebef5d934656ab97a687ba2ef8e82a6ba49b4b018faca6333cc74b53ad20995",
+    "prismjs/prism.min.js": "df0b970605ac1c7b24665ad171acad29839fe1b4d0be5007bb9d9fd463b4b27e",
+    "prismjs/prism.min.mjs": "d570a97cd59ac9f228e91a69ca29ba4ba39381ff5c648bb7741316a41402d9b9",
     "qrcode-generator/qrcode.min.js": "c318736ccf7369f0353258ce57f74cac1a9a085a3c99ab1e04af304607f8e951",
+    "react-dom/react-dom.min.js": "3794a9e95ee984f762a2808331250fb44d9a6c59d0ad556ab6ccb7ddcac32cab",
+    "react-dom/react-dom.min.mjs": "9a84ad75eb4590fd57ce930d21254f5e85559d1fbf86298f23a405b715994cf2",
+    "react/react.min.js": "02b3da24da3da3679ab128fb9c527c4660972ae8e8000a6a0cda801e4478e42b",
+    "react/react.min.mjs": "1b392cd80004f9966d425a659e195a7802e93f81bbf82bf09f69e5df3d69fe47",
+    "read-excel-file/read.min.js": "6a7b9dec6c1a3a76af41fb7b49b47d8c168843b5c06878c935bd820e3b7f8511",
+    "read-excel-file/read.min.mjs": "0bbc75bf0842c6758fad6a8eb5a4ad0e8a8b3e9fdade7105d71ba41715a1c078",
     "roughjs/rough.esm.min.mjs": "7e722329e020eef61b71d36c95f3adec03f340e369211455710007e9adb4c527",
     "roughjs/rough.min.js": "6440f3f10c4f618dacd1c9360d1a4fea657f9de61c4af432587b1609deb14214",
     "simplex-noise/simplex-noise.esm.min.mjs": "5380ccb05ef0d7267d92093f3a97a6bfea2485ef3fdb1c755dcd1c555e915f55",
     "simplex-noise/simplex-noise.global.min.js": "d29a88dc1dca00d0f328f6133cc817cf35a1a8ea17c833effb6946b594543d31",
     "sortablejs/sortable.min.js": "bf4241bc73fef7f11c59a283a69fe8051cdd31c6d8ff5a2b9ba219e7831fcf76",
+    "tabler/tabler.min.css": "7f7dc219cd69f95b1f70c1a5cdd391ef06497032187c23418cf34e3823c0dcb9",
+    "tabler/tabler.min.js": "b112059ba10df9cc86a17898641a3fc8ee0e02c0fdb61018a193fe166c62ab1b",
+    "tabler/tabler.min.mjs": "c6fee6c66c932dc1507b7058772e97e5bb6f8688d3a870f4ccd218c42b713bee",
     "tailwindcss/browser.min.js": "2d0753619d37bb4452761b874ffc6ae6429e9e051eb26f44c5ac83c7362fc7b1",
+    "three/addons/controls/ArcballControls.mjs": "e5ab62707aa46c58568fa9e04cd65547e3bf12760d93ba8ba1d6ebe547c66760",
     "three/addons/controls/DragControls.mjs": "efc808cfb41e09f40e50e6bd26bd2c6e960761bb7e5f1ce315c631ec5b0f86b4",
     "three/addons/controls/FlyControls.mjs": "699fbb17bac81923d0befeb52a1e69874ae6785b2d86541ab0a0cf2379ac1908",
     "three/addons/controls/MapControls.mjs": "3cbe3bad19d9a6b85ae586cb5067943809a6afc0baeb55108f1459337e1b5fa9",
@@ -165,16 +407,20 @@
     "three/addons/environments/RoomEnvironment.mjs": "9de10ad0555df65aa696fad81d044c9cf2282296ac3308d1d866e23d73f6cd6e",
     "three/addons/geometries/RoundedBoxGeometry.mjs": "3a207603ac5ad0eed115041bf8d0e7f880cccd8125e31af3c08f5b9371bc9c57",
     "three/addons/geometries/TextGeometry.mjs": "5c87e7f5cefbd6d31cf9a32bb9a4bea2e2677bfce49a7dec26f98362ddc6b6e1",
+    "three/addons/libs/lil-gui.module.min.mjs": "cf4602e4687750c76c03f6e1e141769a6c409cf9a58ab9519924e52d4d519ec0",
     "three/addons/lines/Line2.mjs": "0b129b4e95c1d98fa75cba8d50e914ee232e5da1e9b0cf95d989193b8db7dd0c",
     "three/addons/lines/LineGeometry.mjs": "e568d1763d9023812f4074b77108246d05546ec7a58eb8a04776219094e74bc9",
     "three/addons/lines/LineMaterial.mjs": "26fd7077851acb418d14a32cc7bd6b373ad71cc1b3b73b202e1e1049c246872b",
+    "three/addons/loaders/EXRLoader.mjs": "bce57d3c0a2a4b4ab80a281f65f78abd90dd837477d31fbc79f7d1cf90547767",
     "three/addons/loaders/FontLoader.mjs": "6dda1b821be48c73127fc98428b898b8b8386dc1b9af3b5cf8a0d8ef8fd7ae4c",
     "three/addons/loaders/GLTFLoader.mjs": "e191250da2a6fbed37aec5dd9e5fef9269a0ad294a7a125707c1219e5216525d",
     "three/addons/loaders/HDRLoader.mjs": "424af6e9e384114f03cd9be79e49dbc670f6144c69334f549599194ca501831f",
+    "three/addons/loaders/MTLLoader.mjs": "1d181383bd1a5b544197dfda45652e3ec10fc2b2d4bc8533bc08bc06cd36cc8e",
     "three/addons/loaders/OBJLoader.mjs": "1187115a00c3fd2a7c635bc4c6a618cfb0f700af57cf38b2c40c13517b3a0e72",
     "three/addons/loaders/RGBELoader.mjs": "221fbbc153ae4caf0df98165a8f8be194d3d0e29c060ab7721ce9fbaa7e2a174",
     "three/addons/loaders/STLLoader.mjs": "84a9678767746615686b1483efda4268a18554ce92f695a6694ea1a8ae62d646",
     "three/addons/loaders/SVGLoader.mjs": "b06f121241862cf03688a36f93e3a636bfab55479445879faa0f1e9e6b11672f",
+    "three/addons/misc/GPUComputationRenderer.mjs": "644f4347b5c3cda1652424b3539e112be1b8897ea4f6fc8f7a6df46d2ecf087b",
     "three/addons/objects/Reflector.mjs": "b193e3265527f0b725ff11b53fb7da9a5e9070a0b6c8b7e85739ff431725e6b9",
     "three/addons/objects/Sky.mjs": "dc5aa2a194136a3e1a746de4ab2886b0f77490f9daf9c02c13bb03d43922fdc9",
     "three/addons/objects/Water.mjs": "6705bfc5799537b3febbc2b7cbc38ebb66a51bb710f7369695442b8652af47c3",
@@ -191,11 +437,23 @@
     "three/addons/renderers/CSS2DRenderer.mjs": "8fd7654a26ccc61f9010098f83d2aaa2e7ce980101f37f04fbe76841979aedec",
     "three/addons/renderers/CSS3DRenderer.mjs": "c1852c6e133dc20613a8c3d5ea43cf91eb0e847d896ee848c0b81aefbb2a5815",
     "three/addons/utils/BufferGeometryUtils.mjs": "6e531b5376343300e07c233fd2d0d5a21d1ace2034a62599af40a1b0677f8a55",
+    "three/addons/utils/SkeletonUtils.mjs": "4c09266cd2315e44f755764d091f2ecc91063ca423883759b59bc5fd1db6b9d3",
     "three/orbit-controls.global.min.js": "de918deec091a244f2a0a9cfb3a9fdcac25668f13d5e08d0d90c60fa20bfb8cd",
     "three/three.global.min.js": "ead2b82a21e20a8d3e152e36a0a8d70b00d1c59ecd59578aecb20a7a20275294",
     "three/three.module.min.mjs": "f0b701b88055285086b2c913486b1230b74c298713780cfdfe69381ece446f43",
+    "tone/Tone.js": "65d77f775ba77c5ab73a09021a591f1458464b81a45ff714409c07ec4badfe6e",
+    "tone/tone.min.mjs": "f803e2c925e7556e88ab4e210451baeebb92307d45169ee34cfa6262db730fd4",
     "topojson-client/topojson-client.min.js": "25cd02ae486cc5063e0215a4e4cfb15de83700c87ac48bac4d57dc6aaf3ebb89",
+    "vis-timeline/vis.min.css": "1d0c341efb125604c87b0923da75ca696d31e701d65e57b0c7746790eaa6611b",
+    "vis-timeline/vis.min.js": "d0d69236f91047cb80190bdb0e2a5c7259bdb5a4a139983dc63843c492fedfd1",
+    "vis-timeline/vis.min.mjs": "b13302b5318ddcf340e283f11b6dbb990987d5374df80de36c61fabd7a954413",
     "vue/vue.esm-browser.prod.mjs": "0c38fce8c5ad28a949c86b5fbc32f0efef7f71883c25effca987666a930ef0bd",
-    "vue/vue.global.prod.js": "1b419f3d6630a59dedf1151e1f391cdb368fbf54eb1e0d6fac6a7261e948e96f"
+    "vue/vue.global.prod.js": "1b419f3d6630a59dedf1151e1f391cdb368fbf54eb1e0d6fac6a7261e948e96f",
+    "world-atlas/countries-110m.js": "56ff76a7488e7a3a07fe621c36d463c755d2decad3b353064323d23328b1b629",
+    "world-atlas/countries-110m.mjs": "6b63523c0c2ba9108a7eae85ed83d560494b754875a67d3f24892d5732e7266e",
+    "write-excel-file/write.min.js": "2fb7fb153bc6a857d3415644a8435f01c4d8aba9437dc177ebf2676cca09678a",
+    "write-excel-file/write.min.mjs": "0eaa5ac56976777eab44bc7857898e8323f695043fd6d4749586bb61da7af51d",
+    "xlsx/xlsx.full.min.js": "a424afec167c68b2d1041a9b10052a414cfbf4e40e091dcdf3a921b64148e13f",
+    "xlsx/xlsx.min.mjs": "1391f83b3b4757e75112ce2b096ccbcacc28a4feb7cbbd89b622e791d46813b6"
   }
 }

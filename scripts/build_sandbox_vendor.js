@@ -1,9 +1,13 @@
 'use strict';
 
+// 与浏览器生产构建使用相同的 React 导出集合。
+process.env.NODE_ENV = 'production';
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const esbuild = require('esbuild');
+const { reviewedLicense, highchartsInput, checkHighcharts } = require('./sandbox-library-licenses');
+const { buildExtras, collectNotices, extraFiles, newPackages } = require('./build_sandbox_extras');
 
 const root = path.resolve(__dirname, '..');
 const outRoot = path.join(root, 'client', 'common', 'vendor', 'sandbox');
@@ -40,49 +44,14 @@ const PACKAGES = [
     { name: 'lodash' },
     { name: 'jszip', licenseOverride: 'MIT' },
     { name: 'js-yaml' },
-    { name: 'cytoscape' }
+    { name: 'cytoscape' },
+    ...newPackages.map(name => ({ name }))
 ];
 
-const THREE_ADDONS = [
-    'controls/OrbitControls.js',
-    'controls/MapControls.js',
-    'controls/TrackballControls.js',
-    'controls/FlyControls.js',
-    'controls/DragControls.js',
-    'controls/PointerLockControls.js',
-    'controls/TransformControls.js',
-    'postprocessing/EffectComposer.js',
-    'postprocessing/RenderPass.js',
-    'postprocessing/UnrealBloomPass.js',
-    'postprocessing/ShaderPass.js',
-    'postprocessing/OutputPass.js',
-    'postprocessing/OutlinePass.js',
-    'postprocessing/FXAAPass.js',
-    'postprocessing/SMAAPass.js',
-    'postprocessing/FilmPass.js',
-    'postprocessing/BokehPass.js',
-    'loaders/GLTFLoader.js',
-    'loaders/FontLoader.js',
-    'loaders/OBJLoader.js',
-    'loaders/STLLoader.js',
-    'loaders/SVGLoader.js',
-    'loaders/RGBELoader.js',
-    'loaders/HDRLoader.js',
-    'geometries/RoundedBoxGeometry.js',
-    'geometries/TextGeometry.js',
-    'environments/RoomEnvironment.js',
-    'renderers/CSS2DRenderer.js',
-    'renderers/CSS3DRenderer.js',
-    'lines/Line2.js',
-    'lines/LineGeometry.js',
-    'lines/LineMaterial.js',
-    'utils/BufferGeometryUtils.js',
-    'objects/Sky.js',
-    'objects/Water.js',
-    'objects/Reflector.js'
-];
+const { THREE_ADDONS, BASE_LIBRARIES: SANDBOX_OFFLINE_LIBRARIES } = require('../client/common/sandbox-library-catalog');
 
 const COPY_FILES = [
+    ...extraFiles,
     ['chart.js/dist/chart.umd.min.js', 'chart.js/chart.umd.min.js'],
     ['d3/dist/d3.min.js', 'd3/d3.min.js'],
     ['d3/dist/d3.min.mjs', 'd3/d3.min.mjs'],
@@ -166,6 +135,11 @@ async function buildEsbuild(options) {
 }
 
 async function main() {
+    const highcharts = highchartsInput(process.argv.slice(2));
+    for (const name of ['gsap', 'p5']) {
+        if (!reviewedLicense(readPackageLicense(name))) throw new Error('请复核专项许可及依赖版本：' + name);
+    }
+    const notices = collectNotices(root);
     fs.rmSync(outRoot, { recursive: true, force: true });
     fs.mkdirSync(outRoot, { recursive: true });
 
@@ -309,18 +283,54 @@ async function main() {
         outfile: path.join(outRoot, 'cannon-es/cannon-es.global.min.js')
     });
 
+    await buildExtras(root, outRoot, buildEsbuild);
+    if (highcharts) {
+        const file = path.join(outRoot, 'highcharts/highcharts.js');
+        ensureDir(file);
+        fs.writeFileSync(file, highcharts.code);
+    }
+
+    // 新库与扩展单独下载时也必须携带许可。
+    const credits = new Map();
     // 4. 收集完整许可与构建摘要
     const packages = [];
     const licenses = [];
     for (const entry of PACKAGES) {
         const info = readPackageLicense(entry.name);
-        if (!ALLOWED_LICENSES.has(info.license)) {
+        if (info.name === 'vis-timeline' && info.license === '(Apache-2.0 OR MIT)') {
+            info.licenseText = fs.readFileSync(path.join(root, 'node_modules/vis-timeline/LICENSE.MIT.txt'), 'utf8').trim();
+            info.license = 'MIT';
+        }
+        if (!ALLOWED_LICENSES.has(info.license) && !reviewedLicense(info)) {
             throw new Error(`离线沙箱库 ${info.name} 许可未在允许清单内：${info.license || '缺失'}`);
         }
-        const selectedLicense = entry.licenseOverride || info.license;
-        packages.push({ name: info.name, version: info.version, license: selectedLicense });
+        // echarts-gl 的包元数据为 MIT，发行包 LICENSE 保留 BSD 三条款。
+        const selectedLicense = entry.name === 'echarts-gl' ? 'BSD-3-Clause' : entry.licenseOverride || info.license;
+        if (entry.name === 'gsap' || entry.name === 'echarts-wordcloud') info.licenseText = notices[entry.name];
+        else if (notices[entry.name]) info.licenseText += '\n' + notices[entry.name];
+        credits.set(entry.name, info.licenseText);
+        packages.push({ name: info.name, version: info.version, license: selectedLicense,
+            ...(entry.name === 'echarts-gl' ? { packageLicense: info.license } : {}) });
         licenses.push(`${info.name}@${info.version} (${selectedLicense})\n\n${info.licenseText}`);
     }
+    if (highcharts) licenses.push('Highcharts ' + highcharts.metadata.version + ' (Highsoft)\nhttps://shop.highcharts.com/license\n仅限企业实际持有的授权范围。');
+    licenses.push('lil-gui 0.17.0 (MIT)\n' + notices['lil-gui'], 'EXRLoader\n' + notices.EXRLoader);
+    function prependNotice(rel, notice) {
+        const target = path.join(outRoot, rel);
+        const code = fs.readFileSync(target, 'utf8').replace(/\/\/# sourceMappingURL=[^\r\n]*\s*$/, '');
+        // 上游字符集映射表、解码器和正则均使用 Unicode 替换字符，转义后保持运行值一致。
+        const normalized = code.replace(/\uFFFD/g, '\\uFFFD');
+        const comment = notice.replace(/\*\//g, '* /').replace(/\r\n/g, '\n');
+        fs.writeFileSync(target, '/**\n' + comment + '\n*/\n' + normalized);
+    }
+    for (const lib of SANDBOX_OFFLINE_LIBRARIES) {
+        if (!newPackages.includes(lib.id) && lib.id !== 'lil-gui') continue;
+        for (const rel of [lib.global, lib.esm, lib.css, lib.darkCss].filter(Boolean)) {
+            const file = rel.startsWith('three/addons/') ? rel.replace(/\.js$/, '.mjs') : rel;
+            prependNotice(file, credits.get(lib.id) || notices[lib.id]);
+        }
+    }
+    prependNotice('three/addons/loaders/EXRLoader.mjs', notices.EXRLoader);
     fs.writeFileSync(
         path.join(outRoot, 'LICENSES.txt'),
         (licenses.join('\n\n' + '='.repeat(60) + '\n\n') + '\n').replace(/\r\n/g, '\n'),
@@ -335,9 +345,15 @@ async function main() {
         bundle: 'pivot-offline-sandbox-vendors',
         bundler: `esbuild@${require('esbuild/package.json').version}`,
         buildSha256: digestFile(__filename),
+        extrasSha256: digestFile(require.resolve('./build_sandbox_extras')),
+        catalogSha256: digestFile(require.resolve('../client/common/sandbox-library-catalog')),
+        noticesSha256: digest(JSON.stringify(notices)),
+        policySha256: digestFile(require.resolve('./sandbox-library-licenses')),
+        ...(highcharts ? { highcharts: highcharts.metadata } : {}),
         packages,
         files
     };
+    checkHighcharts(provenance);
     fs.writeFileSync(path.join(outRoot, 'provenance.json'), JSON.stringify(provenance, null, 2) + '\n');
 
     const totalBytes = builtFiles.reduce((sum, rel) => sum + fs.statSync(path.join(outRoot, rel)).size, 0);

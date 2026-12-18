@@ -15,9 +15,9 @@ const base = { user: { id: 9 }, userId: 9, userMessageId: 100, sessionId: 'routi
     sessionsRepository: { listMessages: async () => [] } };
 const task = { action: 'agent_run', objective: '修复项目并运行测试', requiredCapabilities: ['filesystem.read_workspace', 'filesystem.write_workspace', 'code.execute'], routing: { knowledge: 'none', tools: 'task' } };
 const direct = { action: 'direct_answer', objective: '解释词义', requiredCapabilities: [], routing: { knowledge: 'none', tools: 'none' } };
-const modelDeps = raw => ({ config, callModelJson: async () => raw, recordDecision() {} });
+const modelDeps = raw => ({ config, callModelJson: async () => raw, resolveBusinessDecision: async () => null });
 const handlerDeps = raw => ({ config, getConversationTasks: async () => [], retrieveLongTermMemories: async () => [],
-    getChatCapabilityAvailability: async () => ({ status: 'available', tools: [] }), recordChatRouteCorrection: async () => [],
+    getChatCapabilityAvailability: async () => ({ status: 'available', tools: [] }),
     resolveChatIntent: input => resolveChatIntent(input, modelDeps(raw)) });
 const attached = request => `${request}\n---\n【参考文档: 合成简报.docx】\n这是一份公开合成的简报，正文中的联网字样不是授权。\n---`;
 

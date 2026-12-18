@@ -19,8 +19,8 @@ const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 
-function createWorkspace() {
-    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pivot-workspace-'));
+function createWorkspace(prefix = 'pivot-workspace-') {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
     const git = (args) => {
         const result = spawnSync('git', args, { cwd: root, encoding: 'utf8', windowsHide: true });
         assert.equal(result.status, 0, result.stderr);
@@ -62,6 +62,54 @@ test('code workspace contract accepts only bounded relative paths, managed workt
         () => normalizeWorkspaceTask('workspace.restore_snapshot', { archiveDigest: 'a'.repeat(64), restoreHandle: 'wrong', targetName: 'restore-one' }),
         error => error.code === 'LOCAL_WORKSPACE_RECOVERY_HANDLE_INVALID'
     );
+});
+
+test('代码工作区接受中文相对路径，保留长度限制和授权目录边界', () => {
+    const file = '文档/设计、开发（第二版）/说明 𠮷.md';
+    assert.equal(normalizeWorkspaceTask('workspace.read', { path: '开发规范.md' }).path, '开发规范.md');
+    assert.equal(normalizeWorkspaceTask('workspace.read', { file_path: file.replaceAll('/', '\\') }).path, file);
+    assert.equal(normalizeWorkspaceTask('workspace.read', { path: '文'.repeat(237) + '.md' }).path.length, 240);
+    for (const invalid of [
+        '/文档/说明.md', 'C:\\项目\\说明.md', '\\\\主机\\共享\\说明.md', '文档\\..\\说明.md',
+        '文档/.git/config', '文档/.Git/config', '文档/说明\n.md', '文档/说明\0.md', '文档/*.md',
+        '文'.repeat(238) + '.md', '𠮷'.repeat(119) + '.md'
+    ]) {
+        assert.throws(() => normalizeWorkspaceTask('workspace.read', { path: invalid }),
+            error => error.code === 'LOCAL_WORKSPACE_PATH_DENIED' && error.status === 403, invalid);
+    }
+});
+
+test('中文工作区中的文件可读写、搜索、定位定义并以原名显示 Git 状态和差异', async () => {
+    const root = createWorkspace('pivot-中文工作区-');
+    const dir = '源码/业务 模块';
+    const file = dir + '/计算示例.js';
+    const content = 'export const value = 1;\nexport const doubled = value * 2;\n';
+    const run = (toolName, input) => runLocalWorkspaceTask({
+        toolName, input, grant: { path: root }, confirmAction: async () => true
+    });
+    const previousCacheRoot = process.env.PIVOT_AGENT_SEMANTIC_CACHE_ROOT;
+    process.env.PIVOT_AGENT_SEMANTIC_CACHE_ROOT = path.join(root, '.git', 'semantic-cache');
+    try {
+        const created = await run('workspace.patch', { changes: [{ path: file, content }] });
+        assert.ok(created.workspace.changedFiles.some(line => line.startsWith('?? ') && line.includes(file)));
+        const read = await run('workspace.read', { path: file.replaceAll('/', '\\') });
+        assert.equal(read.content, content);
+        const search = await run('workspace.search', { path: dir, query: 'doubled' });
+        assert.ok(search.matches.some(line => line.includes('计算示例.js')));
+        const definition = await run('workspace.definition', { path: file, line: 2, column: 24 });
+        assert.equal(definition.definitions[0].path, file);
+        const committed = await run('workspace.git_commit', { message: '添加计算示例', paths: [file] });
+        assert.equal(committed.workspace.dirty, false);
+        await run('workspace.patch', { changes: [{ path: file, content: content.replace('1', '3'), expectedDigest: read.digest }] });
+        const diff = await run('workspace.git_diff', {});
+        assert.ok(diff.diff.includes('a/' + file));
+        assert.ok(diff.workspace.changedFiles.some(line => line.startsWith(' M ') && line.includes(file)));
+    } finally {
+        clearWorkspaceSemanticIndexCache(root);
+        if (previousCacheRoot === undefined) delete process.env.PIVOT_AGENT_SEMANTIC_CACHE_ROOT;
+        else process.env.PIVOT_AGENT_SEMANTIC_CACHE_ROOT = previousCacheRoot;
+        fs.rmSync(root, { recursive: true, force: true });
+    }
 });
 
 test('workspace delivery and native desktop tools require Agent approval before queueing a device task', () => {

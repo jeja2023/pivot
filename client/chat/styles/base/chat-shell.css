@@ -1663,9 +1663,55 @@ body.dark-mode .knowledge-wiki-space-card .space-config-btn,
     gap: 8px;
     flex-wrap: wrap;
 }
-.reply-preview-header { justify-content: space-between; margin-bottom: 8px; }
-.reply-progress { color: var(--text-main); font-weight: 600; }
+.reply-preview-header {
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 10px;
+}
+.reply-progress {
+    color: var(--text-main);
+    font-size: 0.88rem;
+    font-weight: 600;
+}
 .reply-progress .workspace-style-gate-spinner { width: 16px; height: 16px; }
+.reply-stop-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 28px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--danger, #e11d48) 28%, var(--border));
+    background: color-mix(in srgb, var(--danger, #e11d48) 7%, var(--surface));
+    color: var(--danger, #dc2626);
+    font-size: 0.78rem;
+    font-weight: 600;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.16s ease, border-color 0.16s ease, transform 0.16s ease;
+}
+.reply-stop-btn:hover:not(:disabled) {
+    background: color-mix(in srgb, var(--danger, #e11d48) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--danger, #e11d48) 48%, var(--border));
+    transform: translateY(-0.5px);
+}
+.reply-stop-btn:active:not(:disabled) {
+    transform: translateY(0);
+}
+.reply-stop-btn:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--danger, #e11d48) 55%, transparent);
+    outline-offset: 2px;
+}
+.reply-stop-btn:disabled {
+    opacity: 0.58;
+    cursor: not-allowed;
+    transform: none;
+}
+.reply-stop-btn svg {
+    flex: 0 0 auto;
+}
 .reply-skeleton { display: grid; gap: 10px; padding-block: 8px; }
 .reply-skeleton i {
     height: 0.65em;
@@ -1679,4 +1725,117 @@ body.dark-mode .knowledge-wiki-space-card .space-config-btn,
 @keyframes replyShimmer { to { background-position: -170% 0; } }
 @media (prefers-reduced-motion: reduce) {
     .reply-skeleton i, .reply-progress .workspace-style-gate-spinner { animation: none; }
+}
+
+/* 应用中心及工作台模型选择器内的融合思考程度徽章与滑块浮层（与对话输入框统一风格） */
+.app-model-combo {
+    display: inline-flex;
+    align-items: center;
+    min-width: 0;
+    max-width: 100%;
+    height: 36px;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--bg-main);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.modal-form-field > .app-model-combo {
+    display: flex;
+    width: 100%;
+    height: 40px;
+}
+.app-model-combo:focus-within {
+    border-color: var(--primary);
+}
+.app-model-combo > .app-model-combo-select {
+    flex: 1 1 auto;
+    min-width: 0;
+    width: auto !important;
+    height: 100% !important;
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: var(--radius-md) !important;
+    background: transparent !important;
+    box-shadow: none !important;
+}
+.app-model-combo.has-thinking > .app-model-combo-select {
+    border-top-right-radius: 0 !important;
+    border-bottom-right-radius: 0 !important;
+}
+.app-thinking-chip {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    flex: 0 0 auto;
+    height: calc(100% - 8px);
+    margin: 4px 4px 4px 0;
+    padding: 0 8px;
+    border: 0;
+    border-left: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+    border-radius: 0 calc(var(--radius-md) - 3px) calc(var(--radius-md) - 3px) 0;
+    background: color-mix(in srgb, var(--primary) 9%, transparent);
+    color: var(--primary);
+    font-size: 0.74rem;
+    font-weight: 650;
+    line-height: 1;
+    white-space: nowrap;
+    cursor: pointer;
+    transition: background-color 0.15s ease, color 0.15s ease;
+}
+.app-thinking-chip:hover:not(:disabled),
+.app-thinking-chip.is-open {
+    background: color-mix(in srgb, var(--primary) 16%, transparent);
+}
+.app-thinking-chip.is-off {
+    color: var(--text-muted);
+    background: color-mix(in srgb, var(--bg-side) 75%, transparent);
+}
+.app-thinking-chip.is-off:hover:not(:disabled),
+.app-thinking-chip.is-off.is-open {
+    color: var(--text-main);
+    background: color-mix(in srgb, var(--border) 45%, transparent);
+}
+.app-thinking-chip:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+.app-thinking-chip svg {
+    flex: 0 0 auto;
+}
+.agent-model-picker.has-thinking-slot {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+}
+.agent-model-picker.has-thinking-slot > .agent-model-trigger {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+.agent-model-picker.has-thinking-slot > .app-thinking-chip {
+    height: 36px;
+    margin: 0;
+    padding: 0 10px;
+    border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
+    border-radius: var(--radius-md);
+}
+.agent-model-picker.has-thinking-slot > .app-thinking-chip.is-off {
+    border-color: var(--border);
+}
+.app-thinking-popover {
+    position: fixed;
+    left: 0;
+    top: 0;
+    bottom: auto;
+    right: auto;
+    z-index: 6500;
+    width: 228px;
+}
+.app-thinking-popover-model {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    max-width: 148px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }

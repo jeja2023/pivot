@@ -65,3 +65,6 @@ docs/应用全面检查与升级执行计划-*.md
 docs/知识库功能优化评估-*.md
 docs/智能路由持续学习实施验收清单.md
 docs/decision-evaluation-set.*.json
+
+# 企业可选图表包仅在持有相应许可的内网部署中构建。
+/client/common/vendor/sandbox/highcharts/

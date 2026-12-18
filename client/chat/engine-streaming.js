@@ -257,7 +257,6 @@ function renderAssistantTraceEvent(messageContent, event = {}) {
         button.dataset.chatTraceAction = copy.action;
         if (copy.userMessageId) button.dataset.chatTraceUserMessageId = String(copy.userMessageId);
         if (copy.routeOverrides) button.dataset.chatTraceRouteOverrides = JSON.stringify(copy.routeOverrides);
-        if (copy.decisions) button.dataset.chatTraceRouteDecisions = JSON.stringify(copy.decisions);
         button.textContent = copy.actionLabel;
         item.appendChild(button);
     }
@@ -268,7 +267,6 @@ function renderAssistantTraceEvent(messageContent, event = {}) {
         button.dataset.chatTraceAction = copy.secondaryAction;
         if (copy.userMessageId) button.dataset.chatTraceUserMessageId = String(copy.userMessageId);
         if (copy.routeOverrides) button.dataset.chatTraceRouteOverrides = JSON.stringify(copy.routeOverrides);
-        if (copy.decisions) button.dataset.chatTraceRouteDecisions = JSON.stringify(copy.decisions);
         button.textContent = copy.secondaryActionLabel;
         item.appendChild(button);
     }
@@ -919,21 +917,59 @@ async function readChatErrorMessage(response) {
 }
 
 
+function createRetryActionIcon() {
+    const svgNS = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(svgNS, 'svg');
+    svg.setAttribute('viewBox', '0 0 16 16');
+    svg.setAttribute('width', '13');
+    svg.setAttribute('height', '13');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('stroke', 'currentColor');
+    svg.setAttribute('stroke-width', '1.75');
+    svg.setAttribute('stroke-linecap', 'round');
+    svg.setAttribute('stroke-linejoin', 'round');
+    svg.setAttribute('aria-hidden', 'true');
+    const arc = document.createElementNS(svgNS, 'path');
+    arc.setAttribute('d', 'M13.2 8a5.2 5.2 0 1 1-1.4-3.55');
+    const arrow = document.createElementNS(svgNS, 'path');
+    arrow.setAttribute('d', 'M13.5 2.6v3h-3');
+    svg.append(arc, arrow);
+    return svg;
+}
+
 function renderRetryableChatError(textBody, message, { sessionId = '', regenerateMessageId = null, retryable = true, retry = null, append = false } = {}) {
     if (!textBody) return;
     const safeMsg = escapeChatStatusHtml(message || '生成失败');
-    if (!append) PivotSafeHtml.setHtml(textBody, `<div class="error-detail">${safeMsg}</div>`);
-    if (!retryable) return;
-    const actions = document.createElement('div');
-    actions.className = 'chat-error-actions';
+    if (!retryable) {
+        if (!append) PivotSafeHtml.setHtml(textBody, `<div class="error-detail">${safeMsg}</div>`);
+        return;
+    }
     const button = document.createElement('button');
-    button.className = 'btn-secondary btn-sm';
+    button.className = 'chat-retry-btn';
     button.type = 'button';
     button.dataset.chatRetrySessionId = sessionId;
     button.dataset.chatRetryMessageId = String(regenerateMessageId || '');
-    button.textContent = '重新尝试';
+    const label = document.createElement('span');
+    label.textContent = '重新尝试';
+    button.append(createRetryActionIcon(), label);
     button._retryChatRequest = retry;
-    actions.append(button);
+
+    if (!append) {
+        PivotSafeHtml.setHtml(textBody, `<div class="chat-error-banner" role="alert"><div class="error-detail">${safeMsg}</div></div>`);
+        const banner = textBody.querySelector('.chat-error-banner');
+        const actions = document.createElement('div');
+        actions.className = 'chat-error-actions';
+        actions.append(button);
+        (banner || textBody).append(actions);
+        return;
+    }
+
+    const actions = document.createElement('div');
+    actions.className = 'chat-error-actions is-attached';
+    const hint = document.createElement('span');
+    hint.className = 'chat-error-hint';
+    hint.textContent = '本次生成未完成，可直接重新尝试';
+    actions.append(hint, button);
     textBody.append(actions);
 }
 
@@ -954,7 +990,7 @@ if (typeof document !== 'undefined') {
             if (saved && retryBtn.isConnected) {
                 const bubble = retryBtn.closest('.message.assistant');
                 if (!bubble?.dataset.messageId) bubble?.remove();
-                else retryBtn.remove();
+                else (retryBtn.closest('.chat-error-actions') || retryBtn).remove();
             }
         }).catch(error => window.Pivot.legacy.showToast?.(error.message, 'warning')).finally(() => { retryBtn.disabled = false; });
     });

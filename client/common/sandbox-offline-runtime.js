@@ -3,209 +3,14 @@
 (function (scope) {
     'use strict';
 
-    const THREE_ADDONS = Object.freeze([
-        'controls/OrbitControls.js',
-        'controls/MapControls.js',
-        'controls/TrackballControls.js',
-        'controls/FlyControls.js',
-        'controls/DragControls.js',
-        'controls/PointerLockControls.js',
-        'controls/TransformControls.js',
-        'postprocessing/EffectComposer.js',
-        'postprocessing/RenderPass.js',
-        'postprocessing/UnrealBloomPass.js',
-        'postprocessing/ShaderPass.js',
-        'postprocessing/OutputPass.js',
-        'postprocessing/OutlinePass.js',
-        'postprocessing/FXAAPass.js',
-        'postprocessing/SMAAPass.js',
-        'postprocessing/FilmPass.js',
-        'postprocessing/BokehPass.js',
-        'loaders/GLTFLoader.js',
-        'loaders/FontLoader.js',
-        'loaders/OBJLoader.js',
-        'loaders/STLLoader.js',
-        'loaders/SVGLoader.js',
-        'loaders/RGBELoader.js',
-        'loaders/HDRLoader.js',
-        'geometries/RoundedBoxGeometry.js',
-        'geometries/TextGeometry.js',
-        'environments/RoomEnvironment.js',
-        'renderers/CSS2DRenderer.js',
-        'renderers/CSS3DRenderer.js',
-        'lines/Line2.js',
-        'lines/LineGeometry.js',
-        'lines/LineMaterial.js',
-        'utils/BufferGeometryUtils.js',
-        'objects/Sky.js',
-        'objects/Water.js',
-        'objects/Reflector.js'
-    ]);
-
+    const { THREE_ADDONS, GSAP_PLUGINS, SANDBOX_OFFLINE_LIBRARIES } = typeof module === 'object' && module.exports
+        ? require('./sandbox-library-catalog')
+        : scope.Pivot.moduleApi('chat.sandboxCatalog');
+    const delivery = typeof module === 'object' && module.exports
+        ? require('./sandbox-delivery')
+        : scope.Pivot.moduleApi('chat.sandboxDelivery');
     const THREE_ADDON_BY_LOWER = new Map(THREE_ADDONS.map(item => [item.toLowerCase(), item]));
     const THREE_ADDON_BY_BASENAME = new Map(THREE_ADDONS.map(item => [item.split('/').pop().toLowerCase(), item]));
-
-    const SANDBOX_OFFLINE_LIBRARIES = Object.freeze([
-        {
-            id: 'three', name: 'Three.js', category: '3D / WebGL',
-            aliases: ['three', 'three.js', 'threejs'],
-            global: 'three/three.global.min.js',
-            esm: 'three/three.module.min.mjs',
-            addonsPrefix: 'three/addons/'
-        },
-        {
-            id: 'cannon-es', name: 'Cannon-es', category: '3D 物理',
-            aliases: ['cannon-es', 'cannon'],
-            global: 'cannon-es/cannon-es.global.min.js',
-            esm: 'cannon-es/cannon-es.esm.min.mjs'
-        },
-        {
-            id: 'simplex-noise', name: 'Simplex Noise', category: '程序化噪声',
-            aliases: ['simplex-noise'],
-            global: 'simplex-noise/simplex-noise.global.min.js',
-            esm: 'simplex-noise/simplex-noise.esm.min.mjs'
-        },
-        {
-            id: 'matter-js', name: 'Matter.js', category: '2D 物理',
-            aliases: ['matter-js', 'matter'],
-            global: 'matter-js/matter.min.js'
-        },
-        {
-            id: 'echarts', name: 'ECharts', category: '图表',
-            aliases: ['echarts'],
-            global: 'echarts/echarts.min.js'
-        },
-        {
-            id: 'chart.js', name: 'Chart.js', category: '图表',
-            aliases: ['chart.js', 'chartjs', 'chart'],
-            global: 'chart.js/chart.umd.min.js'
-        },
-        {
-            id: 'd3', name: 'D3.js', category: '数据可视化',
-            aliases: ['d3', 'd3.js'],
-            global: 'd3/d3.min.js',
-            esm: 'd3/d3.min.mjs'
-        },
-        {
-            id: 'mermaid', name: 'Mermaid', category: '流程图',
-            aliases: ['mermaid'],
-            global: 'mermaid/mermaid.min.js'
-        },
-        {
-            id: 'cytoscape', name: 'Cytoscape', category: '图网络',
-            aliases: ['cytoscape'],
-            global: 'cytoscape/cytoscape.min.js',
-            esm: 'cytoscape/cytoscape.esm.min.mjs'
-        },
-        {
-            id: 'leaflet', name: 'Leaflet', category: '交互地图',
-            aliases: ['leaflet'],
-            global: 'leaflet/leaflet.js',
-            css: 'leaflet/leaflet.css'
-        },
-        {
-            id: 'topojson-client', name: 'TopoJSON', category: '地理数据',
-            aliases: ['topojson-client', 'topojson'],
-            global: 'topojson-client/topojson-client.min.js'
-        },
-        {
-            id: 'roughjs', name: 'Rough.js', category: '手绘图形',
-            aliases: ['roughjs', 'rough'],
-            global: 'roughjs/rough.min.js',
-            esm: 'roughjs/rough.esm.min.mjs'
-        },
-        {
-            id: 'tailwindcss', name: 'Tailwind CSS', category: '样式框架',
-            aliases: ['tailwindcss', '@tailwindcss/browser', 'tailwind'],
-            global: 'tailwindcss/browser.min.js'
-        },
-        {
-            id: 'vue', name: 'Vue 3', category: 'UI 框架',
-            aliases: ['vue', 'vue3'],
-            global: 'vue/vue.global.prod.js',
-            esm: 'vue/vue.esm-browser.prod.mjs'
-        },
-        {
-            id: 'alpinejs', name: 'Alpine.js', category: '交互框架',
-            aliases: ['alpinejs', 'alpine'],
-            global: 'alpinejs/alpine.min.js'
-        },
-        {
-            id: 'lucide', name: 'Lucide Icons', category: '图标',
-            aliases: ['lucide', 'lucide-icons'],
-            global: 'lucide/lucide.min.js'
-        },
-        {
-            id: 'animejs', name: 'Anime.js', category: '动效',
-            aliases: ['animejs', 'anime'],
-            global: 'animejs/anime.umd.min.js',
-            esm: 'animejs/anime.esm.min.mjs'
-        },
-        {
-            id: 'sortablejs', name: 'SortableJS', category: '拖拽排序',
-            aliases: ['sortablejs', 'sortable'],
-            global: 'sortablejs/sortable.min.js'
-        },
-        {
-            id: 'canvas-confetti', name: 'Canvas Confetti', category: '粒子特效',
-            aliases: ['canvas-confetti', 'confetti'],
-            global: 'canvas-confetti/confetti.browser.min.js',
-            esm: 'canvas-confetti/confetti.module.min.mjs'
-        },
-        {
-            id: 'katex', name: 'KaTeX', category: '数学公式',
-            aliases: ['katex'],
-            global: 'katex/katex.min.js',
-            css: 'katex/katex.min.css'
-        },
-        {
-            id: 'marked', name: 'Marked', category: 'Markdown',
-            aliases: ['marked'],
-            global: 'marked/marked.min.js'
-        },
-        {
-            id: 'dompurify', name: 'DOMPurify', category: '安全净化',
-            aliases: ['dompurify', 'purify'],
-            global: 'dompurify/purify.min.js'
-        },
-        {
-            id: 'highlight.js', name: 'Highlight.js', category: '代码高亮',
-            aliases: ['highlight.js', 'highlightjs', 'hljs'],
-            global: 'highlight.js/highlight.min.js',
-            css: 'highlight.js/github-dark.min.css'
-        },
-        {
-            id: 'papaparse', name: 'PapaParse', category: 'CSV 解析',
-            aliases: ['papaparse', 'papa'],
-            global: 'papaparse/papaparse.min.js'
-        },
-        {
-            id: 'dayjs', name: 'Day.js', category: '日期处理',
-            aliases: ['dayjs'],
-            global: 'dayjs/dayjs.min.js'
-        },
-        {
-            id: 'lodash', name: 'Lodash', category: '工具库',
-            aliases: ['lodash', 'lodash-es', 'lodash.js'],
-            global: 'lodash/lodash.min.js'
-        },
-        {
-            id: 'jszip', name: 'JSZip', category: '压缩包',
-            aliases: ['jszip'],
-            global: 'jszip/jszip.min.js'
-        },
-        {
-            id: 'js-yaml', name: 'js-yaml', category: 'YAML 解析',
-            aliases: ['js-yaml', 'jsyaml'],
-            global: 'js-yaml/js-yaml.umd.min.js',
-            esm: 'js-yaml/js-yaml.esm.min.mjs'
-        },
-        {
-            id: 'qrcode-generator', name: 'QRCode', category: '二维码',
-            aliases: ['qrcode-generator', 'qrcode'],
-            global: 'qrcode-generator/qrcode.min.js'
-        }
-    ]);
 
     const LIBRARY_BY_ALIAS = new Map();
     for (const lib of SANDBOX_OFFLINE_LIBRARIES) {
@@ -289,6 +94,15 @@
         const host = parsed.hostname.toLowerCase();
         const pathname = parsed.pathname.replace(/^\/+/, '');
 
+        if (host === 'code.highcharts.com') {
+            return { pkg: 'highcharts', subpath: pathname.replace(/^(?:\d+\.){2}\d+\//, ''), isExternal: true, host };
+        }
+        if (host === 'cdn.plot.ly' && /^plotly(?:-[a-z0-9.]+)*?(?:\.min)?\.js$/i.test(pathname)) {
+            return { pkg: 'plotly', subpath: pathname, isExternal: true, host };
+        }
+        if (host === 'cdn.sheetjs.com' && /^xlsx-[\d.]+\/package\/(?:dist\/xlsx\.(?:full|core)\.min\.js|xlsx\.mjs)$/i.test(pathname)) {
+            return { pkg: 'xlsx', subpath: pathname, isExternal: true, host };
+        }
         if (host === 'cdn.tailwindcss.com') {
             return { pkg: 'tailwindcss', subpath: pathname, isExternal: true, host };
         }
@@ -403,6 +217,17 @@
         return null;
     }
 
+    function resolveGsap(subpath, mode) {
+        const name = subpath.replace(/^(?:dist|src|esm)\//i, '').replace(/(?:\.min)?\.m?js$/i, '');
+        const module = mode === 'module' || mode === 'importmap';
+        if (!name || /^(?:gsap|index|\+esm)$/i.test(name) || (module && name === 'all')) {
+            return { name: 'GSAP', rel: module ? 'gsap/gsap.min.mjs' : 'gsap/gsap.min.js' };
+        }
+        const plugin = GSAP_PLUGINS.find(item => item.toLowerCase() === name.toLowerCase());
+        if (!plugin) return null;
+        return { name: 'GSAP (' + plugin + ')', rel: 'gsap/' + plugin + (module ? '.mjs' : '.min.js'), requires: 'gsap' };
+    }
+
     function resolveOfflineLibraryUrl(rawUrl, options = {}) {
         const mode = options.mode || 'script'; // 'script' | 'module' | 'css' | 'importmap'
         const assetBase = normalizeAssetBase(options.assetBase);
@@ -412,6 +237,18 @@
         const lib = LIBRARY_BY_ALIAS.get(extracted.pkg);
         if (!lib) return null;
 
+        if (lib.id === 'gsap') {
+            if (mode === 'css') return null;
+            const resolved = resolveGsap(extracted.subpath, mode);
+            return resolved && { ...resolved, id: lib.id, url: joinAssetUrl(assetBase, resolved.rel), isPrefix: false };
+        }
+        if (lib.id === 'p5' && extracted.subpath && !/^(?:(?:lib\/)?p5(?:\.min)?\.js|\+esm)$/i.test(extracted.subpath)) return null;
+        if (lib.id === 'highcharts' && (mode !== 'script' || (extracted.subpath
+            && !/^highcharts(?:\.src|\.min)?\.js$/i.test(extracted.subpath)))) return null;
+        if (['read-excel-file', 'write-excel-file'].includes(lib.id) && /^node(?:\/|$)/.test(extracted.subpath)) return null;
+        if (lib.id === 'world-atlas' && extracted.subpath && extracted.subpath !== 'countries-110m.json') return null;
+        if (lib.id === 'react-dom' && /^(server|static|test-utils)(?:[./]|$)/.test(extracted.subpath)) return null;
+        if (lib.id === 'react' && extracted.subpath === 'jsx-dev-runtime') return null;
         if (lib.id === 'three') {
             const threeMode = mode === 'module' || mode === 'importmap' ? 'module' : 'script';
             const resolved = resolveThreeSubpath(extracted.subpath, threeMode);
@@ -428,7 +265,8 @@
         const isCss = mode === 'css' || /\.css(?:[?#]|$)/i.test(extracted.subpath);
         if (isCss) {
             if (!lib.css) return null;
-            return { id: lib.id, name: `${lib.name} CSS`, rel: lib.css, url: joinAssetUrl(assetBase, lib.css), isPrefix: false };
+            const rel = lib.darkCss && /(?:dark|tomorrow|okaidia|twilight)/i.test(extracted.subpath) ? lib.darkCss : lib.css;
+            return { id: lib.id, name: lib.name + ' CSS', rel, url: joinAssetUrl(assetBase, rel), isPrefix: false };
         }
 
         const wantsModule = mode === 'module' || mode === 'importmap' || /\.(?:esm|module)[^/]*\.m?js$/i.test(extracted.subpath) || /\.mjs$/i.test(extracted.subpath);
@@ -437,22 +275,117 @@
         return { id: lib.id, name: lib.name, rel, url: joinAssetUrl(assetBase, rel), isPrefix: false };
     }
 
+    function scriptInfo(attrs) {
+        const attribute = name => {
+            const match = attrs.match(new RegExp('(?:^|\\s)' + name + '\\s*=\\s*(?:"([^"]*)"|\\x27([^\\x27]*)\\x27|([^\\s>]+))', 'i'));
+            return (match?.[1] || match?.[2] || match?.[3] || '').trim();
+        };
+        const type = attribute('type').toLowerCase();
+        const jsx = type === 'text/babel' || type === 'text/jsx';
+        const scriptType = jsx && attribute('data-type') === 'module' ? 'module' : type;
+        return { scriptType, jsx, src: attribute('src') };
+    }
+
+    function knownReference(src) {
+        return src && (isExternalHttpUrl(src) || LIBRARY_BY_ALIAS.has(src.toLowerCase())
+            || src === 'highcharts' || /^gsap\//i.test(src));
+    }
+
+    // 三条路径采用相同加载顺序。只处理文档级脚本，避免改写示例代码或文本框里的标签。
+    function prepareSandboxSource(source) {
+        const loaded = new Set();
+        const styles = new Set();
+        for (const { tag, attrs } of documentElements(String(source || ''))) {
+            if (tag !== 'link' || !/stylesheet/i.test(attrs)) continue;
+            const href = attrs.match(/\bhref\s*=\s*["']?([^"'\s>]+)/i)?.[1];
+            const resolved = resolveOfflineLibraryUrl(href, { mode: 'css' });
+            if (resolved) styles.add(resolved.id);
+        }
+        const requireStyle = id => {
+            if (styles.has(id)) return '';
+            styles.add(id);
+            return '<link rel="stylesheet" href="' + id + '">';
+        };
+        const requireGlobal = id => {
+            if (loaded.has(id)) return '';
+            const lib = LIBRARY_BY_ALIAS.get(id);
+            loaded.add(id);
+            const before = lib.requires ? requireGlobal(lib.requires) : '';
+            return before + '<script src="' + lib.id + '"></script>';
+        };
+        return rewriteDocumentElements(String(source || ''), ({ tag, attrs, body, closing }) => {
+            if (tag !== 'script' || !closing) return undefined;
+            const { scriptType, src, jsx } = scriptInfo(attrs);
+            if (src) {
+                if (scriptType === 'module' || !knownReference(src)) return undefined;
+                const resolved = resolveOfflineLibraryUrl(src);
+                if (!resolved) return undefined;
+                const lib = LIBRARY_BY_ALIAS.get(resolved.id);
+                if (resolved.requires === 'gsap') {
+                    const before = requireGlobal('gsap');
+                    if (loaded.has(resolved.rel)) return '';
+                    loaded.add(resolved.rel);
+                    return before + '<script' + attrs + '>' + body + closing;
+                }
+                if (lib.global !== resolved.rel) return undefined;
+                if (loaded.has(lib.id) && ['gsap', 'p5'].includes(lib.id)) return '';
+                if (loaded.has(lib.id) && ['prismjs', 'vis-timeline'].includes(lib.id)) return '';
+                const css = ['prismjs', 'vis-timeline', '@tabler/icons'].includes(lib.id) ? requireStyle(lib.id) : '';
+                const before = css + (lib.requires ? requireGlobal(lib.requires) : '');
+                loaded.add(lib.id);
+                if (before) return before + '<script' + attrs + '>' + body + closing;
+                return undefined;
+            }
+            let prefix = '';
+            if (scriptType === 'module' || jsx) {
+                for (const id of ['prismjs', 'vis-timeline', '@tabler/icons']) {
+                    if (body.includes(id)) prefix += requireStyle(id);
+                }
+            }
+            if (scriptType !== 'importmap' && /world-atlas(?:@(?:2(?:\.\d+){0,2}|latest))?\/countries-110m\.json/i.test(body)
+                && /(?:\bfetch|\bd3\.json)\s*\(/.test(body)) {
+                prefix += requireGlobal('world-atlas');
+            }
+            if (jsx) {
+                const asModule = scriptType === 'module' || /(?:^|[;\n])\s*(?:import\s+|export\s+)/.test(body);
+                if (asModule) {
+                    if (scriptType !== 'module') attrs += ' data-type="module"';
+                    if (!/\bimport\s+(?:\*\s+as\s+)?React\b|\b(?:const|let|var)\s+React\b/.test(body)) {
+                        body = 'import React from "react";\n' + body;
+                    }
+                    if (/\bReactDOM\s*\./.test(body) && !/\bimport\s+(?:\*\s+as\s+)?ReactDOM\b|\b(?:const|let|var)\s+ReactDOM\b/.test(body)) {
+                        body = 'import ReactDOM from "react-dom/client";\n' + body;
+                    }
+                } else {
+                    prefix += requireGlobal('react-dom');
+                }
+                if (!/\sdata-presets\s*=/i.test(attrs)) attrs += ' data-presets="react"';
+                prefix += requireGlobal('@babel/standalone');
+            }
+            if (jsx || prefix) return prefix + '<script' + attrs + '>' + body + closing;
+            return undefined;
+        });
+    }
+
     function buildDefaultImportMapEntries(assetBase) {
         const base = normalizeAssetBase(assetBase);
-        return {
-            three: `${base}/three/three.module.min.mjs`,
-            'three/addons/': `${base}/three/addons/`,
-            'three/examples/jsm/': `${base}/three/addons/`,
-            d3: `${base}/d3/d3.min.mjs`,
-            vue: `${base}/vue/vue.esm-browser.prod.mjs`,
-            animejs: `${base}/animejs/anime.esm.min.mjs`,
-            'cannon-es': `${base}/cannon-es/cannon-es.esm.min.mjs`,
-            'simplex-noise': `${base}/simplex-noise/simplex-noise.esm.min.mjs`,
-            cytoscape: `${base}/cytoscape/cytoscape.esm.min.mjs`,
-            roughjs: `${base}/roughjs/rough.esm.min.mjs`,
-            'canvas-confetti': `${base}/canvas-confetti/confetti.module.min.mjs`,
-            'js-yaml': `${base}/js-yaml/js-yaml.esm.min.mjs`
+        const entries = {
+            'three/addons/': base + '/three/addons/',
+            'three/examples/jsm/': base + '/three/addons/'
         };
+        for (const plugin of GSAP_PLUGINS) {
+            const target = joinAssetUrl(base, 'gsap/' + plugin + '.mjs');
+            for (const id of ['gsap/' + plugin, 'gsap/' + plugin + '.js', 'gsap/dist/' + plugin, 'gsap/dist/' + plugin + '.js']) {
+                entries[id] = target;
+            }
+        }
+        for (const lib of SANDBOX_OFFLINE_LIBRARIES) {
+            if (!lib.esm) continue;
+            for (const id of [lib.id, ...(lib.moduleAliases || []), ...(lib.aliases || [])]) {
+                entries[id] = joinAssetUrl(base, lib.esm);
+            }
+        }
+        return entries;
     }
 
     function rewriteModuleImportSpecifiers(code, assetBase, mappedMap, unmappedSet) {
@@ -551,7 +484,7 @@
     }
 
     function analyzeHtmlForPreview(source) {
-        const raw = String(source || '');
+        const raw = prepareSandboxSource(source);
         const elements = [];
         for (const element of documentElements(raw)) {
             if (element.tag === 'script' || element.tag === 'link') elements.push(element);
@@ -580,11 +513,8 @@
 
         for (const { tag, attrs, body, closing } of elements) {
             if (tag !== 'script' || !closing) continue;
-            const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-            const scriptType = String(typeMatch?.[1] || typeMatch?.[2] || typeMatch?.[3] || '').trim().toLowerCase();
-            const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-            const src = srcMatch?.[1] || srcMatch?.[2] || srcMatch?.[3] || '';
-            if (src && isExternalHttpUrl(src)) {
+            const { scriptType, src } = scriptInfo(attrs);
+            if (knownReference(src)) {
                 const resolved = resolveOfflineLibraryUrl(src, { mode: scriptType === 'module' ? 'module' : 'script', assetBase });
                 if (resolved) mappedMap.set(resolved.name, resolved);
                 else unmappedSet.add(src);
@@ -611,7 +541,7 @@
             const rel = String(relMatch?.[1] || relMatch?.[2] || relMatch?.[3] || '').toLowerCase();
             const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
             const href = hrefMatch?.[1] || hrefMatch?.[2] || hrefMatch?.[3] || '';
-            if (href && isExternalHttpUrl(href)) {
+            if (knownReference(href)) {
                 if (rel.includes('stylesheet')) {
                     const resolved = resolveOfflineLibraryUrl(href, { mode: 'css', assetBase });
                     if (resolved) mappedMap.set(resolved.name, resolved);
@@ -647,7 +577,7 @@
             const rel = String(relMatch?.[1] || relMatch?.[2] || relMatch?.[3] || '').toLowerCase();
             const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
             const href = hrefMatch?.[1] || hrefMatch?.[2] || hrefMatch?.[3] || '';
-            if (!href || !isExternalHttpUrl(href)) return undefined;
+            if (!knownReference(href)) return undefined;
             if (rel.includes('stylesheet')) {
                 const resolved = resolveOfflineLibraryUrl(href, { mode: 'css', assetBase });
                 if (resolved) {
@@ -668,10 +598,7 @@
         }
 
         function rewriteScript({ attrs, body, closing }) {
-            const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-            const scriptType = String(typeMatch?.[1] || typeMatch?.[2] || typeMatch?.[3] || '').trim().toLowerCase();
-            const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-            const src = srcMatch?.[1] || srcMatch?.[2] || srcMatch?.[3] || '';
+            const { scriptType, src } = scriptInfo(attrs);
 
             if (scriptType === 'importmap') {
                 hasImportMap = true;
@@ -696,7 +623,7 @@
                         }
                     }
                     const nextMap = { ...parsed, imports: nextImports };
-                    return `<script${attrs}>${JSON.stringify(nextMap, null, 2)}${closing}`;
+                    return `<script${attrs}>${JSON.stringify(nextMap, null, 2).replace(/</g, '\\u003c')}${closing}`;
                 } catch (_) {
                     return undefined;
                 }
@@ -704,13 +631,13 @@
 
             if (scriptType === 'module') hasModuleScript = true;
 
-            if (src && isExternalHttpUrl(src)) {
+            if (knownReference(src)) {
                 const resolved = resolveOfflineLibraryUrl(src, { mode: scriptType === 'module' ? 'module' : 'script', assetBase });
                 if (resolved && !resolved.isPrefix) {
                     mappedMap.set(resolved.name, resolved);
                     const cleanAttrs = stripIntegrityAndCrossorigin(attrs).replace(
-                        /\bsrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i,
-                        `src="${resolved.url}"`
+                        /\ssrc\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/i,
+                        ` src="${resolved.url}"`
                     );
                     return `<script${cleanAttrs}>${body}${closing}`;
                 }
@@ -726,7 +653,7 @@
             return undefined;
         }
 
-        const transformed = rewriteDocumentElements(String(source || ''), element => {
+        const transformed = rewriteDocumentElements(prepareSandboxSource(source), element => {
             const { tag, attrs, body, closing } = element;
             // 清理用户自己的 CSP 和 base，保留宿主页的策略和资源基址。
             if (tag === 'base' || (tag === 'meta' && /\shttp-equiv\s*=\s*(?:"content-security-policy"|'content-security-policy'|content-security-policy(?=\s|$))/i.test(attrs))) return '';
@@ -765,6 +692,7 @@
         if (hasModuleScript && !hasImportMap) {
             headParts.push(`<script type="importmap">${JSON.stringify({ imports: buildDefaultImportMapEntries(assetBase) })}</script>`);
         }
+        if (token || options.exportToken) headParts.push(delivery.buildExportScript(token || options.exportToken));
         if (token) {
             headParts.push('<style>:where(html:has(canvas),body:has(canvas)){box-sizing:border-box}:where(body:has(canvas)){margin:0}:where(canvas){vertical-align:middle}</style>');
             headParts.push((typeof module === 'object' && module.exports
@@ -813,10 +741,23 @@
             return cache.get(rel);
         };
 
-        const raw = String(source || '');
+        const raw = prepareSandboxSource(source);
         const inlinedLibraries = new Set();
         const unmappedExternalUrls = new Set();
-        const moduleSpecifiers = new Map(); // specifier -> rel
+        const moduleSpecifiers = new Map();
+        // 离线文件脱离预览的网络隔离，不能把未获分发许可的库回退为原始外链。
+        function checkDistribution(spec, mode) {
+            if (extractPackageAndSubpath(spec)?.pkg !== 'highcharts') return;
+            const lib = LIBRARY_BY_ALIAS.get('highcharts');
+            if (!lib || lib.previewOnly) throw new Error('当前部署未启用 Highcharts 离线分发，请改用 ECharts 或 Plotly。');
+            if (!resolveOfflineLibraryUrl(spec, { mode })) throw new Error('Highcharts 仅支持经典主库脚本，请移除额外模块。');
+        }
+        const includeModule = (spec, resolved) => {
+            moduleSpecifiers.set(spec, resolved);
+            const dependency = resolved.id === 'three' && resolved.rel.startsWith('three/addons/')
+                ? 'three' : resolved.requires || LIBRARY_BY_ALIAS.get(resolved.id)?.requires;
+            if (dependency) moduleSpecifiers.set(dependency, resolveOfflineLibraryUrl(dependency, { mode: 'module', assetBase }));
+        };
 
         // 1. 收集所有需要通过 importmap data: URI 提供的 ESM 模块（含 three/addons/... 具体子路径）
         const collectModuleImports = (code) => {
@@ -829,13 +770,10 @@
                 let m;
                 while ((m = pattern.exec(code))) {
                     const spec = m[1];
+                    checkDistribution(spec, 'module');
                     const resolved = resolveOfflineLibraryUrl(spec, { mode: 'module', assetBase });
                     if (resolved && !resolved.isPrefix) {
-                        moduleSpecifiers.set(spec, resolved);
-                        // 若使用了 three 扩展模块，确保裸名 'three' 也在 importmap 中
-                        if (resolved.id === 'three' && resolved.rel !== 'three/three.module.min.mjs') {
-                            moduleSpecifiers.set('three', { id: 'three', name: 'Three.js', rel: 'three/three.module.min.mjs' });
-                        }
+                        includeModule(spec, resolved);
                     } else if (isExternalHttpUrl(spec)) {
                         unmappedExternalUrls.add(spec);
                     }
@@ -845,13 +783,28 @@
 
         for (const { tag, attrs, body, closing } of documentElements(raw)) {
             if (tag !== 'script' || !closing) continue;
-            const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-            const scriptType = String(typeMatch?.[1] || typeMatch?.[2] || typeMatch?.[3] || '').trim().toLowerCase();
+            const { scriptType, src } = scriptInfo(attrs);
+            if (src) checkDistribution(src, scriptType === 'module' ? 'module' : 'script');
             if (scriptType === 'module' && body) collectModuleImports(body);
+            if (scriptType === 'module' && knownReference(src)) {
+                const item = resolveOfflineLibraryUrl(src, { mode: 'module', assetBase });
+                if (item && !item.isPrefix) includeModule(src, item);
+            }
+            if (scriptType === 'importmap') {
+                let imports;
+                try { imports = JSON.parse(body)?.imports || {}; }
+                catch (_) { continue; }
+                for (const [key, value] of Object.entries(imports)) {
+                    checkDistribution(value, 'importmap');
+                    if (!isExternalHttpUrl(value)) continue;
+                    const item = resolveOfflineLibraryUrl(value, { mode: 'importmap', assetBase });
+                    if (item && !item.isPrefix) includeModule(key, item);
+                }
+            }
         }
 
         // 为 importmap 里的每个 ESM 模块生成 data:text/javascript;base64,... URI
-        const dataImportMap = {};
+        const dataImportMap = Object.create(null);
         for (const [spec, resolved] of moduleSpecifiers.entries()) {
             const code = await loadRel(resolved.rel);
             dataImportMap[spec] = `data:text/javascript;base64,${toBase64Utf8(code)}`;
@@ -873,7 +826,7 @@
                 const rel = String(relMatch?.[1] || relMatch?.[2] || relMatch?.[3] || '').toLowerCase();
                 const hrefMatch = attrs.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
                 const href = hrefMatch?.[1] || hrefMatch?.[2] || hrefMatch?.[3] || '';
-                if (isExternalHttpUrl(href) && rel.includes('stylesheet')) {
+                if (knownReference(href) && rel.includes('stylesheet')) {
                     const resolved = resolveOfflineLibraryUrl(href, { mode: 'css', assetBase });
                     if (resolved) {
                         const css = await loadRel(resolved.rel);
@@ -887,10 +840,7 @@
                 continue;
             }
 
-            const typeMatch = attrs.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-            const scriptType = String(typeMatch?.[1] || typeMatch?.[2] || typeMatch?.[3] || '').trim().toLowerCase();
-            const srcMatch = attrs.match(/\bsrc\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i);
-            const src = srcMatch?.[1] || srcMatch?.[2] || srcMatch?.[3] || '';
+            const { scriptType, src } = scriptInfo(attrs);
 
             if (scriptType === 'importmap') {
                 hasImportMapTag = true;
@@ -912,7 +862,7 @@
                             nextImports[key] = value;
                         }
                     }
-                    finalHtml += `<script type="importmap">${JSON.stringify({ ...parsed, imports: nextImports })}</script>`;
+                    finalHtml += `<script type="importmap">${JSON.stringify({ ...parsed, imports: nextImports }).replace(/</g, '\\u003c')}</script>`;
                     continue;
                 } catch (_) {
                     finalHtml += raw.slice(start, end);
@@ -922,7 +872,7 @@
 
             if (scriptType === 'module') hasModuleTag = true;
 
-            if (src && isExternalHttpUrl(src)) {
+            if (knownReference(src)) {
                 const resolved = resolveOfflineLibraryUrl(src, { mode: scriptType === 'module' ? 'module' : 'script', assetBase });
                 if (resolved && !resolved.isPrefix) {
                     const code = await loadRel(resolved.rel);
@@ -945,6 +895,7 @@
             );
         }
 
+        if (/\bPivotExport\b/.test(raw)) finalHtml = injectIntoDocumentHead(finalHtml, delivery.buildExportScript(''));
         return {
             html: finalHtml,
             inlinedLibraries: [...inlinedLibraries],

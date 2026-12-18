@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const { callModelJson, recordAgentModelUsage } = require('./agent-model');
 const { classifyChatAutoExecution } = require('./chat-auto-execution');
 const { readTypedEnv } = require('../config/env-registry');
-const { createChatIntentAudit } = require('./chat-intent-audit');
+const { getPrimaryTenantId } = require('./enterprise-access');
 const { getChatIntentConfig, chatIntentApplies } = require('./chat-route-config');
 const { buildDecisionActionCandidate } = require('./decision-action-catalog');
 const { resolveRoutingDecision } = require('./decision-routing');
@@ -49,7 +49,6 @@ async function resolveChatIntent(input, deps = {}) {
     let failure = '';
     const started = Date.now();
     const budget = createChatIntentBudget({ signal, timeoutMs: config.timeoutMs, deadlineAt: input.deadlineAt });
-    const audit = input.intentAudit || createChatIntentAudit({ user, sessionId, enqueueObservation: deps.recordDecision });
     const stats = { modelCalls: 0, structuredOutput: 'none' };
     let routingModel = modelCfg;
     let routingModelSource = 'current';
@@ -67,7 +66,6 @@ async function resolveChatIntent(input, deps = {}) {
     };
     if (input.intentDiagnostics) input.intentDiagnostics.snapshot = timingSnapshot;
     try {
-        if (config.mode !== 'disabled') void audit.resolveTenant().catch(() => {});
         if (config.mode !== 'disabled') {
             try {
                 const context = buildChatIntentContext({ prompt, history, tasks, preferences, providedSources, availability });
@@ -145,9 +143,9 @@ async function resolveChatIntent(input, deps = {}) {
         if (!executionAllowed && ['agent_run', 'continue_run'].includes(selected.action)) selected = { ...selected, action: 'direct_answer', nextAction: 'direct_answer', delegated: false, continuation: false, continuationOf: null, conversationTaskId: null,
             constraints: [...(selected.constraints || []), '当前任务自动执行未开放，本轮只提供说明，不执行操作。'],
             routing: { ...selected.routing, tools: 'none', allowAutomaticRead: false }, reasonCode: 'execution_not_enabled' };
-        const tenantId = config.mode !== 'disabled' && !budget.signal.aborted ? await budget.run('tenant', () => audit.resolveTenant(), { optional: true, fallback: null, timeoutMs: Math.min(100, budget.remainingMs() / 6) }) : null;
-        let preferenceCandidates = null;
-        if (applied && !failure && executionAllowed && (!deps.recordDecision || deps.resolveBusinessDecision)) {
+        if (applied && !failure && executionAllowed && !budget.signal.aborted) {
+            const tenantId = user.tenant_id || await budget.run('tenant', () => input.getDecisionTenantId
+                ? input.getDecisionTenantId() : getPrimaryTenantId(user.id), { optional: true, fallback: null, timeoutMs: Math.min(100, budget.remainingMs() / 6) });
             // 路由偏好可在语义允许的范围内保留原动作或收紧为直接回答与计划。
             const candidates = ACTIONS.map(action => buildDecisionActionCandidate('chat.execution', action, { allowed: action === resolved.action || (resolved.delegated && ['direct_answer', 'plan_only'].includes(action)) }));
             const resolveDecision = deps.resolveBusinessDecision || resolveRoutingDecision;
@@ -155,9 +153,8 @@ async function resolveChatIntent(input, deps = {}) {
                 scenario: 'chat.execution', user, userId: user.id, tenantId, sessionId,
                 taskState: { hash: crypto.createHash('sha256').update(prompt).digest('hex'), constraints: resolved.constraints, toolIntent: { requestedCapabilities: resolved.requiredCapabilities } },
                 candidates, fallbackActionId: resolved.action, actionScores: { [resolved.action]: 1 }, baselineVersion: INTENT_POLICY_VERSION, signal: preferenceSignal
-            }, { auditBaseline: false }), { optional: true, fallback: null, timeoutMs: Math.min(1000, budget.remainingMs()) })
+            }), { optional: true, fallback: null, timeoutMs: Math.min(1000, budget.remainingMs()) })
                 .catch(error => { if (signal?.aborted) throw error; return null; });
-            if (adjustment?.policy?.reasonCode === 'explicit_preference') preferenceCandidates = candidates;
             if (adjustment?.policy?.applied && adjustment.selectedActionId !== selected.action && candidates.some(candidate => candidate.id === adjustment.selectedActionId && candidate.allowed)) {
                 selected = { ...selected, action: adjustment.selectedActionId, nextAction: adjustment.selectedActionId, delegated: false, continuation: false, continuationOf: null,
                     routing: { ...selected.routing, ...(adjustment.selectedActionId === 'plan_only' ? { knowledge: 'none', requireEvidence: false } : {}), tools: 'none', allowAutomaticRead: false } };
@@ -168,12 +165,7 @@ async function resolveChatIntent(input, deps = {}) {
             failure = 'intent_timeout';
             if (applied) selected = buildIntentFallback(baseline, failure);
         }
-        const decisionId = audit.id;
-        audit.record({ selected, suggested: resolved, applied: applied && !failure, mode: config.mode === 'disabled' ? 'disabled' : applied ? 'active' : 'shadow',
-            failure, failureStage: stats.failureStage, durationMs: Date.now() - started, timing: timingSnapshot().timing, routingModelId: routingModel?.id,
-            policyVersion: INTENT_POLICY_VERSION, taskState: { hash: crypto.createHash('sha256').update(prompt).digest('hex'), constraints: resolved.constraints, toolIntent: { requestedCapabilities: resolved.requiredCapabilities } },
-            candidates: preferenceCandidates || ACTIONS.map(action => buildDecisionActionCandidate('chat.execution', action)) });
-        return { ...constrainChatDecision(selected, requestScope), decisionId, intentDecisionId: decisionId, modelCalls: stats.modelCalls, structuredOutput: stats.structuredOutput, contractFailureReason: stats.contractFailureReason || '', durationMs: Date.now() - started,
+        return { ...constrainChatDecision(selected, requestScope), modelCalls: stats.modelCalls, structuredOutput: stats.structuredOutput, contractFailureReason: stats.contractFailureReason || '', durationMs: Date.now() - started,
             providerAction: stats.providerAction || '', contractAdjustments: stats.contractAdjustments || [], providerRetries: stats.providerRetries || 0, contractRetries: stats.contractRetries || 0,
             usage: { inputTokens: stats.inputTokens ?? null, outputTokens: stats.outputTokens ?? null },
             timing: timingSnapshot().timing, failureStage: stats.failureStage || '', intentModelId: routingModel?.id || null, routingModelSource,

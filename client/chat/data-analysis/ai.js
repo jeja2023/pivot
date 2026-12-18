@@ -496,7 +496,8 @@
                     batchTokens: document.getElementById('data-analysis-semantic-batch-tokens')?.value || 24000,
                     model: window.Pivot.legacy.PivotAppModels?.getSelectedModel?.('data-analysis', 'data-analysis-ai-model')
                         || document.getElementById('data-analysis-ai-model')?.value
-                        || ''
+                        || '',
+                    thinkingEffort: window.Pivot.legacy.PivotAppModels?.getSelectedThinkingEffort?.('data-analysis', 'data-analysis-ai-model') || undefined
                 })
             });
             state.semanticJob = data.job;
@@ -797,6 +798,7 @@
         const model = window.Pivot.legacy.PivotAppModels?.getSelectedModel?.('data-analysis', 'data-analysis-ai-model')
             || document.getElementById('data-analysis-ai-model')?.value
             || '';
+        const thinkingEffort = window.Pivot.legacy.PivotAppModels?.getSelectedThinkingEffort?.('data-analysis', 'data-analysis-ai-model') || undefined;
         const deep = document.getElementById('data-analysis-ai-deep')?.checked;
         if (deep) {
             await runAiAgent(dataset, prompt, model, result);
@@ -821,7 +823,7 @@
                 const data = await fetchJson(`${API}/ai`, {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ datasetId: dataset.id, prompt, model }),
+                    body: JSON.stringify({ datasetId: dataset.id, prompt, model, thinkingEffort }),
                     signal: controller.signal
                 });
                 if (controller.signal.aborted || workspaceEpoch !== Number(state.aiWorkspaceEpoch || 0)) return;
@@ -831,7 +833,7 @@
             const res = await apiFetch(`${API}/ai`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-                body: JSON.stringify({ datasetId: dataset.id, prompt, model, stream: true }),
+                body: JSON.stringify({ datasetId: dataset.id, prompt, model, thinkingEffort, stream: true }),
                 signal: controller.signal
             });
             if (!res.ok || !res.body) {

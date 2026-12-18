@@ -1,7 +1,7 @@
 # Pivot 生产环境 PostgreSQL 主库运行与升级说明
 
 适用版本：v0.1.155 及后续 PostgreSQL-only 主库版本  
-更新日期：2026-10-12（单 IP 网页会话安全加固说明）
+更新于 2026-12-18，补充 v0.8.59 历史决策表归档核对步骤。
 
 ## 1. 适用范围与不可变边界
 
@@ -50,6 +50,28 @@ CREATE EXTENSION IF NOT EXISTS pg_trgm WITH SCHEMA public;
 历史建表和补列已由 schema 快照接管。不要手工把历史 SQLite DDL、FTS5 虚表或 SQLite `PRAGMA` 迁回生产库。
 
 ## 4. 升级步骤（v0.1.155 及后续版本）
+
+### v0.8.59 历史决策表归档
+
+执行[升级与回退步骤](生产环境离线部署.md#v0859-升级与回退)时，在首个新节点完成迁移后，使用应用的数据库和搜索路径执行以下只读查询。
+
+```sql
+SELECT current_schema() AS app_schema,
+       EXISTS (SELECT 1 FROM schema_migrations
+               WHERE id = '202612180001_decision_history_retirement') AS applied;
+
+SELECT tablename
+FROM pg_catalog.pg_tables
+WHERE schemaname = current_schema()
+  AND tablename IN ('decision_records', 'decision_outcomes',
+                    'archived_decision_records', 'archived_decision_outcomes',
+                    'decision_preferences', 'chat_route_metrics_buckets')
+ORDER BY tablename;
+```
+
+确认 `app_schema` 与部署配置一致，`applied` 为真。第二条查询应返回两张带 `archived_` 前缀的归档表，以及仍在使用的 `decision_preferences`、`chat_route_metrics_buckets`。若原表仍存在或缺少归档表，请暂停启动其余节点，核对迁移日志、数据库连接和备份。
+
+### 通用升级步骤
 
 1. 在维护窗口前备份 PostgreSQL 数据库及 `uploads/` 文件目录；两者应使用同一恢复点标识。
 2. 检查 `.env`：

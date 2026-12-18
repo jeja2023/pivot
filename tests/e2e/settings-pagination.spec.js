@@ -1,18 +1,18 @@
-/* global window -- 设置分页与监控弹窗事件隔离回归。 */
+/* global window -- 设置分页与已退役接口隔离回归。 */
 const { test, expect } = require('@playwright/test');
 
 async function openSettings(page) {
-    const login = await page.request.post('/api/auth/login', {
-        data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' }
-    });
-    expect(login.ok()).toBeTruthy();
-    await page.goto('/chat');
+    await page.goto('/chat', { waitUntil: 'domcontentloaded' });
+    await page.locator('#username').fill('admin');
+    await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
+    await page.locator('#auth-submit').click();
+    await expect(page.locator('#app')).toBeVisible({ timeout: 15000 });
     await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')?.openAdminPanel));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel({ tab: 'logs', restore: false }));
 }
 
 for (const width of [1280, 390]) {
-    test(`设置页分页不会打开监控失败明细（${width}px）`, async ({ page }) => {
+    test(`设置页分页独立请求且不读取历史决策（${width}px）`, async ({ page }) => {
         await page.setViewportSize({ width, height: 844 });
         const pages = { logs: [], users: [], memories: [] };
         let failureCalls = 0;
@@ -33,7 +33,7 @@ for (const width of [1280, 390]) {
         }
         await openSettings(page);
         const modal = page.locator('#monitor-failure-modal');
-        await expect(modal).toHaveClass(/hidden/);
+        await expect(modal).toHaveCount(0);
         for (const tab of ['logs', 'users', 'memories']) {
             await page.locator(`#tab-${tab}`).click();
             const pager = page.locator(`#pagination-${tab}`);
@@ -44,68 +44,9 @@ for (const width of [1280, 390]) {
                 await pager.getByRole('button', { name: label, exact: true }).click();
                 await expect(pager).toContainText(`第 ${target} / ${lastPage} 页`);
                 expect(pages[tab].slice(calls)).toEqual([target]);
-                await expect(modal).toHaveClass(/hidden/);
+                await expect(modal).toHaveCount(0);
                 expect(failureCalls).toBe(0);
             }
         }
     });
-
-    test(`监控失败明细翻页每次只请求一次（${width}px）`, async ({ page }) => {
-        await page.setViewportSize({ width, height: 844 });
-        const requests = [];
-        await page.route('**/api/stats/observability/decision-failures?*', route => {
-            const params = new URL(route.request().url()).searchParams;
-            requests.push({ kind: params.get('kind'), offset: Number(params.get('offset')) });
-            return route.fulfill({ json: { items: [], total: 60 } });
-        });
-        await openSettings(page);
-        for (const closeBy of ['button', 'escape']) {
-            await page.evaluate(() => window.Pivot.moduleApi('settings.monitorDashboard').loadFailureDetails(0));
-            const modal = page.locator('#monitor-failure-modal');
-            const pager = modal.locator('#monitor-failure-pagination');
-            await expect(modal).toBeVisible();
-            for (const [label, target] of [['下一页', 2], ['末页', 3], ['上一页', 2], ['首页', 1]]) {
-                const calls = requests.length;
-                await pager.getByRole('button', { name: label, exact: true }).click();
-                await expect(pager).toContainText(`第 ${target} / 3 页`);
-                expect(requests.slice(calls)).toEqual([{ kind: 'delivery', offset: (target - 1) * 20 }]);
-            }
-            if (closeBy === 'escape') await page.keyboard.press('Escape');
-            else await modal.getByRole('button', { name: '关闭明细弹窗' }).click();
-            await expect(modal).toHaveClass(/hidden/);
-        }
-    });
 }
-
-test('备用分页仅响应监控弹窗内的按钮', async ({ page }) => {
-    const requests = [];
-    await page.route('**/api/stats/observability/decision-failures?*', route => {
-        const params = new URL(route.request().url()).searchParams;
-        requests.push({ kind: params.get('kind'), offset: Number(params.get('offset')) });
-        return route.fulfill({ json: { items: [], total: 60 } });
-    });
-    await openSettings(page);
-    await page.evaluate(() => {
-        const outside = window.document.createElement('button');
-        outside.dataset.monitorFailurePage = '2';
-        window.document.body.append(outside);
-        outside.click();
-        outside.remove();
-        window.Pivot.legacy.renderWorkspacePagination = undefined;
-        window.Pivot.moduleApi('chat.ui').renderWorkspacePagination = undefined;
-    });
-    expect(requests).toEqual([]);
-    const modal = page.locator('#monitor-failure-modal');
-    await expect(modal).toHaveClass(/hidden/);
-    await page.evaluate(() => window.Pivot.moduleApi('settings.monitorDashboard').loadFailureDetails(0));
-    const pager = modal.locator('#monitor-failure-pagination');
-    await expect(pager.locator('[data-monitor-failure-page]')).toHaveCount(4);
-    for (const [label, target] of [['下一页', 2], ['末页', 3], ['上一页', 2], ['首页', 1]]) {
-        const calls = requests.length;
-        await pager.getByRole('button', { name: label, exact: true }).click();
-        await expect(pager).toContainText(`第 ${target} / 3 页`);
-        expect(requests.slice(calls)).toEqual([{ kind: 'delivery', offset: (target - 1) * 20 }]);
-    }
-    await modal.getByRole('button', { name: '关闭明细弹窗' }).click();
-    await expect(modal).toHaveClass(/hidden/);
-});

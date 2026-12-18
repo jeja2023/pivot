@@ -7,7 +7,7 @@ const { resolveChatIntent } = require('../server/services/chat-intent-resolver')
 const input = { user: { id: 9 }, sessionId: 'intent-recovery', userMessageId: 42, prompt: '请解释向量检索的工作原理', modelCfg: { id: 'intent-recovery' } };
 const direct = { action: 'direct_answer', objective: input.prompt, requiredCapabilities: [], routing: { knowledge: 'none', tools: 'none' } };
 const config = { mode: 'active', rolloutPercent: 100, timeoutMs: 4000 };
-const deps = callModelJson => ({ config, recordDecision() {}, callModelJson });
+const deps = callModelJson => ({ config, resolveBusinessDecision: async () => null, callModelJson });
 
 test('意图JSON损坏、字段错误和输出截断仅在原预算内补判一次', async () => {
     for (const first of ['{broken', { ...direct, routing: undefined }, 'truncated']) {

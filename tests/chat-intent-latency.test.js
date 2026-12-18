@@ -12,7 +12,7 @@ const { createChatIntentBudget } = require('../server/services/chat-intent-budge
 const input = { prompt: '请修复项目并运行测试', user: { id: 9 }, sessionId: 'latency', modelCfg: { id: 8 } };
 const task = { action: 'agent_run', objective: '修复项目并运行测试', requiredCapabilities: ['filesystem.read_workspace', 'code.execute'], routing: { knowledge: 'none', tools: 'task' } };
 const config = { mode: 'active', rolloutPercent: 100, timeoutMs: 1000, modelId: 0 };
-const deps = { config, callModelJson: async () => task, recordDecision() {} };
+const deps = { config, callModelJson: async () => task, resolveBusinessDecision: async () => null };
 
 test('经验策略读取卡住不会把已验证的语义结果变成总超时', async () => {
     let learningSignal;
@@ -110,24 +110,6 @@ test('专用模型查询超时后沿用当前模型，迟到查询不改变已�
     release({ id: 22 });
     await new Promise(resolve => setImmediate(resolve));
     assert.equal(result.intentModelId, 8);
-});
-
-test('路由耗时只按诊断字段持久化，不写入提示词等任意元数据', async () => {
-    const { queryOne, execute } = require('../server/db/client');
-    const { recordDecision, flushPendingDecisionObservability } = require('../server/services/decision-observability');
-    const user = await queryOne("SELECT id FROM users WHERE username = 'admin'");
-    const id = `intent-timing-${process.pid}-${Date.now()}`;
-    try {
-        recordDecision({ decisionId: id, userId: user.id, context: { scenario: 'chat.execution' }, selectedActionId: 'direct_answer',
-            providerOutputs: [{ providerId: 'chat-intent', providerVersion: '8', selectedActionId: 'direct_answer', error: 'intent_timeout',
-                metadata: { failureStage: 'model_queue', timing: { queueMs: 25000, providerMs: 5000, prompt: 'private-input' }, prompt: 'private-input' } }] });
-        await flushPendingDecisionObservability();
-        const row = await queryOne('SELECT provider_outputs FROM decision_records WHERE decision_id = ?', [id]);
-        const outputs = typeof row.provider_outputs === 'string' ? JSON.parse(row.provider_outputs) : row.provider_outputs;
-        assert.deepEqual(outputs[0].metadata.timing, { queueMs: 25000, providerMs: 5000 });
-        assert.equal(outputs[0].metadata.failureStage, 'model_queue');
-        assert.doesNotMatch(JSON.stringify(outputs), /private-input/);
-    } finally { await execute('DELETE FROM decision_records WHERE decision_id = ?', [id]); }
 });
 
 test('非计费校准写入延迟不阻塞路由，令牌记账仍先入队', async () => {

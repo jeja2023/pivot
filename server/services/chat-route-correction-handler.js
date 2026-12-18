@@ -1,18 +1,16 @@
 'use strict';
 
 const { getConversationTasks } = require('./chat-task-continuation');
-const { recordChatRouteCorrection, correctionRetrievalQuery } = require('./chat-route-correction');
+const { correctionRetrievalQuery } = require('./chat-route-correction');
 const { PAUSABLE_STATUSES } = require('./agent-validators');
 const { applyContinuationKnowledgeScope } = require('./chat-task-knowledge-scope');
 
 async function applyChatRouteCorrection({ correction, intentPrompt, sessionId, userId, user, userMessageId, signal, sessionsRepository, log, writeSse }, deps = {}) {
-    let history = [];
-    let tasks = [];
     const applied = { pausedRunIds: [], restrictedRunIds: [], status: 'applied' };
     try {
         // 纠正属于当前用户的控制权，不受自动执行开关和新建任务权限影响。
         const listTasks = () => (deps.getConversationTasks || getConversationTasks)(sessionId, userId, { activeOnly: true, includeToolScope: true });
-        tasks = await (deps.budget ? deps.budget.run('correctionTasks', listTasks) : listTasks());
+        const tasks = await (deps.budget ? deps.budget.run('correctionTasks', listTasks) : listTasks());
         if (signal?.aborted) throw signal.reason;
         const active = tasks.filter(task => task.active);
         if (active.length > 1) return { action: 'clarify', reasonCode: 'multiple_correction_targets',
@@ -58,22 +56,21 @@ async function applyChatRouteCorrection({ correction, intentPrompt, sessionId, u
             question: correction.pauseExecution ? '当前任务的暂停尚未确认，请在任务详情查看状态后重试。'
                 : '来源限制未能完整确认，请在任务详情核对后重试。', constraints: [correction.constraint] };
     }
-    let evidence = [];
-    try {
-        history = (await sessionsRepository.listMessages(sessionId, userId, { maxMessageId: userMessageId }))
-            .filter(item => Number(item.id) !== Number(userMessageId));
-        if (signal?.aborted) throw signal.reason;
-        if (correction.routeOverrides.forceRag) correction.retrievalQuery = correctionRetrievalQuery(intentPrompt, history);
-        evidence = await (deps.recordChatRouteCorrection || recordChatRouteCorrection)({ correction, history, tasks, prompt: intentPrompt, userId, sessionId, userMessageId, applied });
-    } catch (error) {
-        if (signal?.aborted) throw error;
-        log?.warn?.({ sessionId, userId, code: error.code }, '当前任务纠正已生效，后台证据记录暂不可用');
+    if (correction.routeOverrides.forceRag) {
+        try {
+            const history = (await sessionsRepository.listMessages(sessionId, userId, { maxMessageId: userMessageId }))
+                .filter(item => Number(item.id) !== Number(userMessageId));
+            correction.retrievalQuery = correctionRetrievalQuery(intentPrompt, history);
+        } catch (error) {
+            if (signal?.aborted) throw error;
+            log?.warn?.({ sessionId, userId, code: error.code }, '补检索未能读取原问题，沿用本轮请求');
+        }
     }
     if (signal?.aborted) throw signal.reason;
     writeSse?.(JSON.stringify({ type: 'route', status: 'corrected', message: applied.pausedRunIds.length ? '已暂停当前任务，并按本次要求调整处理方式' : '已按本次要求调整处理方式' }));
     return { version: 2, action: correction.action, reasonCode: 'natural_route_correction', objective: intentPrompt,
         ...(correction.action === 'plan_only' ? { routing: { version: 1, source: 'semantic_intent', knowledge: 'none', tools: 'none', retrievalQuery: intentPrompt, requestedCapabilities: [], toolNames: [], requireEvidence: false, allowAutomaticRead: false } } : {}),
-        requiredCapabilities: [], constraints: [correction.constraint], correction: { ...correction, ...applied, evidence } };
+        requiredCapabilities: [], constraints: [correction.constraint], correction: { ...correction, ...applied } };
 }
 
 module.exports = { applyChatRouteCorrection };

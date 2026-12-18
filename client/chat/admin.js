@@ -253,7 +253,6 @@ const adminFeatureScripts = [
     '/chat/usage-overview.js',
     '/chat/stats-monitor.js',
     '/chat/settings-quality.js',
-    '/chat/decision-feedback-review.js',
     '/chat/admin-runtime-settings.js',
     '/chat/admin-settings.js',
     '/chat/admin-settings-memory.js',
@@ -434,7 +433,6 @@ window.Pivot.legacy.switchTab = async (tab, options = {}) => {
         window.Pivot.legacy.cancelSettingsLoad?.();
     }
     if (tab !== 'monitor') {
-        window.Pivot.moduleApi('settings.monitorDashboard')?.cancelQualityLoad?.();
         window.Pivot.legacy.cancelMonitorSummaryLoad?.();
         window.Pivot.legacy.clearMonitorRefreshTimer?.();
     }

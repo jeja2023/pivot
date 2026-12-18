@@ -2,14 +2,12 @@
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
-const { detectChatRouteCorrection, recordChatRouteCorrection, applyAutomaticExecutionDecision, correctionRetrievalQuery } = require('../server/services/chat-route-correction');
+const { detectChatRouteCorrection, applyAutomaticExecutionDecision, correctionRetrievalQuery } = require('../server/services/chat-route-correction');
 const { decideAutomaticChatExecution } = require('../server/services/chat-auto-execution-handler');
-const { recordUserDecisionFeedback, serializeOutcome } = require('../server/services/decision-observability');
 
 const user = { id: 9 };
 const base = { modelContent: '我只是问一下，不需要执行', user, userId: 9, sessionId: 'owned-session', userMessageId: 12,
     sessionsRepository: { listMessages: async () => [] } };
-const noEvidence = { recordChatRouteCorrection: async () => [] };
 
 test('自然纠正识别本轮限制、只给方案和补检索依据', () => {
     for (const prompt of ['我只是问一下，不需要执行', '不是让你执行，是让你解释', '这次直接回答就好', '不用工具', '先别调用工具']) {
@@ -40,9 +38,24 @@ test('本轮纠正覆盖显式工具选择，补检索使用原问题而不丢�
     assert.equal(correctionRetrievalQuery('应该查知识库，年假有几天？', []), '应该查知识库，年假有几天？');
 });
 
+test('明确补检索时只从当前用户的会话回溯原问题，忽略旧决策元数据', async () => {
+    const result = await decideAutomaticChatExecution({ ...base, modelContent: '应该查知识库', sessionsRepository: {
+        async listMessages(sessionId, userId, options) {
+            assert.deepEqual([sessionId, userId, options.maxMessageId], ['owned-session', 9, 12]);
+            return [
+                { id: 10, role: 'user', content: '差旅报销标准是什么？' },
+                { id: 11, role: 'assistant', route_metadata: { decisions: [{ decisionId: 'old' }] } },
+                { id: 12, role: 'user', content: '应该查知识库' }
+            ];
+        }
+    } }, { getConversationTasks: async () => [] });
+    assert.equal(result.correction.retrievalQuery, '差旅报销标准是什么？');
+    assert.equal('evidence' in result.correction, false);
+});
+
 test('关闭自动执行和任务准入后仍先撤销当前能力，再暂停唯一任务', async () => {
     const order = [];
-    const result = await decideAutomaticChatExecution(base, { ...noEvidence,
+    const result = await decideAutomaticChatExecution(base, {
         getConversationTasks: async () => [{ id: 'r1', active: true }],
         updateMetadata: async (id, patch, scope) => {
             order.push('restrict');
@@ -61,22 +74,25 @@ test('关闭自动执行和任务准入后仍先撤销当前能力，再暂停�
 });
 
 test('纠正对象不唯一和暂停失败时明确阻断，不声称任务已停止', async () => {
-    const ambiguous = await decideAutomaticChatExecution(base, { ...noEvidence,
+    const ambiguous = await decideAutomaticChatExecution(base, {
         getConversationTasks: async () => [{ id: 'a', active: true }, { id: 'b', active: true }],
         updateMetadata: async () => { throw Error('不能猜测目标'); }
     });
     assert.equal(ambiguous.reasonCode, 'multiple_correction_targets');
-    const failed = await decideAutomaticChatExecution(base, { ...noEvidence,
+    const failed = await decideAutomaticChatExecution(base, {
         getConversationTasks: async () => [{ id: 'a', active: true }], updateMetadata: async () => {}, pauseAgentRun: async () => null
     });
     assert.equal(failed.reasonCode, 'correction_apply_failed');
     assert.equal(failed.action, 'clarify');
 });
 
-test('证据库故障不撤销已生效的本轮纠正，临时语音和重新生成不操作历史任务', async () => {
-    const result = await decideAutomaticChatExecution(base, {
-        getConversationTasks: async () => [], recordChatRouteCorrection: async () => { throw Error('观测暂不可用'); }
+test('用户纠正无需查询历史决策或追加复核，临时语音和重新生成不操作历史任务', async () => {
+    let reads = 0;
+    const result = await decideAutomaticChatExecution({ ...base, sessionsRepository: { listMessages: async () => { reads++; return []; } } }, {
+        getConversationTasks: async () => []
     });
+    assert.equal(reads, 0);
+    assert.equal('evidence' in result.correction, false);
     assert.equal(result.action, 'direct_answer');
     for (const flags of [{ ephemeralVoice: true }, { regenerate: true }]) {
         const skipped = await decideAutomaticChatExecution({ ...base, ...flags }, { getConversationTasks: async () => { throw Error('不可触碰任务'); } });
@@ -95,93 +111,13 @@ test('引用中的不要执行不能经旧方案分支撤销任务权限', async
     assert.equal(result.correction, undefined);
 });
 
-test('纠正同时关联原回复路由和当前任务决策，保留即时应用证据', async () => {
-    const recorded = [];
-    const correction = detectChatRouteCorrection(base.modelContent);
-    const result = await recordChatRouteCorrection({ correction, history: [{ id: 10, role: 'assistant', route_metadata: JSON.stringify({ decisions: [
-        { decisionId: 'tool-decision', scenario: 'chat.tools' }, { decisionId: 'rag-decision', scenario: 'chat.rag' }
-    ] }) }], tasks: [{ id: 'r', active: true, decisionId: 'task-decision' }], prompt: base.modelContent,
-    userId: 9, sessionId: 'owned-session', userMessageId: 12, applied: { pausedRunIds: ['r'] } }, {
-        recordUserDecisionFeedback: async item => { recorded.push(item); return { id: item.decisionId, decisionId: item.decisionId }; }
-    });
-    assert.equal(result.length, 3);
-    assert.deepEqual(recorded.map(item => item.correctedActionId), ['skip', 'skip', 'direct_answer']);
-    assert.equal(recorded[2].naturalCorrection.sourceMessageId, 12);
-    assert.equal(recorded[2].naturalCorrection.priorMessageId, 10);
-    assert.deepEqual(recorded[2].naturalCorrection.applied.pausedRunIds, ['r']);
-});
-
-const row = { decision_id: 'd', scenario: 'chat.rag', user_id: 9, session_id: 'owned-session', selected_action_id: 'retrieve',
-    candidate_actions: [{ id: 'retrieve', allowed: true }, { id: 'skip', allowed: true }] };
-const feedback = { decisionId: 'd', userId: 9, sessionId: 'owned-session', correctedActionId: 'skip', naturalCorrection: { sourceMessageId: 12 } };
-
-test('常规自然纠正自动归档，执行范围、反复误判和证据冲突才进入异常队列', async () => {
-    const ordinary = await recordUserDecisionFeedback(feedback, { persist: false, queryOne: async () => row, query: async () => [] });
-    assert.equal(ordinary.reviewStatus, 'not_required');
-    assert.equal(ordinary.isVerified, false);
-    for (const incident of [
-        { record: { ...row, scenario: 'chat.execution', selected_action_id: 'agent_run' }, recent: [], reason: 'execution_scope' },
-        { record: row, recent: [{ decision_id: 'a', event_type: 'feedback' }, { decision_id: 'b', event_type: 'feedback' }], reason: 'repeated_correction' },
-        { record: row, recent: [{ decision_id: 'd', event_type: 'verification', is_verified: true, verified_action_id: 'retrieve', result_reference: 'review:1' }], reason: 'evidence_conflict' }
-    ]) {
-        const result = await recordUserDecisionFeedback(feedback, { persist: false, queryOne: async () => incident.record, query: async () => incident.recent });
-        assert.equal(result.reviewStatus, 'pending');
-        assert.ok(result.metadata.reviewReasons.includes(incident.reason));
-        assert.equal(result.isVerified, false);
-    }
-});
-
-test('自然纠正仍校验用户、会话和动作候选；用户来源不能伪造核验标签', async () => {
-    const denied = await recordUserDecisionFeedback({ ...feedback, userId: 8 }, { persist: false, queryOne: async () => row, query: async () => { throw Error('越权请求不得读取证据'); } });
-    assert.equal(denied, null);
-    assert.equal(serializeOutcome({ decisionId: 'd', source: 'user', eventType: 'verification', verifiedActionId: 'skip' }).isVerified, false);
-});
-
 test('续接纠正采用语义决策并记录原任务关联，不额外创建运行', async () => {
-    let captured;
     const result = await decideAutomaticChatExecution({ ...base, modelContent: '继续刚才的任务，不要新建任务', agentExecutionAllowed: true, autoExecutionEnabled: true,
         sessionsRepository: { listMessages: async () => [{ id: 1, role: 'user', content: '分析订单' }] } }, {
         getConversationTasks: async () => [{ id: 'existing', active: true }], retrieveLongTermMemories: async () => [],
         resolveChatIntent: async () => ({ action: 'continue_run', continuationOf: 'existing' }),
-        recordChatRouteCorrection: async value => { captured = value; return [{ id: 'e' }]; }
     });
     assert.equal(result.action, 'continue_run');
     assert.equal(result.continuationOf, 'existing');
-    assert.equal(captured.applied.status, 'semantic_reroute');
-    assert.equal(captured.correction.action, 'continue_run');
-});
-
-test('PostgreSQL 保存自然纠正幂等证据，常规归档与异常复核分流，人工采纳单独留下核验记录', async () => {
-    const { query, queryOne, execute } = require('../server/db/client');
-    const { recordDecision, flushPendingDecisionObservability, reviewUserDecisionFeedback } = require('../server/services/decision-observability');
-    const owner = await queryOne('SELECT id FROM users ORDER BY id LIMIT 1');
-    const sessionId = `route-correction-${process.pid}-${Date.now()}`;
-    await execute('INSERT INTO sessions (id,user_id,title,created_at) VALUES (?,?,?,NOW())', [sessionId, owner.id, '自然纠正隔离回归']);
-    const routineId = `${sessionId}-rag`;
-    const executionId = `${sessionId}-execution`;
-    for (const [decisionId, scenario, selectedActionId, alternatives] of [
-        [routineId, 'chat.rag', 'retrieve', ['retrieve','skip']],
-        [executionId, 'chat.execution', 'agent_run', ['agent_run','direct_answer']]
-    ]) recordDecision({ decisionId, userId: owner.id, sessionId, context: { scenario, candidates: alternatives.map(id => ({ id, allowed: true })) }, selectedActionId });
-    await flushPendingDecisionObservability();
-    const routine = { decisionId: routineId, userId: owner.id, sessionId, correctedActionId: 'skip', naturalCorrection: { sourceMessageId: 121 } };
-    const first = await recordUserDecisionFeedback(routine);
-    const duplicate = await recordUserDecisionFeedback(routine);
-    assert.equal(first.id, duplicate.id);
-    assert.equal(first.reviewStatus, 'not_required');
-    const incident = await recordUserDecisionFeedback({ ...routine, decisionId: executionId, correctedActionId: 'direct_answer', naturalCorrection: { sourceMessageId: 122, applied: { pausedRunIds: ['r'] } } });
-    assert.equal(incident.reviewStatus, 'pending');
-    const revised = await recordUserDecisionFeedback({ ...routine, decisionId: executionId, correctedActionId: 'direct_answer', naturalCorrection: { sourceMessageId: 123, applied: { pausedRunIds: ['r'] } } });
-    assert.equal(incident.id, revised.id, '同一决策只保留一条最新待复核项');
-    await flushPendingDecisionObservability();
-    const rows = await query('SELECT * FROM decision_outcomes WHERE decision_id IN (?,?)', [routineId, executionId]);
-    assert.equal(rows.filter(item => item.event_type === 'feedback').length, 2);
-    assert.equal(rows.filter(item => item.reason_code === 'natural_user_correction').length, 3);
-    assert.ok(rows.every(item => !item.is_verified));
-    const reviewed = await reviewUserDecisionFeedback({ feedbackId: incident.id, reviewerId: owner.id, reviewStatus: 'accepted', reviewNote: '隔离工程回归中的独立复核操作' });
-    assert.equal(reviewed.verification.source, 'admin');
-    assert.equal(reviewed.verification.isVerified, true);
-    assert.equal(await reviewUserDecisionFeedback({ feedbackId: incident.id, reviewerId: owner.id, reviewStatus: 'accepted' }), null);
-    const verified = await query('SELECT source, is_verified FROM decision_outcomes WHERE decision_id = ? AND event_type = ?', [executionId, 'verification']);
-    assert.deepEqual(verified.map(row => ({ source: row.source, isVerified: row.is_verified })), [{ source: 'admin', isVerified: true }]);
+    assert.equal('correctionEvidence' in result, false);
 });

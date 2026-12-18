@@ -132,6 +132,47 @@ test('DOMPurify 不可用时 safe-html setHtml 会安全保留 SVG 和模板结�
     assert.equal(span.attributes.some(a => a.name === 'onclick'), false, '内联事件属性必须被移除');
 });
 
+test('safe-html 默认和 DOM 写入始终剥离 style，仅允许隔离文档 sanitizeHtml 显式保留', () => {
+    const source = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'safe-html.js'), 'utf8');
+    const calls = [];
+    const mockPurify = {
+        sanitize(input, options) {
+            calls.push({ input, options });
+            return typeof input === 'string' ? input : '';
+        }
+    };
+    const mockDocument = {
+        createElement: (tag) => ({
+            tagName: tag.toUpperCase(),
+            innerHTML: '',
+            childNodes: [],
+            replaceChildren() {}
+        }),
+        scripts: []
+    };
+    const sandbox = {
+        window: { Pivot: { legacy: {} }, DOMPurify: mockPurify },
+        DOMPurify: mockPurify,
+        document: mockDocument
+    };
+    vm.runInNewContext(source, sandbox);
+    const safeHtml = sandbox.window.Pivot.legacy.PivotSafeHtml;
+
+    safeHtml.sanitizeHtml('<style>body{color:red}</style><p>ok</p>');
+    assert.ok(calls[0].options.FORBID_TAGS.includes('style'), '默认 sanitizeHtml 必须禁止 style');
+
+    safeHtml.sanitizeHtml('<svg><style>@keyframes drift{}</style></svg>', { allowStyle: true, USE_PROFILES: { svg: true } });
+    assert.equal(calls[1].options.FORBID_TAGS, undefined, 'allowStyle 为 true 时不应强制加入 FORBID_TAGS');
+    assert.equal('allowStyle' in calls[1].options, false, 'allowStyle 自定义参数不应透传给 DOMPurify');
+
+    safeHtml.sanitizeHtml('<html><head><style>.a{}</style></head><body></body></html>', { WHOLE_DOCUMENT: true });
+    assert.equal(calls[2].options.FORBID_TAGS, undefined, 'WHOLE_DOCUMENT 为 true 时应保留 style');
+
+    const target = mockDocument.createElement('div');
+    safeHtml.setHtml(target, '<style>body{display:none}</style><p>ok</p>', { allowStyle: true, WHOLE_DOCUMENT: true });
+    assert.ok(calls[3].options.FORBID_TAGS.includes('style'), 'setHtml 写入主文档 DOM 时即使传入 allowStyle/WHOLE_DOCUMENT 也必须禁止 style');
+});
+
 test('聊天图片附件预览不会暴露浏览器破损图标', () => {
     const renderMessages = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'render-attachment-previews.js'), 'utf8');
     const attachmentsCss = fs.readFileSync(path.resolve(__dirname, '..', '..', 'client', 'chat', 'styles', 'base', 'attachments.css'), 'utf8');

@@ -11,6 +11,13 @@ const {
 // 无同源权限的隔离沙箱页仅通过白名单只读访问内置离线前端库，不改变站内其它资源的跨源策略。
 function registerSandboxPreviewAssets(app) {
     const allowedAssets = buildAllowedAssetMap();
+    const { highcharts } = require('../../client/common/vendor/sandbox/provenance.json');
+    const edition = highcharts && ['preview', 'internal'].includes(highcharts.mode)
+        && allowedAssets.has('highcharts/highcharts.js') ? { highcharts: { mode: highcharts.mode } } : {};
+    app.get('/common/sandbox-edition.js', (_req, res) => {
+        res.setHeader('Cache-Control', 'no-store');
+        return res.type('js').send("window.Pivot.exposeModule('chat.sandboxEdition'," + JSON.stringify(edition) + ');');
+    });
     app.get('/common/sandbox-runner.html', (req, res) => {
         const host = String(req.get('host') || '').trim();
         if (!isValidSandboxHost(host)) {
@@ -28,7 +35,7 @@ function registerSandboxPreviewAssets(app) {
         }
         res.setHeader('Access-Control-Allow-Origin', '*');
         res.setHeader('Cross-Origin-Resource-Policy', 'cross-origin');
-        res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
+        res.setHeader('Cache-Control', asset.filePath.endsWith('highcharts.js') ? 'private, no-store' : 'public, max-age=31536000, immutable');
         res.setHeader('X-Content-Type-Options', 'nosniff');
         if (asset.mimeType) res.setHeader('Content-Type', asset.mimeType);
         return res.sendFile(asset.filePath);

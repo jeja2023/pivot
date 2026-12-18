@@ -11,6 +11,7 @@ const {
 } = require('./model-adapter');
 const { forwardChatCompletion } = require('./model-forwarder');
 const { resolveEffectiveThinkingState, buildThinkingControlPayload, buildThinkingEffortPayload } = require('./models');
+const { getScopedThinkingEffort } = require('./thinking-effort-context');
 const { coalesceSystemMessages, requiresSingleLeadingSystemMessage } = require('./model-response');
 const { getChatAutoRouteConfig } = require('./chat-route-config');
 const { readStreamErrorDetail } = require('./chat-errors');
@@ -66,7 +67,7 @@ function buildChatRequestData(modelCfg, modelName, { thinkingEffort = '' } = {})
     }
     // 只有管理员或本轮对话显式开启"思考"时才保留思维链，并按需附加思考档位（low / high / xhigh）；
     // 未开启时在模型端直接关闭，否则思考模型会重复输出并拖慢首字延迟。
-    const effectiveThinking = resolveEffectiveThinkingState(modelCfg, thinkingEffort);
+    const effectiveThinking = resolveEffectiveThinkingState(modelCfg, thinkingEffort || getScopedThinkingEffort());
     if (!effectiveThinking.enabled) {
         Object.assign(requestData, buildThinkingControlPayload(modelCfg));
     } else if (effectiveThinking.effort) {
@@ -119,7 +120,7 @@ async function openChatModelStream({ modelCfg, user, visionHistory, log, session
         : buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
     const headers = buildModelHeaders(modelCfg, { acceptJson: true });
     let requestData = buildChatRequestData(modelCfg, modelName, { thinkingEffort });
-    const effectiveThinking = resolveEffectiveThinkingState(modelCfg, thinkingEffort);
+    const effectiveThinking = resolveEffectiveThinkingState(modelCfg, thinkingEffort || getScopedThinkingEffort());
     const promptCache = isResponsesApi ? buildChatPromptCache(modelCfg, { sessionId, userId }) : null;
 
     log.info({

@@ -8,7 +8,6 @@
             <div class="settings-subnav" role="tablist" aria-label="系统监控分区">
                 <button id="monitor-overview-tab" type="button" class="settings-subtab active" role="tab" aria-controls="monitor-overview-panel" aria-selected="true" tabindex="0" data-quality-tab="monitor" data-quality-section="overview">运行概览</button>
                 <button id="monitor-services-tab" type="button" class="settings-subtab" role="tab" aria-controls="monitor-services-panel" aria-selected="false" tabindex="-1" data-quality-tab="monitor" data-quality-section="services">服务与资源</button>
-                <button id="monitor-quality-tab" type="button" class="settings-subtab" role="tab" aria-controls="decision-review-feedback-panel" aria-selected="false" tabindex="-1" data-quality-tab="monitor" data-quality-section="quality">对话诊断</button>
             </div>
             <div class="monitor-head-meta">
                 <button class="btn-secondary btn-xs" type="button" data-automation-jump="quality" data-automation-return="monitor">自动化运行质量</button>
@@ -141,6 +140,13 @@
                 <div id="monitor-rag-storage-list" class="monitor-list"></div>
                 <div id="monitor-rag-latency-trend" class="monitor-rag-latency-trend"></div>
             </div>
+            <div class="stat-card monitor-panel-card">
+                <div class="monitor-panel-head">
+                    <h4>检索与工具路由</h4>
+                    <span class="monitor-badge-subtle">全局 24 小时</span>
+                </div>
+                <div id="monitor-routing-quality" class="monitor-list"></div>
+            </div>
             <div class="stat-card monitor-panel-card monitor-panel-models">
                 <div class="monitor-panel-head">
                     <h4>消息与模型用量</h4>
@@ -158,46 +164,5 @@
                 <div id="monitor-service-endpoint-list" class="monitor-list js-monitor-endpoint-list"></div>
             </div>
         </div>
-    </section>
-    <section id="decision-review-feedback-panel" class="hidden" role="tabpanel" aria-labelledby="monitor-quality-tab" aria-hidden="true" data-quality-panels="monitor" data-quality-panel="quality">
-        <div class="monitor-panels">
-            <div class="stat-card monitor-panel-card">
-                <div class="monitor-panel-head">
-                    <h4>对话执行</h4>
-                    <span id="monitor-chat-execution-scope" class="monitor-badge-subtle hidden"></span>
-                </div>
-                <div id="monitor-chat-execution" class="monitor-list">等待加载</div>
-            </div>
-            <div class="stat-card monitor-panel-card">
-                <div class="monitor-panel-head">
-                    <h4>检索与工具路由</h4>
-                    <span class="monitor-badge-subtle">全局 24 小时</span>
-                </div>
-                <div id="monitor-routing-quality" class="monitor-list"></div>
-            </div>
-        </div>
-        <div class="stat-card monitor-panel-card">
-            <div class="monitor-panel-head">
-                <h4>历史对话任务核验</h4>
-                <div class="monitor-panel-head-actions">
-                    <button type="button" class="btn-secondary monitor-failure-open-btn" id="btn-monitor-open-failure-modal">查看任务核验失败明细</button>
-                    <span class="monitor-badge-subtle">全局 · 最近 30 天</span>
-                </div>
-            </div>
-            <p class="monitor-panel-description">查阅由对话创建的任务的核验失败记录。工作流和计划任务的运行情况可在「自动化运行质量」查看。</p>
-        </div>
-        <!-- 历史任务核验失败明细 -->
-        <div id="monitor-failure-modal" class="modal-overlay hidden" role="dialog" aria-modal="true" aria-hidden="true" aria-labelledby="monitor-failure-title" style="z-index: 5200;">
-            <div class="modal model-modal monitor-failure-modal" role="document">
-                <div id="monitor-failure-details" class="monitor-failure-details-panel" aria-live="polite"></div>
-            </div>
-        </div>
-        <div class="settings-page-head quality-feedback-head">
-            <div>
-                <h4>对话纠偏复核</h4>
-                <p>复核执行范围、误路由和证据冲突，保存有据可查的处理记录。</p>
-            </div>
-        </div>
-        <!-- @include partials/settings/route-feedback.html -->
     </section>
 </section>

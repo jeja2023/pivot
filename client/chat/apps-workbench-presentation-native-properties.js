@@ -111,8 +111,10 @@
         return `参数 ${index + 1}（${raw}）`;
     }
 
-    function render(container, object, { node, field }) {
+    function render(container, object, { node, field, draftPatch = null, onChange = null }) {
         container.replaceChildren();
+        container.oninput = null;
+        container.onchange = null;
         if (!object) { container.appendChild(node('p', 'presentation-empty-note', '点击预览中的对象或从对象列表选择。')); return null; }
         container.appendChild(node('h4', '', localizeObjectName(object)));
         if (object.notice) container.appendChild(node('p', 'presentation-empty-note', object.notice));
@@ -121,13 +123,14 @@
         const section = title => { const details = node('details', 'presentation-native-section'); details.open = true; details.appendChild(node('summary', '', title)); container.appendChild(details); return details; };
         if (object.frame) {
             const box = section('位置与尺寸'), inputs = {};
+            const frameDraft = draftPatch?.frame || null;
             const xyGrid = node('div', 'presentation-native-fields');
             for (const [key, label] of Object.entries({ x: '横向位置', y: '纵向位置' })) {
-                const control = field(label, 'number', object.frame[key]); control.input.dataset.nativeFrame = key; control.input.step = '0.1'; inputs[key] = control.input; xyGrid.appendChild(control.wrapper);
+                const control = field(label, 'number', frameDraft?.[key] ?? object.frame[key]); control.input.dataset.nativeFrame = key; control.input.step = '0.1'; inputs[key] = control.input; xyGrid.appendChild(control.wrapper);
             }
             const sizeGrid = node('div', 'presentation-native-fields presentation-native-fields-3');
             for (const [key, label] of Object.entries({ width: '宽度', height: '高度', rotation: '旋转角度' })) {
-                const control = field(label, 'number', object.frame[key]); control.input.dataset.nativeFrame = key; control.input.step = '0.1'; inputs[key] = control.input; sizeGrid.appendChild(control.wrapper);
+                const control = field(label, 'number', frameDraft?.[key] ?? object.frame[key]); control.input.dataset.nativeFrame = key; control.input.step = '0.1'; inputs[key] = control.input; sizeGrid.appendChild(control.wrapper);
             }
             box.append(xyGrid, sizeGrid);
             readers.push(patch => {
@@ -138,16 +141,19 @@
         }
         if (object.fill && ['sp', 'cxnSp'].includes(object.kind)) {
             const box = section('填充与渐变');
-            const initialType = object.fill.type === 'gradient' && !object.fill.editable || object.fill.type === 'solid' && !object.fill.color ? 'inherited' : object.fill.type;
+            const fillDraft = draftPatch?.fill || null;
+            const initialType = fillDraft?.type || (object.fill.type === 'gradient' && !object.fill.editable || object.fill.type === 'solid' && !object.fill.color ? 'inherited' : object.fill.type);
             const headRow = node('div', 'presentation-native-fields');
             const type = field('填充方式', 'select', initialType, { inherited: '保持原稿', none: '无填充', solid: '纯色', gradient: '线性渐变' });
-            const solid = field('颜色', 'color', object.fill.color || '#FFFFFF');
+            const solid = field('颜色', 'color', fillDraft?.color || object.fill.color || '#FFFFFF');
             headRow.append(type.wrapper, solid.wrapper);
             box.appendChild(headRow);
             const gradientWrap = node('div', 'presentation-native-gradient-group');
-            const angle = field('渐变角度', 'number', object.fill.angle || 0); gradientWrap.appendChild(angle.wrapper);
-            const stops = (object.fill.stops?.length ? object.fill.stops : [{ position: 0, color: '#FFFFFF' }, { position: 1, color: '#1769AA' }]).map((stop, index) => {
-                const row = node('div', 'presentation-native-fields'), position = field(`色标${index + 1}位置（0至1）`, 'number', stop.position), paint = field('色标颜色', 'color', stop.color || '#FFFFFF');
+            const angle = field('渐变角度', 'number', fillDraft?.angle ?? object.fill.angle ?? 0); gradientWrap.appendChild(angle.wrapper);
+            const baseStops = object.fill.stops?.length ? object.fill.stops : [{ position: 0, color: '#FFFFFF' }, { position: 1, color: '#1769AA' }];
+            const stops = baseStops.map((stop, index) => {
+                const draftStop = fillDraft?.stops?.[index] || null;
+                const row = node('div', 'presentation-native-fields'), position = field(`色标${index + 1}位置（0至1）`, 'number', draftStop?.position ?? stop.position), paint = field('色标颜色', 'color', draftStop?.color || stop.color || '#FFFFFF');
                 position.input.step = '0.01'; row.append(position.wrapper, paint.wrapper); gradientWrap.appendChild(row); return { original: stop, position: position.input, color: paint.input };
             });
             box.appendChild(gradientWrap);
@@ -172,8 +178,11 @@
             const box = section('富文本分段');
             if (object.runs.length > 200) box.appendChild(node('p', 'presentation-empty-note', '当前显示前200个文字分段，其余内容保持原稿。'));
             for (const [index, run] of object.runs.slice(0, 200).entries()) {
+                const draftRun = draftPatch?.runs?.find(item => item.paragraph === run.paragraph && item.run === run.run) || null;
                 const runItem = node('div', 'presentation-native-run-item');
-                const text = field(`文字分段${index + 1}`, 'textarea', run.text), size = field('字号（点）', 'number', run.fontSize ?? ''), font = field('字体', 'text', run.fontFamily || ''), bold = field('加粗', 'checkbox', run.bold), italic = field('斜体', 'checkbox', run.italic);
+                const text = field(`文字分段${index + 1}`, 'textarea', draftRun?.text ?? run.text), size = field('字号（点）', 'number', draftRun?.fontSize ?? run.fontSize ?? ''), font = field('字体', 'text', draftRun?.fontFamily ?? run.fontFamily ?? ''), bold = field('加粗', 'checkbox', draftRun?.bold ?? run.bold), italic = field('斜体', 'checkbox', draftRun?.italic ?? run.italic);
+                text.input.dataset.nativeRunParagraph = String(run.paragraph);
+                text.input.dataset.nativeRunIndex = String(run.run);
                 const grid = node('div', 'presentation-native-fields'); grid.append(size.wrapper, font.wrapper);
                 const checks = node('div', 'presentation-native-checks-row'); checks.append(bold.wrapper, italic.wrapper);
                 runItem.append(text.wrapper, grid, checks);
@@ -192,7 +201,8 @@
         if (object.formulas.length) {
             const box = section('原生公式');
             for (const formula of object.formulas.slice(0, 50)) {
-                const control = field(`公式${formula.index + 1}（数学公式）`, 'textarea', formula.latex); control.input.disabled = !formula.editable; box.appendChild(control.wrapper);
+                const draftFormula = draftPatch?.formulas?.find(item => item.index === formula.index) || null;
+                const control = field(`公式${formula.index + 1}（数学公式）`, 'textarea', draftFormula?.latex ?? formula.latex); control.input.disabled = !formula.editable; box.appendChild(control.wrapper);
                 readers.push(patch => { if (formula.editable && control.input.value !== formula.latex) (patch.formulas ||= []).push({ index: formula.index, latex: control.input.value }); });
             }
         }
@@ -200,21 +210,23 @@
             const box = section('原生表格单元格'), scroll = node('div', 'table-container'), table = node('table', 'data-table compact-table'); scroll.appendChild(table); box.appendChild(scroll);
             object.table.rows.forEach((cells, row) => {
                 const tr = node('tr'); table.appendChild(tr); cells.forEach((cell, column) => {
-                    const td = node('td'), control = field(`第${row + 1}行第${column + 1}列`, 'textarea', cell.text); control.input.disabled = cell.merged; td.appendChild(control.wrapper); tr.appendChild(td);
+                    const draftCell = draftPatch?.cells?.find(item => item.row === row && item.column === column) || null;
+                    const td = node('td'), control = field(`第${row + 1}行第${column + 1}列`, 'textarea', draftCell?.text ?? cell.text); control.input.disabled = cell.merged; td.appendChild(control.wrapper); tr.appendChild(td);
                     readers.push(patch => { if (!cell.merged && control.input.value !== cell.text) (patch.cells ||= []).push({ row, column, text: control.input.value }); });
                 });
             });
         }
         if (object.chart?.editable) {
             const box = section('原生图表与嵌入工作簿');
+            const chartDraft = draftPatch?.chart || null;
             box.appendChild(node('p', 'presentation-empty-note', '修改分类、序列名称和数值，保留原有分类与序列数量。'));
             const scroll = node('div', 'table-container'), table = node('table', 'data-table compact-table'), head = node('tr'); scroll.appendChild(table); table.appendChild(head); box.appendChild(scroll);
             head.appendChild(node('th', '', '分类'));
-            const names = object.chart.series.map(series => { const td = node('th'), control = field('序列名称', 'text', series.name); td.appendChild(control.wrapper); head.appendChild(td); return control.input; });
+            const names = object.chart.series.map((series, index) => { const td = node('th'), control = field('序列名称', 'text', chartDraft?.series?.[index]?.name ?? series.name); td.appendChild(control.wrapper); head.appendChild(td); return control.input; });
             const categories = [], values = object.chart.series.map(() => []);
             object.chart.categories.forEach((category, row) => {
-                const tr = node('tr'), td = node('td'), control = field(`分类${row + 1}`, 'text', category); categories.push(control.input); td.appendChild(control.wrapper); tr.appendChild(td); table.appendChild(tr);
-                object.chart.series.forEach((series, column) => { const cell = node('td'), number = field(`第${row + 1}行序列${column + 1}`, 'number', series.values[row]); number.input.step = 'any'; values[column].push(number.input); cell.appendChild(number.wrapper); tr.appendChild(cell); });
+                const tr = node('tr'), td = node('td'), control = field(`分类${row + 1}`, 'text', chartDraft?.categories?.[row] ?? category); categories.push(control.input); td.appendChild(control.wrapper); tr.appendChild(td); table.appendChild(tr);
+                object.chart.series.forEach((series, column) => { const cell = node('td'), number = field(`第${row + 1}行序列${column + 1}`, 'number', chartDraft?.series?.[column]?.values?.[row] ?? series.values[row]); number.input.step = 'any'; values[column].push(number.input); cell.appendChild(number.wrapper); tr.appendChild(cell); });
             });
             readers.push(patch => {
                 const data = { categories: categories.map(input => input.value), series: names.map((input, index) => ({ name: input.value, values: values[index].map(value => Number(value.value)) })) };
@@ -225,11 +237,13 @@
             const box = section(object.geometry.type === 'custom' ? '自由路径控制点' : '原生形状调整参数');
             const adjustments = (object.geometry.adjustments || []).filter(item => /^val -?\d+$/.test(item.formula));
             adjustments.forEach((item, index) => {
-                const control = field(localizeAdjustmentName(item.name, index), 'number', Number(item.formula.slice(4))); box.appendChild(control.wrapper);
+                const draftAdj = draftPatch?.geometry?.adjustments?.find(entry => entry.name === item.name) || null;
+                const initialVal = draftAdj && /^val -?\d+$/.test(draftAdj.formula) ? Number(draftAdj.formula.slice(4)) : Number(item.formula.slice(4));
+                const control = field(localizeAdjustmentName(item.name, index), 'number', initialVal); box.appendChild(control.wrapper);
                 readers.push(patch => { if ('val ' + Number(control.input.value) !== item.formula) ((patch.geometry ||= {}).adjustments ||= []).push({ name: item.name, formula: 'val ' + Number(control.input.value) }); });
             });
             if (object.geometry.paths) {
-                const paths = JSON.parse(JSON.stringify(object.geometry.paths));
+                const paths = JSON.parse(JSON.stringify(draftPatch?.geometry?.paths || object.geometry.paths));
                 let pointIndex = 0;
                 const changes = [];
                 paths.forEach((path, pathIndex) => path.commands.forEach(command => command.points.forEach(point => {
@@ -240,6 +254,11 @@
                 if (pointIndex > 200) box.appendChild(node('p', 'presentation-empty-note', '当前界面显示前200个数值控制点，其他路径内容保持原稿。'));
                 readers.push(patch => { for (const change of changes) { change.point.x = String(Math.round(Number(change.x.value))); change.point.y = String(Math.round(Number(change.y.value))); } if (JSON.stringify(paths) !== JSON.stringify(object.geometry.paths)) (patch.geometry ||= {}).paths = paths; });
             }
+        }
+        if (typeof onChange === 'function') {
+            const notifyChange = event => onChange(event);
+            container.oninput = notifyChange;
+            container.onchange = notifyChange;
         }
         return () => { const patch = { objectId: object.id }; readers.forEach(read => read(patch)); return Object.keys(patch).length > 1 ? patch : null; };
     }

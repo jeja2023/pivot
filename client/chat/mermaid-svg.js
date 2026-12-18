@@ -39,7 +39,7 @@
         // 模型直接输出的 SVG 先检查原文，避免动态内容被静默删除后仍显示为有效图形。
         if (strict) inspect(source, true, allowAnimation);
         const policy = window.Pivot.moduleApi('chat.svgAnimationPolicy');
-        const safe = window.Pivot.legacy.PivotSafeHtml.sanitizeHtml(source, { USE_PROFILES: { svg: true }, FORBID_TAGS: ['foreignObject', 'image', 'a', ...(allowAnimation ? [] : policy.ANIMATION_TAGS)],
+        const safe = window.Pivot.legacy.PivotSafeHtml.sanitizeHtml(source, { allowStyle: true, USE_PROFILES: { svg: true }, FORBID_TAGS: ['foreignObject', 'image', 'a', ...(allowAnimation ? [] : policy.ANIMATION_TAGS)],
             ...(allowAnimation ? { ADD_TAGS: policy.ANIMATION_TAGS, ADD_ATTR: policy.ANIMATION_ATTRIBUTES } : {}) });
         const root = inspect(safe, strict, allowAnimation);
         root.setAttribute('xmlns', SVG_NS);

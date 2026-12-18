@@ -26,6 +26,24 @@
         return element;
     }
 
+    function createStopIcon() {
+        const svgNS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(svgNS, 'svg');
+        svg.setAttribute('viewBox', '0 0 16 16');
+        svg.setAttribute('width', '12');
+        svg.setAttribute('height', '12');
+        svg.setAttribute('aria-hidden', 'true');
+        const rect = document.createElementNS(svgNS, 'rect');
+        rect.setAttribute('x', '3.5');
+        rect.setAttribute('y', '3.5');
+        rect.setAttribute('width', '9');
+        rect.setAttribute('height', '9');
+        rect.setAttribute('rx', '2');
+        rect.setAttribute('fill', 'currentColor');
+        svg.append(rect);
+        return svg;
+    }
+
     function beginPreview({ editMessageId, replaceReplyId, snapshot, generation, statusHint = '' }) {
         const id = Number(editMessageId || replaceReplyId);
         if (!Number.isSafeInteger(id)) return;
@@ -50,8 +68,9 @@
         status.setAttribute('role', 'status');
         const initialTitle = String(statusHint || '').trim() || '正在生成回答…';
         const label = node('span', '', initialTitle);
-        const stop = node('button', 'btn-secondary btn-sm', '停止生成');
+        const stop = node('button', 'reply-stop-btn');
         stop.type = 'button';
+        stop.append(createStopIcon(), node('span', '', '停止生成'));
         stop.onclick = () => {
             if (generation.sessionId === String(window.Pivot.legacy.currentSessionId)) {
                 window.Pivot.moduleApi('chat.generations').stop();

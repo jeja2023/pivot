@@ -138,6 +138,7 @@
                 templateId,
                 templateVersion: helpers.templateById(templateId)?.version,
                 model: helpers.getModelId(),
+                thinkingEffort: window.Pivot?.legacy?.PivotAppModels?.getSelectedThinkingEffort?.('presentations', 'presentation-create-model') || undefined,
                 needsCharts: Boolean(byId('presentation-create-needs-charts')?.checked),
                 retainSourceRefs: Boolean(byId('presentation-create-retain-sources')?.checked),
                 mustInclude: byId('presentation-create-must-include')?.value.trim() || '',

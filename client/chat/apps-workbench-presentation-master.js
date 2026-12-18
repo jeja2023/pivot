@@ -509,7 +509,8 @@
         openProcessModal({ trigger: button, initialMessage: '正在预检模型…' });
         try {
             const currentMaterial = active?.content ? { title: active.title || '当前文稿', text: JSON.stringify(active.content) } : null;
-            const request = { title, instruction, modelId, operation,
+            const thinkingEffort = window.Pivot?.legacy?.PivotAppModels?.getSelectedThinkingEffort?.('presentations', 'presentation-master-model') || undefined;
+            const request = { title, instruction, modelId, ...(thinkingEffort ? { thinkingEffort } : {}), operation,
                 productionProfile: window.Pivot.moduleApi('apps.presentations.goals').read('presentation-master', active?.content?.metadata?.productionProfile || {}),
                 profile, pageCount, tokenBudget, decorativeImages, maxSteps, presentationId: active?.id || '',
                 ...(template ? { template: { type: template.type, id: template.id, ...(template.version ? { version: template.version } : {}) } } : {}) };

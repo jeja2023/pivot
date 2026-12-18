@@ -28,7 +28,6 @@ const { resolveRoutePlan, buildRouteMetadata, buildRouteSseEvent, explicitlyRequ
 const { retrieveWikiContext } = require('./knowledge-wiki');
 const { buildKnowledgeRetrievalPlan } = require('./knowledge-query-planner');
 const { buildKnowledgeCatalogAnswer, buildKnowledgeOverviewContext, isKnowledgeCatalogQuestion, isKnowledgeOverviewQuestion, resolveConversationKnowledgeScope } = require('./chat-knowledge-catalog');
-const { recordDecisionOutcome } = require('./decision-observability');
 const { buildAgentAuditFields, buildWorldStatePrompt } = require('./agent-step-context');
 const { createPersistedChatStepContext } = require('./chat-context-state-store');
 const { currentUserText } = require('./chat-request-constraints');
@@ -163,7 +162,7 @@ async function assembleChatContext({
         state = { ...state, ragEnabled, routeOverrides: { ...state.routeOverrides, excludeRag: true, forceRag: false } };
     }
     if (state.intentDecision) state = { ...state, intentDecision: constrainChatDecision(state.intentDecision, requestScope) };
-    // 临时语音的本轮文本未落库，必须显式加入请求；也不能进入持久任务上下文和路由审计正文。
+    // 临时语音的本轮文本未落库，必须显式加入请求；也不能进入持久任务上下文。
     if (state.ephemeralVoice) return require('./chat-voice-context').buildEphemeralVoiceContext(state, history, modelCfg);
     const hasKnowledgeReference = /知识库|专题库|专题|资料库/u.test(requestPrompt) || /^\s*@/u.test(requestPrompt)
         || hasRagScopeFilter(ragScope) || Boolean(state.routeOverrides?.collections?.length);
@@ -310,11 +309,6 @@ async function assembleChatContext({
     // 既不会调用模型生成一份无工具的重复回答，也不会执行任何工具。
     // 前端确认后以 regenerate 复用已保存的同一条用户消息继续本轮请求。
     if (routePlan.execution?.nextStep?.action !== 'clarify' && requiresMcpConsentForRoute(routePlan, mcpEnabled)) {
-        try {
-            const decisions = routePlan.decisions || {};
-            if (decisions.rag?.decisionId) recordDecisionOutcome({ decisionId: decisions.rag.decisionId, eventType: 'execution', source: 'runtime', status: 'skipped', selectedActionId: decisions.rag.selectedActionId, reasonCode: 'mcp_consent_required', resultReference: sessionId });
-            if (decisions.tools?.decisionId) recordDecisionOutcome({ decisionId: decisions.tools.decisionId, eventType: 'execution', source: 'runtime', status: 'skipped', selectedActionId: decisions.tools.selectedActionId, reasonCode: 'mcp_consent_required', resultReference: sessionId });
-        } catch (_) {}
         return {
             routePlan,
             mcpConsentRequired: true
@@ -326,14 +320,6 @@ async function assembleChatContext({
         history = [{ role: 'system', content: '本轮需要业务数据，但在当前权限、只读范围和工具状态下未取得可执行的数据来源。不得虚构查询结果；说明需要连接、授权或补充业务来源，保留本轮问题。' }, ...history];
     }
     if (shouldClarify) {
-        try {
-            const nextStepDecision = routePlan.decisions?.nextStep;
-            if (nextStepDecision?.decisionId) recordDecisionOutcome({
-                decisionId: nextStepDecision.decisionId, eventType: 'execution', source: 'runtime', status: 'partial',
-                selectedActionId: nextStepDecision.selectedActionId, reasonCode: 'clarification_request_selected', resultReference: sessionId,
-                metadata: { phase: 'next_step' }
-            });
-        } catch (_) {}
         writeSse(JSON.stringify({ type: 'route', status: 'clarify', message: '本轮先补充关键信息，再继续执行任务。' }));
     }
 
@@ -378,24 +364,6 @@ async function assembleChatContext({
         wikiPromise
     ]);
     signal?.throwIfAborted();
-
-    try {
-        const ragDecision = routePlan.decisions?.rag;
-        if (ragDecision?.decisionId) {
-            const status = !shouldRetrieveRag ? 'skipped' : ragResult.status === 'rejected' ? 'failure' : ragResult.value ? 'success' : 'partial';
-            const reasonCode = !shouldRetrieveRag ? 'route_not_selected' : ragResult.status === 'rejected' ? 'retrieval_failed' : ragResult.value ? 'context_found' : 'no_reliable_match';
-            recordDecisionOutcome({
-                decisionId: ragDecision.decisionId,
-                eventType: 'execution',
-                source: 'runtime',
-                status,
-                selectedActionId: ragDecision.selectedActionId,
-                durationMs: routePlan.timing?.routeDurationMs,
-                reasonCode,
-                resultReference: sessionId
-            });
-        }
-    } catch (_) {}
 
     if (!shouldClarify && !shouldRetrieveRag && !requestScope.excludeKnowledge && ragRoutingRequested && taskState.evidenceNeeds.includes('knowledge_base')) {
         history = injectRagContextBeforeLatestUser(history, buildRagInsufficientContextMessage(ragEnabled ? 'rag_not_selected' : 'rag_disabled'));
@@ -549,7 +517,6 @@ async function assembleChatContext({
 
     let chatMcpTools = [];
     let mcpContext = null;
-    const toolDecisionStartedAt = Date.now();
     if (mcpEnabled && routePlan.execution?.tools?.shouldPlan === true) {
         const mcpTools = Array.isArray(routePlan.execution?.tools?.candidates)
             ? routePlan.execution.tools.candidates
@@ -572,22 +539,6 @@ async function assembleChatContext({
             visionHistory = appendMcpContextForFinalAnswer(visionHistory, mcpContext);
         }
     }
-    try {
-        const toolDecision = routePlan.decisions?.tools;
-        if (toolDecision?.decisionId) {
-            const planningSelected = routePlan.execution?.tools?.shouldPlan === true;
-            recordDecisionOutcome({
-                decisionId: toolDecision.decisionId,
-                eventType: 'execution',
-                source: 'runtime',
-                status: planningSelected ? (mcpContext ? 'success' : 'partial') : 'skipped',
-                selectedActionId: toolDecision.selectedActionId,
-                durationMs: Date.now() - toolDecisionStartedAt,
-                reasonCode: planningSelected ? (mcpContext ? 'planner_context_built' : 'planner_no_context') : 'route_not_selected',
-                resultReference: sessionId
-            });
-        }
-    } catch (_) {}
 
     let chatStepContext = null;
     try {

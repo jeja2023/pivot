@@ -10,7 +10,7 @@ const { assertTenantContext } = require('./agent-tenant-context');
 const { isDeviceOnline, loadActiveDevice, normalizeDeviceId } = require('./agent-local-devices');
 const { getLocalDeviceMcpServerTypeForTool } = require('./local-device-mcp');
 const { isLocalBrowserConnectorTool, normalizeLocalBrowserGrant, normalizeLocalBrowserTask } = require('./local-browser-connector-tools');
-const { isLocalWorkspaceConnectorTool, normalizeWorkspaceGrant, normalizeWorkspaceTask } = require('./local-workspace-connector-tools');
+const { isLocalWorkspaceConnectorTool, normalizeWorkspaceGrant, normalizeWorkspaceTask, requiresWorkspaceGrant } = require('./local-workspace-connector-tools');
 const { isLocalDesktopControlTool, normalizeDesktopControlGrant, normalizeDesktopControlTask } = require('./local-desktop-control-tools');
 const { verifyExecutionGrant } = require('./agent-execution-grant');
 const { consumeExecutionGrant } = require('./agent-execution-grant-ledger');
@@ -20,10 +20,6 @@ const CONNECTOR_LEASE_SECONDS = 60;
 const CONNECTOR_TASK_TTL_SECONDS = 120;
 const LOCAL_BROWSER_TASK_TTL_SECONDS = 10 * 60;
 const CONNECTOR_MAX_ATTEMPTS = 3;
-const MUTATING_WORKSPACE_TOOLS = new Set([
-    'workspace.patch', 'workspace.install', 'workspace.test', 'workspace.git_worktree', 'workspace.git_worktree_remove',
-    'workspace.git_merge', 'workspace.git_abort_merge', 'workspace.git_commit', 'workspace.git_push', 'workspace.git_pr'
-]);
 
 function connectorError(message, code = 'LOCAL_CONNECTOR_INVALID', status = 400) {
     const error = new Error(message);
@@ -162,7 +158,7 @@ async function resolveConnectorDeviceForTool(user, toolName, input = {}, grantTy
 }
 
 function requiresConnectorExecutionGrant(toolName) {
-    return MUTATING_WORKSPACE_TOOLS.has(String(toolName || '').trim());
+    return requiresWorkspaceGrant(toolName);
 }
 
 async function consumeConnectorExecutionGrant(toolName, input, user, options = {}, deps = {}) {
@@ -174,7 +170,7 @@ async function consumeConnectorExecutionGrant(toolName, input, user, options = {
     const consumeGrant = deps.consumeExecutionGrant || consumeExecutionGrant;
     let verified;
     try {
-        verified = verifyGrant(token, { ...expected, userId: user?.id, input });
+        verified = verifyGrant(token, { ...expected, tool: 'mcp.0.' + toolName, userId: user?.id, input });
     } catch (error) {
         throw connectorError(error.message || '本机工作区执行授权无效。', error.code || 'AGENT_EXECUTION_GRANT_INVALID', error.status || 403);
     }
@@ -209,6 +205,10 @@ async function createConnectorTask(toolName, input = {}, user, options = {}) {
             : { ...(input || {}) };
     delete safeInput.deviceId;
     delete safeInput.device_id;
+    // 旧桌面会把不含 content 的增量指令当作空文件写入。
+    if (toolName === 'workspace.patch' && (!safeInput.worktreeName || parseJson(grant.metadata_json, {}).editVersion !== 2)) {
+        throw connectorError('请升级桌面客户端并在 Pivot 创建的隔离工作树内修改代码。', 'LOCAL_WORKSPACE_EDIT_VERSION_REQUIRED', 409);
+    }
     const executionGrant = await consumeConnectorExecutionGrant(toolName, input, user, options);
     const inputJson = JSON.stringify(safeInput);
     const id = crypto.randomUUID();

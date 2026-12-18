@@ -1,18 +1,15 @@
 'use strict';
 
 const { readTypedEnv } = require('../config/env-registry');
-const { createDecisionId, normalizeActionId, sanitizeDecisionContext } = require('./decision-provider');
+const { normalizeActionId, sanitizeDecisionContext } = require('./decision-provider');
 const { getDecisionPreferenceWithinBudget } = require('./decision-preferences');
-const { recordDecision } = require('./decision-observability');
 
 async function resolveRoutingDecision(input, deps = {}) {
-    const { scenario, taskState, tenantId, userId, sessionId, candidates, fallbackActionId,
+    const { scenario, taskState, tenantId, userId, candidates, fallbackActionId,
         actionScores = {}, baselineVersion = 'routing-rules-v1', signal, env = process.env } = input;
 
     signal?.throwIfAborted();
-    const started = Date.now();
-    const decisionId = deps.auditBaseline === false ? null : createDecisionId();
-    const context = sanitizeDecisionContext({ decisionId, scenario, tenantId, taskState, candidates });
+    const context = sanitizeDecisionContext({ scenario, tenantId, taskState, candidates });
     const mode = readTypedEnv('PIVOT_DECISION_PROVIDER_MODE', env) === 'disabled' ? 'disabled' : 'rules';
     const allowed = context.candidates.filter(candidate => candidate.allowed && !candidate.requiresApproval);
     const canUsePreference = mode === 'rules' && readTypedEnv('PIVOT_DECISION_PREFERENCES_ENABLED', env) && allowed.length > 1;
@@ -36,20 +33,7 @@ async function resolveRoutingDecision(input, deps = {}) {
         reasonCode: preferred ? 'explicit_preference' : mode === 'disabled' ? 'policy_disabled' : 'routing_rules',
         preferenceId: preferred ? String(preference.id || '').slice(0, 128) : '', applied: Boolean(preferred)
     };
-    const providerOutputs = [{
-        providerId: 'routing-rules',
-        providerVersion: baselineVersion,
-        selectedActionId: fallback,
-        scores: Object.fromEntries(Object.entries(scores).map(([id, score]) => [id, score.confidence])),
-        weight: 1,
-        isBaseline: true,
-        durationMs: Date.now() - started
-    }];
-    const decision = { decisionId, context, tenantId, userId, sessionId, providerOutputs, policy, selectedActionId };
-    if (decisionId) {
-        try { (deps.recordDecision || recordDecision)(decision); } catch (_) { /* 观测失败不改变本轮路由。 */ }
-    }
-    return decision;
+    return { context, policy, selectedActionId };
 }
 
 module.exports = { resolveRoutingDecision };

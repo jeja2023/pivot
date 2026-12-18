@@ -509,10 +509,10 @@
     },
     {
       "file": "server/repositories/chat-conversation-turns.js",
-      "count": 26,
-      "rationale": "2026-11-03：沿用会话消息幂等与执行范围读取，新增按所属用户、会话、未删除来源消息和本轮之前的消息ID读取最后一次明确知识选择；仅返回专题/标签ID，不读取其他用户资料。全部参数绑定，不接受动态排序或表名。 活动任务控制共用归属查询并在数据库按状态过滤，消除历史页容量影响。 请求认领与回复写入校验会话归属、有效提问和租约。续接与停止按账号、会话和请求标识绑定参数，写入前复核停止标记。",
+      "count": 25,
+      "rationale": "2026-11-03：沿用会话消息幂等与执行范围读取，新增按所属用户、会话、未删除来源消息和本轮之前的消息ID读取最后一次明确知识选择；仅返回专题/标签ID，不读取其他用户资料。全部参数绑定，不接受动态排序或表名。 活动任务控制共用归属查询并在数据库按状态过滤，消除历史页容量影响。 请求认领与回复写入校验会话归属、有效提问和租约。续接与停止按账号、会话和请求标识绑定参数，写入前复核停止标记。移除对话执行统计及其历史决策关联查询，保留按账号与租约更新会话回合。",
       "verification": "tests/knowledge-chain-postgres.test.js验证选择持久化和跨用户隔离；tests/chat-conversation-product.test.js验证消息幂等、续接、删除来源与运行中撤权。 tests/chat-routing-remediation.test.js验证停用模型、额度耗尽、多任务选中与较早活动任务。 tests/chat-send-order-http.test.js 和 tests/e2e/chat-history-workflows.spec.js 覆盖并发、重放、断线与停止。",
-      "reviewedAt": "2026-12-12"
+      "reviewedAt": "2026-12-18"
     },
     {
       "file": "server/repositories/agent-learning-evaluation.js",

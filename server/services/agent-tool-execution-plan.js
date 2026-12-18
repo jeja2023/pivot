@@ -2,6 +2,7 @@ const { evaluateToolPolicy, normalizeToolInput } = require('./agent-policy');
 const { normalizeToolContract } = require('./agent-contracts');
 const { assertNetworkPolicyUrl } = require('./agent-network-policy');
 const { parseJsonObject } = require('./agent-validators');
+const { requiresWorkspaceGrant } = require('./local-workspace-connector-tools');
 
 function extractNetworkUrl(input = {}) {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return '';
@@ -15,6 +16,9 @@ function extractNetworkUrl(input = {}) {
 function sandboxChoice(tool, context = {}) {
     const name = String(tool?.name || '').trim();
     const explicit = String(context.sandboxMode || context.sandbox_mode || '').trim().toLowerCase();
+    if (name.startsWith('mcp.0.') && requiresWorkspaceGrant(name)) {
+        return { mode: 'local-workspace', required: true, escalationAllowed: false };
+    }
     // 动态代码与终端始终是高风险执行面；不能因为调用入口不是 autonomous
     // 而退化为宿主进程执行。审批只决定是否执行，不改变强隔离前提。
     const required = ['agent.code', 'workflow.foreach', 'terminal.runtime'].includes(name);

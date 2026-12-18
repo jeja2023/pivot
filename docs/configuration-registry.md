@@ -142,7 +142,7 @@
 | `PIVOT_CHAT_BACKGROUND_REVIEW_ENABLED` | boolean | `true` | true / false | 是否允许独立审查组件核对已知只读适配器的任务范围。不能放行策略拒绝、强制人工、写入、发送或权限变更；失败时回到原审批边界。 |
 | `PIVOT_CHAT_INTENT_MODEL_ID` | integer | `0` | 0–2147483647 | 专用意图判断模型 ID；0 沿用用户当前模型。可指定低延迟模型降低路由等待；必须对当前账号可见且上下文可容纳完整路由输入，否则沿用当前模型。按实际调用模型计量并校验日额度，不改变回答或任务执行模型。 |
 | `PIVOT_CHAT_INTENT_ROLLOUT_PERCENT` | integer | `100` | 0–100 | 按用户和会话稳定分桶的任务自动处理比例。设为 0 立即回退影子模式。 |
-| `PIVOT_CHAT_DIRECT_PATH_ENABLED` | boolean | `true` | true / false | 是否启用普通对话直答快路径。无资料、工具或显式范围信号时跳过决策器、偏好读取与逐条决策审计，仅保留异步聚合指标。 |
+| `PIVOT_CHAT_DIRECT_PATH_ENABLED` | boolean | `true` | true / false | 是否启用普通对话直答快路径。无资料、工具或显式范围信号时跳过路由判断与偏好读取，仅保留异步聚合指标。 |
 | `PIVOT_CHAT_ROUTE_SHADOW_MODE` | boolean | `false` | true / false | 是否仅记录路由建议而不改变 RAG 与 MCP 的实际候选范围。 |
 | `PIVOT_CHAT_ROUTE_MAX_TOOL_CANDIDATES` | integer | `4` | 1–12 | 自动工具发现传给 MCP Planner 的最大候选工具数。 |
 | `PIVOT_CHAT_ROUTE_MAX_COLLECTIONS` | integer | `2` | 1–8 | 自动知识库路由选取的最大 Collection 数。 |
@@ -230,16 +230,13 @@
 | `PIVOT_KNOWLEDGE_WIKI_WORKER_ENABLED` | boolean | `true` | true / false | 是否启动可恢复的 Wiki 编译 Worker；关闭后仍可创建任务，但不会由后台自动领取。 |
 | `PIVOT_KNOWLEDGE_WIKI_WORKER_POLL_INTERVAL_MS` | integer | `2000` | 250–60000 | Wiki 编译 Worker 领取任务和恢复失效租约的轮询间隔。 |
 
-## 路由偏好与审计
+## 路由偏好
 
 | 环境变量 | 类型 | 默认值 | 校验 | 说明 |
 | --- | --- | --- | --- | --- |
 | `PIVOT_DECISION_PROVIDER_MODE` | enum | `shadow` | disabled、shadow、active | 兼容既有部署。disabled 关闭显式路由偏好，shadow 和 active 均使用规则路由。 |
 | `PIVOT_DECISION_PREFERENCES_ENABLED` | boolean | `true` | true / false | 是否启用用户和租户级的显式默认路径偏好；偏好仍受当前允许候选与审批规则约束。 |
 | `PIVOT_DECISION_PREFERENCE_TIMEOUT_MS` | integer | `100` | 25–5000 | 读取可选用户或租户路由偏好的最大等待时间；超时后安全回退到无偏好策略。 |
-| `PIVOT_DECISION_MAINTENANCE_ENABLED` | boolean | `true` | true / false | 是否清理超过保留期的路由审计记录。 |
-| `PIVOT_DECISION_MAINTENANCE_INTERVAL_MS` | integer | `21600000` | 60000–86400000 | 决策记录保留期清理的运行间隔。 |
-| `PIVOT_DECISION_RECORD_RETENTION_DAYS` | integer | `180` | 1–3650 | 决策记录与其结果的保留天数；到期记录在维护任务中级联删除。 |
 
 ## 长期记忆
 

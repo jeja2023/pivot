@@ -11,6 +11,9 @@ const {
     workspaceError
 } = require('../server/services/local-workspace-connector-tools');
 const { runCapabilityWorker } = require('../server/services/agent-capability-worker');
+const { applyWorkspaceEdits, readWorkspaceFile } = require('./workspace-edits');
+const { workspaceInstructions } = require('./workspace-instructions');
+const { changedWorkspacePaths, restoreGitFiles, workspaceDiff } = require('./workspace-git-files');
 const { createWorkspaceRecoverySnapshot, restoreWorkspaceRecoverySnapshot, snapshotRoot } = require('./workspace-recovery-snapshot');
 const {
     findPythonWorkspaceDefinition,
@@ -32,8 +35,6 @@ function workspaceAutomationError(message, code = 'LOCAL_WORKSPACE_EXECUTION_FAI
     error.statusCode = status;
     return error;
 }
-
-function sha256(value) { return crypto.createHash('sha256').update(value).digest('hex'); }
 
 function nativeRealpath(target) {
     return typeof fs.realpathSync.native === 'function' ? fs.realpathSync.native(target) : fs.realpathSync(target);
@@ -93,12 +94,30 @@ function ensureTextFile(filePath) {
     if (!SAFE_TEXT_EXTENSIONS.has(extension)) throw workspaceAutomationError('当前工作区仅允许读取或修改受支持的文本代码文件。', 'LOCAL_WORKSPACE_FILE_TYPE_DENIED', 403);
 }
 
-function runProcess(command, args, { cwd, timeoutMs = 30000, env = process.env } = {}) {
+function runProcess(command, args, { cwd, timeoutMs = 30000, env = process.env, checkout = false } = {}) {
     return new Promise((resolve, reject) => {
-        const child = spawn(command, args, { cwd, env, shell: false, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+        const child = spawn(command, args, { cwd, env, shell: false, windowsHide: true,
+            detached: checkout && process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
         const stdout = [], stderr = [];
         let outputBytes = 0;
         let settled = false;
+        let stopped = null;
+        const stop = error => {
+            if (settled || stopped) return;
+            stopped = error;
+            // Git for Windows 的入口还会派生检出进程，必须等它们关闭管道后再返回。
+            if (checkout && child.pid && child.exitCode === null) {
+                if (process.platform === 'win32') {
+                    const killer = spawn(path.join(process.env.SystemRoot, 'System32', 'taskkill.exe'),
+                        ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, stdio: 'ignore', timeout: 5000 });
+                    killer.on('error', () => child.kill('SIGKILL'));
+                    killer.on('close', code => { if (code !== 0) child.kill('SIGKILL'); });
+                    return;
+                }
+                try { process.kill(-child.pid, 'SIGKILL'); return; } catch (_) { /* 进程组已退出时尝试结束单个进程。 */ }
+            }
+            child.kill('SIGKILL');
+        };
         const finish = (error, result) => {
             if (settled) return;
             settled = true;
@@ -109,19 +128,17 @@ function runProcess(command, args, { cwd, timeoutMs = 30000, env = process.env }
             const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk));
             outputBytes += buffer.length;
             if (outputBytes > MAX_OUTPUT_BYTES) {
-                child.kill('SIGKILL');
-                return finish(workspaceAutomationError('工作区命令输出超过安全上限。', 'LOCAL_WORKSPACE_OUTPUT_LIMIT', 413));
+                return stop(workspaceAutomationError('工作区命令输出超过安全上限。', 'LOCAL_WORKSPACE_OUTPUT_LIMIT', 413));
             }
             list.push(buffer);
         };
         child.stdout.on('data', chunk => append(stdout, chunk));
         child.stderr.on('data', chunk => append(stderr, chunk));
         child.on('error', error => finish(workspaceAutomationError(`工作区命令启动失败：${error.message}`, 'LOCAL_WORKSPACE_COMMAND_FAILED', 502)));
-        child.on('close', (code, signal) => finish(null, { code, signal, stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') }));
+        child.on('close', (code, signal) => finish(stopped, { code, signal, stdout: Buffer.concat(stdout).toString('utf8'), stderr: Buffer.concat(stderr).toString('utf8') }));
         const timer = setTimeout(() => {
-            child.kill('SIGKILL');
-            finish(workspaceAutomationError('工作区命令执行超时。', 'LOCAL_WORKSPACE_TIMEOUT', 504));
-        }, Math.min(Math.max(Number(timeoutMs) || 30000, 1000), 120000));
+            stop(workspaceAutomationError('工作区命令执行超时，请检查工作树状态。', 'LOCAL_WORKSPACE_TIMEOUT', 504));
+        }, Math.min(Math.max(Number(timeoutMs) || 30000, 1000), checkout ? 300000 : 120000));
     });
 }
 
@@ -145,7 +162,7 @@ async function runGit(root, args, options = {}) {
         '-c', `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`,
         '-c', 'protocol.ext.allow=never', '-c', 'protocol.file.allow=never',
         '-c', 'core.sshCommand=ssh', '-c', 'core.fsmonitor=false',
-        '-c', 'core.untrackedCache=false', ...args
+        '-c', 'core.untrackedCache=false', '-c', 'core.quotePath=false', ...args
     ];
     const result = await runProcess('git', safeArgs, { cwd: root, ...options, env: safeGitEnvironment(options.env || process.env) });
     if (result.code !== 0) throw workspaceAutomationError(result.stderr || `Git 命令失败（退出码 ${result.code}）。`, 'LOCAL_WORKSPACE_GIT_FAILED', 502);
@@ -182,7 +199,7 @@ async function workspaceSummary(root) {
     const branch = (await runGit(root, ['branch', '--show-current'])).trim();
     let head = '';
     try { head = (await runGit(root, ['rev-parse', '--verify', 'HEAD'])).trim(); } catch (_) {}
-    const fullStatus = (await runGit(root, ['status', '--porcelain=v1', '--untracked-files=all'])).split(/\r?\n/).filter(Boolean);
+    const fullStatus = (await runGit(root, ['status', '--porcelain=v1', '--untracked-files=all', '--', '.', ':(exclude).pivot-worktrees'])).split(/\r?\n/).filter(Boolean);
     // revision 只传播由当前已授权桌面端计算的摘要；服务端不会保存路径、文件名或源代码。
     const revision = crypto.createHash('sha256').update(JSON.stringify({ head, branch, status: fullStatus })).digest('hex');
     return { rootHint: path.basename(root), branch, head, revision, changedFiles: fullStatus.slice(0, 200), dirty: fullStatus.length > 0 };
@@ -269,16 +286,20 @@ async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, wo
     if (task.action === 'workspace.restore_snapshot') {
         await confirm(confirmAction, { kind: 'workspace_restore_snapshot', title: '确认恢复工作区快照', message: '将在 Pivot 受控新目录创建恢复副本，不会覆盖原工作区。', workspace: path.basename(root) });
         const recoveryRoot = path.join(snapshotRoot(env || process.env), 'restored', task.targetName);
-        return { action: task.action, ...restoreWorkspaceRecoverySnapshot({ archiveDigest: task.archiveDigest, restoreHandle: task.restoreHandle, targetRoot: recoveryRoot, env: env || process.env }), targetName: task.targetName };
+        const restored = await restoreWorkspaceRecoverySnapshot({
+            archiveDigest: task.archiveDigest, restoreHandle: task.restoreHandle, targetRoot: recoveryRoot, env: env || process.env, primaryRoot,
+            restoreBase: (...args) => restoreGitFiles(primaryRoot, runGit, safeGitEnvironment(), ...args)
+        });
+        return { action: task.action, ...restored, targetName: task.targetName };
     }
-    if (task.action === 'workspace.inspect') return { action: task.action, ...await workspaceSummary(root), worktreeName: task.worktreeName || null };
+    if (task.action === 'workspace.inspect') {
+        return { action: task.action, ...await workspaceSummary(root), worktreeName: task.worktreeName || null,
+            instructions: workspaceInstructions(root, task.path, resolvePath) };
+    }
     if (task.action === 'workspace.read') {
-        const file = resolvePath(root, task.path); ensureTextFile(file);
-        const stat = fs.statSync(file, { throwIfNoEntry: false });
-        if (!stat?.isFile()) throw workspaceAutomationError('工作区中没有指定文件。', 'LOCAL_WORKSPACE_FILE_NOT_FOUND', 404);
-        if (stat.size > task.maxBytes || stat.size > MAX_READ_BYTES) throw workspaceAutomationError('文件超过安全读取上限。', 'LOCAL_WORKSPACE_FILE_TOO_LARGE', 413);
-        const content = fs.readFileSync(file, 'utf8');
-        return { action: task.action, path: task.path, content, digest: sha256(content), bytes: stat.size };
+        const file = resolvePath(root, task.path);
+        ensureTextFile(file);
+        return { ...readWorkspaceFile(file, task), instructions: workspaceInstructions(root, task.path, resolvePath, { summary: true }) };
     }
     if (task.action === 'workspace.search') {
         const searchRoot = resolvePath(root, task.path);
@@ -291,6 +312,7 @@ async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, wo
                 const gitArgs = [
                     '-c', `core.hooksPath=${process.platform === 'win32' ? 'NUL' : '/dev/null'}`,
                     '-c', 'protocol.ext.allow=never', '-c', 'protocol.file.allow=never',
+                    '-c', 'core.quotePath=false',
                     'grep', '--no-color', '-n', '-I', '--untracked', '--exclude-standard', '-e', task.query, '--', searchPath
                 ];
                 result = await runProcess('git', gitArgs, { cwd: root, timeoutMs: 30000, env: safeGitEnvironment(env || process.env) });
@@ -337,28 +359,21 @@ async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, wo
         }
     }
     if (task.action === 'workspace.patch') {
-        const prepared = task.changes.map(change => {
-            const file = resolvePath(root, change.path, { forWrite: true });
-            ensureTextFile(file);
-            const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-            if (change.expectedDigest && sha256(current) !== change.expectedDigest) {
-                throw workspaceAutomationError(`文件 ${change.path} 已变化，拒绝覆盖。`, 'LOCAL_WORKSPACE_DIGEST_MISMATCH', 409);
+        return applyWorkspaceEdits({
+            root, task, resolvePath, ensureTextFile, confirm: details => confirm(confirmAction, details),
+            finalize: async changed => {
+                const workspace = await workspaceSummary(root);
+                const result = { action: task.action, changed, workspace, worktreeName: task.worktreeName || null };
+                if (task.worktreeName) {
+                    const paths = await changedWorkspacePaths(root, runGit);
+                    result.recoverySnapshot = createWorkspaceRecoverySnapshot({
+                        root, primaryRoot, worktreeName: task.worktreeName, branch: workspace.branch, head: workspace.head,
+                        revision: workspace.revision, env: env || process.env, changedPaths: [...paths, ...changed.map(item => item.path)]
+                    });
+                }
+                return result;
             }
-            return { ...change, currentDigest: sha256(current) };
         });
-        await confirm(confirmAction, { kind: 'workspace_patch', title: '确认修改本机代码', message: `将修改 ${task.changes.length} 个授权工作区文件。`, workspace: path.basename(root), files: task.changes.map(change => change.path) });
-        const changed = [];
-        for (const change of prepared) {
-            const file = resolvePath(root, change.path, { forWrite: true }); ensureTextFile(file);
-            const current = fs.existsSync(file) ? fs.readFileSync(file, 'utf8') : '';
-            if (sha256(current) !== change.currentDigest) throw workspaceAutomationError(`文件 ${change.path} 已变化，拒绝覆盖。`, 'LOCAL_WORKSPACE_DIGEST_MISMATCH', 409);
-            fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-            fs.writeFileSync(file, change.content, { encoding: 'utf8', mode: 0o600 });
-            changed.push({ path: change.path, digest: sha256(change.content), bytes: Buffer.byteLength(change.content, 'utf8') });
-        }
-        const workspace = await workspaceSummary(root);
-        const recoverySnapshot = task.worktreeName ? createWorkspaceRecoverySnapshot({ root, worktreeName: task.worktreeName, branch: workspace.branch, head: workspace.head, revision: workspace.revision, env: env || process.env }) : null;
-        return { action: task.action, changed, workspace, worktreeName: task.worktreeName || null, ...(recoverySnapshot ? { recoverySnapshot } : {}) };
     }
     if (task.action === 'workspace.install') {
         await confirm(confirmAction, { kind: 'workspace_install', title: '确认安装隔离依赖', message: `将在认证隔离 Worker 中运行 ${task.command}。`, workspace: path.basename(root) });
@@ -369,29 +384,31 @@ async function runLocalWorkspaceTask({ toolName, input, grant, confirmAction, wo
         return { action: task.action, result: await runWorkspaceTest(root, task, { workerDefinition: workerDefinition || workspaceWorkerDefinition(env || process.env), env }), workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null };
     }
     if (task.action === 'workspace.git_status') return { action: task.action, ...await workspaceSummary(root), worktreeName: task.worktreeName || null };
-    if (task.action === 'workspace.git_diff') return { action: task.action, diff: await runGit(root, task.base ? ['diff', '--no-ext-diff', `${task.base}...HEAD`] : ['diff', '--no-ext-diff']), workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null };
+    if (task.action === 'workspace.git_diff') return { action: task.action, diff: await workspaceDiff(root, task, runGit, SAFE_TEXT_EXTENSIONS), workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null };
     if (task.action === 'workspace.git_worktree') {
-        const managedRoot = prepareManagedWorktreeRoot(primaryRoot);
         if (typeof onManagedWorktreeCreated !== 'function') throw workspaceAutomationError('本机工作树登记通道不可用。', 'LOCAL_WORKSPACE_WORKTREE_REGISTRY_UNAVAILABLE', 409);
         await confirm(confirmAction, { kind: 'git_worktree', title: '确认创建隔离 Git 工作树', message: `将创建分支 ${task.branch} 的隔离工作树。`, workspace: path.basename(root) });
+        const managedRoot = prepareManagedWorktreeRoot(primaryRoot);
         const target = resolvePath(primaryRoot, path.posix.join('.pivot-worktrees', task.name), { forWrite: true });
         if (!isPathWithin(managedRoot, target) || target === managedRoot) throw workspaceAutomationError('Git 工作树路径越界。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
         if (fs.existsSync(target)) throw workspaceAutomationError('目标 Git 工作树目录已存在。', 'LOCAL_WORKSPACE_WORKTREE_EXISTS', 409);
-        await runGit(primaryRoot, ['worktree', 'add', '-b', task.branch, target]);
+        await runGit(primaryRoot, ['worktree', 'add', '-b', task.branch, target], { timeoutMs: 300000, checkout: true });
         try {
+            const workspace = await workspaceSummary(target);
+            const instructions = workspaceInstructions(target, '.', resolvePath);
             await onManagedWorktreeCreated({ name: task.name, branch: task.branch, pathHint: path.relative(primaryRoot, target) });
+            return { action: task.action, branch: task.branch, worktreeName: task.name, worktreeHint: path.relative(primaryRoot, target), workspace, instructions };
         } catch (error) {
-            try { await runGit(primaryRoot, ['worktree', 'remove', '--force', target]); } catch (_) {}
+            try { await runGit(primaryRoot, ['worktree', 'remove', target]); } catch (_) {}
             throw error;
         }
-        return { action: task.action, branch: task.branch, worktreeName: task.name, worktreeHint: path.relative(primaryRoot, target), workspace: await workspaceSummary(target) };
     }
     if (task.action === 'workspace.git_worktree_remove') {
         const target = resolveManagedWorktree(primaryRoot, grant, task.name);
         if (!fs.existsSync(target)) throw workspaceAutomationError('指定的受控 Git 工作树不存在。', 'LOCAL_WORKSPACE_WORKTREE_NOT_FOUND', 404);
         if (typeof onManagedWorktreeRemoved !== 'function') throw workspaceAutomationError('本机工作树登记通道不可用。', 'LOCAL_WORKSPACE_WORKTREE_REGISTRY_UNAVAILABLE', 409);
         await confirm(confirmAction, { kind: 'git_worktree_remove', title: '确认移除隔离 Git 工作树', message: `将移除工作树 ${task.name}，主工作区不会删除。`, workspace: path.basename(primaryRoot) });
-        await runGit(primaryRoot, ['worktree', 'remove', '--force', target]);
+        await runGit(primaryRoot, ['worktree', 'remove', target]);
         try {
             await onManagedWorktreeRemoved({ name: task.name });
         } catch (error) {

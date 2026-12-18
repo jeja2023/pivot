@@ -6,16 +6,14 @@ const { resolveChatIntent } = require('./chat-intent-resolver');
 const { getConversationTasks, continueConversationTask } = require('./chat-task-continuation');
 const { handleChatMemoryRequest } = require('./chat-memory-actions');
 const { retrieveLongTermMemories } = require('./long-term-memory');
-const { recordDecisionOutcome } = require('./decision-observability');
 const ledger = require('../repositories/chat-conversation-turns');
-const { detectChatRouteCorrection, recordChatRouteCorrection, applyAutomaticExecutionDecision } = require('./chat-route-correction');
+const { detectChatRouteCorrection, applyAutomaticExecutionDecision } = require('./chat-route-correction');
 const { isDirectConversation } = require('./chat-capability-decision');
 const { getChatCapabilityAvailability } = require('./chat-capability-scope');
 const { resolveChatRequestScope, constrainChatDecision, toolAllowedByRequestScope } = require('./chat-request-scope');
 const { applyChatRouteCorrection } = require('./chat-route-correction-handler');
 const { buildIntentFallback, buildUnappliedIntent } = require('./chat-intent-fallback');
 const { getChatAutoRouteConfig, getChatIntentConfig, chatIntentApplies } = require('./chat-route-config');
-const { createChatIntentAudit } = require('./chat-intent-audit');
 const { createChatIntentBudget } = require('./chat-intent-budget');
 const { ACTIVE_STATUSES } = require('./agent-validators');
 const { getAgentRunTitle } = require('./agent-runtime/metadata');
@@ -25,12 +23,11 @@ const { inferChatApplication } = require('./chat-application-intent');
 async function decideAutomaticChatExecution(options = {}, deps = {}) {
     const startedAt = Date.now();
     const config = getChatIntentConfig(deps.config);
-    const intentAudit = createChatIntentAudit({ ...options, getTenantId: options.getDecisionTenantId, enqueueObservation: deps.recordDecision });
     const budget = createChatIntentBudget({ signal: options.signal, deadlineAt: options.deadlineAt,
         timeoutMs: config.timeoutMs });
     const intentDiagnostics = {};
     try {
-        const decision = await budget.run('total', () => decideWithinIntentBudget({ ...options, intentDiagnostics, intentAudit, signal: budget.signal, deadlineAt: budget.deadlineAt }, { ...deps, budget }));
+        const decision = await budget.run('total', () => decideWithinIntentBudget({ ...options, intentDiagnostics, signal: budget.signal, deadlineAt: budget.deadlineAt }, { ...deps, budget }));
         return { ...decision, timing: { ...decision.timing, contextMs: Math.max(budget.timings.history || 0, 0) + Math.max(budget.timings.tasks || 0, budget.timings.memories || 0, budget.timings.availability || 0),
             semanticMs: budget.timings.semantic || 0, totalMs: Date.now() - startedAt, stages: { ...budget.timings } } };
     } catch (error) {
@@ -44,11 +41,9 @@ async function decideAutomaticChatExecution(options = {}, deps = {}) {
         const applied = !options.observeOnly && chatIntentApplies(config, options.userId || options.user?.id, options.sessionId);
         const selected = applied ? buildIntentFallback(baseline, failureCode) : buildUnappliedIntent(baseline, config.mode);
         const durationMs = Date.now() - startedAt;
-        intentAudit.record({ selected, applied, mode: config.mode === 'disabled' ? 'disabled' : applied ? 'active' : 'shadow', failure: failureCode,
-            failureStage, timing: { ...timing, historyMs: snapshot.timings.history, tasksMs: snapshot.timings.tasks }, durationMs, routingModelId: diagnostic.intentModelId });
         options.log?.warn?.({ sessionId: options.sessionId, userId: options.userId, modelId: options.modelCfg?.id,
             intentModelId: diagnostic.intentModelId, code: error.code, failureStage, timing }, '任务理解超过等待或上下文不可用，已按当前路由配置回退');
-        return constrainChatDecision({ ...selected, decisionId: intentAudit.id, failureCode,
+        return constrainChatDecision({ ...selected, failureCode,
             durationMs, failureStage, timing, intentModelId: diagnostic.intentModelId, routingModelSource: diagnostic.routingModelSource },
         resolveChatRequestScope(options.modelContent, { ...(options.requestScope || {}), routeOverrides: options.routeOverrides }));
     } finally { budget.dispose(); }
@@ -57,7 +52,7 @@ async function decideAutomaticChatExecution(options = {}, deps = {}) {
 async function decideWithinIntentBudget({
     regenerate = false, ephemeralVoice = false, chatMode = 'normal', agentExecutionAllowed = false,
     autoExecutionEnabled = false, legacyAutomationEnabled = true, observeOnly = false, modelContent = '', maxGoalLength = 12000,
-    sessionId = '', userId = 0, user, userMessageId, modelCfg, signal, deadlineAt, intentDiagnostics, intentAudit, sessionsRepository, log, projectId, writeSse, routeOverrides = {}, mcpToolAllowlist = null, requestScope: suppliedScope = null
+    sessionId = '', userId = 0, user, userMessageId, modelCfg, signal, deadlineAt, intentDiagnostics, getDecisionTenantId, sessionsRepository, log, projectId, writeSse, routeOverrides = {}, mcpToolAllowlist = null, requestScope: suppliedScope = null
 } = {}, deps = {}) {
     const intentPrompt = currentUserText(modelContent);
     const providedSources = [...String(modelContent).matchAll(/【参考文档:\s*([^\n】]{1,240})】\s*\n/g)].slice(0, 20).map(match => ({ kind: 'inline_attachment', name: match[1], available: true, sourceMessageId: userMessageId }));
@@ -97,7 +92,6 @@ async function decideWithinIntentBudget({
         }, requestScope);
     }
     writeSse?.(JSON.stringify({ type: 'route', status: 'understanding', message: '正在理解任务并安排处理' }));
-    void intentAudit.resolveTenant().catch(() => {});
     const history = (await deps.budget.run('history', () => sessionsRepository.listMessages(sessionId, userId, { maxMessageId: userMessageId })))
         .filter(item => Number(item.id) !== Number(userMessageId));
     requestScope = resolveChatRequestScope(modelContent, { ...(suppliedScope || {}), providedSources, routeOverrides, history });
@@ -112,19 +106,13 @@ async function decideWithinIntentBudget({
     ]);
     if (initial.action === 'plan_only') writeSse?.(JSON.stringify({ type: 'route', status: 'plan_only', message: '本轮仅提供计划' }));
     const resolved = await deps.budget.run('semantic', () => (deps.resolveChatIntent || resolveChatIntent)({
-        prompt: intentPrompt, history, tasks, modelCfg, user, userMessageId, sessionId, signal, deadlineAt, intentDiagnostics, intentAudit, providedSources,
+        prompt: intentPrompt, history, tasks, modelCfg, user, userMessageId, sessionId, signal, deadlineAt, intentDiagnostics, getDecisionTenantId, providedSources,
         availability: { ...availability, tools: (availability.tools || []).filter(tool => toolAllowedByRequestScope(tool, requestScope)) }, requestScope, sourceLength: modelContent.length,
         executionAllowed: agentExecutionAllowed && autoExecutionEnabled, observeOnly,
         preferences: memories.filter(item => item.type === 'preference').map(item => ({ id: item.id, scope: item.scope, content: item.content, version: item.updatedAt }))
     }, { config: deps.config }));
     if (resolved.failureCode) log?.warn?.({ sessionId, userId, modelId: modelCfg?.id, code: resolved.failureCode,
         intentModelId: resolved.intentModelId, durationMs: resolved.durationMs, failureStage: resolved.failureStage, timing: resolved.timing, policyVersion: resolved.policyVersion }, '任务意图判断未完成，已按当前路由配置回退');
-    if (!resolved.failureCode && /^(?:不对|不是让你|不是这个意思)|(?:不要|不用).{0,8}(?:新建|另开|新开)任务/.test(intentPrompt)) {
-        resolved.correctionEvidence = await deps.budget.run('correctionEvidence', () => (deps.recordChatRouteCorrection || recordChatRouteCorrection)({
-            correction: { kind: 'semantic_adjustment', action: resolved.action, routeOverrides: {} }, history, tasks,
-            prompt: intentPrompt, userId, sessionId, userMessageId, applied: { status: 'semantic_reroute', action: resolved.action, continuationOf: resolved.continuationOf || null }
-        }), { optional: true, fallback: [], timeoutMs: 500 });
-    }
     const application = resolved.action === 'agent_run' && routeOverrides.excludeTools !== true ? inferChatApplication(modelContent) : '';
     return constrainChatDecision(application ? { ...resolved, application } : resolved, requestScope);
 }
@@ -195,10 +183,8 @@ async function handleAutomaticTaskControl(options = {}, deps = {}) {
     const { assistantMessageResult, assistantMessageId } = await persistAssistantResponse({
         sessionId, userId, userMessageId, user, modelCfg, visibleContent, assistantContent: content, assistantTokens: estimateTokens(content),
         skipMemoryExtraction: ['memory', 'control', 'continue_run', 'acknowledge_correction'].includes(decision.action),
-        skipTitleGeneration: ['control', 'continue_run', 'acknowledge_correction'].includes(decision.action),
-        routeMetadata: { decisions: decision.decisionId ? [{ decisionId: decision.decisionId, scenario: 'chat.execution', selectedActionId: decision.action }] : [] }
+        skipTitleGeneration: ['control', 'continue_run', 'acknowledge_correction'].includes(decision.action)
     });
-    if (decision.decisionId) recordDecisionOutcome({ decisionId: decision.decisionId, source: 'runtime', eventType: 'execution', status: 'partial', reasonCode: decision.reasonCode || decision.action, resultReference: String(assistantMessageId) });
     writeSse?.(JSON.stringify({ type: 'message_saved', role: 'assistant', messageId: assistantMessageId || assistantMessageResult?.lastInsertRowid, content, modelName: modelCfg.name || '' }));
     writeSse?.('[DONE]');
     finishChatTrace?.('completed', { mode: 'conversation_action', action: decision.action });

@@ -31,15 +31,43 @@ const manifest = JSON.parse(fs.readFileSync(provenancePath, 'utf8'));
 if (manifest.buildSha256 !== digestFile(buildScriptPath)) {
     throw new Error('scripts/build_sandbox_vendor.js 已变更，请重新运行 npm run build:sandbox-vendor。');
 }
-if (!Array.isArray(manifest.packages) || manifest.packages.length < 15) {
+if (manifest.extrasSha256 !== digestFile(require.resolve('./build_sandbox_extras'))
+    || manifest.catalogSha256 !== digestFile(require.resolve('../client/common/sandbox-library-catalog'))) {
+    throw new Error('离线库清单或构建流程已变更，请重新运行 npm run build:sandbox-vendor。');
+}
+const { reviewedLicense, checkHighcharts } = require('./sandbox-library-licenses');
+if (manifest.policySha256 !== digestFile(require.resolve('./sandbox-library-licenses'))) {
+    throw new Error('离线库专项许可规则已更新，请重新构建。');
+}
+checkHighcharts(manifest);
+const { newPackages, collectNotices } = require('./build_sandbox_extras');
+if (manifest.noticesSha256 !== digest(JSON.stringify(collectNotices(root)))) {
+    throw new Error('沙箱第三方许可声明已变更，请重新构建。');
+}
+const lock = require('../package-lock.json');
+if (!Array.isArray(manifest.packages) || newPackages.some(name => !manifest.packages.some(pkg => pkg.name === name))) {
     throw new Error('离线沙箱库清单不完整。');
 }
 for (const pkg of manifest.packages) {
-    if (!ALLOWED_SELECTED_LICENSES.has(pkg.license)) {
+    if (lock.packages['node_modules/' + pkg.name]?.version !== pkg.version) {
+        throw new Error('离线库与锁定版本不一致，请重新构建：' + pkg.name);
+    }
+    const special = ['gsap', 'p5'].includes(pkg.name);
+    if (special ? !reviewedLicense(pkg) || lock.packages['node_modules/' + pkg.name].license !== pkg.license
+        : !ALLOWED_SELECTED_LICENSES.has(pkg.license)) {
         throw new Error(`离线沙箱库 ${pkg.name} 包含未审核许可：${pkg.license}`);
     }
 }
 
+const { SANDBOX_OFFLINE_LIBRARIES, THREE_ADDONS, GSAP_PLUGINS } = require('../client/common/sandbox-library-catalog');
+const { buildAllowedAssetMap } = require('../server/services/sandbox-preview-assets');
+const allowed = buildAllowedAssetMap();
+const expectedAssets = SANDBOX_OFFLINE_LIBRARIES.flatMap(lib => [lib.global, lib.esm, lib.css, lib.darkCss].filter(Boolean))
+    .concat(THREE_ADDONS.map(name => 'three/addons/' + name))
+    .concat(GSAP_PLUGINS.flatMap(name => ['gsap/' + name + '.min.js', 'gsap/' + name + '.mjs']));
+for (const asset of expectedAssets) {
+    if (!allowed.has(asset) || !fs.existsSync(allowed.get(asset))) throw new Error('运行时引用的离线资源不可用：' + asset);
+}
 const listed = Object.entries(manifest.files || {});
 if (!listed.length) throw new Error('离线沙箱库文件摘要清单为空。');
 

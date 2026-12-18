@@ -1259,69 +1259,11 @@ test.describe('Pivot browser smoke', () => {
         await expect(state.getByRole('button', { name: '重试' })).toBeVisible();
     });
 
-    test('对话诊断按需显示历史核验明细，空结果与请求失败可区分', async ({ page }) => {
-        let state = 'data';
-        let detailCalls = 0;
-        let trainingReportCalls = 0;
-        await page.route('**/api/stats/observability/decision-maintenance?*', route => {
-            trainingReportCalls++;
-            return route.fulfill({ status: 503, json: { error: '学习报告不应在日常监控加载' } });
-        });
-        await page.route('**/api/stats/observability/decision-failures?*', route => {
-            detailCalls++;
-            if (state === 'error') return route.fulfill({ status: 503, json: { error: '暂不可用' } });
-            if (state === 'empty') return route.fulfill({ json: { kind: 'delivery', items: [], total: 0 } });
-            return route.fulfill({ json: {
-                kind: 'delivery', total: 69, hasMore: true, items: [{ runId: 'test-run-details', decisionId: 'test-decision-details', username: 'task_initiator', nickname: '任务发起人', occurredAt: '2026-11-13T06:30:00Z', runCreatedAt: '2026-11-13T06:00:00Z', reasonCode: 'artifact_format_missing', label: '缺少用户要求的文件格式', missing: ['尚未生成PPTX'], ruleFailures: [], detailSource: 'event_snapshot' }]
-            } });
-        });
-        await ensureBrowserSession(page);
-        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: false }));
-        await page.locator('#tab-monitor').click();
-        await page.locator('#monitor-quality-tab').click();
-        await expect(page.locator('#monitor-chat-execution-scope')).toHaveText('全局 · 最近 30 天');
-        await expect(page.locator('#monitor-routing-quality')).toContainText('路由平均耗时');
-        expect(detailCalls).toBe(0);
-        expect(trainingReportCalls).toBe(0);
-        await page.getByRole('button', { name: '查看任务核验失败明细' }).click();
-        await expect(page.locator('#monitor-failure-details')).toContainText('尚未生成PPTX');
-        await expect(page.locator('#monitor-failure-details')).toContainText('test-run-details');
-        await expect(page.locator('#monitor-failure-details')).toContainText('69 条');
-        await expect(page.locator('#monitor-failure-details')).toContainText('任务发起人（task_initiator）');
-        for (const name of ['失败记录时间', '发起用户', '任务发起时间']) await expect(page.locator('#monitor-failure-details').getByRole('columnheader', { name, exact: true })).toBeVisible();
-        await expect(page.locator('#monitor-failure-details')).toContainText('14:30:00');
-        await expect(page.locator('#monitor-failure-details')).toContainText('14:00:00');
-        const desktopTable = await page.locator('.monitor-failure-table-wrap').evaluate(element => ({ content: element.scrollWidth, width: element.clientWidth }));
-        expect(desktopTable.content).toBeLessThanOrEqual(desktopTable.width + 1);
-        await page.screenshot({ path: 'output/intent-diagnostics/monitor-desktop.png', fullPage: true });
-        await page.setViewportSize({ width: 390, height: 844 });
-        await page.locator('#monitor-failure-details').scrollIntoViewIfNeeded();
-        await expect(page.locator('#monitor-failure-details').getByRole('button', { name: '下一页' })).toBeVisible();
-        const mobileBounds = await page.locator('#monitor-failure-modal').evaluate(element => ({ scrollWidth: document.documentElement.scrollWidth, viewport: window.innerWidth, modalWidth: element.getBoundingClientRect().width }));
-        expect(mobileBounds.scrollWidth).toBeLessThanOrEqual(mobileBounds.viewport + 1); expect(mobileBounds.modalWidth).toBeLessThanOrEqual(mobileBounds.viewport);
-        await page.locator('.monitor-failure-table-wrap').evaluate(element => { element.scrollLeft = element.scrollWidth; });
-        await expect(page.locator('#monitor-failure-details').getByRole('cell', { name: '尚未生成PPTX', exact: true })).toBeInViewport();
-        await page.locator('.monitor-failure-table-wrap').evaluate(element => { element.scrollLeft = 0; });
-        await page.locator('#monitor-failure-details').screenshot({ path: 'output/intent-diagnostics/monitor-mobile.png' });
-        await page.locator('#monitor-failure-modal [data-monitor-failure-close]').first().click();
-        await expect(page.locator('#monitor-failure-modal')).toHaveClass(/hidden/);
-        await page.setViewportSize({ width: 1280, height: 800 });
-        state = 'empty';
-        await page.getByRole('button', { name: '查看任务核验失败明细' }).click();
-        await expect(page.locator('#monitor-failure-details')).toContainText('所选时间范围内没有对应记录');
-        await page.locator('#monitor-failure-modal [data-monitor-failure-close]').first().click();
-        state = 'error';
-        await page.getByRole('button', { name: '查看任务核验失败明细' }).click();
-        await expect(page.locator('#monitor-failure-details')).toContainText('暂不可用');
-        expect(detailCalls).toBe(3);
-        expect(trainingReportCalls).toBe(0);
-    });
-
-    test('系统监控按概览、服务和质量分区，桌面与移动端内容可完整访问', async ({ page }) => {
+    test('系统监控仅分运行概览与服务资源，桌面与移动端内容可完整访问', async ({ page }) => {
         test.setTimeout(90_000);
         let executionCalls = 0;
         page.on('request', request => {
-            if (request.url().includes('/api/chat/execution-metrics')) executionCalls++;
+            if (/\/api\/(?:chat\/execution-metrics|stats\/observability\/decision-(?:failures|feedback|metrics))/.test(request.url())) executionCalls++;
         });
         await page.setViewportSize({ width: 1280, height: 800 });
         await ensureBrowserSession(page);
@@ -1346,7 +1288,7 @@ test.describe('Pivot browser smoke', () => {
         for (const width of [1280, 390]) {
             await page.setViewportSize({ width, height: 844 });
             await expect.poll(() => page.evaluate(() => Number(window.getComputedStyle(document.querySelector('#settings-scale-canvas')).getPropertyValue('--settings-scale'))), { timeout: 15_000 }).toBe(1);
-            for (const section of ['overview', 'services', 'quality']) {
+            for (const section of ['overview', 'services']) {
                 await page.locator('#monitor-' + section + '-tab').click();
                 const panel = page.locator('[data-quality-panels="monitor"][data-quality-panel="' + section + '"]');
                 await expect(panel).toBeVisible({ timeout: 15_000 });
@@ -1362,19 +1304,20 @@ test.describe('Pivot browser smoke', () => {
                 expect(clipped).toBe(false);
             }
         }
-        expect(executionCalls).toBeGreaterThan(0);
-        await expect(page.locator('#monitor-auto-refresh')).toBeDisabled();
-        const refreshed = page.waitForResponse(response => response.url().includes('/api/chat/execution-metrics') && response.request().method() === 'GET');
+        await expect(page.locator('#monitor-services-panel #monitor-routing-quality')).toContainText('路由平均耗时');
+        await expect(page.locator('#monitor-quality-tab, #decision-review-feedback-panel, #monitor-failure-modal')).toHaveCount(0);
+        await expect(page.locator('#monitor-auto-refresh')).toBeEnabled();
+        const refreshed = page.waitForResponse(response => response.url().includes('/api/stats/monitor-summary') && response.request().method() === 'GET');
         await page.locator('#monitor-refresh-btn').click();
         expect((await refreshed).ok()).toBeTruthy();
-        await expect(page.locator('#monitor-chat-execution')).toContainText('交付核验通过');
+        expect(executionCalls).toBe(0);
         await page.locator('#monitor-services-tab').focus();
         await page.keyboard.press('ArrowRight');
-        await expect(page.locator('#monitor-quality-tab')).toHaveAttribute('aria-selected', 'true');
+        await expect(page.locator('#monitor-overview-tab')).toHaveAttribute('aria-selected', 'true');
         await page.reload({ waitUntil: 'domcontentloaded' });
         await expect(page.locator('#app')).toBeVisible({ timeout: 15_000 });
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: true }));
-        await expect(page.locator('#monitor-quality-tab')).toHaveAttribute('aria-selected', 'true');
+        await expect(page.locator('#monitor-overview-tab')).toHaveAttribute('aria-selected', 'true');
     });
 
     test('工具库的动态操作在重绘后仍可刷新、自检并打开本机授权中心', async ({ page }) => {
@@ -2188,23 +2131,7 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#user-input')).toBeVisible();
     });
 
-    test('自然纠正替代路由表单，管理员区分异常复核和自动归档', async ({ page }) => {
-        await page.route('**/api/stats/observability/decision-feedback?*', route => {
-            const archived = new URL(route.request().url()).searchParams.get('reviewStatus') === 'not_required';
-            return route.fulfill({
-                contentType: 'application/json', body: JSON.stringify({
-                    data: [{
-                        feedback_id: archived ? 'archived' : 'incident', decision_id: 'decision-correction', scenario: 'chat.execution',
-                        selected_action_id: 'agent_run', corrected_action_id: 'direct_answer', review_status: archived ? 'not_required' : 'pending',
-                        username: 'admin', session_title: '纠正回归', query_preview: '请分析订单',
-                        metadata: {
-                            note: '我只是问一下，不需要执行', reviewReasons: archived ? [] : ['execution_scope'],
-                            naturalCorrection: { sourceMessageId: 12, priorMessageId: 10, applied: { pausedRunIds: ['r'] } }, executionEvidence: []
-                        }
-                    }]
-                })
-            });
-        });
+    test('历史对话回放仍显示纠正结果，旧审核入口回到监控概览', async ({ page }) => {
         await ensureBrowserSession(page);
         const replay = await page.evaluate(() => {
             const holder = document.createElement('div');
@@ -2222,46 +2149,10 @@ test.describe('Pivot browser smoke', () => {
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: false }));
         await expect(page.locator('#tab-decision-review')).toHaveCount(0);
         await page.locator('#tab-monitor').click();
-        await page.locator('#monitor-quality-tab').click();
-        await expect(page.locator('#route-feedback-review-list')).toContainText('任务执行与续接');
-        await expect(page.locator('#route-feedback-review-list')).toContainText('任务执行范围纠正');
-        const tableScroll = await page.locator('.route-feedback-table-wrap').evaluate(element => {
-            element.scrollLeft = element.scrollWidth;
-            const reached = element.scrollLeft > 0;
-            element.scrollLeft = 0;
-            return reached;
-        });
-        expect(tableScroll).toBeTruthy();
-        await page.screenshot({ path: path.resolve(__dirname, '../../output/quality-navigation-desktop.png') });
-        await page.locator('#route-feedback-review-list [data-route-feedback-detail]').first().click();
-        await expect(page.locator('#route-feedback-detail-modal')).toBeVisible();
-        await expect(page.locator('#route-feedback-detail-content')).toContainText('sourceMessageId');
-        for (const width of [1280, 390]) {
-            await page.setViewportSize({ width, height: 844 });
-            const box = await page.locator('.route-feedback-detail-dialog').boundingBox();
-            expect(box.x).toBeGreaterThanOrEqual(0);
-            expect(box.x + box.width).toBeLessThanOrEqual(width + 1);
-            const overflow = await page.locator('#route-feedback-detail-content').evaluate(element => element.scrollWidth - element.clientWidth);
-            expect(overflow).toBeLessThanOrEqual(1);
-            if (width === 390) await page.screenshot({ path: path.resolve(__dirname, '../../output/quality-navigation-mobile.png') });
-        }
-        await page.setViewportSize({ width: 1280, height: 844 });
-        await page.locator('#route-feedback-detail-footer').getByRole('button', { name: '关闭', exact: true }).click();
-        await page.locator('#route-feedback-status-filter').selectOption('not_required');
-        await expect(page.locator('#route-feedback-review-list')).toContainText('无需逐条复核');
-        await expect(page.locator('#route-feedback-review-list [data-route-feedback-review]')).toHaveCount(0);
+        await page.locator('#monitor-services-tab').click();
         await page.evaluate(() => window.Pivot.legacy.switchTab('route-feedback'));
-        await expect(page.locator('#monitor-quality-tab')).toHaveAttribute('aria-selected', 'true');
-        await expect(page.locator('#monitor-overview-panel')).toBeHidden();
-        await page.locator('#monitor-quality-tab').focus();
-        await page.keyboard.press('Home');
         await expect(page.locator('#monitor-overview-tab')).toHaveAttribute('aria-selected', 'true');
-        await expect(page.locator('#monitor-overview-panel')).toBeVisible();
-        await page.locator('#monitor-quality-tab').click();
-        await page.reload({ waitUntil: 'domcontentloaded' });
-        await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: true }));
-        await expect(page.locator('#monitor-quality-tab')).toHaveAttribute('aria-selected', 'true');
-        await expect(page.locator('#decision-review-feedback-panel')).toBeVisible();
+        await expect(page.locator('#route-feedback-review-list')).toHaveCount(0);
     });
 
     test('chat Agent detail button lazy-loads the task detail and shows safe reasoning summary', async ({ page }) => {
@@ -2379,14 +2270,32 @@ test.describe('Pivot browser smoke', () => {
         expect(browserHeartbeats).toBe(0);
     });
 
-    test('管理员的旧评测链接迁移到对话诊断，模型配置照常进入', async ({ page }) => {
+    test('管理员的旧评测链接迁移到运行概览，模型配置照常进入', async ({ page }) => {
         await ensureBrowserSession(page);
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: false }));
         await expect(page.locator('#admin-container')).toBeVisible({ timeout: 15_000 });
         await expect(page.locator('#tab-evaluation-review')).toHaveCount(0);
         await page.evaluate(() => window.Pivot.legacy.switchTab('decision-gold-review'));
-        await expect(page.locator('#monitor-quality-tab')).toHaveAttribute('aria-selected', 'true');
-        await expect(page.locator('#decision-review-feedback-panel')).toBeVisible();
+        await expect(page.locator('#monitor-overview-tab')).toHaveAttribute('aria-selected', 'true');
+        await expect(page.locator('#monitor-overview-panel')).toBeVisible();
+        for (const path of ['/api/chat/execution-metrics', '/api/sessions/retired/decision-feedback',
+            '/api/stats/observability/decision-feedback', '/api/stats/observability/decision-failures', '/api/stats/observability/decision-metrics']) {
+            const retired = await page.request.get(path);
+            expect(retired.status()).toBe(410);
+            expect((await retired.json()).code).toBe('DECISION_HISTORY_RETIRED');
+        }
+        const csrf = (await page.context().cookies()).find(cookie => cookie.name === 'pivot_csrf_token')?.value;
+        for (const path of ['/api/sessions/retired/decision-feedback', '/api/stats/observability/decision-feedback/old/review',
+            '/api/stats/observability/decision-outcomes']) {
+            const retired = await page.request.post(path, { headers: { 'x-csrf-token': csrf }, data: {} });
+            expect(retired.status()).toBe(410);
+            expect((await retired.json()).code).toBe('DECISION_HISTORY_RETIRED');
+        }
+        for (const path of ['/api/decision-preferences', '/api/stats/observability/decision-preferences']) {
+            const preferences = await page.request.get(path);
+            expect(preferences.ok()).toBeTruthy();
+            expect(Array.isArray((await preferences.json()).data)).toBeTruthy();
+        }
         const archived = await page.request.get('/api/stats/observability/decision-evaluation-sets/v2/cases');
         expect(archived.status()).toBe(410);
         expect((await archived.json()).code).toBe('DECISION_LEARNING_RETIRED');
@@ -2419,7 +2328,7 @@ test.describe('Pivot browser smoke', () => {
             await expect(regular.locator('#tab-content-models')).toBeVisible();
             await expect(regular.locator('#tab-monitor')).toBeHidden();
             await regular.evaluate(() => window.Pivot.legacy.switchTab('route-feedback'));
-            await expect(regular.locator('#decision-review-feedback-panel')).toBeHidden();
+            await expect(regular.locator('#tab-content-monitor')).toBeHidden();
             const feedback = await context.request.get(`${process.env.PIVOT_E2E_BASE_URL}/api/stats/observability/decision-feedback`);
             const evaluation = await context.request.get(`${process.env.PIVOT_E2E_BASE_URL}/api/stats/observability/decision-evaluation-sets/v2/cases`);
             expect(feedback.status()).toBe(403);

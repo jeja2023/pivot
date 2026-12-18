@@ -45,7 +45,7 @@ const { prepareReplyRegeneration } = require('../../services/chat-reply-regenera
 const { hasChatVideoAttachment, resolveChatVideo } = require('../../services/chat-video');
 const { assembleChatContext } = require('../../services/chat-context-assembler');
 const { buildRouteMetadata } = require('../../services/semantic-router');
-const { persistFinalChatResponse } = require('../../services/chat-decision-outcomes');
+const { persistFinalChatResponse } = require('../../services/chat-response-persistence');
 const { persistAssistantTurn } = require('../../services/chat-persistence');
 const { createRetainedChatResponse } = require('../../services/chat-response-retention');
 const { runs: { createAgentRun } } = require('../../services/agent-runtime');
@@ -185,10 +185,8 @@ function createChatRouter({
         const persistAssistantResponse = createRetainedChatResponse({ res, enabled: !ephemeralVoice && !stagesHistoryChange, preserveThought: () => retainPreserveThought, keepAfterDisconnect: canDetach, log: req.log,
             options: () => ({ sessionId, userId, userMessageId, modelCfg, user: req.user, visibleContent, modelUsage: readCurrentModelUsage() }), persist: async options => {
             if (ephemeralVoice) return { assistantMessageResult: null, assistantMessageId: null };
-            const intent = chatState.intentDecision;
             const routeMetadata = { ...(options.routeMetadata || {}), ...(options.modelUsage ? { modelUsage: options.modelUsage } : {}) };
             if (completedTools.size) routeMetadata.completedTools = [...completedTools];
-            if (intent?.decisionId) routeMetadata.decisions = [...(routeMetadata.decisions || []), { decisionId: intent.decisionId, scenario: 'chat.execution', selectedActionId: intent.action, allowedActionIds: ['direct_answer','plan_only','agent_run','continue_run','clarify'] }];
             const result = await persistAssistantTurn({ ...options, projectId: chatState.projectId || '', routeMetadata,
                 ...(isReplyReplacement ? { skipTitleGeneration: true, replyReplacement: { target: chatState.replyTarget, turn: conversationTurn, signal: abortController.signal, candidate: isCandidate } } : {}),
                 ...(isEdit ? { skipTitleGeneration: true, editedTurn: { turn: conversationTurn, prompt: modelContent, signal: abortController.signal } } : {}),
@@ -200,7 +198,7 @@ function createChatRouter({
             }
             if (result.candidateId) writeSse(JSON.stringify({ type: 'candidate_saved', candidateId: result.candidateId }));
             await conversationTurns.updateTurn(conversationTurn, { assistant_message_id: result.assistantMessageId, status: 'completed', outcome: { ...(result.candidateId ? { candidateId: result.candidateId } : {}),
-                ...(options.interrupted ? { status: 'interrupted', partial: true, code: options.routeMetadata?.generation?.code } : {}), durationMs: Date.now() - chatState.timing.startedAt, firstContentMs: chatState.timing.firstContentMs, routerModelCalls: intent?.modelCalls || 0, totalTokens: options.modelUsage?.totalTokens ?? null } });
+                ...(options.interrupted ? { status: 'interrupted', partial: true, code: options.routeMetadata?.generation?.code } : {}), durationMs: Date.now() - chatState.timing.startedAt, firstContentMs: chatState.timing.firstContentMs, routerModelCalls: chatState.intentDecision?.modelCalls || 0, totalTokens: options.modelUsage?.totalTokens ?? null } });
             return result;
         } });
         const abortController = new AbortController();

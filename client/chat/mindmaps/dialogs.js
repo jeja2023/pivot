@@ -309,13 +309,14 @@
                 $('mindmap-ai-status').textContent = '请输入 1–12000 字符的主题或材料再生成。';
                 return;
             }
-            const retry = { prompt, sourceSessionId: state.aiSourceSessionId, model: $('mindmap-ai-model').value, modelLabel: $('mindmap-ai-model').selectedOptions[0]?.textContent };
+            const thinkingEffort = window.Pivot.moduleApi('apps.modelSelector')?.getSelectedThinkingEffort?.('mindmaps', 'mindmap-ai-model') || undefined;
+            const retry = { prompt, sourceSessionId: state.aiSourceSessionId, model: $('mindmap-ai-model').value, thinkingEffort, modelLabel: $('mindmap-ai-model').selectedOptions[0]?.textContent };
             if (button) button.disabled = true;
             if ($('mindmap-ai-status')) $('mindmap-ai-status').textContent = '正在分析材料并生成结构化导图…';
             const sequence = state.dialogSequence;
             const controller = state.aiController = new AbortController();
             try {
-                const result = await request('/ai', { ...json({ prompt, model: retry.model }), signal: state.aiController.signal });
+                const result = await request('/ai', { ...json({ prompt, model: retry.model, thinkingEffort: retry.thinkingEffort }), signal: state.aiController.signal });
                 if (sequence !== state.dialogSequence) return;
                 const generated = result.document;
                 if (!generated) throw new Error('未收到有效导图，请重试。');

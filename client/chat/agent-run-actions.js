@@ -94,6 +94,7 @@ function getAgentRunPayload(goalOverride = '') {
         title: typedTitle,
         goal: typedGoal,
         modelId: document.getElementById('agent-model-select')?.value,
+        thinkingEffort: window.Pivot.legacy.PivotAppModels?.getSelectedThinkingEffort?.('agent', 'agent-model-select') || undefined,
         maxSteps: document.getElementById('agent-max-steps')?.value || 0,
         runMode,
         toolPolicy: allowMcp ? 'all' : 'builtin_only',

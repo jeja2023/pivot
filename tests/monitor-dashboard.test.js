@@ -7,30 +7,16 @@ const vm = require('node:vm');
 const { chromium, expect } = require('@playwright/test');
 const source = fs.readFileSync(path.join(__dirname, '../client/chat/monitor-dashboard.js'), 'utf8');
 
-function fixture(fetch) {
+function fixture() {
     const elements = new Map();
     const modules = {};
     const context = {
-        AbortController,
-        API_BASE: '/api', apiFetch: fetch,
         escapeHtml: value => String(value).replace(/</g, '&lt;'),
         formatMetricNumber: value => String(value), formatTokenCount: value => String(value || 0), formatDuration: value => `${value}秒`,
         document: {
             getElementById(id) {
                 if (!elements.has(id)) {
-                    const classes = new Set(['hidden']);
-                    const attrs = {};
-                    elements.set(id, {
-                        classList: {
-                            add: c => classes.add(c),
-                            remove: c => classes.delete(c),
-                            contains: c => classes.has(c)
-                        },
-                        setAttribute: (k, v) => { attrs[k] = String(v); },
-                        getAttribute: k => attrs[k],
-                        classes,
-                        attrs
-                    });
+                    elements.set(id, {});
                 }
                 return elements.get(id);
             }
@@ -77,7 +63,7 @@ test('系统资源的磁盘与进程指标按卡片宽度从双列切换到单�
             window.monitorSummaryFixture = {
                 system: { disk: { total: 1024 ** 3, used: 0.8 * 1024 ** 3, free: 0.2 * 1024 ** 3 } },
                 process: { cpuSeconds: { user: 12345.6, system: 789.1 }, memory: { rss: 248.8 * 1024 ** 2 } },
-                http: {}
+                http: {}, chatRouting: { rows: [{ request_count: 2, total_route_duration_ms: 12 }] }
             };
             window.apiFetch = async () => ({ ok: true, json: async () => window.monitorSummaryFixture });
         });
@@ -89,6 +75,9 @@ test('系统资源的磁盘与进程指标按卡片宽度从双列切换到单�
             await window.Pivot.moduleApi('settings.monitor').loadMonitorSummary({ propagateErrors: true });
         });
 
+        const routing = page.locator('#monitor-services-panel #monitor-routing-quality');
+        await expect(routing).toContainText('路由平均耗时');
+        await expect(page.locator('#monitor-quality-tab, #decision-review-feedback-panel, #monitor-failure-modal')).toHaveCount(0);
         const disk = page.locator('#monitor-resource-list .monitor-row').filter({ hasText: '硬盘空间' });
         const process = page.locator('#monitor-resource-list .monitor-row').filter({ hasText: 'CPU 累计耗时' });
         await expect(process).toContainText('进程常驻内存');
@@ -104,6 +93,8 @@ test('系统资源的磁盘与进程指标按卡片宽度从双列切换到单�
 
         for (const width of [950, 390]) {
             await page.setViewportSize({ width, height: 900 });
+            await expect(routing).toBeVisible();
+            assert.ok(await routing.evaluate(element => element.scrollWidth <= element.clientWidth));
             for (const row of [disk, process]) {
                 const [first, second] = await positions(row);
                 assert.equal(first.x, second.x);
@@ -132,117 +123,14 @@ test('HTTP 延迟超出直方图范围与明确故障保留可见状态', () => 
     assert.match(summary, /未恢复告警<\/span><strong>5/);
 });
 
-test('对话执行统计读取失败时提供重试提示并保留不可用含义', async () => {
-    const { api, elements } = fixture(async () => ({ ok: false, status: 503 }));
-    await api.loadQuality();
-    assert.match(elements.get('monitor-chat-execution').textContent, /暂不可用，请稍后刷新/);
-    assert.equal(elements.get('monitor-chat-execution').html, undefined);
-});
-
-test('刷新重叠时取消旧统计请求，旧响应不能覆盖最新结果', async () => {
-    const pending = [];
-    const { api, elements } = fixture((_url, options) => new Promise(resolve => pending.push({ resolve, signal: options.signal })));
-    const first = api.loadQuality();
-    const second = api.loadQuality();
-    assert.equal(pending[0].signal.aborted, true);
-    pending[1].resolve({ ok: true, json: async () => ({ metrics: [{ count: 2 }] }) });
-    await second;
-    const latest = elements.get('monitor-chat-execution').html;
-    pending[0].resolve({ ok: true, json: async () => ({ metrics: [{ count: 99 }] }) });
-    await first;
-    assert.equal(elements.get('monitor-chat-execution').html, latest);
-    assert.match(latest, /请求数<\/span><strong>2/);
-});
-
-
-test('对话诊断仅呈现检索路由指标，并按需读取历史核验失败明细', async () => {
-    const requests = [];
-    const { api, elements } = fixture(async url => {
-        requests.push(url);
-        return { ok: true, json: async () => ({ items: [{
-            runId: 'run-one', decisionId: 'decision-one', label: '缺少文件格式', missing: ['尚未生成PPTX<script>'],
-            ruleFailures: [], detailSource: 'current_report'
-        }], total: 69, hasMore: true }) };
-    });
-    api.render({ chatRouting: { rows: [{ request_count: 2, error_count: 1, total_route_duration_ms: 12 }] },
-        decisionRouting: { providers: [{ calls: 121, errors: 39, p95_duration_ms: 30000 }] } });
-    const routing = elements.get('monitor-routing-quality').html;
-    assert.match(routing, /路由平均耗时<\/span><strong>6/);
-    assert.doesNotMatch(routing, /决策服务|121 \/ 39/);
-    assert.deepEqual(requests, []);
-    await api.loadFailureDetails();
-    assert.match(requests[0], /decision-failures\?kind=delivery&limit=20&offset=0$/);
-    const html = elements.get('monitor-failure-details').html;
-    assert.match(html, /run-one/);
-    assert.match(html, /当前核验报告/);
-    assert.match(html, /&lt;script>/);
-    assert.doesNotMatch(html, /<script>/);
-});
-
-test('失败明细显示发起用户并区分失败记录时间和任务发起时间，用户名称安全转义', async () => {
-    const { api, elements } = fixture(async () => ({ ok: true, json: async () => ({ items: [{
-        userId: '7', username: 'member12345678', nickname: '测试<script>', occurredAt: '2026-11-13T06:30:00Z', runCreatedAt: '2026-11-13T06:00:00Z'
-    }], total: 1 }) }));
-    await api.loadFailureDetails();
-    const delivery = elements.get('monitor-failure-details').html;
-    assert.match(delivery, /<th scope="col">发起用户<\/th>/);
-    assert.match(delivery, /<th scope="col">失败记录时间<\/th>/);
-    assert.match(delivery, /<th scope="col">任务发起时间<\/th>/);
-    assert.match(delivery, /14:30:00/); assert.match(delivery, /14:00:00/);
-    assert.match(delivery, /测试&lt;script>（member12345678）/); assert.doesNotMatch(delivery, /<script>/);
-
-});
-
-test('缺失用户与任务时间明确提示，空表保持完整列数', async () => {
-    let items = [{ occurredAt: null, runCreatedAt: null }, { userId: '8' }];
-    const { api, elements } = fixture(async () => ({ ok: true, json: async () => ({ items, total: items.length }) }));
-    await api.loadFailureDetails();
-    const html = elements.get('monitor-failure-details').html;
-    assert.match(html, /未关联用户/); assert.match(html, /用户 8/); assert.match(html, /未记录时间/);
-    assert.doesNotMatch(html, /1970|Invalid Date/);
-    items = [];
-    await api.loadFailureDetails(); assert.match(elements.get('monitor-failure-details').html, /colspan="7"/);
-});
-
-test('明细请求取消后迟到结果不能覆盖当前选择', async () => {
-    const pending = [];
-    const { api, elements } = fixture((_url, options) => new Promise(resolve => pending.push({ resolve, signal: options.signal })));
-    const first = api.loadFailureDetails(), second = api.loadFailureDetails(20);
-    assert.equal(pending[0].signal.aborted, true);
-    pending[1].resolve({ ok: true, json: async () => ({ items: [], total: 0, hasMore: false }) }); await second;
-    const latest = elements.get('monitor-failure-details').html;
-    pending[0].resolve({ ok: true, json: async () => ({ items: [], total: 99 }) }); await first;
-    assert.equal(elements.get('monitor-failure-details').html, latest);
-});
-
-test('失败明细使用全局统一样式的弹窗结构展示，并支持通过接口关闭', async () => {
-    const { api, elements, document } = fixture(async () => ({ ok: true, json: async () => ({
-        items: [{ runId: 'run-delivery-1', decisionId: 'dec-1', label: '缺失产物', missing: ['未生成最终报表'] }],
-        total: 1,
-        hasMore: false
-    }) }));
-    const modal = document.getElementById('monitor-failure-modal');
-    assert.equal(modal.classList.contains('hidden'), true);
-
-    await api.loadFailureDetails();
-    assert.equal(modal.classList.contains('hidden'), false);
-    assert.equal(modal.getAttribute('aria-hidden'), 'false');
-
-    const html = elements.get('monitor-failure-details').html;
-    assert.match(html, /class="[^"]*monitor-failure-modal-header[^"]*"/);
-    assert.match(html, /class="monitor-failure-modal-body"/);
-    assert.match(html, /class="monitor-failure-modal-footer"/);
-    assert.match(html, /class="[^"]*btn-danger-outline[^"]*monitor-failure-close-btn[^"]*"/);
-    assert.match(html, /<th scope="col" class="text-center col-index">序号<\/th>/);
-    assert.match(html, /<td class="text-center col-index">1<\/td>/);
-    assert.match(html, /id="monitor-failure-pagination"/);
-    assert.match(html, /class="pagination workspace-pagination"/);
-    assert.match(html, /data-monitor-failure-close/);
-    assert.match(html, /run-delivery-1/);
-    const closeButtons = (html.match(/data-monitor-failure-close/g) || []).length;
-    assert.equal(closeButtons, 1);
-
-    api.closeFailureDetailsModal();
-    assert.equal(modal.classList.contains('hidden'), true);
-    assert.equal(modal.getAttribute('aria-hidden'), 'true');
+test('服务与资源展示路由聚合指标，未取得数据时不能报告零错误', () => {
+    const { api, elements } = fixture();
+    api.render({ chatRouting: { rows: [{ request_count: 2, error_count: 1, total_route_duration_ms: 12 }] } });
+    const routing = elements.get('monitor-routing-quality');
+    assert.match(routing.html, /路由平均耗时<\/span><strong>6/);
+    assert.match(routing.html, /路由错误<\/span><strong>1/);
+    api.render({});
+    assert.match(routing.html, /路由错误<\/span><strong>暂无数据/);
+    api.render({ chatRouting: { rows: [] } });
+    assert.match(routing.html, /路由错误<\/span><strong>0/);
 });

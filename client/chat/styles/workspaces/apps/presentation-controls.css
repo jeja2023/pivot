@@ -5829,18 +5829,19 @@ body.dark-mode .presentation-story-item-title,
 .presentation-native-dialog.has-document #presentation-native-status {
     position: absolute;
     left: 50%;
-    bottom: 18px;
-    transform: translateX(-50%);
+    top: 50%;
+    bottom: auto;
+    transform: translate(-50%, -50%);
     z-index: 30;
     flex-direction: row;
     align-items: center;
     flex-wrap: wrap;
     width: auto;
     max-width: min(680px, calc(100% - 32px));
-    padding: 9px 14px;
-    border-radius: 10px;
+    padding: 12px 18px;
+    border-radius: 12px;
     border: 1px solid var(--border);
-    box-shadow: var(--shadow-lg);
+    box-shadow: var(--shadow-modal);
 }
 
 .presentation-native-dialog.has-document #presentation-native-status > button {
@@ -6055,6 +6056,24 @@ body.dark-mode .presentation-story-item-title,
     touch-action: none;
 }
 
+.presentation-native-preview-layer {
+    pointer-events: none;
+}
+
+.presentation-native-origin-mask {
+    stroke: none;
+    pointer-events: none;
+}
+
+.presentation-native-live-preview {
+    pointer-events: none;
+    filter: none;
+}
+
+.presentation-native-live-preview.is-dragging {
+    filter: drop-shadow(0 6px 14px color-mix(in srgb, var(--text-main) 22%, transparent));
+}
+
 .presentation-native-hit {
     fill: transparent;
     stroke: transparent;
@@ -6064,12 +6083,80 @@ body.dark-mode .presentation-story-item-title,
 .presentation-native-hit:hover {
     stroke: var(--primary);
     stroke-width: 2px;
+    vector-effect: non-scaling-stroke;
 }
 
 .presentation-native-hit.is-selected {
     stroke: var(--primary);
-    stroke-width: 3px;
+    stroke-width: 2px;
+    stroke-dasharray: none;
+    vector-effect: non-scaling-stroke;
     cursor: move;
+}
+
+.presentation-native-hit.is-dragging {
+    cursor: grabbing;
+}
+
+.presentation-native-inline-layer {
+    position: absolute;
+    inset: 0;
+    pointer-events: none;
+    z-index: 6;
+}
+
+.presentation-native-text-overlay {
+    position: absolute;
+    box-sizing: border-box;
+    padding: 0 2px;
+    line-height: 1.28;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--text-main);
+    pointer-events: none;
+}
+
+.presentation-native-inline-editor {
+    position: absolute;
+    box-sizing: border-box;
+    margin: 0;
+    padding: 1px 4px;
+    border: 1.5px solid var(--primary);
+    border-radius: 4px;
+    background: var(--surface);
+    color: var(--text-main);
+    line-height: 1.28;
+    resize: none;
+    overflow: hidden;
+    outline: none;
+    box-shadow: var(--shadow-md);
+    pointer-events: auto;
+    z-index: 12;
+}
+
+.presentation-native-pending-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 7px 10px;
+    margin-bottom: 8px;
+    border-radius: 8px;
+    border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+    background: color-mix(in srgb, var(--primary) 7%, var(--surface));
+}
+
+.presentation-native-pending-count {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--primary);
+}
+
+.presentation-native-reset-btn {
+    flex: 0 0 auto;
+    height: 24px;
+    padding: 0 8px;
+    font-size: 0.74rem;
 }
 
 #presentation-native-notice {

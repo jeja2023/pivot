@@ -120,12 +120,15 @@
             ...(document.getElementById('knowledge-filter-updated-after')?.value ? { updatedAfter: document.getElementById('knowledge-filter-updated-after').value } : {})
         };
         const scope = window.Pivot.legacy.getRagScopeSelection?.('docs') || {};
+        const thinkingEffort = ask
+            ? (window.Pivot.legacy.PivotAppModels?.getSelectedThinkingEffort?.('knowledge', 'knowledge-product-model') || undefined)
+            : undefined;
         try {
             const data = await fetchKnowledge(ask ? '/knowledge/ask' : '/knowledge/search', {
                 method: 'POST',
                 signal: controller.signal,
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ query, scope, filters, ...(ask ? { model: modelId } : {}) })
+                body: JSON.stringify({ query, scope, filters, ...(ask ? { model: modelId } : {}), ...(thinkingEffort ? { thinkingEffort } : {}) })
             });
             if (!isCurrent()) return;
             if (ask) {

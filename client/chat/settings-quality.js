@@ -1,7 +1,7 @@
 /* 监控分区导航与旧设置入口兼容。 */
 (function installSettingsQualityNavigation() {
     const groups = {
-        monitor: { key: 'pivot_settings_monitor_section', fallback: 'overview', sections: ['overview', 'services', 'quality'] }
+        monitor: { key: 'pivot_settings_monitor_section', fallback: 'overview', sections: ['overview', 'services'] }
     };
     const admin = () => typeof isAdminUser === 'function' && isAdminUser();
     function read(key, fallback) { try { return sessionStorage.getItem(key) || fallback; } catch (_) { return fallback; } }
@@ -19,7 +19,7 @@
     function resolveTab(requested, subtab) {
         if (['route-feedback', 'decision-review', 'decision-gold-review', 'evaluation-review'].includes(requested)) {
             if (!admin()) return 'models';
-            write(groups.monitor.key, 'quality');
+            write(groups.monitor.key, groups.monitor.fallback);
             return 'monitor';
         }
         if (requested === 'models' && (subtab === 'evaluation' || subtab !== 'configuration' && read('pivot_settings_models_section', '') === 'evaluation')) {
@@ -44,25 +44,10 @@
         });
         write(group.key, section);
         if (tab === 'monitor') {
-            const quality = section === 'quality';
-            document.getElementById('tab-content-monitor')?.classList.toggle('is-quality-view', quality);
             document.querySelector('.settings-workspace-view .admin-content')?.classList.remove('is-monitor-tab-active');
-            const autoRefresh = document.getElementById('monitor-auto-refresh');
-            if (autoRefresh) autoRefresh.disabled = quality;
-            window.Pivot.moduleApi('settings.monitorDashboard')?.cancelQualityLoad?.();
-            if (quality) {
-                window.Pivot.legacy.cancelMonitorSummaryLoad?.();
-                window.Pivot.legacy.clearMonitorRefreshTimer?.();
-            }
         }
     }
     async function load(tab, page = 1) {
-        const section = getSection(tab);
-        if (tab === 'monitor' && section === 'quality' && admin()) return Promise.all([
-            window.Pivot.moduleApi('decision.feedbackReview').loadRouteFeedbackReviewQueue(page),
-            window.Pivot.moduleApi('settings.monitorDashboard')?.loadQuality?.(),
-            window.Pivot.legacy.loadMonitorSummary?.({ propagateErrors: true })
-        ]);
         if (tab === 'monitor' && admin()) return window.Pivot.legacy.loadMonitorSummary?.({ propagateErrors: true });
         if (tab === 'models') return window.Pivot.legacy.loadModels?.(page);
     }

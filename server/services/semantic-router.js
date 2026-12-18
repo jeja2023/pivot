@@ -293,7 +293,6 @@ function buildDirectChatRoutePlan({ prompt, taskState = null, state = {}, admiss
         tools: { action: 'skip', confidence: 0, reasonCode: toolReason, candidates: [], candidateTools: [] },
         nextStep: { action: 'direct_answer', confidence: 1, reasonCode: 'direct_chat_fast_path' },
         overrides,
-        decisions: null,
         execution: {
             rag: { shouldRetrieve: false, scope, queryVector: null },
             tools: { shouldPlan: false, candidates: [] },
@@ -352,25 +351,6 @@ function buildRouteMetadata(plan = {}) {
             confidence: Number(plan.nextStep?.confidence || 0),
             reasonCode: String(plan.nextStep?.reasonCode || '')
         },
-        decisions: Object.values(plan.decisions || {}).filter(Boolean).slice(0, 4).map(decision => {
-            const item = {
-                decisionId: String(decision.decisionId || ''),
-                scenario: String(decision.context?.scenario || ''),
-                selectedActionId: String(decision.selectedActionId || ''),
-                allowedActionIds: (decision.context?.candidates || [])
-                    .filter(candidate => candidate?.allowed !== false)
-                    .map(candidate => String(candidate?.id || ''))
-                    .filter(Boolean)
-                    .slice(0, 16)
-            };
-            if (decision.policy?.suggestedActionId && decision.policy.suggestedActionId !== decision.selectedActionId) {
-                item.suggestedActionId = String(decision.policy.suggestedActionId);
-            }
-            if (Number.isFinite(decision.policy?.confidence)) {
-                item.confidence = Number(decision.policy.confidence);
-            }
-            return item;
-        }),
         timing: {
             routeDurationMs: Math.max(0, Math.round(Number(plan.timing?.routeDurationMs || 0))),
             embeddingDurationMs: Math.max(0, Math.round(Number(plan.timing?.embeddingDurationMs || 0)))
@@ -395,8 +375,7 @@ function createSemanticRouter(deps = {}) {
 
     async function resolveRouteDecisions({ taskState, user, modelCfg = null, state, rag, tools, routeEnabled, hasExplicitRagRequest, overrides, evaluateRag = false, evaluateTools = false, env, signal }) {
         const ragFallback = rag.action === 'retrieve' ? 'retrieve' : 'skip';
-        // 影子模式只禁止改变执行路径，不能缩窄可比较候选；否则学习型提供器
-        // 永远只能复述现有路由，无法产生可用于评估的替代建议。
+        // 观察模式保留相同的候选范围，仅在执行前阻止偏好改变实际路径。
         const ragFixed = !routeEnabled || hasExplicitRagRequest || overrides.excludeRag || !state.ragEnabled || Boolean(getCapabilityDecision(state));
         const ragCandidates = [
             buildDecisionActionCandidate('chat.rag', 'retrieve', { allowed: ragFixed ? ragFallback === 'retrieve' : true }),
@@ -686,8 +665,7 @@ function createSemanticRouter(deps = {}) {
             reasonCode: 'existing_chat_generation'
         };
         let routeDecisions = null;
-        // 仅当用户显式发起资料检索且不存在前置意图决策与工具候选时，跳过决策服务；
-        // 已有前置意图决策（如 chat.execution）的同轮请求仍记录 chat.next_step 审计。
+        // 显式检索且没有其他动作候选时无需查询路由偏好。
         const skipDecisionService = admission.hasUserExplicitRagRequest === true
             && !getCapabilityDecision(state)
             && !needAutoTools
@@ -756,7 +734,6 @@ function createSemanticRouter(deps = {}) {
             tools,
             nextStep,
             overrides,
-            decisions: routeDecisions,
             execution: shadow ? { ...legacyExecution, nextStep: { action: 'direct_answer' } } : {
                 rag: {
                     shouldRetrieve: nextStep.action !== 'clarify' && rag.action === 'retrieve',

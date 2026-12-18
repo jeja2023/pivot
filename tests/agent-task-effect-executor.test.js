@@ -109,4 +109,11 @@ test('workspace preview requires a managed shadow-worktree snapshot for recovery
     });
     assert.equal(recoverable.archiveDigest, 'c'.repeat(64));
     assert.equal(recoverable.restoreHandle, `local-recovery:${'c'.repeat(64)}`);
+    const wrapped = { structuredContent: {
+        worktreeName: 'preview-one', workspace: { branch: 'codex/preview-one', head: 'a'.repeat(40), revision: 'b'.repeat(64) },
+        recoverySnapshot: { archiveDigest: recoverable.archiveDigest, restoreHandle: recoverable.restoreHandle }
+    } };
+    assert.deepEqual(workspaceSnapshotForPreview(effect, wrapped), recoverable);
+    wrapped.structuredContent.worktreeName = 'another';
+    assert.throws(() => workspaceSnapshotForPreview(effect, wrapped), { code: 'AGENT_WORKSPACE_SNAPSHOT_MISMATCH' });
 });

@@ -126,6 +126,7 @@ async function tryRunAgentStreaming({ run, user, modelCfg, toolList, plannerTool
             return taskBudget?.withFinalization ? await taskBudget.withFinalization(operation) : await operation();
         };
         const tools = buildAgentToolSchemas(plannerToolList);
+        const workspaceGuidance = require('./local-workspace-connector-tools').workspacePlanningGuidance(toolList);
         const systemPrompt = `你是 Pivot Agent。目标：${run.goal || ''}
 
 需要时使用 tool_calls 调用工具；否则提供最终答案。返回结构化的工具输入 JSON。
@@ -137,7 +138,7 @@ async function tryRunAgentStreaming({ run, user, modelCfg, toolList, plannerTool
 本轮若已提供知识库检索结果，先判断现有证据是否足够；足够时直接回答，仅在缺少依据时补充检索。资料未覆盖的部分明确说明缺少依据，不得反复规划或重复检索同一问题来填补缺口。
 
 【重要语言规则】你的思考、推理和所有输出必须使用中文。禁止使用英文提纲或英文推理过程。
-不得声称已经把文件写入用户电脑；只有用户明确点击保存并收到交付结果后，才能说明文件已保存。生成代码时请输出代码，并提示用户使用代码块中的“保存到本机”。`;
+${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有用户明确点击保存并收到交付结果后，才能说明文件已保存。生成代码时请输出代码，并提示用户使用代码块中的“保存到本机”。'}`;
 
         const history = Array.isArray(chatContext.chatHistory)
             ? chatContext.chatHistory

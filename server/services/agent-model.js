@@ -2,7 +2,8 @@ const { trackModelRequest, modelDataReceived, adminStop } = require('./model-req
 const responsesProtocol = require('./agent-responses-protocol');
 const { queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
-const { recordModelTokenUsage, buildThinkingControlPayload, buildThinkingEffortPayload, isChatThinkingEnabled, normalizeThinkingEffort } = require('./models');
+const { recordModelTokenUsage, buildThinkingControlPayload, buildThinkingEffortPayload, isChatThinkingEnabled, normalizeThinkingEffort, resolveEffectiveThinkingState } = require('./models');
+const { getScopedThinkingEffort } = require('./thinking-effort-context');
 const { normalizeTaskBudget } = require('./agent-budget');
 const {
     buildChatCompletionsUrl,
@@ -46,6 +47,8 @@ const AGENT_TOOL_PLANNING_THINKING = ['1', 'true', 'on', 'enabled'].includes(Str
  */
 function agentThinkingKept(modelCfg, options = {}) {
     if (typeof options.enableThinking === 'boolean') return options.enableThinking;
+    const requestedEffort = options.thinkingEffort ?? getScopedThinkingEffort();
+    if (requestedEffort) return resolveEffectiveThinkingState(modelCfg, requestedEffort).enabled;
     return isChatThinkingEnabled(modelCfg);
 }
 
@@ -74,14 +77,16 @@ function budgetedMaxTokens(modelCfg, messages, options, tools = []) {
 }
 
 function applyAgentThinkingControls(data, modelCfg, options = {}) {
+    const requestedEffort = options.thinkingEffort ?? getScopedThinkingEffort();
     if (agentThinkingKept(modelCfg, options)) {
-        const effort = normalizeThinkingEffort(options.thinkingEffort ?? modelCfg?.thinking_effort);
+        const resolved = requestedEffort ? resolveEffectiveThinkingState(modelCfg, requestedEffort) : null;
+        const effort = resolved ? resolved.effort : normalizeThinkingEffort(modelCfg?.thinking_effort);
         if (effort) Object.assign(data, buildThinkingEffortPayload(modelCfg, effort));
         return data;
     }
     const control = buildThinkingControlPayload(modelCfg);
     if (Object.keys(control).length > 0) return Object.assign(data, control);
-    if (options.enableThinking === false && isDeepSeekApi(modelCfg.url)) return Object.assign(data, { thinking: { type: 'disabled' } });
+    if ((options.enableThinking === false || requestedEffort === 'off') && isDeepSeekApi(modelCfg.url)) return Object.assign(data, { thinking: { type: 'disabled' } });
     return data;
 }
 

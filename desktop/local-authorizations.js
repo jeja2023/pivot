@@ -42,7 +42,7 @@ function sanitizeLocalGrant(type, grant) {
     }
     if (type === 'local_workspace') {
         return {
-            type, authorized: true, resourceKind: 'git_workspace',
+            type, authorized: true, resourceKind: 'git_workspace', editVersion: 2,
             label: grant.label || localPathHint(grant.path) || '已授权 Git 工作区', pathHint: localPathHint(grant.path),
             provider: grant.provider || 'desktop', deviceName: grant.deviceName || os.hostname(),
             gitProvider: grant.gitProvider === 'github_cli' ? 'github_cli' : 'none',
@@ -327,9 +327,12 @@ function createLocalAuthorizationManager(options = {}) {
                     const response = await dialog.showMessageBox(mainWindow || undefined, {
                         type: 'warning', title: String(details.title || '确认本机代码工作区操作'),
                         message: String(details.message || '确认继续？'),
-                        detail: `${details.workspace || '代码工作区'}\n${Array.isArray(details.files) ? details.files.join('\n') : ''}`.slice(0, 4000),
+                        detail: `${details.workspace || '代码工作区'}\n${Array.isArray(details.files) ? details.files.join('\n') : ''}`,
                         buttons: ['继续', '取消'], defaultId: 1, cancelId: 1, noLink: true
                     });
+                    if (response.response === 0 && JSON.stringify(readLocalAuthorizations().grants.local_workspace) !== JSON.stringify(grant)) {
+                        throw new Error('代码工作区授权已变化，请重新核对授权和当前工作树。');
+                    }
                     return response.response === 0;
                 }
             });

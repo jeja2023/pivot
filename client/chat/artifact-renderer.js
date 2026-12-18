@@ -147,7 +147,12 @@
 
             const offlineRuntime = window.Pivot?.moduleApi?.('chat.sandboxOffline');
             if (offlineRuntime?.buildOfflineSandboxDocument) {
+                const token = `art_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+                const artifact = this.currentArtifact;
+                window.Pivot.moduleApi('chat.sandboxDelivery').bindFrame(iframe, token, () =>
+                    this.currentArtifact === artifact && viewport.contains(iframe));
                 const built = offlineRuntime.buildOfflineSandboxDocument(fullDoc, {
+                    exportToken: token,
                     origin: window.location.origin
                 });
                 fullDoc = built.html;
@@ -158,7 +163,6 @@
                     notice.textContent = `内网离线模式已拦截未内置外网资源：${previewUrls}`;
                     iframeContainer.appendChild(notice);
                 }
-                const token = `art_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
                 let cleanupTimer = null;
                 const onReady = (event) => {
                     if (!iframe.isConnected) {
@@ -199,6 +203,42 @@
             if (/<html[\s>]|<script[\s>]|<body[\s>]/i.test(reactCode)) {
                 this.renderHtmlSandbox(viewport, reactCode);
                 return;
+            }
+            const runtime = window.Pivot.moduleApi('chat.sandboxOffline');
+            const mounts = /\b(?:createRoot|hydrateRoot|ReactDOM\.render)\s*\(/.test(reactCode);
+            const defaultComponent = /\bexport\s+default\b/.test(reactCode);
+            if (runtime?.buildOfflineSandboxDocument && (mounts || defaultComponent || /\b(?:function|class|const)\s+App\b/.test(reactCode))) {
+                const run = document.createElement('button');
+                run.type = 'button';
+                run.className = 'btn-secondary';
+                run.textContent = '离线沙箱运行';
+                const artifact = this.currentArtifact;
+                run.addEventListener('click', () => {
+                    if (!run.isConnected || this.currentArtifact !== artifact) return;
+                    const source = reactCode.replace(/<\/script/gi, '<\\/script');
+                    // 使用 Babel 语法树保留具名及匿名默认导出，不在宿主页编译或执行模型代码。
+                    const plugin = !mounts && defaultComponent ? `<script src="@babel/standalone"></script>
+<script>
+Babel.registerPlugin("pivot-component", ({ types: t }) => ({
+    visitor: {
+        ExportDefaultDeclaration(path) {
+            const node = path.node.declaration;
+            const component = t.isDeclaration(node) ? t.toExpression(node) : node;
+            path.replaceWith(t.variableDeclaration("const", [t.variableDeclarator(t.identifier("PivotComponent"), component)]));
+        }
+    }
+}));
+</script>` : '';
+                    const mount = mounts ? '' : `
+import { createRoot as pivotCreateRoot } from 'react-dom/client';
+pivotCreateRoot(document.getElementById('root')).render(<${defaultComponent ? 'PivotComponent' : 'App'} />);`;
+                    const attrs = plugin ? ' data-plugins="pivot-component"' : '';
+                    viewport.replaceChildren();
+                    this.renderHtmlSandbox(viewport, `<div id="root"></div>${plugin}
+<script type="text/babel" data-type="module"${attrs}>${source}
+${mount}</script>`);
+                }, { once: true });
+                viewport.appendChild(run);
             }
             this.renderCode(viewport, reactCode, 'jsx');
         }

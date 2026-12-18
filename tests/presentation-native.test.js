@@ -67,3 +67,81 @@ test('离线视频沿用受控交付文件名，扩展名固定为MP4且不扩�
     assert.ok(!paths.LEGACY_DEFAULT_DELIVERY_FORMATS.includes('mp4'));
     assert.throws(() => paths.buildDeliveryFilename('报告', 'exe'), /不支持/);
 });
+
+test('原稿属性面板支持回填暂存草稿并按原稿基线比对差异，连续编辑无需逐个保存', () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    let propsApi;
+    const propsSource = fs.readFileSync(path.resolve(__dirname, '../client/chat/apps-workbench-presentation-native-properties.js'), 'utf8');
+    vm.runInNewContext(propsSource, { window: { Pivot: { exposeModule: (_name, api) => { propsApi = api; } } } });
+
+    const createEl = (tag, className = '', text = '') => ({
+        tagName: tag.toUpperCase(),
+        className,
+        textContent: text,
+        children: [],
+        dataset: {},
+        value: '',
+        checked: false,
+        attrs: {},
+        oninput: null,
+        onchange: null,
+        setAttribute(k, v) { this.attrs[k] = String(v); },
+        append(...items) { this.children.push(...items); },
+        appendChild(item) { this.children.push(item); return item; },
+        replaceChildren(...items) { this.children = [...items]; },
+        addEventListener() {}
+    });
+    const field = (label, type, value = '') => {
+        const wrapper = createEl('label');
+        const input = createEl(type === 'textarea' ? 'textarea' : 'input');
+        input.type = type;
+        if (type === 'checkbox') input.checked = Boolean(value);
+        else input.value = String(value ?? '');
+        wrapper.append(createEl('span', '', label), input);
+        return { wrapper, input };
+    };
+    const findInputs = (root, pred, out = []) => {
+        if (pred(root)) out.push(root);
+        for (const child of root.children || []) findInputs(child, pred, out);
+        return out;
+    };
+
+    const container = createEl('div');
+    const original = {
+        id: '12',
+        name: 'TextBox 1',
+        kind: 'sp',
+        frame: { x: 100, y: 200, width: 300, height: 80, rotation: 0 },
+        runs: [{ paragraph: 0, run: 0, text: '原标题', fontSize: 18, fontFamily: '微软雅黑', bold: false, italic: false }],
+        formulas: []
+    };
+    let changeCount = 0;
+    const readPatch = propsApi.render(container, original, {
+        node: createEl,
+        field,
+        draftPatch: { objectId: '12', frame: { x: 145.5 }, runs: [{ paragraph: 0, run: 0, text: '已暂存标题' }] },
+        onChange: () => { changeCount++; }
+    });
+
+    const xInput = findInputs(container, el => el.dataset?.nativeFrame === 'x')[0];
+    const textInput = findInputs(container, el => el.tagName === 'TEXTAREA')[0];
+    assert.equal(xInput.value, '145.5', '应回填已暂存的横向坐标');
+    assert.equal(textInput.value, '已暂存标题', '应回填已暂存的文字内容');
+    assert.deepEqual(JSON.parse(JSON.stringify(readPatch())), { objectId: '12', frame: { x: 145.5 }, runs: [{ paragraph: 0, run: 0, text: '已暂存标题' }] });
+
+    container.oninput({});
+    assert.equal(changeCount, 1, '属性输入应通知外层即时同步暂存与实时预览');
+
+    // 恢复至原稿值后应清除差异，返回 null
+    xInput.value = '100';
+    textInput.value = '原标题';
+    assert.equal(readPatch(), null, '改回原稿值后不应产生冗余补丁');
+
+    const nativeSource = fs.readFileSync(path.resolve(__dirname, '../client/chat/apps-workbench-presentation-native.js'), 'utf8');
+    assert.match(nativeSource, /pendingPatches\s*=\s*new Map\(\)/);
+    assert.match(nativeSource, /presentation-native-live-preview/);
+    assert.match(nativeSource, /clipPath/);
+    assert.match(nativeSource, /patches\s*=\s*collectPendingPatches\(\)/);
+});

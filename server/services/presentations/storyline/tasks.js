@@ -44,7 +44,7 @@ async function run(user, presentationId, id, deps = {}) {
         const document = await accessible(user, presentationId);
         if (computePresentationDigest(document.content) !== request.contentDigest || Number(document.version) !== request.baseVersion) throw presentationError('文稿已修改，请基于最新内容重新生成方案。', 409, 'PRESENTATION_STORY_STALE');
         const model = await modelFor(user, request.modelId);
-        const response = await (deps.callModel || callModelTextWithBudget)({ modelCfg: model, user, messages: planner.messages(document, request.scope, request.slideId, request.instruction), source: 'presentation_storyline', taskId: id, maxTokens: 12000, maxOutputTokensCap: 12000, jsonObject: true, signal });
+        const response = await (deps.callModel || callModelTextWithBudget)({ modelCfg: model, user, messages: planner.messages(document, request.scope, request.slideId, request.instruction), source: 'presentation_storyline', taskId: id, maxTokens: 12000, maxOutputTokensCap: 12000, jsonObject: true, signal, thinkingEffort: request.thinkingEffort || '' });
         signal.throwIfAborted();
         requireCompleteModelReply(response);
         const latest = await accessible(user, presentationId);
@@ -61,6 +61,7 @@ async function start(user, presentationId, input) {
     if (scope === 'page' && !document.content.slides.some(slide => slide.id === input.slideId && slide.review?.status !== 'approved')) throw presentationError('所选页面不存在或已批准，请先解除批准。');
     await modelFor(user, input.modelId);
     const request = { presentationId, scope, slideId: scope === 'page' ? input.slideId : '', instruction: input.instruction || '', modelId: input.modelId,
+        ...(typeof input.thinkingEffort === 'string' && input.thinkingEffort ? { thinkingEffort: input.thinkingEffort } : {}),
         contentDigest: computePresentationDigest(document.content), baseVersion: Number(document.version) };
     const task = await repository.create(user, request, client => store.createToolTaskStore({ queryOne: client.queryOne, execute: client.execute })
         .create({ user, toolName: repository.TOOL, inputRequest: request, ttlMs: 30 * 60 * 1000 }));

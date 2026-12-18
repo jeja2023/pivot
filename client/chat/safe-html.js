@@ -13,11 +13,14 @@ let PivotSafeHtml;
         ADD_ATTR: ['class', 'open', 'type', 'title', 'aria-label', 'encoding', 'display', 'viewBox', 'd', 'xmlns', 'src', 'alt', 'href', 'target', 'rel']
     });
 
-    // 仅允许显式传入 WHOLE_DOCUMENT（如隔离 iframe 静态预览）时保留 <style>；
-    // 主文档内所有 Markdown/消息渲染必须剥离 <style>，防止模型输出污染全站样式。
-    const sanitizeOptions = options => {
-        const merged = { ...MARKDOWN_SAFE_OPTIONS, ...options };
-        if (!merged.WHOLE_DOCUMENT) {
+    // 仅允许显式传入 WHOLE_DOCUMENT（如隔离 iframe 静态预览）或 allowStyle（如隔离 SVG 图片文档）
+    // 且仅限 sanitizeHtml() 返回字符串时保留 <style>；
+    // 主文档内所有 Markdown/消息渲染（含 setHtml/prependHtml/appendHtml）必须剥离 <style>，防止模型输出污染全站样式。
+    const sanitizeOptions = (options = {}, { allowIsolatedStyle = false } = {}) => {
+        const { allowStyle, ...rest } = options || {};
+        const merged = { ...MARKDOWN_SAFE_OPTIONS, ...rest };
+        const keepStyle = allowIsolatedStyle && (Boolean(merged.WHOLE_DOCUMENT) || Boolean(allowStyle));
+        if (!keepStyle) {
             const forbid = Array.isArray(merged.FORBID_TAGS) ? merged.FORBID_TAGS : [];
             if (!forbid.includes('style')) merged.FORBID_TAGS = [...forbid, 'style'];
         }
@@ -35,7 +38,7 @@ let PivotSafeHtml;
     const sanitizeHtml = (html, options = {}) => {
         const raw = String(html ?? '');
         if (!window.DOMPurify) return escapeHtml(raw);
-        return DOMPurify.sanitize(raw, sanitizeOptions(options));
+        return DOMPurify.sanitize(raw, sanitizeOptions(options, { allowIsolatedStyle: true }));
     };
 
     function createContextElement(element) {

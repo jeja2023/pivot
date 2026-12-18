@@ -1,6 +1,7 @@
 const { trackModelRequest, adminStop } = require('./model-request-monitor');
 const { estimateTokens } = require('../llm');
-const { recordModelTokenUsage } = require('./models');
+const { recordModelTokenUsage, resolveEffectiveThinkingState, buildThinkingEffortPayload } = require('./models');
+const { getScopedThinkingEffort } = require('./thinking-effort-context');
 const {
     acquireModelCapacity,
     recordModelFailure,
@@ -32,10 +33,18 @@ function rejectsJsonObject(error) {
  * 确保上下文预算、并发槽位、模型端点和用量记录保持一致。
  */
 async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai', taskId, background = false, maxTokens = null, maxOutputTokensCap = 0,
-    temperature = 0.2, signal = null, jsonObject = false, allowVideo = false }) {
+    temperature = 0.2, signal = null, jsonObject = false, allowVideo = false, thinkingEffort = '' }) {
     if (!modelCfg || modelCfg.secret_error) {
         throw new Error(modelCfg?.secret_error || '未找到可用模型。');
     }
+    const requestedEffort = thinkingEffort || getScopedThinkingEffort();
+    const effectiveThinking = resolveEffectiveThinkingState(modelCfg, requestedEffort);
+    const disableThinking = requestedEffort ? effectiveThinking.disableChatThinking : shouldDisableThinking(modelCfg);
+    const thinkingPayload = requestedEffort
+        ? (effectiveThinking.enabled
+            ? (effectiveThinking.effort ? buildThinkingEffortPayload(modelCfg, effectiveThinking.effort) : {})
+            : (effectiveThinking.disableChatThinking ? buildThinkingControlPayload(modelCfg) : {}))
+        : buildThinkingControlPayload(modelCfg);
     const requestedOutputTokens = Math.max(1, Number.parseInt(maxTokens, 10) || Number(modelCfg.max_tokens) || 1200);
     const outputTokens = Math.min(requestedOutputTokens, Number(modelCfg.max_tokens) > 0 ? Number(modelCfg.max_tokens) : Infinity,
         maxOutputTokensCap > 0 ? Number.parseInt(maxOutputTokensCap, 10) : Infinity);
@@ -44,7 +53,7 @@ async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai'
         ? coalesceSystemMessages(messages)
         : messages;
     const fitted = fitMessagesToContextBudget(orderedInputMessages, modelCfg, { maxOutputTokens: outputTokens });
-    const payloadMessages = shouldDisableThinking(modelCfg) ? applyNoThinkSoftSwitch(fitted.messages) : fitted.messages;
+    const payloadMessages = disableThinking ? applyNoThinkSoftSwitch(fitted.messages) : fitted.messages;
     const monitored = trackModelRequest(modelCfg, { user, signal, source, taskId, background });
     signal = monitored.signal;
     let releaseCapacity;
@@ -64,7 +73,7 @@ async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai'
                 stream: false,
                 temperature,
                 max_tokens: outputTokens,
-                ...buildThinkingControlPayload(modelCfg)
+                ...thinkingPayload
             },
             headers: buildModelHeaders(modelCfg),
             stream: false,

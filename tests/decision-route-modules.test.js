@@ -2,7 +2,7 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { registerDecisionObservabilityRoutes } = require('../server/routes/decision-observability-routes');
 const { registerAgentRoutingRoutes } = require('../server/routes/agent-routing-routes');
-const { persistFinalChatResponse } = require('../server/services/chat-decision-outcomes');
+const { persistFinalChatResponse } = require('../server/services/chat-response-persistence');
 
 function createRouterRecorder() {
     const routes = [];
@@ -14,12 +14,11 @@ function createRouterRecorder() {
     };
 }
 
-test('学习管理端点在认证和管理权限校验后返回 410，在线诊断与纠偏接口保留', () => {
+test('历史决策和学习接口鉴权后返回 410，偏好接口保留', () => {
     const router = createRouterRecorder();
     const noop = async () => ({});
     registerDecisionObservabilityRoutes(router, {
         authMiddleware: (_req, _res, next) => next(), adminMiddleware: (_req, _res, next) => next(), logAction() {},
-        getDecisionOperationalMetrics: noop, recordVerifiedDecisionOutcome: noop, listUserDecisionFeedback: noop, reviewUserDecisionFeedback: noop,
         listDecisionPreferences: noop, saveDecisionPreference: noop
     });
     const endpoints = new Set(router.routes.map(route => route.method + ' ' + route.path));
@@ -33,12 +32,16 @@ test('学习管理端点在认证和管理权限校验后返回 410，在线诊�
     assert.equal(endpoints.has('post /observability/decision-feedback/:id/review'), true);
     assert.equal(endpoints.has('post /observability/decision-models/:id/activate'), true);
     assert.equal(endpoints.has('post /observability/decision-models/:id/rollback'), true);
-    for (const route of router.routes.filter(route => /decision-(?:evaluation|models|policy-artifacts|readiness|maintenance|learning)/.test(route.path))) {
+    assert.ok(endpoints.has('get /observability/decision-preferences'));
+    assert.ok(endpoints.has('put /observability/decision-preferences'));
+    assert.ok(endpoints.has('get /observability/decision-metrics'));
+    assert.ok(endpoints.has('post /observability/decision-outcomes'));
+    for (const route of router.routes.filter(route => !route.path.endsWith('decision-preferences'))) {
         assert.equal(route.handlers.length, 3);
         const response = { statusCode: 0, status(code) { this.statusCode = code; return this; }, json(body) { this.body = body; } };
         route.handlers[2]({}, response);
         assert.equal(response.statusCode, 410, route.path);
-        assert.equal(response.body.code, 'DECISION_LEARNING_RETIRED');
+        assert.equal(response.body.code, /decision-(?:feedback|failures|metrics|outcomes)/.test(route.path) ? 'DECISION_HISTORY_RETIRED' : 'DECISION_LEARNING_RETIRED');
     }
 });
 
@@ -53,7 +56,7 @@ test('Agent 路由模块保留受控工具目录与工作流推荐端点', () =>
     ]);
 });
 
-test('最终回复持久化保留模型用量与路由审计元数据', async () => {
+test('最终回复持久化保留模型用量与路由摘要并跳过旧决策标识', async () => {
     let persistedOptions = null;
     const routePlan = {
         mode: 'auto', shadow: false, rag: { action: 'retrieve' }, tools: { action: 'skip' },
@@ -66,6 +69,7 @@ test('最终回复持久化保留模型用量与路由审计元数据', async ()
         routePlan, providerUsage: { prompt_tokens: 7 }
     });
     assert.equal(result.assistantMessageId, 55);
+    assert.equal('decisions' in persistedOptions.routeMetadata, false);
     assert.equal(routePlan.providerUsage.prompt_tokens, 7);
     assert.equal(persistedOptions.routeMetadata.rag.action, 'retrieve');
 });

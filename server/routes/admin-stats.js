@@ -12,7 +12,6 @@ const { getMaintenanceStatus } = require('../services/maintenance');
 const { getDeploymentProfile } = require('../services/deployment-profile');
 const { getRagOperationsOverview } = require('../services/rag-operations-observability');
 const { getChatRouteMetricBuckets } = require('../services/chat-route-observability');
-const { getDecisionOperationalMetrics, recordVerifiedDecisionOutcome, listUserDecisionFeedback, reviewUserDecisionFeedback } = require('../services/decision-observability');
 const { listDecisionPreferences, saveDecisionPreference } = require('../services/decision-preferences');
 const { registerDecisionObservabilityRoutes } = require('./decision-observability-routes');
 const {
@@ -300,7 +299,6 @@ function createAdminStatsRouter({
 
     registerDecisionObservabilityRoutes(router, {
         authMiddleware, adminMiddleware, logAction,
-        getDecisionOperationalMetrics, recordVerifiedDecisionOutcome, listUserDecisionFeedback, reviewUserDecisionFeedback,
         listDecisionPreferences, saveDecisionPreference
     });
 

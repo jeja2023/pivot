@@ -517,6 +517,8 @@
         // 仅开放 allow-scripts，严禁加 allow-same-origin，隔绝主页面 DOM、Cookie、登录态与接口访问；
         // 通过独立沙箱宿主页获得隔离 CSP，避免受主聊天页严格 nonce CSP 拦截或放宽主页面策略。
         frame.setAttribute('sandbox', 'allow-scripts');
+        window.Pivot.moduleApi('chat.sandboxDelivery').bindFrame(frame, token, () =>
+            current(card, state) && state.mode === 'sandbox' && state.frame === frame && state.sandboxToken === token);
         frame.setAttribute('referrerpolicy', 'no-referrer');
         frame.src = `/common/sandbox-runner.html#${encodeURIComponent(token)}`;
 
@@ -560,7 +562,11 @@
                 const libText = packaged.inlinedLibraries.length
                     ? `（已内联 ${packaged.inlinedLibraries.join('、')}）`
                     : '';
-                toast(`已生成可离线独立运行的 HTML 文件${libText}。`, 'success');
+                if (packaged.unmappedExternalUrls?.length) {
+                    toast(`已下载 HTML 文件，仍有 ${packaged.unmappedExternalUrls.length} 个外部引用未内联，请检查源码。`, 'warning');
+                } else {
+                    toast(`已生成离线 HTML 文件${libText}。`, 'success');
+                }
             }
         } catch (error) {
             const toast = window.Pivot?.legacy?.showToast;

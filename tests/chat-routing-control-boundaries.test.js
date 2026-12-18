@@ -22,7 +22,7 @@ test('短附件直答前先撤销活动任务来源，关闭自动执行也不�
         const result = await decideAutomaticChatExecution({ ...base, modelContent: attached(instruction) }, {
             getConversationTasks: async () => [{ id: 'owned', status: 'running', active: true }],
             updateMetadata: async (_id, patch) => { metadata = patch(metadata); order.push('scope'); },
-            sendAgentControlMessage: async () => { order.push('control'); }, recordChatRouteCorrection: async () => [],
+            sendAgentControlMessage: async () => { order.push('control'); },
             resolveChatIntent: input => {
                 assert.equal(metadata.capabilityConstraints[flag], true);
                 order.push('answer');

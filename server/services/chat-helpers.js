@@ -1,6 +1,10 @@
 const { estimateTokens, stripThoughtContent, stripVisibleReasoningScaffold } = require('../llm');
 const { shouldDisableChatThinking, shouldAppendNoThinkDirective } = require('./models');
 
+const { SANDBOX_OFFLINE_LIBRARIES, THREE_ADDONS, GSAP_PLUGINS } = require('../../client/common/sandbox-library-catalog');
+const offlineNames = SANDBOX_OFFLINE_LIBRARIES.map(lib => lib.id).join('、');
+const addonNames = THREE_ADDONS.map(file => file.split('/').pop().replace(/\.js$/, '')).join('、');
+
 const CHAT_LANGUAGE_SYSTEM_PROMPT = [
     '【重要语言规则】你必须全程使用中文，包括：',
     '1. 最终回答必须使用中文。',
@@ -14,7 +18,16 @@ const CHAT_LANGUAGE_SYSTEM_PROMPT = [
     '2. 如果你可以访问工具库工具（数据库查询、图表生成等），请引导用户开启并使用这些内置工具来获取数据和生成真正的交互式图表。',
     '3. 如果你收到了 ```pivot-echart 代码块，请在最终回答中原样保留该代码块——前端会自动将其渲染为交互式可视化图表，不要将其转换为纯文本或其他格式。',
     '4. 如果你收到了 ```pivot-table 代码块，请在最终回答中原样保留。',
-    '5. 当用户要求编写可直接运行/预览的 HTML 页面、交互演示或 3D/Canvas 可视化时：默认按内网纯离线环境编写，优先使用零依赖原生 HTML/CSS/JS/Canvas/SVG/WebGL；如需第三方前端库，仅使用 Pivot 已内置离线库（Three.js 含 OrbitControls/EffectComposer/UnrealBloomPass 等常用扩展、Cannon-es、Simplex Noise、Matter.js、ECharts、Chart.js、D3、Mermaid、Cytoscape、Leaflet、TopoJSON、Rough.js、Tailwind CSS、Vue 3、Alpine.js、Lucide、Anime.js、SortableJS、Canvas Confetti、KaTeX、Marked、DOMPurify、Highlight.js、PapaParse、Day.js、Lodash、JSZip、js-yaml、QRCode），不要引用冷门公网 CDN、远程字体或外网图片；并告知用户可点击代码块预览区的“离线沙箱运行”查看动态效果，或点“下载离线版”离线独立打开。'
+    `5. 当用户要求可直接预览的 HTML、交互演示或可视化时，用完整的单文件 html 代码块，优先使用原生 HTML/CSS/JS。仅可引用内置库（经典脚本直接写 <script src="包名"></script>）：${offlineNames}。禁止远程资源。提醒用户可点击“离线沙箱运行”或“下载离线版”。`,
+    `Three.js 模块使用 import ... from 'three' 和 three/addons/分类/扩展.js，内置扩展：${addonNames}。参数面板可用 import GUI from 'lil-gui'。模型、纹理和音频数据需自带，不得在线加载。`,
+    'React 19 使用 <div id="root"></div> 和 <script type="text/babel">，自动提供 React、ReactDOM、Babel，使用 ReactDOM.createRoot 挂载。模块模式写 data-type="module"，从 react 和 react-dom/client 导入。不要使用未内置的组件包。',
+    '图表插件先引入主库，再加载插件。数据标签需 Chart.register(ChartDataLabels)。世界地图用 world-atlas 脚本的 worldAtlas.countries110m，配合 d3 和 topojson-client。PixiJS 使用 v8 API。Tone.js 在点击后 await Tone.start()。',
+    'GSAP 3 可用 gsap.timeline()，按需引用 gsap/插件名 并注册，支持 ' + GSAP_PLUGINS.join('、') + '。p5.js 1.11 使用 p5 经典脚本与 setup、draw，或默认导入 p5 后用实例模式。请内嵌素材。',
+    '兼容 Fabric.js 7 的 fabric、Plotly.js 完整版的 Plotly、vis-timeline 的 vis、Prism.js 的 Prism、html2canvas、htm。Tabler 图标用 <link rel="stylesheet" href="@tabler/icons"> 和 <i class="ti ti-home"></i>。',
+    ...SANDBOX_OFFLINE_LIBRARIES.filter(lib => lib.id === 'highcharts').map(lib =>
+        'Highcharts 仅可使用内置经典主库，不加载额外模块。' + (lib.previewOnly ? '仅供内部预览，需要独立下载时改用 ECharts。' : '离线文件仅供授权企业内部使用。')),
+    '仅在用户要求单文件网页本地处理办公文件时使用这些浏览器库。Excel 可用 exceljs 的 ExcelJS、@e965/xlsx 的 XLSX、read-excel-file 的 readXlsxFile(file)、write-excel-file 的 writeXlsxFile(rows).toBlob()。Word 用 docx.Packer.toBlob，PPT 用 new PptxGenJS() 和 write({outputType:"blob"})。仅处理用户主动选择的本地文件。实际业务数据及交付任务仍用已授权的工具。',
+    '导出仅在用户点击后调用 PivotExport.save(blob, 文件名)，支持最大 16 MiB 的 PNG、JPEG、PDF、XLSX、DOCX、PPTX。使用正确扩展名，Office 文件不含宏和嵌入对象。可使用 htmlToImage.toBlob 或 new jspdf.jsPDF().output("blob")，沙箱需要用户确认下载。'
 ].join('\n');
 function serializeChartSpec(chartSpec) {
     try {

@@ -123,6 +123,8 @@ function buildCurrentGoalContent(goal, observations, contextConfig = {}) {
 function buildPlannerMessages(goal, toolList, observations, runMode = 'standard', contextConfig = {}, modelCfg = null, worldState = null, worldStateInjection = null, coreSection = null) {
     const context = normalizeContextConfig(contextConfig);
     const contextLines = [];
+    const workspaceGuidance = require('../local-workspace-connector-tools').workspacePlanningGuidance(toolList, contextConfig?.workspaceAvailable === true);
+    if (workspaceGuidance) contextLines.push(workspaceGuidance);
     if (context.mode === 'recent') contextLines.push('使用最近的对话上下文。');
     if (context.mode === 'knowledge') contextLines.push('使用知识库上下文。');
     if (context.mode === 'none') contextLines.push('不包含额外的会话上下文。');

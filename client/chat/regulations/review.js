@@ -41,6 +41,7 @@
         PivotSafeHtml.setHtml(select, models.map(model => `<option value="${view.esc(model.id)}">${view.esc(model.name || model.model_name)}</option>`).join('') || '<option value="">暂无可用模型</option>');
         if (models.some(model => String(model.id) === String(defaultModelId))) select.value = String(defaultModelId);
         select.disabled = models.length === 0;
+        window.Pivot.legacy.PivotAppModels?.attachThinkingControl?.('policy-review', select, models);
     }
     function poll() {
         clearTimeout(state.timer);
@@ -133,9 +134,10 @@
         const model = byId('policy-review-model');
         if (model.disabled || !model.value) return message('请选择当前账号可用的执行模型。');
         const text = byId('policy-review-material-text').value.trim();
+        const thinkingEffort = window.Pivot.legacy.PivotAppModels?.getSelectedThinkingEffort?.('policy-review', model) || undefined;
         const body = {
             title: byId('policy-review-report-title').value, asOf: byId('policy-review-date').value, scope: byId('policy-review-scope').value,
-            documentIds: [...state.selected.keys()], materialIds: state.materials.map(item => item.id), materials: text ? [{ title: byId('policy-review-material-title').value, text }] : [], modelId: model.value
+            documentIds: [...state.selected.keys()], materialIds: state.materials.map(item => item.id), materials: text ? [{ title: byId('policy-review-material-title').value, text }] : [], modelId: model.value, thinkingEffort
         };
         const fingerprint = JSON.stringify(body);
         if (state.fingerprint !== fingerprint) { state.fingerprint = fingerprint; state.requestKey = window.crypto.randomUUID(); }

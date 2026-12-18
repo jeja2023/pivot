@@ -583,26 +583,24 @@ function cancelMonitorSummaryLoad() {
     window.Pivot.moduleApi('settings.modelRequests', {})?.clear?.();
     const controller = monitorSummaryLoadController;
     controller?.abort();
-    window.Pivot.moduleApi('settings.monitorDashboard')?.cancelQualityLoad?.();
     monitorSummaryLoadController = null;
     monitorSummaryLoadPromise = null;
 }
 
 const refreshMonitorSummary = function(options = {}) {
-    const quality = window.Pivot.moduleApi('settings.quality')?.getSection?.('monitor') === 'quality';
-    return Promise.all([loadMonitorSummary({ ...options, force: true }), quality ? window.Pivot.moduleApi('settings.monitorDashboard').loadQuality() : null]);
+    return loadMonitorSummary({ ...options, force: true });
 };
 
 function scheduleMonitorRefresh() {
     clearMonitorRefreshTimer();
     const isSettingsActive = document.body?.dataset?.activeWorkspace === 'settings';
     const monitorTab = document.getElementById('tab-content-monitor');
-    const visible = isSettingsActive && monitorTab && !monitorTab.classList.contains('hidden') && window.Pivot.moduleApi('settings.quality')?.getSection?.('monitor') !== 'quality';
+    const visible = isSettingsActive && monitorTab && !monitorTab.classList.contains('hidden');
     const enabled = document.getElementById('monitor-auto-refresh')?.checked;
     if (visible && enabled) {
         monitorTimer = setTimeout(() => {
             const stillActive = document.body?.dataset?.activeWorkspace === 'settings';
-            const stillVisible = stillActive && !document.getElementById('tab-content-monitor')?.classList.contains('hidden') && window.Pivot.moduleApi('settings.quality')?.getSection?.('monitor') !== 'quality';
+            const stillVisible = stillActive && !document.getElementById('tab-content-monitor')?.classList.contains('hidden');
             if (stillVisible) {
                 loadMonitorSummary();
             }

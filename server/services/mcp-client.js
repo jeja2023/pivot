@@ -34,7 +34,7 @@ const {
     listConnectorDevices
 } = require('./agent-local-connector');
 const { localBrowserToolDefinitions } = require('./local-browser-connector-tools');
-const { localWorkspaceToolDefinitions } = require('./local-workspace-connector-tools');
+const { localWorkspaceToolDefinitions, requiresWorkspaceGrant } = require('./local-workspace-connector-tools');
 const { localDesktopControlToolDefinitions } = require('./local-desktop-control-tools');
 const { isSuperAdmin } = require('../permissions');
 const {
@@ -157,7 +157,7 @@ async function listPersistentLocalConnectorTools(user) {
     });
     localWorkspaceToolDefinitions().forEach(tool => {
         if (!workspaceDevices.length) return;
-        const mutating = ['workspace.patch', 'workspace.install', 'workspace.test', 'workspace.git_worktree', 'workspace.git_worktree_remove', 'workspace.git_merge', 'workspace.git_abort_merge', 'workspace.git_commit', 'workspace.git_push', 'workspace.git_pr'].includes(tool.name);
+        const mutating = requiresWorkspaceGrant(tool.name);
         const catalog = workspaceDevices.map(device => `${device.deviceName} [${device.deviceId}]：${device.grants.local_workspace?.label || 'Git 工作区'}`).join('；');
         tools.push(presentMcpTool({
             serverId: LOCAL_MCP_SERVER_ID,
@@ -176,6 +176,7 @@ async function listPersistentLocalConnectorTools(user) {
             idempotent: !mutating,
             concurrency: mutating ? 'exclusive' : 'read',
             localWorkspaceConnector: true,
+            ...(tool.name === 'workspace.git_worktree' ? { timeout: { default_seconds: 360, max_seconds: 600 } } : {}),
             localDevice: { online: true, devices: workspaceDevices.map(device => ({ deviceId: device.deviceId, deviceName: device.deviceName, grants: { local_workspace: device.grants.local_workspace } })) }
         }));
     });

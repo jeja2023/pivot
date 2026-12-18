@@ -5,8 +5,6 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { queryOne, query, execute } = require('../server/db/client');
 const { createChatFixture, startChatRouteServer, startFakeUpstream, writeSseChunks, postChat } = require('./security-chat/chat-route-harness');
-const { getDecisionFailureDetails } = require('../server/services/decision-failure-details');
-const { flushPendingDecisionObservability } = require('../server/services/decision-observability');
 const { recordModelTokenUsage } = require('../server/services/models');
 const { decideAutomaticChatExecution } = require('../server/services/chat-auto-execution-handler');
 
@@ -86,7 +84,7 @@ test('行内代码和围栏代码仅用于解释，独立撤销指令才修改�
         await send('不要联网。');
         assert.equal((await scope()).excludeWeb, true);
         assert.deepEqual((await query('SELECT message_type FROM agent_control_messages WHERE to_run_id = ?', [runId])).map(row => row.message_type), ['steer']);
-    } finally { await server.close(); await upstream.close(); await flushPendingDecisionObservability(); fixture.cleanup(); }
+    } finally { await server.close(); await upstream.close(); fixture.cleanup(); }
 });
 
 test('影子判断成功或故障都保留用户显式检索，真实来源排除优先', async () => {
@@ -129,42 +127,29 @@ test('影子判断成功或故障都保留用户显式检索，真实来源排�
     } finally {
         if (originalMode === undefined) delete process.env.PIVOT_CHAT_INTENT_MODE; else process.env.PIVOT_CHAT_INTENT_MODE = originalMode;
         if (originalRouteShadow === undefined) delete process.env.PIVOT_CHAT_ROUTE_SHADOW_MODE; else process.env.PIVOT_CHAT_ROUTE_SHADOW_MODE = originalRouteShadow;
-        await isolated.close(); await server.close(); await upstream.close(); await flushPendingDecisionObservability(); fixture.cleanup();
+        await isolated.close(); await server.close(); await upstream.close(); fixture.cleanup();
     }
 });
 
-test('同轮的意图与下一步审计使用可信租户，历史读取超时只登记一条脱敏错误', async () => {
+test('无决策表时仍可执行对话，历史读取超时保留阶段及耗时', async () => {
     const upstream = await startFakeUpstream({ handler: (req, res) => replyToChat(req, res, { intent: { ...directIntent, routing: { knowledge: 'required', tools: 'none' } } }) });
     const fixture = createChatFixture({ prefix: 'route_tenant', upstreamUrl: upstream.url });
     const server = await startChatRouteServer({ fixture, agentExecutionEnabled: true });
-    const slug = randomUUID();
-    const org = await queryOne("INSERT INTO organizations (name,slug,status) VALUES ('合成组织',?,'active') RETURNING id", [slug]);
-    const team = await queryOne("INSERT INTO teams (organization_id,name,slug,status) VALUES (?,'合成团队',?,'active') RETURNING id", [org.id, slug]);
     try {
-        await execute("INSERT INTO team_members (team_id,user_id,role,status) VALUES (?,?,'member','active')", [team.id, fixture.userId]);
         const response = await postChat(server.port, { sessionId: fixture.sessionId, modelId: fixture.modelId, content: '请查询公司内部审核制度。', ragPreference: 'auto' });
         assert.equal(response.errorEvent, undefined);
-        await flushPendingDecisionObservability();
-        const before = await query('SELECT scenario,tenant_id FROM decision_records WHERE user_id = ? AND session_id = ?', [fixture.userId, fixture.sessionId]);
-        assert.equal(before.filter(row => row.scenario === 'chat.execution').length, 1);
-        assert.ok(before.some(row => row.scenario === 'chat.next_step'));
-        assert.ok(before.every(row => Number(row.tenant_id) === Number(org.id)));
+
         const decision = await decideAutomaticChatExecution({ user: fixture.user, userId: fixture.userId, sessionId: fixture.sessionId,
             agentExecutionAllowed: true, autoExecutionEnabled: true,
             modelContent: '请核对合成资料中的交付明细。', sessionsRepository: { listMessages: () => new Promise(() => {}) }
         }, { config: { mode: 'active', rolloutPercent: 100, timeoutMs: 120 } });
         assert.equal(decision.failureStage, 'history');
         assert.equal(decision.textOnlyFallback, true);
-        await flushPendingDecisionObservability();
-        const details = await getDecisionFailureDetails({ kind: 'provider', limit: 100 });
-        const events = details.items.filter(item => item.decisionId === decision.decisionId);
-        assert.equal(events.length, 1);
-        assert.equal(events[0].reasonCode, 'intent_timeout');
-        assert.equal(events[0].failureStage, 'history');
-        assert.ok(events[0].timing.historyMs > 0);
-        assert.equal(JSON.stringify(events).includes('合成资料中的交付明细'), false);
+
+        assert.equal(decision.failureCode, 'intent_timeout');
+        assert.equal('decisionId' in decision, false);
+        assert.ok(decision.timing.stages.history > 0);
     } finally {
         await server.close(); await upstream.close(); fixture.cleanup();
-        await execute('DELETE FROM organizations WHERE id = ?', [org.id]);
     }
 });

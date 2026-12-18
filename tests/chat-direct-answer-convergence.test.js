@@ -247,7 +247,7 @@ test('关闭路由或开启观察模式时，聊天能力、显式任务与旧�
     }
 });
 
-test('对话指标返回接口实际采用的统计范围和天数', async () => {
+test('原对话执行统计在鉴权后统一返回停用提示', async () => {
     const { registerChatAuxiliaryRoutes } = require('../server/routes/chat/auxiliary');
     const router = express.Router();
     const app = express();
@@ -261,13 +261,11 @@ test('对话指标返回接口实际采用的统计范围和天数', async () =>
     const server = await listen(app);
     try {
         const manager = await requestJson(server.port, 'GET', '/api/chat/execution-metrics?scope=organization');
-        assert.equal(manager.status, 200);
-        assert.equal(manager.body.scope, 'self');
-        assert.equal(manager.body.days, 30);
+        assert.equal(manager.status, 410);
+        assert.equal(manager.body.code, 'DECISION_HISTORY_RETIRED');
         const admin = await requestJson(server.port, 'GET', '/api/chat/execution-metrics?scope=organization&testSuper=yes&days=200');
-        assert.equal(admin.status, 200);
-        assert.equal(admin.body.scope, 'organization');
-        assert.equal(admin.body.days, 90);
+        assert.equal(admin.status, 410);
+        assert.equal(admin.body.code, 'DECISION_HISTORY_RETIRED');
     } finally {
         await server.close();
     }

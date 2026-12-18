@@ -240,11 +240,7 @@ async function persistAgentRunChatResult(runId) {
             content,
             modelId,
             tokenCount,
-            agentRunId: run.id,
-            routeMetadata: metadata.automaticExecution?.decisionId ? JSON.stringify({ decisions: [{
-                decisionId: metadata.automaticExecution.decisionId, scenario: 'chat.execution', selectedActionId: 'agent_run',
-                allowedActionIds: ['direct_answer','plan_only','agent_run','continue_run','clarify']
-            }] }) : null
+            agentRunId: run.id
         });
     } catch (error) {
         // Two terminal callbacks can race before either metadata marker is visible.

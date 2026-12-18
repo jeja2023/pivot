@@ -32,6 +32,14 @@
 | Transformers | FunASR 模型运行依赖 | Apache-2.0 |
 | SeACo Paraformer、流式 Paraformer、CT-Transformer 标点模型 | 管理员离线导入的中文识别与标点权重 | Apache-2.0 |
 | 内网离线 HTML 沙箱前端库集合（Three.js 0.187.0、Chart.js 4.6.3、D3 7.9.2、Vue 3.5.47、Alpine.js 3.17.6、Tailwind CSS Browser 4.3.5、Lucide 1.88.0、Anime.js 5.0.0、Matter.js 0.20.0、Cannon-es 0.20.0、Simplex Noise 4.0.3、Leaflet 1.9.4、Cytoscape 3.34.4、Rough.js 4.6.6、SortableJS 1.15.7、PapaParse 5.7.1、Canvas Confetti 1.9.4、TopoJSON Client 3.1.0、QRCode Generator 2.0.4、Day.js 1.11.23、Lodash 4.18.1、JSZip 3.10.1、js-yaml 5.4.1） | 对话与产物离线交互沙箱的本地前端运行时（含 Three.js 常用扩展） | MIT / ISC / BSD-2-Clause（JSZip 双许可选择 MIT 分支），完整许可与摘要见 `client/common/vendor/sandbox/` |
+| 沙箱画板、三维控制及图表插件 | Konva 10.9.1、PixiJS 8.23.0、lil-gui 0.17.0、Chart.js DataLabels 2.2.0、Annotation 3.1.0、ECharts GL 2.1.0、ECharts WordCloud 2.1.0 | MIT、ISC、BSD。ECharts GL 的包元数据声明 MIT，随包 LICENSE 为 BSD-3-Clause，保留原文。lil-gui 和 EXRLoader 随 Three.js 分发，另附 fflate、TinyEXR、OpenEXR 及 wordcloud2.js 声明。 |
+| 沙箱 JSX、数学及地图 | React 和 ReactDOM 19.3.1、Babel Standalone 7.29.20、Math.js 15.3.0、World Atlas 2.0.2 的 countries-110m | MIT、Apache-2.0、ISC。世界边界数据源自 Natural Earth，仅供示意。 |
+| 沙箱交互及文件导出 | Tone.js 15.1.22、FullCalendar 标准版 6.1.22、html-to-image 1.11.13、jsPDF 4.2.1 | MIT。版本、发行文件摘要和附带声明见 `client/common/vendor/sandbox/provenance.json` 及 `LICENSES.txt`。 |
+| 沙箱绘图、时间轴、截图与代码兼容 | Fabric.js 7.4.0、Prism.js 1.30.0、Tabler Icons 3.59.0、html2canvas 1.4.1、vis-timeline 8.6.0、Plotly.js 4.3.1、htm 3.1.1 | MIT、Apache-2.0。vis-timeline 在 Apache-2.0 与 MIT 中选择 MIT，Tabler Icons 的本地 SVG 路径用于生成图标遮罩。 |
+| 沙箱 Office 文件 | ExcelJS 4.4.0、read-excel-file 9.3.29、write-excel-file 4.1.18、@e965/xlsx 0.20.3、docx 9.7.1、PptxGenJS 4.0.1、FileSaver.js 2.0.5 | MIT、Apache-2.0，附带组件许可见沙箱 LICENSES.txt。saxes 的 ISC 声明见 [saxes-ISC.txt](saxes-ISC.txt)。 |
+| GSAP 3.15.1 及所列 16 个插件 | 内网 HTML 页动画与交互 | [GSAP 标准免费许可](https://gsap.com/community/standard-license/)，保留版权和专有声明。许可对特定与 Webflow 竞争的无代码动画构建工具有限制。 |
+| p5.js 1.11.13 | 创意编程与画布 | [LGPL-2.1](https://p5js.org/copyright/)，完整许可及可读库代码保留在 [p5.js](../../client/common/vendor/sandbox/p5/p5.js) 和模块入口内。2026-12-18 的改动内置语言包、取消远程翻译请求并提供模块导出，允许替换库。详见[对应上游源码与构建脚本](https://github.com/processing/p5.js/tree/d38a1e3b0f91bae070a0ad26258315198960ca0d)。 |
+| Highcharts 可选主库 | 仅在获授权的企业内网部署启用 | [Highsoft 授权协议](https://shop.highcharts.com/license)。默认构建不含此库。部署方核对产品、发行版本、使用与内部离线分发范围。 |
 
 libvips 以动态链接库形式与应用分发；用户可以替换该动态库。项目未修改 libvips 本身。有关源代码和许可信息，请访问组件各自的上游发布页或本发行包内的相关许可文件。
 

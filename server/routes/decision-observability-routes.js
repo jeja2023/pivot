@@ -2,10 +2,13 @@
 
 const { asyncHandler } = require('../http');
 
+function decisionHistoryRetired(_req, res) {
+    return res.status(410).json({ code: 'DECISION_HISTORY_RETIRED', error: '历史决策记录与复核已停用，请刷新页面。' });
+}
+
 function registerDecisionObservabilityRoutes(router, dependencies = {}) {
     const {
         authMiddleware, adminMiddleware, logAction,
-        getDecisionOperationalMetrics, recordVerifiedDecisionOutcome, listUserDecisionFeedback, reviewUserDecisionFeedback,
         listDecisionPreferences, saveDecisionPreference
     } = dependencies;
 
@@ -36,39 +39,12 @@ function registerDecisionObservabilityRoutes(router, dependencies = {}) {
         res.json({ success: true, preference });
     }));
 
-    router.get('/observability/decision-metrics', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        res.json(await getDecisionOperationalMetrics({ minutes: req.query?.minutes }));
-    }));
-    router.get('/observability/decision-failures', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        res.json(await require('../services/decision-failure-details').getDecisionFailureDetails({ kind: req.query?.kind, limit: req.query?.limit, offset: req.query?.offset }));
-    }));
-
-    router.get('/observability/decision-feedback', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        res.json({ data: await listUserDecisionFeedback({
-            reviewStatus: req.query?.reviewStatus,
-            limit: req.query?.limit
-        }) });
-    }));
-
-    router.post('/observability/decision-feedback/:id/review', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        const review = await reviewUserDecisionFeedback({
-            feedbackId: req.params.id,
-            reviewStatus: req.body?.reviewStatus,
-            reviewNote: req.body?.reviewNote,
-            reviewerId: req.user.id
-        });
-        if (!review) return res.status(409).json({ error: '反馈不存在、已核验，或建议动作已不再可用。' });
-        logAction(req, '核验用户路由反馈', `反馈ID: ${review.feedbackId}，结论: ${review.reviewStatus}`);
-        res.json({ success: true, review });
-    }));
-
-    router.post('/observability/decision-outcomes', authMiddleware, adminMiddleware, asyncHandler(async (req, res) => {
-        const outcome = await recordVerifiedDecisionOutcome({ decisionId: req.body?.decisionId, verifiedActionId: req.body?.verifiedActionId, selectedActionId: req.body?.selectedActionId, status: req.body?.status, source: 'admin' });
-        if (!outcome) return res.status(400).json({ error: '决策不存在，或核验动作不在该决策当时允许的候选中。' });
-        logAction(req, '核验业务决策结果', '决策ID: ' + outcome.decisionId + '，核验动作: ' + outcome.verifiedActionId);
-        res.status(202).json({ success: true, outcome });
-    }));
-
+    for (const path of ['decision-metrics', 'decision-failures', 'decision-feedback']) {
+        router.get('/observability/' + path, authMiddleware, adminMiddleware, decisionHistoryRetired);
+    }
+    for (const path of ['decision-feedback/:id/review', 'decision-outcomes']) {
+        router.post('/observability/' + path, authMiddleware, adminMiddleware, decisionHistoryRetired);
+    }
 }
 
-module.exports = { registerDecisionObservabilityRoutes };
+module.exports = { registerDecisionObservabilityRoutes, decisionHistoryRetired };

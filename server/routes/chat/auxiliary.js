@@ -3,8 +3,8 @@
 const { asyncHandler } = require('../../http');
 const { getAgentVoiceSession, listAgentVoiceSessions, recordAgentVoiceEvent, startAgentVoiceSession } = require('../../services/agent-voice-sessions');
 const { controlVoiceSessionAgentRun } = require('./voice-task-control');
-const { getExecutionMetrics, getTurnStatus, listResumableTurns, requestTurnStop } = require('../../repositories/chat-conversation-turns');
-const { isSuperAdmin } = require('../../permissions');
+const { getTurnStatus, listResumableTurns, requestTurnStop } = require('../../repositories/chat-conversation-turns');
+const { decisionHistoryRetired } = require('../decision-observability-routes');
 const { updateLastAssistantStats } = require('../../services/chat-messages');
 const { getChatAutoRouteConfig, getChatExecutionPolicy } = require('../../services/chat-route-config');
 
@@ -88,13 +88,7 @@ function registerChatAuxiliaryRoutes(router, {
         await updateLastAssistantStats({ sessionId, userId: req.user?.id, costTime: safeCostTime, tps: safeTps });
         res.json({ success: true });
     }));
-    router.get('/chat/execution-metrics', authMiddleware, asyncHandler(async (req, res) => {
-        const admin = req.query.scope === 'organization' && isSuperAdmin(req.user);
-        const scope = admin ? 'organization' : 'self';
-        const days = Math.max(1, Math.min(Math.trunc(Number(req.query.days) || 30), 90));
-        const rows = await getExecutionMetrics(req.user.id, { admin, days });
-        res.json({ success: true, scope, days, metrics: rows, verification: '独立核验与用户纠正分别统计，自动启动或沉默不作为成功。' });
-    }));
+    router.get('/chat/execution-metrics', authMiddleware, decisionHistoryRetired);
     router.get('/chat/voice-sessions', authMiddleware, asyncHandler(async (req, res) => {
         res.json({ success: true, sessions: await listAgentVoiceSessions(req.user, { limit: req.query.limit }) });
     }));

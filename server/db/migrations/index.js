@@ -239,7 +239,8 @@ const migrationModules = [
     require('./long-term-memory-consistency'),
     require('./workflow-publication-history'),
     require('./regulation-search-filters'),
-    require('./transcription-recovery')
+    require('./transcription-recovery'),
+    require('./decision-history-retirement')
 ];
 
 module.exports = migrationModules

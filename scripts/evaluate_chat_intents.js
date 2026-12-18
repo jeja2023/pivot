@@ -63,7 +63,7 @@ async function main() {
             const start = Date.now();
             const baseline = classifyChatAutoExecution({ prompt: item.prompt, history: item.history || [] });
             const input = { prompt: item.prompt, history: item.history || [], tasks: item.tasks || [], providedSources: item.providedSources || [], availability: item.availability || {}, user, userMessageId: 1, sessionId: 'engineering-benchmark', modelCfg: model };
-            const resolve = input => resolveChatIntent(input, { config: { mode: 'active', timeoutMs: 30000, rolloutPercent: 100 }, recordDecision() {} });
+            const resolve = input => resolveChatIntent(input, { config: { mode: 'active', timeoutMs: 30000, rolloutPercent: 100 }, resolveBusinessDecision: async () => null });
             const decision = evaluatedEntryPoint === 'handler' ? await evaluateChatIntentEntry(item, input, resolve) : await resolve(input);
             const evaluation = evaluateChatIntentCase(item, decision);
             results[jobIndex] = { id: item.id, entryPoint: evaluatedEntryPoint, expected: item.expected, expectedRouting: item.expectedRouting || null, actual: decision.action, routing: decision.routing || null, ...evaluation,

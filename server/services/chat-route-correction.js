@@ -1,8 +1,5 @@
 'use strict';
 
-const crypto = require('crypto');
-const { recordUserDecisionFeedback } = require('./decision-observability');
-const { redactRoutingText } = require('./decision-provider');
 const { currentRequestText, isPlanOnlyRequest } = require('./chat-request-constraints');
 const { getChatAutoRouteConfig } = require('./chat-route-config');
 const { getCapabilityDecision } = require('./chat-capability-decision');
@@ -45,10 +42,6 @@ function detectChatRouteCorrection(prompt = '', { includeMixed = false } = {}) {
     };
 }
 
-function parseMetadata(value) {
-    try { return typeof value === 'string' ? JSON.parse(value) : value || {}; } catch (_) { return {}; }
-}
-
 function applyAutomaticExecutionDecision(state, decision, config = getChatAutoRouteConfig()) {
     const requestScope = resolveChatRequestScope(state.modelContent, { ...state, ...(state.requestScope || {}), ...(decision.requestScope || {}) });
     decision = constrainChatDecision(decision, requestScope);
@@ -83,31 +76,4 @@ function correctionRetrievalQuery(prompt, history = []) {
     return String([...history].reverse().find(item => item.role === 'user')?.content || question).slice(0, 4000);
 }
 
-async function recordChatRouteCorrection({ correction, history = [], tasks = [], prompt, userId, sessionId, userMessageId, applied = {} }, deps = {}) {
-    const previous = [...history].reverse().find(item => item.role === 'assistant');
-    const storedDecisions = parseMetadata(previous?.route_metadata).decisions;
-    const decisions = Array.isArray(storedDecisions) ? [...storedDecisions] : [];
-    const active = tasks.filter(task => task.active);
-    if (active.length === 1 && active[0].decisionId && !decisions.some(item => item.decisionId === active[0].decisionId)) {
-        decisions.push({ decisionId: active[0].decisionId, scenario: 'chat.execution' });
-    }
-    const evidence = [];
-    for (const decision of decisions.slice(0, 8)) {
-        const correctedActionId = decision.scenario === 'chat.execution' ? correction.action
-            : decision.scenario === 'chat.tools' && correction.routeOverrides.excludeTools ? 'skip'
-            : decision.scenario === 'chat.rag' && correction.routeOverrides.excludeRag ? 'skip'
-            : decision.scenario === 'chat.rag' && correction.routeOverrides.forceRag ? 'retrieve' : null;
-        if (!correctedActionId) continue;
-        const saved = await (deps.recordUserDecisionFeedback || recordUserDecisionFeedback)({
-            decisionId: decision.decisionId, correctedActionId, userId, sessionId, reason: 'intent_mismatch',
-            note: redactRoutingText(String(prompt)).slice(0, 500),
-            naturalCorrection: { kind: correction.kind, sourceMessageId: userMessageId, priorMessageId: previous?.id || null,
-                promptHash: crypto.createHash('sha256').update(String(prompt)).digest('hex'),
-                applied: { ...applied, routeOverrides: correction.routeOverrides }, runId: active.length === 1 ? active[0].id : null }
-        });
-        if (saved) evidence.push({ id: saved.id, decisionId: saved.decisionId, reviewStatus: saved.reviewStatus });
-    }
-    return evidence;
-}
-
-module.exports = { detectChatRouteCorrection, recordChatRouteCorrection, applyAutomaticExecutionDecision, correctionRetrievalQuery };
+module.exports = { detectChatRouteCorrection, applyAutomaticExecutionDecision, correctionRetrievalQuery };

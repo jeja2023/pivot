@@ -13,7 +13,6 @@ async function evaluateChatIntentEntry(item, input, resolve) {
         updateMetadata: async () => { effects.push('restrict_task'); },
         sendAgentControlMessage: async () => { effects.push('steer_task'); },
         pauseAgentRun: async id => { effects.push('pause_task'); return { id, status: 'needs_input' }; },
-        recordChatRouteCorrection: async () => []
     });
     return { ...decision, evaluationEffects: effects };
 }

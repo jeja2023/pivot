@@ -64,7 +64,7 @@ test('不检索知识库在请求入口生效，模型与历史范围不能重�
     assert.equal(state.ragEnabled, false);
     const resolved = await resolveChatIntent({ user, sessionId: 'scope', prompt: state.modelContent, requestScope: state.requestScope,
         tasks: [], availability: { tools: [] } }, {
-        config: { mode: 'active', timeoutMs: 1000, rolloutPercent: 100 }, recordDecision() {},
+        config: { mode: 'active', timeoutMs: 1000, rolloutPercent: 100 }, resolveBusinessDecision: async () => null,
         callModelJson: async () => ({ action: 'agent_run', objective: '分析附件', requiredCapabilities: ['knowledge.search', 'network.web_search', 'conversation.read_source'],
             routing: { knowledge: 'required', tools: 'task' }, constraints: [] })
     });

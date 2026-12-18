@@ -29,7 +29,7 @@ async function latestKnowledgeScope(sessionId, userId, beforeMessageId) {
 }
 
 function decisionAudit(value = {}) {
-    const keys = ['version','action','intent','nextAction','reasonCode','failureCode','requiredCapabilities','evidenceRefs','confidence','continuationOf','conversationTaskId','decisionId','intentDecisionId','learningDecisionId','learningApplied','durationMs','modelId','modelCalls','policyVersion','structuredOutput','providerAction','contractAdjustments','providerRetries','inputContext','failureStage','intentModelId','routingModelSource','timing','usage','shadow','projectId'];
+    const keys = ['version','action','intent','nextAction','reasonCode','failureCode','requiredCapabilities','evidenceRefs','confidence','continuationOf','conversationTaskId','durationMs','modelId','modelCalls','policyVersion','structuredOutput','providerAction','contractAdjustments','providerRetries','inputContext','failureStage','intentModelId','routingModelSource','timing','usage','shadow','projectId'];
     if (value.knowledgeScope) keys.push('knowledgeScope');
     return Object.fromEntries(keys.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
 }
@@ -265,22 +265,6 @@ async function readTaskSource(runId, userId, messageId = null) {
     return source ? { ...source, requestedMessageId: requestedMessageId || null, requestedMessageFallback: Boolean(requestedMessageId && !requestedIsAllowed) } : null;
 }
 
-async function getExecutionMetrics(userId, { admin = false, days = 30 } = {}) {
-    return query(`SELECT decision->>'action' AS action, decision->>'policyVersion' AS policy_version, decision->>'reasonCode' AS reason,
-        COUNT(*)::integer AS count, AVG(COALESCE((decision->>'durationMs')::numeric,0)) AS avg_route_ms,
-        PERCENTILE_CONT(0.95) WITHIN GROUP (ORDER BY (outcome->>'firstContentMs')::numeric) AS p95_first_content_ms,
-        SUM(COALESCE((outcome->>'routerModelCalls')::integer,0))::integer AS router_model_calls,
-        SUM(COALESCE((outcome->>'totalTokens')::bigint,0)) AS total_tokens,
-        COUNT(*) FILTER (WHERE outcome->>'verified' = 'true')::integer AS verified,
-        COUNT(*) FILTER (WHERE outcome->>'status' IN ('error','failed','partial'))::integer AS failures,
-        COUNT(*) FILTER (WHERE outcome->>'learnedSkillAuto' = 'true')::integer AS experience_reuse,
-        COUNT(*) FILTER (WHERE outcome->>'correction' = 'true')::integer AS corrections
-        ,COUNT(*) FILTER (WHERE EXISTS(SELECT 1 FROM decision_outcomes o WHERE o.decision_id = t.decision->>'decisionId' AND o.event_type = 'verification' AND o.is_verified = TRUE AND o.verified_action_id <> t.decision->>'action'))::integer AS verified_route_mismatches
-        ,COUNT(*) FILTER (WHERE EXISTS(SELECT 1 FROM decision_outcomes o WHERE o.decision_id = t.decision->>'decisionId' AND o.event_type = 'verification' AND o.is_verified = TRUE))::integer AS reviewed_routes
-        FROM chat_conversation_turns t WHERE (?::boolean OR user_id = ?) AND created_at >= NOW() - (?::integer * INTERVAL '1 day')
-        GROUP BY 1,2,3 ORDER BY 1,2,3`, [admin, userId, Math.max(1, Math.min(Number(days) || 30, 90))]);
-}
-
 module.exports = { latestKnowledgeScope, claimTurn, updateTurn, updateTurnDecision, releaseTurn, renewTurn, replayTurn, getTurnStatus,
     listResumableTurns, requestTurnStop, readTurnStopRequest, lockReplySession, saveClaimedReply, listSessionTasks, findTaskContinuation, requeueWaitingTask, recordRunOutcome,
-    readyRunArtifacts, currentExecutionScope, readTaskSource, getExecutionMetrics };
+    readyRunArtifacts, currentExecutionScope, readTaskSource };

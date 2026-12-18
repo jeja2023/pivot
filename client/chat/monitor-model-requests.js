@@ -63,25 +63,72 @@
         }
     }
 
+    function headerRow() {
+        const head = document.createElement('div');
+        head.className = 'model-request-head';
+        head.setAttribute('aria-hidden', 'true');
+        for (const label of ['模型 / 发起人', '用途与标识', '当前阶段', '耗时与队列', '操作']) {
+            head.append(textNode('span', label));
+        }
+        return head;
+    }
+
     function row(item) {
         const el = document.createElement('article');
         el.className = 'model-request-row';
         const label = item.severity === 'critical' ? '超长等待' : item.severity === 'warning' ? '长时间推理' : '';
-        const cell = (title, subtitle) => {
+        const makeCol = className => {
             const box = document.createElement('div');
-            box.append(textNode('strong', title), textNode('span', subtitle));
+            box.className = className;
             el.append(box);
             return box;
         };
-        const model = cell(item.modelName || '模型编号 ' + item.modelId, who(item));
-        if (label) model.append(textNode('strong', label, item.severity === 'critical' ? 'request-critical' : 'request-warning'));
-        const ref = cell(purpose(item), item.taskId ? '任务或会话 ' + item.taskId : '请求 ' + item.id.slice(0, 8));
-        if (item.taskId) ref.append(textNode('span', '请求 ' + item.id.slice(0, 8)));
+
+        const modelCol = makeCol('model-request-col model-request-col-model');
+        const modelHead = document.createElement('div');
+        modelHead.className = 'model-request-inline';
+        const modelTitle = textNode('strong', item.modelName || '模型编号 ' + item.modelId, 'model-request-primary');
+        modelTitle.title = modelTitle.textContent;
+        modelHead.append(modelTitle);
+        if (label) modelHead.append(textNode('span', label, 'model-request-severity ' + (item.severity === 'critical' ? 'request-critical' : 'request-warning')));
+        const userEl = textNode('span', who(item), 'model-request-sub');
+        userEl.title = userEl.textContent;
+        modelCol.append(modelHead, userEl);
+
+        const refCol = makeCol('model-request-col model-request-col-ref');
+        const purposeEl = textNode('strong', purpose(item), 'model-request-primary');
+        purposeEl.title = purposeEl.textContent;
+        const shortId = '请求 ' + item.id.slice(0, 8);
+        const refDetail = item.taskId ? ('任务或会话 ' + item.taskId + ' · ' + shortId) : shortId;
+        const refEl = textNode('span', refDetail, 'model-request-sub model-request-mono');
+        refEl.title = refDetail;
+        refCol.append(purposeEl, refEl);
+
+        const stageCol = makeCol('model-request-col model-request-col-stage');
+        const isQueued = item.stage === 'global' || item.stage === 'endpoint';
+        const stageBadge = textNode('span', stages[item.stage] || '处理中', 'model-request-stage ' + (isQueued ? 'is-queued' : 'is-active'));
         const mode = item.stream == null ? '' : item.stream ? '流式 · ' : '非流式 · ';
-        cell(stages[item.stage] || '处理中', mode + (item.lastDataMs == null ? '尚未收到正文' : '距上次数据 ' + duration(item.lastDataMs)));
-        const timing = cell('推理 ' + duration(item.inferenceMs), '排队 ' + duration(item.queueMs));
-        if (queueLabels[item.queueClass]) timing.append(textNode('span', queueLabels[item.queueClass]));
-        const button = textNode('button', '停止请求', 'btn-danger-outline btn-xs');
+        const streamText = mode + (item.lastDataMs == null ? '尚未收到正文' : '距上次数据 ' + duration(item.lastDataMs));
+        const streamEl = textNode('span', streamText, 'model-request-sub');
+        streamEl.title = streamText;
+        stageCol.append(stageBadge, streamEl);
+
+        const timingCol = makeCol('model-request-col model-request-col-timing');
+        const timingLine = document.createElement('div');
+        timingLine.className = 'model-request-inline model-request-timing';
+        timingLine.append(
+            textNode('strong', '推理 ' + duration(item.inferenceMs), 'model-request-primary'),
+            textNode('span', '·', 'model-request-sep'),
+            textNode('span', '排队 ' + duration(item.queueMs), 'model-request-sub')
+        );
+        timingCol.append(timingLine);
+        if (queueLabels[item.queueClass]) {
+            const queueEl = textNode('span', queueLabels[item.queueClass], 'model-request-sub');
+            queueEl.title = queueLabels[item.queueClass];
+            timingCol.append(queueEl);
+        }
+
+        const button = textNode('button', '停止请求', 'btn-danger-outline btn-xs model-request-stop-btn');
         button.type = 'button';
         button.dataset.requestId = item.id;
         button.setAttribute('aria-label', '停止请求 ' + item.id.slice(0, 8) + ' ' + purpose(item) + ' ' + who(item));
@@ -114,7 +161,7 @@
             const focused = list.contains(document.activeElement) && document.activeElement.dataset.requestId;
             current = data.rows;
             page = data.page;
-            list.replaceChildren(...(current.length ? current.map(row) : [textNode('p', '当前没有排队或推理中的模型请求。', 'monitor-empty')]));
+            list.replaceChildren(...(current.length ? [headerRow(), ...current.map(row)] : [textNode('p', '当前没有排队或推理中的模型请求。', 'monitor-empty')]));
             if (focused) Array.from(list.querySelectorAll('button')).find(el => el.dataset.requestId === focused)?.focus({ preventScroll: true });
             api.legacy.renderWorkspacePagination?.(pager, { total: data.total, page, limit: data.limit,
                 onPageChange(next) { page = next; void refresh(); } });
