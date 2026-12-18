@@ -1302,7 +1302,8 @@ body.auth-active {
     line-height: 1.2;
 }
 
-.modal-form-field > .form-input {
+.modal-form-field > .form-input,
+.modal-form-field > .app-model-combo > .form-input {
     width: 100%;
     height: 40px;
     margin: 0;
@@ -1312,7 +1313,8 @@ body.auth-active {
     font-size: 0.88rem;
 }
 
-.modal-form-field > select.form-input {
+.modal-form-field > select.form-input,
+.modal-form-field > .app-model-combo > select.form-input {
     padding-right: 32px;
 }
 
@@ -1324,7 +1326,8 @@ body.auth-active {
     resize: vertical;
 }
 
-.modal-form-field > .form-input:focus {
+.modal-form-field > .form-input:focus,
+.modal-form-field > .app-model-combo > .form-input:focus {
     background: var(--bg-main);
 }
 
