@@ -3,7 +3,7 @@
   "bundler": "esbuild@0.28.2",
   "buildSha256": "0ea8b27b060af59dffb2bf8fb255777d3dbe19f3903b86b9aea44ae977658339",
   "extrasSha256": "a0a9d1888290042b6142fbac1a70b99bed2977cc1890decbf61e345e688f7d2a",
-  "catalogSha256": "3693b031e71c67275a17f840e84dd02ab0f568e50a725d2c4ba85549730759a2",
+  "catalogSha256": "dc2c107928e8fba7667fd56fa3b5ac5ecff7ecfebd13a3ff3e838ac3dd5c4c7e",
   "noticesSha256": "458c60ba4d28b5364e2878833f80ec5cb33de7cb3cc36403caa6c1fdc8433c30",
   "policySha256": "212e185b47b82fc539f129a6399e163a70eee99ab4ae7b37467ebe31a0d3333c",
   "packages": [
