@@ -195,7 +195,7 @@ async function runCapabilityWorker(definition, input, options = {}) {
             if (options.signal.aborted) return abortHandler();
             options.signal.addEventListener?.('abort', abortHandler, { once: true });
         }
-        child.stdout.setEncoding('utf8');
+        child.stdout.setEncoding?.('utf8');
         child.stdout.on('data', chunk => {
             output += chunk;
             if (Buffer.byteLength(output) > spec.limits.maxOutputBytes) {
@@ -210,7 +210,7 @@ async function runCapabilityWorker(definition, input, options = {}) {
             if (code !== 0) return finish(reject, workerError(`Capability Worker 执行失败：${error || `退出码 ${code}`}`, 'CAPABILITY_WORKER_FAILED', 502));
             try { finish(resolve, { ...JSON.parse(output), workerTrust: trust }); } catch (_) { finish(reject, workerError('Capability Worker 必须输出一个 JSON 对象。', 'CAPABILITY_WORKER_OUTPUT_INVALID', 502)); }
         });
-        child.stdin.on('error', () => { /* 启动失败时由进程退出事件统一报告。 */ });
+        child.stdin?.on?.('error', () => { /* 启动失败时由进程退出事件统一报告。 */ });
         child.stdin.end(payload);
     });
 }

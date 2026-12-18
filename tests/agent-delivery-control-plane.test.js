@@ -809,7 +809,7 @@ test('本机代码工作区与原生桌面控制通过签名连接器发现、�
         await heartbeatConnector(user, {
             deviceId,
             grants: {
-                local_workspace: { authorized: true, label: '项目仓库', pathHint: 'workspace/project', gitProvider: 'github_cli' },
+                local_workspace: { authorized: true, label: '项目仓库', pathHint: 'workspace/project', gitProvider: 'github_cli', projectVersion: 3 },
                 local_desktop_control: { authorized: true, label: 'ERP', windowTitle: 'ERP 工作台', processName: 'erp-client.exe' }
             }
         });

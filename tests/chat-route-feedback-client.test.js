@@ -15,9 +15,10 @@ test('普通用户通过对话纠正，不再渲染路由建议表单或提交�
     assert.match(source, /function renderAssistantRouteMetadata/);
 });
 
-test('系统监控仅提供概览与服务，旧反馈模块不再加载', () => {
+test('系统监控整合为单页概览与服务，旧反馈模块不再加载', () => {
     assert.doesNotMatch(settingsShell, /id="tab-(decision-review|route-feedback)"/);
-    assert.deepEqual([...monitorHtml.matchAll(/data-quality-section="(.*?)"/g)].map(item => item[1]), ['overview', 'services']);
+    assert.match(monitorHtml, /id="monitor-services-panel"/);
+    assert.match(monitorHtml, /id="monitor-overview-panel"/);
     assert.doesNotMatch(monitorHtml, /route-feedback|monitor-failure|对话诊断|monitor-chat-execution/);
     const admin = fs.readFileSync(path.join(__dirname, '../client/chat/admin.js'), 'utf8');
     assert.doesNotMatch(admin, /decision-feedback-review/);
