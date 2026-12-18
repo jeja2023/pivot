@@ -1,4 +1,5 @@
 'use strict';
+/* global Blob -- Node 20+ 原生 Blob 构造器。 */
 
 const test = require('node:test');
 const assert = require('node:assert/strict');

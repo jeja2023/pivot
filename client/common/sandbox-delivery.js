@@ -1,4 +1,5 @@
 /* 隔离页面只提交文件候选，宿主在确认来源、内容及用户选择后下载。 */
+/* global require, parent, atob, HTMLAnchorElement -- 同构模块在 Node 测试与隔离浏览器中分别使用对应全局对象。 */
 (function (scope) {
     'use strict';
     const bindings = new WeakMap();

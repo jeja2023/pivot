@@ -1,4 +1,5 @@
 /* 构建、模型提示和预览共享的离线库清单。 */
+/* global require -- 同构模块在 Node 端按需读取本地清单。 */
 (function (scope) {
     'use strict';
 

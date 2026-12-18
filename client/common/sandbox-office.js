@@ -1,4 +1,5 @@
 /* 仅核验离线沙箱生成的 Office 下载候选，不向页面授予文件系统或网络权限。 */
+/* global DecompressionStream -- 浏览器和 Node 20+ 原生解压流 API。 */
 (function (scope) {
     'use strict';
     const prefix = 'application/vnd.openxmlformats-officedocument.';
