@@ -1632,7 +1632,7 @@ async function nativeEditorFixture(context, version = 1) {
     await page.route('**/native/documents/doc-wide/versions', route => route.fulfill({ json: { versions: Array.from({ length: doc.currentVersion }, (_, i) => ({ version: doc.currentVersion - i })) } }));
     await page.route('**/native/documents/doc-wide/presence', route => route.fulfill({ json: { activeCollaborators: [{ userId: 1, username: 'admin', displayName: '管理员', slideId: 'slide_0' }], presences: [{ userId: 1, username: 'admin', displayName: '管理员', slideId: 'slide_0' }] } }));
     await page.route('**/native/documents/doc-wide/comments', route => route.fulfill({ json: { comments: [{ id: 11, slideId: 'slide_0', userName: '审核员', content: '封面页标题清晰', status: 'open', replies: [] }], total: 1 } }));
-    for (const file of ['presentation-native-geometry.js', 'apps-workbench-presentation-native-properties.js', 'apps-workbench-presentation-native-presenter.js', 'apps-workbench-presentations-collab.js', 'apps-workbench-presentation-native.js', 'apps-workbench-presentation-document-preview.js', 'apps-workbench-presentations-library.js']) {
+    for (const file of ['presentation-native-geometry.js', 'apps-workbench-presentation-native-properties.js', 'apps-workbench-presentation-native-canvas.js', 'apps-workbench-presentation-native-presenter.js', 'apps-workbench-presentations-collab.js', 'apps-workbench-presentation-native.js', 'apps-workbench-presentation-document-preview.js', 'apps-workbench-presentations-library.js']) {
         await page.addScriptTag({ url: '/chat/' + file });
     }
     await page.evaluate(() => {
