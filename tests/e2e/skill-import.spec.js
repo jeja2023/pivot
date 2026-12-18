@@ -52,7 +52,7 @@ test('代码审查模板明确只读边界，缺少连接器时提示授权并�
         expect(connected.status).toBe(200);
         await templates.selectOption('');
         await templates.selectOption('code-review');
-        await expect(page.locator('#agent-skill-import-tools option')).toHaveCount(8);
+        await expect(page.locator('#agent-skill-import-tools option')).toHaveCount(10);
         await page.locator('#agent-skill-import-preview').click();
         await expect(page.locator('#agent-skill-import-review')).toContainText('仅供显式选择');
         await expect(page.locator('#agent-skill-import-review')).toContainText('filesystem.read_workspace');
@@ -62,8 +62,8 @@ test('代码审查模板明确只读边界，缺少连接器时提示授权并�
         const version = (await (await createdRequest).json()).version;
         const exported = await page.request.get(`/api/agents/skills/versions/${version.id}/source`);
         const parsed = parseSkillSourceMarkdown((await exported.json()).markdown).manifest;
-        expect(parsed.tools).toHaveLength(8);
-        expect(parsed.tools.every(name => /^mcp\.\d+\.workspace\.(inspect|read|search|symbols|definition|references|git_status|git_diff)$/.test(name))).toBe(true);
+        expect(parsed.tools).toHaveLength(10);
+        expect(parsed.tools.every(name => /^mcp\.\d+\.workspace\.(inspect|read|search|symbols|definition|references|analyze|git_conflicts|git_status|git_diff)$/.test(name))).toBe(true);
         expect(parsed.capabilities).toEqual(['filesystem.read_workspace']);
         expect(parsed.importSource.originalFields.metadata.activation).toBe('explicit');
     } finally {

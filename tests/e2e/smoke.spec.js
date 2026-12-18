@@ -821,7 +821,10 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#tab-content-ops')).toBeVisible({ timeout: 15_000 });
         const response = await overview;
         expect(response.status()).toBe(200);
-        expect((await response.json()).daily).toHaveLength(30);
+        expect((await response.json()).daily).toHaveLength(1);
+        await expect(page.locator('#ops-period')).toContainText('对比昨日');
+        await page.locator('#ops-days').selectOption('30');
+        await expect(page.locator('#ops-period')).toContainText('此前 30 天');
         await expect(page.locator('#ops-summary-grid .ops-stat')).toHaveCount(4);
         await expect(page.locator('#tab-content-ops .js-monitor-endpoint-list')).toHaveCount(0);
         await expect.poll(() => page.evaluate(() => {
@@ -1259,7 +1262,7 @@ test.describe('Pivot browser smoke', () => {
         await expect(state.getByRole('button', { name: '重试' })).toBeVisible();
     });
 
-    test('系统监控仅分运行概览与服务资源，桌面与移动端内容可完整访问', async ({ page }) => {
+    test('系统监控整合为单页概览与服务，桌面与移动端内容可完整访问', async ({ page }) => {
         test.setTimeout(90_000);
         let executionCalls = 0;
         page.on('request', request => {
@@ -1269,7 +1272,6 @@ test.describe('Pivot browser smoke', () => {
         await ensureBrowserSession(page);
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: false }));
         await page.locator('#tab-monitor').click();
-        await page.locator('#monitor-overview-tab').click();
         await expect(page.locator('#monitor-summary-grid .monitor-card')).toHaveCount(6, { timeout: 15_000 });
         await expect(page.locator('#monitor-task-queue')).toContainText('待人工确认');
         await expect(page.locator('#monitor-runtime-pressure')).toContainText('事件循环 P99');
@@ -1288,9 +1290,8 @@ test.describe('Pivot browser smoke', () => {
         for (const width of [1280, 390]) {
             await page.setViewportSize({ width, height: 844 });
             await expect.poll(() => page.evaluate(() => Number(window.getComputedStyle(document.querySelector('#settings-scale-canvas')).getPropertyValue('--settings-scale'))), { timeout: 15_000 }).toBe(1);
-            for (const section of ['overview', 'services']) {
-                await page.locator('#monitor-' + section + '-tab').click();
-                const panel = page.locator('[data-quality-panels="monitor"][data-quality-panel="' + section + '"]');
+            for (const panelId of ['#monitor-services-panel', '#monitor-overview-panel']) {
+                const panel = page.locator(panelId);
                 await expect(panel).toBeVisible({ timeout: 15_000 });
                 await expect.poll(() => page.evaluate(() => {
                     const content = document.querySelector('.settings-workspace-view .admin-content');
@@ -1311,13 +1312,10 @@ test.describe('Pivot browser smoke', () => {
         await page.locator('#monitor-refresh-btn').click();
         expect((await refreshed).ok()).toBeTruthy();
         expect(executionCalls).toBe(0);
-        await page.locator('#monitor-services-tab').focus();
-        await page.keyboard.press('ArrowRight');
-        await expect(page.locator('#monitor-overview-tab')).toHaveAttribute('aria-selected', 'true');
         await page.reload({ waitUntil: 'domcontentloaded' });
         await expect(page.locator('#app')).toBeVisible({ timeout: 15_000 });
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: true }));
-        await expect(page.locator('#monitor-overview-tab')).toHaveAttribute('aria-selected', 'true');
+        await expect(page.locator('#tab-content-monitor')).toBeVisible({ timeout: 15_000 });
     });
 
     test('工具库的动态操作在重绘后仍可刷新、自检并打开本机授权中心', async ({ page }) => {
@@ -2149,9 +2147,8 @@ test.describe('Pivot browser smoke', () => {
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAdminPanel?.({ restore: false }));
         await expect(page.locator('#tab-decision-review')).toHaveCount(0);
         await page.locator('#tab-monitor').click();
-        await page.locator('#monitor-services-tab').click();
         await page.evaluate(() => window.Pivot.legacy.switchTab('route-feedback'));
-        await expect(page.locator('#monitor-overview-tab')).toHaveAttribute('aria-selected', 'true');
+        await expect(page.locator('#tab-content-monitor')).toBeVisible();
         await expect(page.locator('#route-feedback-review-list')).toHaveCount(0);
     });
 
@@ -2276,7 +2273,7 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#admin-container')).toBeVisible({ timeout: 15_000 });
         await expect(page.locator('#tab-evaluation-review')).toHaveCount(0);
         await page.evaluate(() => window.Pivot.legacy.switchTab('decision-gold-review'));
-        await expect(page.locator('#monitor-overview-tab')).toHaveAttribute('aria-selected', 'true');
+        await expect(page.locator('#tab-content-monitor')).toBeVisible();
         await expect(page.locator('#monitor-overview-panel')).toBeVisible();
         for (const path of ['/api/chat/execution-metrics', '/api/sessions/retired/decision-feedback',
             '/api/stats/observability/decision-feedback', '/api/stats/observability/decision-failures', '/api/stats/observability/decision-metrics']) {
@@ -2529,9 +2526,7 @@ test.describe('Pivot browser smoke', () => {
         await page.locator('#tab-monitor').click();
 
         await expect(page.locator('#tab-content-monitor')).toBeVisible();
-        await page.locator('#monitor-overview-tab').click();
         await expect(page.locator('#monitor-summary-grid')).toContainText('HTTP P95');
-        await page.locator('#monitor-services-tab').click();
         await expect(page.locator('#monitor-rag-storage-list')).toContainText('检索诊断（24h）');
         await expect(page.locator('#monitor-rag-latency-trend')).toContainText(/Embedding|暂无/);
     });
