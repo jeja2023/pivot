@@ -82,33 +82,29 @@ function createAttachmentsRouter({
 
     router.get('/uploads/:userId/:sessionId/:filename', asyncHandler(async (req, res, next) => {
         const token = req.query.token;
-        if (token) {
-            // 尝试通过 URL 中的 token 参数验证 (且校验过期时间)
+        if (typeof token === 'string' && token) {
             const requestedUserId = parseInt(req.params.userId, 10);
             const expectedPath = `uploads/${requestedUserId}/${req.params.sessionId}/${req.params.filename}`;
             const attachment = await lookupAttachmentPath(requestedUserId, req.params.sessionId, expectedPath, { token });
             if (attachment) {
-                const user = await queryOne('SELECT * FROM users WHERE id = ?', [attachment.user_id]);
-                if (user && user.status !== 'disabled') {
-                    req.user = user; // 临时赋予权限
-                    req.attachmentLinkAccess = true;
-                    return next();
-                }
+                // 链接只授权本条附件，查阅人必须由当前请求的登录凭据确认。
+                req.user = (await require('../auth').resolveAuthenticatedUserAsync(req)).user;
+                req.linkedAttachment = attachment;
+                return next();
             }
         }
 
-        // 如果没有 token 或 token 验证失败，尝试通过 Cookie/Header 验证 (例如管理员访问)
-        authMiddleware(req, res, next);
+        return authMiddleware(req, res, next);
     }), asyncHandler(async (req, res) => {
         const requestedUserId = parseInt(req.params.userId, 10);
         const { sessionId, filename } = req.params;
 
-        if (!isSuperAdmin(req.user) && requestedUserId !== req.user.id) {
+        if (!req.linkedAttachment && !isSuperAdmin(req.user) && requestedUserId !== req.user?.id) {
             return res.status(403).json({ error: '无权访问该附件' });
         }
 
         const expectedPath = `uploads/${requestedUserId}/${sessionId}/${filename}`;
-        const attachment = await lookupAttachmentPath(requestedUserId, sessionId, expectedPath, { includeDeleted: isSuperAdmin(req.user) });
+        const attachment = req.linkedAttachment || await lookupAttachmentPath(requestedUserId, sessionId, expectedPath, { includeDeleted: isSuperAdmin(req.user) });
         if (!attachment || (attachment.deleted_at && !isSuperAdmin(req.user))) {
             return res.status(403).json({ error: '附件归属校验失败' });
         }
@@ -136,8 +132,9 @@ function createAttachmentsRouter({
         } else if (resolveChatVideoMime(targetExt)) {
             res.setHeader('Content-Type', resolveChatVideoMime(targetExt));
         }
-        logAction(req, '读取附件', req.attachmentLinkAccess ? '通过受控链接读取' : '通过账号读取', {
-            objectType: 'attachments', objectId: attachment.id, actorType: req.attachmentLinkAccess ? 'link' : 'user'
+        const access = req.linkedAttachment ? '通过受控链接读取' : '通过账号读取';
+        logAction(req, '读取附件', `${access}，附件所属用户 ID ${attachment.user_id}`, {
+            objectType: 'attachments', objectId: attachment.id, actorType: req.user ? 'user' : 'link'
         });
         res.sendFile(target, { dotfiles: 'allow' });
     }));

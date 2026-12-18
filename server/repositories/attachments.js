@@ -17,7 +17,9 @@ function attachmentFileTarget(row) {
 function lookupAttachmentPath(userId, sessionId, filePath, { token = null, includeDeleted = false } = {}) {
     return queryOne(`SELECT * FROM attachments WHERE user_id = ? AND session_id = ? AND file_path <> ''
         AND ${accessPathSql} = ? AND (?::boolean OR deleted_at IS NULL)
-        AND (?::text IS NULL OR (access_token = ? AND (expires_at IS NULL OR expires_at > NOW())))
+        AND (?::text IS NULL OR (access_token = ? AND (expires_at IS NULL OR expires_at > NOW())
+            AND EXISTS (SELECT 1 FROM users u WHERE u.id = attachments.user_id
+                AND u.deleted_at IS NULL AND u.status IS DISTINCT FROM 'disabled')))
         ORDER BY (deleted_at IS NULL) DESC, id DESC LIMIT 1`, [userId, sessionId, filePath, includeDeleted, token, token]);
 }
 

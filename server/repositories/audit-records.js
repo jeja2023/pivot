@@ -80,10 +80,17 @@ function dates(filters) {
     return { start, end };
 }
 
-// 后台任务把发起人写在元数据里，列表和两类导出共用同一个归属规则。
-function auditUserJoin(alias) {
-    return `LEFT JOIN users u ON u.id = COALESCE(${alias}.user_id,
+// 旧版链接读取把附件所属账号和部门写成了查阅人。只在查询时区分归属，保留原始审计记录。
+function auditActorSql(alias) {
+    const legacyLink = `(${alias}.action='读取附件' AND ${alias}.audit_meta->>'actorType'='link'
+        AND ${alias}.audit_meta->>'objectType'='attachments' AND ${alias}.user_id IS NOT NULL)`;
+    const userId = `CASE WHEN ${legacyLink} THEN NULL ELSE ${alias}.user_id END`;
+    const details = `CASE WHEN ${legacyLink} THEN concat(${alias}.details,'，附件所属用户 ID ',${alias}.user_id,'，查阅账号未知') ELSE ${alias}.details END`;
+    const meta = `CASE WHEN ${legacyLink} THEN ${alias}.audit_meta - 'unit' ELSE ${alias}.audit_meta END`;
+    // 后台任务的发起人在元数据中，列表和两类导出共用同一个归属规则。
+    const join = `LEFT JOIN users u ON u.id = COALESCE(${userId},
         CASE WHEN ${alias}.audit_meta->>'initiatorId' ~ '^[0-9]{1,18}$' THEN (${alias}.audit_meta->>'initiatorId')::bigint END)`;
+    return { userId, details, meta, join };
 }
 
 function auditQuery(user, filters = {}) {
@@ -116,6 +123,7 @@ function auditQuery(user, filters = {}) {
                 AND p.action=ANY(?::text[]))) THEN 'access'
         WHEN p.audit_meta IS NULL OR p.audit_meta='{}'::jsonb THEN 'unknown'
         ELSE 'business' END AS category FROM (${projected}) p`;
+    const actor = auditActorSql('l');
     const fields = [], params = [backgroundCodes, accessCodes, legacyAccessActions];
     function add(sql, ...values) { fields.push(sql); params.push(...values); }
     if (view === 'background') add("l.category IN ('background','runtime','task')");
@@ -133,7 +141,7 @@ function auditQuery(user, filters = {}) {
     }
     if (username) add("COALESCE(NULLIF(u.deleted_username, ''),u.username) ILIKE ?", '%' + username + '%');
     if (action) add('(l.action ILIKE ? OR l.action=ANY(?::text[]))', '%' + action + '%', getAuditActionFilterValues(action));
-    if (details) add('l.details ILIKE ?', '%' + details + '%');
+    if (details) add(`${actor.details} ILIKE ?`, '%' + details + '%');
     if (ip) add('l.ip_address ILIKE ?', '%' + ip + '%');
     if (start) add("l.timestamp >= (?::date::timestamp AT TIME ZONE 'Asia/Shanghai')", start);
     if (end) add("l.timestamp < ((?::date + 1)::timestamp AT TIME ZONE 'Asia/Shanghai')", end);
@@ -145,9 +153,11 @@ function auditQuery(user, filters = {}) {
             add("l.audit_meta->>'objectType' IN ('delivery','deliveries','agent_artifact_delivery_intents')");
         } else add(`l.audit_meta->>'${key}' = ?`, value);
     }
-    const from = `FROM (${classified}) l ${auditUserJoin('l')}
+    const from = `FROM (${classified}) l ${actor.join}
         ${fields.length ? 'WHERE ' + fields.join(' AND ') : ''}`;
-    const sql = `SELECT l.*, COALESCE(NULLIF(u.deleted_username,''),u.username) AS username, u.nickname, u.unit
+    const sql = `SELECT l.id,${actor.userId} AS user_id,l.action,${actor.details} AS details,l.ip_address,l.timestamp,
+        ${actor.meta} AS audit_meta,l.delivery_id,l.dataset,l.audit_id,l.category,
+        COALESCE(NULLIF(u.deleted_username,''),u.username) AS username, u.nickname, u.unit
         ${from} ORDER BY l.timestamp DESC NULLS LAST, l.dataset, l.audit_id DESC, l.id DESC`;
     return { sql, from, params, dataset };
 }
@@ -197,4 +207,4 @@ async function insertAudit(trx, record) {
         record.timestamp,require('node:crypto').randomUUID(),JSON.stringify(record.auditMeta)]);
 }
 
-module.exports = { cleanupTools, expireCapture, insertAudit, auditQuery, auditUserJoin, listAuditRecords, readSnapshot, readCursor, dates };
+module.exports = { cleanupTools, expireCapture, insertAudit, auditQuery, auditActorSql, listAuditRecords, readSnapshot, readCursor, dates };

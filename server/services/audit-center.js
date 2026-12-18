@@ -40,7 +40,8 @@ async function auditCsv(user, filters, output) {
     return writeCsv(output, '序号,时间,用户,显示名,IP,操作,详情,模块,来源,结果,请求编号,操作编号,任务编号,对象类型,对象编号,耗时毫秒,原因码,事件编号,操作码,执行者,部门,记录集,设置访问编号,配置变更,时间依据',
         consume => readSnapshot(sql, params, consume), (row, index) => {
             const l = localizeAuditLogRow(row), m = l.audit_meta || {};
-            return [index,l.timestamp,l.username || (m.actorType === 'anonymous' ? '未登录' : '系统'),l.nickname,l.ip_address,
+            const username = l.username || (m.actorType === 'link' ? '受控链接' : m.actorType === 'anonymous' ? '未登录' : '系统');
+            return [index,l.timestamp,username,l.nickname,l.ip_address,
                 l.action,l.details,m.module,m.source,m.result || 'unknown',m.requestId,m.operationId,m.runId,m.objectType,
                 m.objectId,m.durationMs,m.reason,l.id,m.code,m.actorType,m.unit || l.unit,l.dataset,
                 m.visitId, m.changes ? JSON.stringify(m.changes) : '', m.timeSource || (l.timestamp ? '' : 'unknown')];

@@ -102,6 +102,37 @@ test('系统设置访问只接受有权打开的菜单，按服务端名称记�
     assert.match(csv, /访问系统设置.*用户管理/);
 });
 
+test('旧附件链接日志只展示归属，筛选和导出不把上传者算作查阅人，原记录保留', async t => {
+    const { user, admin, as, call } = await fixture(t);
+    as(admin);
+    const requestId = randomUUID();
+    const meta = { requestId, actorType: 'link', objectType: 'attachments', unit: '上传者部门' };
+    await execute(`INSERT INTO audit_logs(user_id,action,details,timestamp,audit_meta)
+        VALUES (?,'读取附件','通过受控链接读取','2004-03-03 10:00:00+08',?::jsonb)`, [user.id, JSON.stringify(meta)]);
+    const filters = '?requestId=' + requestId;
+    const [row] = (await call('admin/logs' + filters)).json().data;
+    assert.equal(row.user_id, null);
+    assert.equal(row.username, null);
+    assert.equal(row.audit_meta.unit, undefined);
+    assert.equal(row.audit_meta.actorType, 'link');
+    assert.match(row.details, new RegExp('附件所属用户 ID ' + user.id + '，查阅账号未知'));
+    assert.equal((await call('admin/logs' + filters + '&username=' + user.username)).json().total, 0);
+    assert.equal((await call('admin/logs' + filters + '&dataset=all&details=查阅账号未知')).json().total, 1);
+    const csv = (await call('admin/logs/export' + filters)).buffer.toString('utf8');
+    const [entry] = Papa.parse(csv, { header: true, skipEmptyLines: true }).data;
+    assert.equal(entry['用户'], '受控链接');
+    assert.equal(entry['部门'], '');
+    const file = await call('admin/compliance/export?start=2004-03-03&end=2004-03-03');
+    const zip = await JSZip.loadAsync(file.buffer);
+    const logs = Papa.parse(await zip.file('audit_logs.csv').async('string'), { header: true, skipEmptyLines: true });
+    const exported = logs.data.find(item => item['Request ID'] === requestId);
+    assert.equal(exported.User, '');
+    assert.equal(exported.Unit, '');
+    assert.equal(exported.Details, row.details);
+    const original = await queryOne("SELECT user_id,audit_meta FROM audit_logs WHERE audit_meta->>'requestId'=?", [requestId]);
+    assert.deepEqual(original, { user_id: user.id, audit_meta: meta });
+});
+
 test('审计视图对重复记录逐条分页，翻页和导出共用查询边界', async t => {
     const { user, manager, admin, as, call } = await fixture(t);
     const visitId = randomUUID().replaceAll('-', '');

@@ -1,6 +1,6 @@
 # Pivot（智枢）
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.9.0-%2310b981)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.9.1-%2310b981)
 ![授权](https://img.shields.io/badge/%E6%8E%88%E6%9D%83-%E5%85%A8%E6%A0%88%E7%89%88-blue)
 ![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169e1)
@@ -148,6 +148,8 @@ docker compose up -d
 - 详细离线与数据库方案见 [生产环境离线部署](docs/生产环境离线部署.md) 与 [PostgreSQL 主库运行与升级说明](docs/生产环境PostgreSQL主库运行与升级说明.md)。
 
 ### 3. 升级已有部署
+
+**从 v0.9.0 升级至 v0.9.1**　更新并重启主服务，无需迁移数据库。管理员读取他人附件时，审计日志显示实际查阅账号，详情保留附件所属用户 ID。[核对附件查阅人](docs/deployment/日志审计与运维.md#核对附件查阅人) · [部署与回退](docs/生产环境离线部署.md#v091-升级与回退)
 
 **从 v0.8.60 升级至 v0.9.0**　使用本机编程功能时，同步更新主服务与完整桌面客户端。授权 Git 仓库后，可在独立工作树修改代码、查看差异，经人工确认后合并。新版服务端会拒绝向旧桌面端下发代码修改。[部署与回退](docs/生产环境离线部署.md#v090-升级与回退)
 
@@ -373,4 +375,4 @@ pivot/
 └── uploads/         # 用户附件隔离存储目录
 ```
 
-**当前版本** v0.9.0（源码） · [本版更新说明](CHANGELOG.md#本机编程工作区与隔离开发) · [完整更新日志](CHANGELOG.md)
+**当前版本** v0.9.1（源码） · [本版更新说明](CHANGELOG.md#附件查阅人审计修复) · [完整更新日志](CHANGELOG.md)

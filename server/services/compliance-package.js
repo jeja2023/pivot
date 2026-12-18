@@ -103,7 +103,8 @@ function buildZipArchive(entries) {
 }
 
 function sources(filters) {
-    const { dates, auditUserJoin } = require('../repositories/audit-records');
+    const { dates, auditActorSql } = require('../repositories/audit-records');
+    const actor = auditActorSql('al');
     const { tokenUsageSubquery, balancedInputSql, balancedOutputSql, usageCostSql } = require('./admin-stats-service');
     const { start, end } = dates(filters);
     const params = [start, end].filter(Boolean);
@@ -126,15 +127,15 @@ function sources(filters) {
         {
             name: 'audit_logs',
             headers: ['ID','Timestamp','User','IP','Action','Details','Module','Source','Result','Request ID','Operation ID','Run ID','Object Type','Object ID','Reason','Duration Ms','Actor Type','Initiator ID','Unit','Code','Settings Visit ID','Changes','Time Source'],
-            sql: `SELECT al.id,al.timestamp,COALESCE(NULLIF(u.deleted_username,''),u.username) AS username,al.ip_address,al.action,al.details,
+            sql: `SELECT al.id,al.timestamp,COALESCE(NULLIF(u.deleted_username,''),u.username) AS username,al.ip_address,al.action,${actor.details} AS details,
                 al.audit_meta->>'module' AS module,al.audit_meta->>'source' AS source,al.audit_meta->>'result' AS result,
                 al.audit_meta->>'requestId' AS request_id,al.audit_meta->>'operationId' AS operation_id,al.audit_meta->>'runId' AS run_id,
                 al.audit_meta->>'objectType' AS object_type,al.audit_meta->>'objectId' AS object_id,al.audit_meta->>'reason' AS reason,
                 al.audit_meta->>'durationMs' AS duration_ms,al.audit_meta->>'actorType' AS actor_type,al.audit_meta->>'initiatorId' AS initiator_id,
-                COALESCE(NULLIF(al.audit_meta->>'unit',''),u.unit) AS unit,al.audit_meta->>'code' AS code,
+                COALESCE(NULLIF((${actor.meta})->>'unit',''),u.unit) AS unit,al.audit_meta->>'code' AS code,
                 al.audit_meta->>'visitId' AS visit_id,al.audit_meta->>'changes' AS changes,
                 CASE WHEN al.timestamp IS NULL THEN 'unknown' ELSE al.audit_meta->>'timeSource' END AS time_source
-                FROM audit_logs al ${auditUserJoin('al')} WHERE ${range('al.timestamp')}
+                FROM audit_logs al ${actor.join} WHERE ${range('al.timestamp')}
                 ORDER BY al.timestamp DESC NULLS LAST, al.id DESC`
         },
         {
