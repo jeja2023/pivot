@@ -868,7 +868,7 @@ test.describe('Pivot browser smoke', () => {
         await page.locator('#ops-start').fill('2025-01-01');
         await page.locator('#ops-end').fill('2025-01-01');
         await page.locator('#ops-custom button').click();
-        await expect(page.locator('#ops-period')).toContainText('此前 1 天');
+        await expect(page.locator('#ops-period')).toContainText('对比昨日');
         for (const width of [1440, 390]) {
             await page.setViewportSize({ width, height: 900 });
             await expect.poll(() => page.locator('#tab-content-ops').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
