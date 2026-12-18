@@ -825,7 +825,7 @@ test('本机代码工作区与原生桌面控制通过签名连接器发现、�
         assert.equal(workspaceTool.input_schema.properties.deviceId.default, deviceId);
         const workspaceInput = { deviceId, title: '受控 PR', base: 'main' };
         const workspaceGrant = issueExecutionGrant({
-            runId: `connector-${suffix}-workspace`, userId: user.id, tenantId, tool: 'workspace.git_pr',
+            runId: `connector-${suffix}-workspace`, userId: user.id, tenantId, tool: 'mcp.0.workspace.git_pr',
             capability: 'workspace.execute', input: workspaceInput,
             policy: { decision: 'allow', approvalGranted: true },
             workspace: { scopeId: `connector:${deviceId}:workspace`, mode: 'rw', target: '/workspace' },
@@ -845,7 +845,7 @@ test('本机代码工作区与原生桌面控制通过签名连接器发现、�
         grantIds.push(desktopGrant.payload.grantId);
         const workspaceTask = await createConnectorTask('workspace.git_pr', workspaceInput, user, {
             executionGrant: workspaceGrant.token,
-            executionGrantExpected: { runId: workspaceGrant.payload.runId, tool: 'workspace.git_pr', workspaceScopeId: workspaceGrant.payload.workspace.scopeId }
+            executionGrantExpected: { runId: workspaceGrant.payload.runId, tool: 'mcp.0.workspace.git_pr', workspaceScopeId: workspaceGrant.payload.workspace.scopeId }
         });
         const desktopTask = await createConnectorTask('desktop.inspect', desktopInput, user, {
             executionGrant: desktopGrant.token,

@@ -1667,8 +1667,14 @@ test('原稿取消切换保持原值，下载区分保存版本，提交到回�
         const field = editor.getByRole('textbox', { name: '文字分段1', exact: true });
         await select.selectOption('o3');
         await field.fill('保存后的新标题');
+        // 连续编辑模式下切换对象与翻页自动暂存草稿，不弹窗阻断；切回后保留未保存文本。
         await select.selectOption('o1');
         await slide.selectOption('1');
+        await expect(slide).toHaveValue('1');
+        await slide.selectOption('0');
+        await select.selectOption('o3');
+        await expect(field).toHaveValue('保存后的新标题');
+        // 切换历史版本仍需确认，取消切换保持原版本与暂存草稿。
         await version.selectOption('1');
         await expect(select).toHaveValue('o3');
         await expect(slide).toHaveValue('0');
