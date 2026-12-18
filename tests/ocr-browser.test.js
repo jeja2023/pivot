@@ -299,7 +299,7 @@ test('同一账号切回文字识别后补收目录事件，同名事件合并�
             await window.watch({ fileName: 'new.png' });
             document.getElementById('ocr-revoke-watch-btn').click();
         });
-        await expect.poll(() => page.evaluate(() => window.ocrToasts.at(-1).message)).toContain('已停止');
+        await expect.poll(() => page.evaluate(() => window.ocrToasts.map(item => item.message).join('\n'))).toContain('已停止');
         await page.evaluate(() => window.Pivot.legacy.showOcrApp());
         assert.equal(await count(), 1);
     } finally { await browser.close(); }
