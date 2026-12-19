@@ -878,7 +878,7 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#ops-period')).toContainText('周期数据加载失败');
         await expect(page.locator('#ops-totals dt').first()).toBeVisible();
         await page.locator('#ops-refresh-btn').click();
-        await expect(page.locator('#ops-period')).toContainText('此前 1 天');
+        await expect(page.locator('#ops-period')).toContainText('对比昨日');
         await page.locator('#ops-monitor').click();
         await expect(page.locator('#tab-content-monitor')).toBeVisible();
     });
