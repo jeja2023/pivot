@@ -10,7 +10,9 @@ const { excluded } = require('./workspace-check');
 const { workspaceError } = require('../server/services/local-workspace-connector-tools');
 
 const hash = value => createHash('sha256').update(value).digest('hex');
-const extensions = ['.js', '.ts', '.jsx', '.tsx', '.cjs', '.mjs', '.cts', '.mts', '.py', '.pyi', '.sql', '.json'];
+const symbolFiles = { java: ['.java'], go: ['.go'], rust: ['.rs'], csharp: ['.cs'],
+    cpp: ['.cc', '.cpp', '.cxx', '.h', '.hpp', '.hxx', '.hh'], c: ['.c', '.h'] };
+const extensions = ['.js', '.ts', '.jsx', '.tsx', '.cjs', '.mjs', '.cts', '.mts', '.py', '.pyi', '.sql', '.json', '.java', '.cs', '.go', '.rs', '.c', '.cc', '.cpp', '.cxx', '.h', '.hpp', '.hh', '.hxx'];
 
 function indexFiles({ root, files, cache }) {
     const { extractProjectFacts } = require('./workspace-project-facts');
@@ -70,6 +72,19 @@ function analyze(input) {
     const { task, changed } = input;
     const { limit, depth, paths = [] } = task;
     const query = task.query.toLowerCase();
+    if (task.action === 'workspace.symbols') {
+        const symbols = [];
+        for (const [file, { facts }] of records) {
+            if (!symbolFiles[task.language]?.includes(path.extname(file).toLowerCase())) continue;
+            if (task.path !== '.' && task.path !== file && !file.startsWith(task.path + '/')) continue;
+            for (const item of facts.symbols) {
+                if (!item.name.toLowerCase().includes(query)) continue;
+                if (symbols.length >= limit) return { index, symbols, truncated: true };
+                symbols.push({ ...item, path: file });
+            }
+        }
+        return { index, symbols, truncated: false };
+    }
     const seeds = new Set([...paths, ...(!query && !paths.length ? changed : [])]);
     const candidates = new Set([...records.keys(), ...changed]);
     const resolve = (file, spec) => {
@@ -177,7 +192,7 @@ function analyze(input) {
         if (selected.length > limit || selected.some(item => item.columns?.length > 80)) truncated = true;
         results[name] = selected.slice(0, limit).map(item => item.columns ? { ...item, columns: item.columns.slice(0, 80) } : item);
     }
-    const tests = [...visited].filter(file => /(?:^|\/)(?:tests?\/|test_)|\.(?:spec|test)\./i.test(file));
+    const tests = [...visited].filter(file => /(?:^|\/)(?:tests?\/|test_)|\.(?:spec|test)\.|_test\.go$|tests?\.(?:java|cs|cpp|c|rs)$/i.test(file));
     return { index, seeds: [...seeds].slice(0, limit), ...results, tests: tests.slice(0, limit), truncated: truncated || seeds.size > limit || tests.length > limit,
         notice: '静态候选关系，需读取原文确认。动态路径、别名、运行期注册、权限效果及已删除定义可能无法推断。' };
 }
@@ -192,7 +207,7 @@ async function analyzeWorkspace(root, task, { git, changed, env, signal }) {
         && (!file.endsWith('.json') || /schema.*\.json$/i.test(path.basename(file)))))].sort();
     if (files.length > 20000) throw workspaceError('项目超过两万个源码文件，请缩小授权仓库后重试。', 'LOCAL_WORKSPACE_INDEX_LIMIT', 413);
     signal?.throwIfAborted();
-    const cache = path.join(semanticCacheRoot(env), hash(root) + '.project-v2.json');
+    const cache = path.join(semanticCacheRoot(env), hash(root) + '.project-v3.json');
     return new Promise((resolve, reject) => {
         const worker = new Worker(__filename, { workerData: { projectIndex: true, root, task, files, changed: changed.filter(allowed), cache },
             resourceLimits: { maxOldGenerationSizeMb: 512 } });

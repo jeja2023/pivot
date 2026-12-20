@@ -220,6 +220,14 @@ function evaluateToolPolicy({ run = {}, tool: rawTool = {}, input = {}, user = n
     // 任务级 allowlist 保持「未设置表示不额外收窄」语义，与 Skill 级默认拒绝语义相互独立。
     if (!discoveryControl && allowlist.length && !toolMatchesAllowlist(tool, allowlist, input, inspectOnly)) deny('task_tool_allowlist', '工具不在任务允许列表中。');
     const conversationMetadata = parseRunMetadata(run.metadata);
+    const browserOrigin = conversationMetadata.taskDraft?.browserOrigin;
+    if (!inspectOnly && browserOrigin && /^mcp\.0\.browser\./.test(tool.name)) {
+        let origin;
+        try { origin = new URL(input.url).origin; } catch (_) {}
+        if (origin !== browserOrigin || (tool.name !== 'mcp.0.browser.start' && !input.sessionId)) {
+            deny('browser_task_scope', '请使用草案确认的站点和本任务的独立浏览器会话。');
+        }
+    }
     const conversationScope = conversationMetadata.capabilityConstraints;
     if (!discoveryControl && conversationScope?.requireSourceBeforeTools === true && tool.name !== 'chat.read_source'
         && !require('./chat-source-progress').hasReadRequiredSources(conversationMetadata)) {

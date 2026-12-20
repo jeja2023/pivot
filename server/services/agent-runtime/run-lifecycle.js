@@ -360,9 +360,18 @@ async function rerunAgentDagFromNode(runId, user, nodeId = '') {
     });
 }
 
-async function resumeAgentRun(runId, user) {
+async function resumeAgentRun(runId, user, workspaceInstruction) {
     let run = await getRunForUser(runId, user);
     if (!run) return null;
+    const boundTarget = getRunMetadata(run).workspaceTarget;
+    const activeTarget = boundTarget && await require('../workspace-project-bindings').requireTarget(user, boundTarget);
+    if (workspaceInstruction !== undefined) {
+        if (!boundTarget || typeof workspaceInstruction !== 'string' || !workspaceInstruction.trim() || workspaceInstruction.length > 1600
+            || !['completed', 'partial', 'needs_input'].includes(run.status)) {
+            throw Object.assign(new Error('请在原项目任务中填写有效的修复要求。'), { status: 409 });
+        }
+        await assertRunKnowledgeAccess(run.id, user, { fresh: true });
+    }
     if (isChatAgentRun(run) && run.run_mode !== 'dag') {
         // 兼容旧版本创建的续跑链：旧卡片跳到最新运行，不重复分配父任务余额。
         const turns = require('../../repositories/chat-conversation-turns');
@@ -373,7 +382,13 @@ async function resumeAgentRun(runId, user) {
             seen.add(child.id);
             run = child;
         }
+        if (seen.size > 1 && workspaceInstruction) throw Object.assign(new Error('已有续跑任务，请刷新后打开最新任务。'), { status: 409 });
         if (run.status === 'needs_input') {
+            if (workspaceInstruction) await require('../agent-control').sendAgentControlMessage({
+                user, toRunId: run.id, type: 'steer', payload: { instruction: workspaceInstruction }
+            });
+            const target = getRunMetadata(run).workspaceTarget;
+            if (target) await require('../workspace-project-bindings').requireTarget(user, target);
             await (deps.resumeWaitingConversationTask || require('../chat-task-continuation').resumeWaitingConversationTask)(run, user);
             return await getRunForUser(run.id, user);
         }
@@ -396,7 +411,7 @@ async function resumeAgentRun(runId, user) {
     const previousMetadata = getRunMetadata(run);
     return await createAgentRun({
         user,
-        goal: run.goal,
+        goal: workspaceInstruction ? run.goal + '\n本轮补充要求：' + workspaceInstruction : run.goal,
         modelId: run.model_id,
         modelRouter: run.model_router,
         sessionId: run.session_id,
@@ -425,6 +440,7 @@ async function resumeAgentRun(runId, user) {
         metadata: {
             ...previousMetadata,
             pendingApproval: null,
+            ...(activeTarget ? { workspaceTarget: activeTarget } : {}),
             resumedFromRunId: run.id,
             failedSteps: failed.map(step => step.id),
             resumeContext: {

@@ -442,6 +442,7 @@
                 item.historyController?.abort();
                 item.disposed = true;
                 entries.delete(key);
+                window.Pivot.moduleApi('chat.taskRender')?.syncApprovalDock?.();
             }
         }
         if (cachedStates.size > 80) {
@@ -522,6 +523,7 @@
         entries.clear();
         cachedStates.clear();
         window.Pivot.moduleApi('chat.taskActions')?.closeResultPreview?.();
+        window.Pivot.moduleApi('chat.taskRender')?.clearApprovalDock?.();
         syncSource();
     }
 

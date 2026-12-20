@@ -115,6 +115,11 @@ const BUILTIN_TOOL_CAPABILITIES = Object.freeze({
     ,'workspace.git_commit': ['code.git_delivery']
     ,'workspace.git_push': ['code.git_delivery']
     ,'workspace.git_pr': ['code.git_delivery']
+    ,'blender.inspect': ['desktop.control']
+    ,'blender.revise': ['desktop.control']
+    ,'blender.create': ['desktop.control']
+    ,'blender.export': ['desktop.control']
+    ,'blender.render': ['desktop.control']
     ,'desktop.inspect': ['desktop.control']
     ,'desktop.screenshot': ['desktop.control']
     ,'desktop.click': ['desktop.control']
@@ -166,7 +171,7 @@ function isRegisteredToolName(toolName) {
     const name = String(toolName || '').trim();
     if (!name) return false;
     // 工作区能力由已授权的本机连接器执行，裸名仅用于能力映射，不能作为 Skill 执行入口。
-    if (name.startsWith('workspace.')) return false;
+    if (name.startsWith('workspace.') || name.startsWith('blender.')) return false;
     if (name.startsWith('mcp.')) return /^mcp\.\d+\.[A-Za-z0-9_][A-Za-z0-9_.-]*$/.test(name);
     if (BUILTIN_TOOL_CAPABILITIES[name]) return true;
     return TOOL_PREFIX_CAPABILITIES.some(item => name.startsWith(item.prefix));

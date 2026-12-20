@@ -10,6 +10,7 @@ const { normalizeCheckCommand } = require('../server/services/workspace-check-co
 const { isSensitiveSnapshotFile } = require('./workspace-recovery-snapshot');
 
 function excluded(relative) {
+    if (relative === '.env.example') return false;
     return isSensitiveSnapshotFile(relative) || /(?:^|\/)(?:\.env(?:\.[^/]*)?|\.git|\.pivot-worktrees|\.ssh|\.aws|\.netrc|\.yarnrc(?:\.yml)?|config\.json|node_modules|\.venv|__pycache__)(?:\/|$)/i.test(relative);
 }
 
@@ -23,15 +24,15 @@ async function workspaceSourceDigest(root, git, destination = null, changed = []
     const invalid = () => workspaceError('检查副本只支持工作树内的普通文件，请移除链接或特殊路径后重试。', 'LOCAL_WORKSPACE_CHECK_FILE_DENIED', 403);
     const tooLarge = () => workspaceError('检查副本超过上限，请缩小仓库或移出大文件。', 'LOCAL_WORKSPACE_CHECK_SIZE_LIMIT', 413);
     if (files.length > 20000) throw tooLarge();
-    for (const relative of files) {
-        if (excluded(relative)) continue;
+    async function copyFile(relative) {
+        if (excluded(relative)) return null;
         if (/[\\:\u0000-\u001f]/.test(relative) || relative.split('/').some(part => !part || part === '.' || part === '..')) throw invalid();
         const file = path.join(root, relative);
         const stat = await fs.lstat(file).catch(error => {
             if (error.code !== 'ENOENT') throw invalid();
             return null;
         });
-        if (!stat) continue;
+        if (!stat) return null;
         if (!stat.isFile() || stat.nlink !== 1 || path.relative(file, await fs.realpath(file))) throw invalid();
         bytes += stat.size;
         if (stat.size > 64 * 1024 * 1024 || bytes > 512 * 1024 * 1024) throw tooLarge();
@@ -42,11 +43,21 @@ async function workspaceSourceDigest(root, git, destination = null, changed = []
             pending.delete(relative);
         }
         const executable = Boolean(stat.mode & 0o111);
-        digest.update(JSON.stringify([relative, executable, data.length])).update(data);
         if (destination) {
             const target = path.join(destination, relative);
             await fs.mkdir(path.dirname(target), { recursive: true, mode: 0o755 });
             await fs.writeFile(target, data, { flag: 'wx', mode: executable ? 0o755 : 0o644 });
+        }
+        return { relative, executable, data };
+    }
+    // 与默认文件线程池同宽。失败时先等本批写入结束再清理临时目录，摘要顺序与串行版本一致。
+    for (let i = 0; i < files.length; i += 4) {
+        const batch = await Promise.allSettled(files.slice(i, i + 4).map(copyFile));
+        for (const item of batch) {
+            if (item.status === 'rejected') throw item.reason;
+            if (!item.value) continue;
+            const { relative, executable, data } = item.value;
+            digest.update(JSON.stringify([relative, executable, data.length])).update(data);
         }
     }
     if (pending.size || changed.some(file => excluded(file.path))) throw invalid();
@@ -70,7 +81,9 @@ function inspectWorkspaceChecks(env = process.env) {
     if (!definition || !isWorkerEnabled(env)) return { configured: false, message: '请在本机启用并登记离线开发镜像，当前只能编辑和查看差异。' };
     try {
         const trust = verifyWorkerSignature(normalizeDefinition(definition), { env });
-        return { configured: true, signed: trust.verified, message: '已配置断网执行器，镜像是否可用及依赖是否齐全以实际检查为准。' };
+        const status = trust.development ? '演练清单验签通过，仅供开发验证。' : trust.verified ? '镜像清单验签通过。' : '当前镜像未经签名验证。';
+        return { configured: true, signed: trust.verified, development: trust.development === true,
+            message: status + '工具链和依赖以实际检查为准。' };
     } catch (_) {
         return { configured: false, message: '本机离线镜像或签名配置无效，请联系管理员核对。' };
     }
@@ -100,7 +113,8 @@ async function runWorkspaceCheck(root, task, { git, env = process.env, signal, a
         if (sourceDigest !== await workspaceSourceDigest(root, git)) {
             throw workspaceError('检查期间代码发生变化，请核对差异后重新测试。', 'LOCAL_WORKSPACE_CHECK_STALE', 409);
         }
-        return { ...result, sourceDigest, image: worker.image, workerTrust: { verified: result.workerTrust?.verified === true } };
+        return { ...result, sourceDigest, image: worker.image, workerTrust: { verified: result.workerTrust?.verified === true,
+            ...(result.workerTrust?.development ? { development: true } : {}) } };
     } finally {
         await fs.rm(temporary, { recursive: true, force: true, maxRetries: 3 });
     }

@@ -191,7 +191,7 @@ test('知识库收藏跨层开发经 PostgreSQL、浏览器、独立审查与人
         ['read', { path: 'acceptance.spec.js' }], ['read', { path: 'api.js' }], ...Object.keys(changes).map(file => ['patch', { file }]),
         ['analyze', {}], ['test', check], ['git_diff', {}]];
     const { fixtureProject } = await exerciseProject(({ observations, feedback }) => {
-        assert.equal(feedback, '');
+        assert.equal(feedback, '', observations.at(-1)?.output?.result?.output || feedback);
         const [action, input] = actions.shift();
         const args = { worktreeName: 'stars', ...input };
         if (action === 'patch') {

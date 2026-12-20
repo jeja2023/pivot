@@ -47,7 +47,7 @@ function label(source) {
 function view(item, now) {
     const inferenceMs = item.sentAt == null ? 0 : Math.max(0, now - item.sentAt);
     return {
-        id: item.id, modelId: item.modelId, modelName: item.modelName, userId: item.userId, username: item.username,
+        id: item.id, modelId: item.modelId, modelName: item.modelName, userId: item.userId, username: item.username, displayName: item.displayName,
         taskId: item.taskId, purpose: item.purpose, page: item.page, stage: item.stage, queueClass: item.queueClass, stream: item.stream,
         startedAt: item.start, queueMs: Math.max(0, (item.admittedAt ?? now) - item.start), inferenceMs,
         lastDataMs: item.lastData == null ? null : Math.max(0, now - item.lastData),
@@ -76,6 +76,7 @@ function trackModelRequest(model, { signal: parent, user, source, taskId, page, 
     const item = {
         id: randomUUID(), start: Date.now(), queueClass: modelQueueClass(source, background), stage: 'global', stream: null, controller, timers: [],
         userId: Number(user?.id || context.userId) || null, username: String(user?.username || '').slice(0, 80),
+        displayName: String(user?.display_name || user?.displayName || user?.nickname || '').slice(0, 80),
         modelId: Number(model?.id) || null, modelName: String(model?.name || model?.model_name || '').slice(0, 96),
         purpose: label(source), taskId: /^[\w.:-]{1,128}$/.test(task) ? task : '',
         page: Number.isSafeInteger(page) && page > 0 ? page : null

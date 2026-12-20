@@ -10,7 +10,11 @@
     min-height: 0;
     height: 100%;
     max-height: 100%;
-    background: var(--bg-side);
+    background:
+        radial-gradient(circle at 92% 4%, color-mix(in srgb, var(--success) 14%, transparent), transparent 34%),
+        radial-gradient(circle at 12% 28%, color-mix(in srgb, var(--chart-blue) 10%, transparent), transparent 36%),
+        radial-gradient(circle at 74% 88%, color-mix(in srgb, var(--success) 8%, transparent), transparent 40%),
+        var(--bg-side);
     color: var(--text-main);
 }
 
@@ -22,14 +26,30 @@
     flex-direction: column;
     align-items: center;
     padding: 16px 8px 16px;
-    border-right: 1px solid var(--border);
-    background: var(--surface);
+    border-right: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    backdrop-filter: blur(12px) saturate(135%);
     overflow-y: auto;
     overflow-x: hidden;
     scrollbar-width: none;
     height: 100%;
     max-height: 100%;
     box-sizing: border-box;
+}
+
+body.dark-mode .personal-workbench-shell,
+.dark-mode .personal-workbench-shell {
+    background:
+        radial-gradient(circle at 92% 4%, color-mix(in srgb, var(--success) 14%, transparent), transparent 34%),
+        radial-gradient(circle at 12% 28%, color-mix(in srgb, var(--chart-blue) 10%, transparent), transparent 36%),
+        var(--bg-side);
+}
+
+body.dark-mode .personal-rail,
+.dark-mode .personal-rail {
+    border-right-color: color-mix(in srgb, var(--border) 50%, transparent);
+    background: color-mix(in srgb, var(--surface) 68%, transparent);
 }
 
 .personal-rail::-webkit-scrollbar {
@@ -68,13 +88,37 @@
     margin-top: 28px;
 }
 
+body.pivot-desktop-runtime .personal-rail-brand {
+    display: none;
+}
+
+body.pivot-desktop-runtime .personal-rail-nav {
+    margin-top: 0;
+}
+
 .personal-rail-bottom {
+    position: relative;
     width: 100%;
     display: flex;
     flex-direction: column;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     margin-top: auto;
+    padding-top: 12px;
+}
+
+.personal-rail-bottom::before {
+    content: "";
+    display: block;
+    width: 28px;
+    height: 1px;
+    margin-bottom: 2px;
+    background: color-mix(in srgb, var(--border) 80%, transparent);
+}
+
+body.dark-mode .personal-rail-bottom::before,
+.dark-mode .personal-rail-bottom::before {
+    background: color-mix(in srgb, var(--border) 55%, transparent);
 }
 
 .personal-rail-item {
@@ -116,11 +160,26 @@
     color: var(--primary);
 }
 
-.personal-rail-item.active {
-    border-color: var(--primary);
-    background: rgba(16, 163, 127, 0.08);
-    color: var(--primary);
+.personal-rail-item.active,
+.personal-rail-item.active:disabled {
+    border-color: transparent;
+    background: transparent;
+    color: var(--text-main);
     box-shadow: none;
+    cursor: default;
+    opacity: 1;
+}
+
+.personal-rail-item.active small,
+.personal-rail-item.active:disabled small {
+    font-weight: 600;
+}
+
+body.dark-mode .personal-rail-item.active,
+.dark-mode .personal-rail-item.active,
+body.dark-mode .personal-rail-item.active:disabled,
+.dark-mode .personal-rail-item.active:disabled {
+    color: var(--text-main);
 }
 
 .personal-rail-avatar,
@@ -186,37 +245,70 @@
     min-height: 54px;
     height: 54px;
     padding: 0 24px;
-    border-bottom: 1px solid var(--border);
-    background: var(--surface);
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 72%, transparent);
+    background: color-mix(in srgb, var(--surface) 74%, transparent);
+    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    backdrop-filter: blur(12px) saturate(135%);
+}
+
+body.dark-mode .personal-workbench-header,
+.dark-mode .personal-workbench-header {
+    border-bottom-color: color-mix(in srgb, var(--border) 50%, transparent);
+    background: color-mix(in srgb, var(--surface) 68%, transparent);
 }
 
 .personal-workbench-heading {
     display: flex;
     align-items: baseline;
     min-width: 0;
-    gap: 10px;
+    gap: 14px;
 }
 
 .personal-workbench-heading h1 {
     margin: 0;
     color: var(--text-main);
-    font-size: 1.2rem;
+    font-size: 1.18rem;
     font-weight: 700;
     line-height: 1.2;
+    letter-spacing: -0.015em;
     white-space: nowrap;
 }
 
 .personal-workbench-heading span {
     color: var(--text-muted);
-    font-size: 0.78rem;
+    font-size: 0.76rem;
     font-weight: 400;
     white-space: nowrap;
+}
+
+body.dark-mode .personal-workbench-heading span,
+.dark-mode .personal-workbench-heading span {
+    color: var(--text-muted);
 }
 
 .personal-workbench-header-actions {
     display: flex;
     align-items: center;
     gap: 10px;
+}
+
+.personal-top-announcement {
+    min-height: 36px;
+    border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+    border-radius: 9999px;
+    background: color-mix(in srgb, var(--surface) 76%, transparent);
+    padding: 0 14px;
+}
+
+.personal-top-announcement:hover {
+    border-color: color-mix(in srgb, var(--success) 42%, transparent);
+    background: color-mix(in srgb, var(--surface) 96%, transparent);
+}
+
+body.dark-mode .personal-top-announcement,
+.dark-mode .personal-top-announcement {
+    border-color: color-mix(in srgb, var(--border) 55%, transparent);
+    background: color-mix(in srgb, var(--surface) 56%, transparent);
 }
 
 .personal-top-search {
@@ -226,9 +318,9 @@
     align-items: center;
     gap: 8px;
     padding: 6px 14px;
-    border: 1px solid var(--border);
+    border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
     border-radius: 9999px;
-    background: var(--surface);
+    background: color-mix(in srgb, var(--surface) 76%, transparent);
     color: var(--text-muted);
     font-size: 0.76rem;
     white-space: nowrap;
@@ -237,8 +329,15 @@
 }
 
 .personal-top-search:hover {
-    border-color: var(--primary);
+    border-color: color-mix(in srgb, var(--success) 42%, transparent);
+    background: color-mix(in srgb, var(--surface) 96%, transparent);
     color: var(--text-main);
+}
+
+body.dark-mode .personal-top-search,
+.dark-mode .personal-top-search {
+    border-color: color-mix(in srgb, var(--border) 55%, transparent);
+    background: color-mix(in srgb, var(--surface) 56%, transparent);
 }
 
 .personal-search-icon {
@@ -1246,37 +1345,64 @@ body.dark-mode .personal-shortcut-icon-workflows,
     overflow-y: auto;
     overflow-x: hidden;
     background:
-        radial-gradient(circle at 100% 0, color-mix(in srgb, var(--primary) 7%, transparent), transparent 28%),
+        radial-gradient(circle at 92% 4%, color-mix(in srgb, var(--success) 14%, transparent), transparent 34%),
+        radial-gradient(circle at 12% 28%, color-mix(in srgb, var(--chart-blue) 10%, transparent), transparent 36%),
+        radial-gradient(circle at 74% 88%, color-mix(in srgb, var(--success) 8%, transparent), transparent 40%),
+        var(--bg-side);
+}
+
+body.dark-mode .personal-workbench-scroll,
+.dark-mode .personal-workbench-scroll {
+    background:
+        radial-gradient(circle at 92% 4%, color-mix(in srgb, var(--success) 14%, transparent), transparent 34%),
+        radial-gradient(circle at 12% 28%, color-mix(in srgb, var(--chart-blue) 10%, transparent), transparent 36%),
         var(--bg-side);
 }
 
 .personal-hero {
+    position: relative;
     flex: 0 0 auto;
-    display: grid;
-    grid-template-columns: minmax(260px, .72fr) minmax(520px, 1.28fr);
+    display: flex;
+    flex-direction: row;
     align-items: center;
-    min-height: 132px;
-    gap: clamp(26px, 4vw, 68px);
-    padding: 18px clamp(22px, 2.4vw, 38px);
-    border-radius: 16px;
-    background: linear-gradient(118deg, var(--primary-dark, #087f6c) 0%, var(--primary) 50%, var(--primary-light, #0c997e) 100%);
-    box-shadow: var(--shadow-hero, 0 14px 30px rgba(5, 118, 95, 0.18));
+    justify-content: space-between;
+    gap: 24px;
+    min-height: 98px;
+    padding: 18px 24px;
+    border: 1px solid color-mix(in srgb, var(--success) 20%, transparent);
+    border-radius: 14px;
+    background:
+        radial-gradient(circle at 86% 24%, color-mix(in srgb, var(--success) 14%, transparent), transparent 44%),
+        radial-gradient(circle at 12% 110%, color-mix(in srgb, var(--chart-blue) 8%, transparent), transparent 40%),
+        linear-gradient(115deg, color-mix(in srgb, var(--success) 9%, var(--surface)) 0%, color-mix(in srgb, var(--success) 4%, var(--surface)) 48%, var(--surface) 100%);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
 }
 
 .personal-hero::before {
-    right: -60px;
-    bottom: -120px;
-    width: 330px;
-    height: 330px;
-    background: radial-gradient(circle, var(--hero-glow-start, rgba(255, 255, 255, 0.17)) 0%, var(--hero-glow-end, rgba(255, 255, 255, 0)) 68%);
+    content: "";
+    position: absolute;
+    right: -46px;
+    top: -68px;
+    width: 220px;
+    height: 220px;
+    border-radius: 50%;
+    border: 1px solid color-mix(in srgb, var(--success) 14%, transparent);
+    background: transparent;
+    pointer-events: none;
 }
 
 .personal-hero::after {
-    right: 24%;
-    top: -120px;
-    width: 230px;
-    height: 230px;
-    border-color: var(--hero-border-soft, rgba(255, 255, 255, 0.12));
+    content: "";
+    position: absolute;
+    right: 28px;
+    bottom: -94px;
+    width: 170px;
+    height: 170px;
+    border-radius: 50%;
+    border: 1px dashed color-mix(in srgb, var(--chart-blue) 16%, transparent);
+    background: transparent;
+    pointer-events: none;
 }
 
 .personal-hero-copy {
@@ -1284,45 +1410,135 @@ body.dark-mode .personal-shortcut-icon-workflows,
     position: relative;
     z-index: 1;
     flex-direction: column;
+    align-items: flex-start;
     justify-content: center;
+    gap: 5px;
     min-width: 0;
 }
 
 .personal-hero-copy h2 {
-    max-width: 580px;
     margin: 0;
-    color: var(--surface, #ffffff);
-    font-size: clamp(1.2rem, 1.45vw, 1.55rem);
-    line-height: 1.22;
-    letter-spacing: -0.025em;
+    color: var(--text-main);
+    font-size: clamp(1.26rem, 1.55vw, 1.48rem);
+    font-weight: 700;
+    line-height: 1.24;
+    letter-spacing: -0.02em;
 }
 
 .personal-hero-subtitle {
-    margin: 6px 0 0;
-    color: var(--hero-pill-color, var(--surface));
-    font-size: 0.78rem;
+    margin: 0;
+    color: var(--text-muted);
+    font-size: 0.82rem;
     line-height: 1.45;
 }
 
-.personal-command-form {
-    display: flex;
+.personal-hero-kpis {
     position: relative;
     z-index: 1;
+    flex: 0 0 auto;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(96px, 118px));
+    gap: 10px;
+}
+
+.personal-kpi-card,
+.personal-kpi-card.btn-secondary {
+    display: flex;
     flex-direction: column;
-    width: auto;
-    min-width: 0;
+    align-items: flex-start;
+    justify-content: center;
+    gap: 3px;
+    padding: 10px 14px;
+    border: 1px solid color-mix(in srgb, var(--success) 18%, transparent);
+    border-radius: 10px;
+    background: linear-gradient(145deg, color-mix(in srgb, var(--surface) 46%, transparent), color-mix(in srgb, var(--success) 12%, var(--surface)));
+    -webkit-backdrop-filter: blur(10px);
+    backdrop-filter: blur(10px);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--surface) 65%, transparent), var(--shadow-sm);
+    text-align: left;
+    cursor: pointer;
+    transition: border-color 0.15s ease, background 0.15s ease, transform 0.15s ease, box-shadow 0.15s ease;
+}
+
+.personal-kpi-card:hover,
+.personal-kpi-card.btn-secondary:hover {
+    border-color: color-mix(in srgb, var(--success) 45%, transparent);
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+    transform: translateY(-1px);
+    box-shadow: var(--shadow-md);
+}
+
+.personal-kpi-value {
+    color: var(--primary-hover);
+    font-size: 1.32rem;
+    font-weight: 700;
+    line-height: 1.15;
+    font-variant-numeric: tabular-nums;
+}
+
+.personal-kpi-label {
+    color: var(--text-muted);
+    font-size: 0.72rem;
+    font-weight: 500;
+    line-height: 1.25;
+    white-space: nowrap;
+}
+
+.personal-command-form {
+    display: none;
+}
+
+body.dark-mode .personal-hero,
+.dark-mode .personal-hero {
+    border-color: color-mix(in srgb, var(--success) 24%, transparent);
+    background:
+        radial-gradient(circle at 86% 24%, color-mix(in srgb, var(--success) 18%, transparent), transparent 46%),
+        linear-gradient(115deg, color-mix(in srgb, var(--primary) 18%, var(--surface)) 0%, color-mix(in srgb, var(--surface) 92%, transparent) 60%, var(--surface) 100%);
+}
+
+body.dark-mode .personal-hero-subtitle,
+.dark-mode .personal-hero-subtitle {
+    color: var(--text-muted);
+}
+
+body.dark-mode .personal-kpi-card,
+.dark-mode .personal-kpi-card,
+body.dark-mode .personal-kpi-card.btn-secondary,
+.dark-mode .personal-kpi-card.btn-secondary {
+    border-color: color-mix(in srgb, var(--border) 50%, transparent);
+    background: color-mix(in srgb, var(--bg-side) 56%, transparent);
+    box-shadow: none;
+}
+
+body.dark-mode .personal-kpi-value,
+.dark-mode .personal-kpi-value {
+    color: var(--text-main);
+}
+
+body.dark-mode .personal-kpi-label,
+.dark-mode .personal-kpi-label {
+    color: var(--text-muted);
+}
+
+body.dark-mode .personal-kpi-card:hover,
+.dark-mode .personal-kpi-card:hover,
+body.dark-mode .personal-kpi-card.btn-secondary:hover,
+.dark-mode .personal-kpi-card.btn-secondary:hover {
+    border-color: color-mix(in srgb, var(--success) 45%, transparent);
+    background: color-mix(in srgb, var(--surface) 78%, transparent);
 }
 
 .personal-command-row {
     display: flex;
     align-items: center;
-    gap: 9px;
-    padding: 5px 5px 5px 13px;
-    border: 1px solid var(--hero-input-border, rgba(255, 255, 255, 0.76));
-    border-radius: 12px;
+    gap: 10px;
+    padding: 6px 6px 6px 16px;
+    border: 1px solid var(--border);
+    border-radius: 14px;
     background: var(--surface, #ffffff);
     color: var(--primary);
-    box-shadow: var(--hero-input-shadow, 0 5px 14px rgba(0, 64, 53, 0.12));
+    box-shadow: var(--shadow-sm);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 
 .personal-command-row svg {
@@ -1383,42 +1599,49 @@ body.dark-mode .personal-shortcut-icon-workflows,
 }
 
 .personal-command-row:focus-within {
-    outline: 2px solid var(--hero-focus-outline, rgba(255, 255, 255, 0.28));
-    outline-offset: 3px;
+    border-color: var(--primary);
+    outline: none;
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent), var(--shadow-sm);
 }
 
 .personal-command-submit {
     flex: 0 0 auto;
     min-height: 36px;
-    padding: 0 14px;
-    border-radius: 8px;
-    font-size: 0.78rem;
+    padding: 0 16px;
+    border-radius: 9px;
+    font-size: 0.8rem;
     white-space: nowrap;
 }
 
 .personal-command-footer {
-    margin-top: 8px;
+    margin-top: 10px;
 }
 
 .personal-hero-examples {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
-    gap: 6px;
+    justify-content: center;
+    gap: 8px;
     margin-top: 0;
     white-space: nowrap;
 }
 
 .personal-hero-examples button {
-    border: 1px solid var(--hero-pill-border, rgba(255, 255, 255, 0.19));
-    padding: 3px 8px;
-    color: var(--hero-pill-color, rgba(255, 255, 255, 0.88));
-    background: var(--hero-pill-bg, rgba(255, 255, 255, 0.09));
-    font-size: 0.66rem;
+    border: 1px solid var(--border);
+    border-radius: 9999px;
+    padding: 4px 12px;
+    color: var(--text-muted);
+    background: var(--surface, #ffffff);
+    font-size: 0.74rem;
+    font-weight: 500;
+    transition: border-color 0.15s ease, color 0.15s ease, background 0.15s ease;
 }
 
 .personal-hero-examples button:hover {
-    color: var(--surface, #ffffff);
-    background: var(--hero-pill-bg-hover, rgba(255, 255, 255, 0.19));
+    border-color: var(--primary);
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 6%, transparent);
 }
 
 .personal-workbench-grid {
@@ -1434,25 +1657,70 @@ body.dark-mode .personal-shortcut-icon-workflows,
     margin: 0;
 }
 
+@media (min-width: 1181px) and (min-height: 760px) {
+    .personal-workbench-scroll .personal-workbench-grid {
+        flex: 1 1 0;
+        min-height: 0;
+        grid-template-rows: auto minmax(0, 1fr);
+    }
+    .personal-workbench-scroll .personal-card-attention,
+    .personal-workbench-scroll .personal-card-recent,
+    .personal-workbench-scroll .personal-card-automation {
+        min-height: 0;
+        overflow: hidden;
+    }
+    .personal-workbench-scroll .personal-card-attention .personal-list,
+    .personal-workbench-scroll .personal-card-recent .personal-list,
+    .personal-workbench-scroll .personal-card-automation .personal-list {
+        flex: 1 1 auto;
+        min-height: 0;
+        overflow-y: auto;
+        overscroll-behavior: contain;
+        scrollbar-width: thin;
+    }
+    .personal-workbench-scroll .personal-card-attention .personal-empty,
+    .personal-workbench-scroll .personal-card-recent .personal-empty,
+    .personal-workbench-scroll .personal-card-automation .personal-empty {
+        flex: 1 1 auto;
+    }
+    .personal-workbench-scroll .personal-card-recent .personal-row {
+        min-height: 49px;
+        padding-top: 9px;
+        padding-bottom: 9px;
+    }
+    .personal-workbench-scroll .personal-card-automation .personal-automation-run-row {
+        min-height: 49px;
+        padding-top: 8px;
+        padding-bottom: 8px;
+    }
+    .personal-workbench-scroll .personal-automation-section + .personal-automation-section {
+        margin-top: 4px;
+    }
+}
+
 .personal-card {
     position: relative;
     min-height: 0;
     display: flex;
     flex-direction: column;
+    border: 1px solid color-mix(in srgb, var(--surface) 92%, transparent);
     border-radius: 14px;
-    box-shadow: var(--card-shadow, 0 2px 8px rgba(15, 23, 42, 0.04));
+    background: color-mix(in srgb, var(--surface) 78%, transparent);
+    -webkit-backdrop-filter: blur(12px) saturate(135%);
+    backdrop-filter: blur(12px) saturate(135%);
+    box-shadow: var(--shadow-sm), inset 0 1px 0 color-mix(in srgb, var(--surface) 90%, transparent);
     overflow: hidden;
 }
 
+body.dark-mode .personal-card,
+.dark-mode .personal-card {
+    border-color: color-mix(in srgb, var(--border) 50%, transparent);
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+    box-shadow: var(--shadow-md), inset 0 1px 0 color-mix(in srgb, var(--surface) 15%, transparent);
+}
+
 .personal-card::before {
-    position: absolute;
-    top: 0;
-    left: 18px;
-    width: 42px;
-    height: 3px;
-    border-radius: 0 0 999px 999px;
-    background: var(--primary);
-    content: '';
+    display: none;
 }
 
 .personal-card-attention { grid-area: attention; }
@@ -1687,31 +1955,53 @@ body.dark-mode .personal-recent-tab.is-active,
 .personal-shortcuts {
     grid-template-columns: repeat(var(--shortcut-cols, 6), minmax(0, 1fr));
     gap: 12px;
-    padding: 14px 16px 16px;
+    padding: 10px 16px 16px;
     align-content: stretch;
 }
 
 .personal-shortcut {
-    min-height: 104px;
-    padding: 14px 16px;
+    min-height: 116px;
+    padding: 16px;
+    border: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
     border-radius: 12px;
-    box-shadow: var(--shadow-sm);
+    background: color-mix(in srgb, var(--surface) 72%, transparent);
+    box-shadow: inset 0 1px 0 color-mix(in srgb, var(--surface) 85%, transparent);
     display: flex;
-    flex-direction: column;
-    align-items: flex-start;
-    justify-content: space-between;
-    gap: 10px;
+    flex-direction: row;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 12px;
+    text-align: left;
+    transition: background 0.15s ease, border-color 0.15s ease, box-shadow 0.15s ease, transform 0.15s ease;
 }
 
-.personal-shortcut:hover { box-shadow: var(--shadow-md); }
-.personal-shortcut-icon { flex: 0 0 38px; width: 38px; height: 38px; border-radius: 10px; }
+.personal-shortcut:hover {
+    border-color: color-mix(in srgb, var(--success) 35%, transparent);
+    background: color-mix(in srgb, var(--surface) 96%, transparent);
+    box-shadow: var(--shadow-sm);
+}
+
+body.dark-mode .personal-shortcut,
+.dark-mode .personal-shortcut {
+    border-color: color-mix(in srgb, var(--border) 50%, transparent);
+    background: color-mix(in srgb, var(--surface) 52%, transparent);
+    box-shadow: none;
+}
+
+body.dark-mode .personal-shortcut:hover,
+.dark-mode .personal-shortcut:hover {
+    border-color: color-mix(in srgb, var(--success) 42%, transparent);
+    background: color-mix(in srgb, var(--surface) 82%, transparent);
+}
+.personal-shortcut-icon { flex: 0 0 42px; width: 42px; height: 42px; border-radius: 10px; }
 .personal-shortcut-icon svg { width: 20px; height: 20px; }
-.personal-shortcut-info { gap: 4px; margin-top: 0; }
-.personal-shortcut-title { font-size: 0.88rem; }
-.personal-shortcut-hint { font-size: 0.73rem; line-height: 1.35; }
+.personal-shortcut-info { flex: 1 1 auto; min-width: 0; gap: 4px; margin-top: 0; }
+.personal-shortcut-title { font-size: 0.9rem; }
+.personal-shortcut-hint { font-size: 0.73rem; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 @media (max-width: 1180px) {
-    .personal-hero { grid-template-columns: minmax(230px, .7fr) minmax(450px, 1.3fr); gap: 22px; }
+    .personal-hero { flex-direction: column; align-items: stretch; gap: 14px; }
+    .personal-hero-kpis { grid-template-columns: repeat(4, minmax(0, 1fr)); }
     .personal-workbench-grid {
         grid-template-areas:
             'shortcuts shortcuts'
@@ -1726,16 +2016,13 @@ body.dark-mode .personal-recent-tab.is-active,
     }
 }
 
-@media (max-width: 860px) {
-    .personal-hero { grid-template-columns: 1fr; min-height: 0; gap: 18px; }
-}
-
 @media (max-width: 760px) {
     .personal-workbench-scroll { gap: 12px; padding: 14px; }
-    .personal-hero { padding: 20px 18px; border-radius: 14px; }
-    .personal-hero-copy h2 { font-size: 1.28rem; }
+    .personal-hero { padding: 16px; gap: 12px; }
+    .personal-hero-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .personal-hero-copy h2 { font-size: 1.18rem; }
     .personal-command-row { gap: 7px; padding-left: 10px; }
-    .personal-command-submit { padding: 0 10px; }
+    .personal-command-submit { padding: 0 12px; }
     .personal-hero-examples { overflow-x: auto; padding-bottom: 1px; }
     .personal-card-header { padding: 11px 13px 9px; }
     .personal-row { padding: 9px 13px; }

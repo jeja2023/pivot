@@ -22,6 +22,30 @@ test('个人工作台仅保存受支持的常用入口，并为空配置回退�
     assert.deepEqual(normalizeShortcuts('null'), defaults);
 });
 
+test('工作台页头按实际数据更新，切换账号时清除待办、姓名和统计', () => {
+    const nodes = new Map();
+    const document = { getElementById(id) {
+        if (!nodes.has(id)) nodes.set(id, { textContent: '' });
+        return nodes.get(id);
+    } };
+    let header;
+    const window = { Pivot: { exposeModule(name, api) {
+        assert.equal(name, 'workspaces.personalHeader');
+        header = api;
+    } } };
+    require('node:vm').runInNewContext(read('client/chat/personal-workbench-header.js'), { window, document });
+    header.render({ inbox: [{}], automation: { recentRuns: [{}, {}], plans: [{}] }, recentWork: [{}] }, { nickname: '测试账号' });
+    assert.match(nodes.get('personal-hero-title').textContent, /测试账号/);
+    assert.match(nodes.get('personal-hero-summary').textContent, /1 项待处理/);
+    assert.equal(nodes.get('personal-kpi-runs').textContent, '2');
+    header.render({ inboxUnavailable: true }, { nickname: '测试账号' });
+    assert.match(nodes.get('personal-hero-summary').textContent, /暂不可用/);
+    header.reset();
+    assert.doesNotMatch(nodes.get('personal-hero-title').textContent, /测试账号/);
+    assert.equal(nodes.get('personal-rail-user-initial').textContent, '我');
+    for (const key of ['attention', 'recent', 'workflows', 'runs']) assert.equal(nodes.get('personal-kpi-' + key).textContent, '—');
+});
+
 test('个人工作台接入主模板、当前用户聚合接口与持久化快捷入口', () => {
     const template = read('client/chat/partials/workspaces/personal.html');
     const workspace = read('client/chat/app-workspaces.js');

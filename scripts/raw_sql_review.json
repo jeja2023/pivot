@@ -6,6 +6,20 @@
   "verification": "npm run test:all",
   "entries": [
     {
+      "file": "server/services/workspace-project-dashboard.js",
+      "count": 1,
+      "rationale": "项目总览按当前账号和当前设备项目绑定读取任务、测试退出码和独立审查摘要。查询使用参数化条件和固定字段，不返回源码、绝对路径或凭据。",
+      "verification": "tests/workspace-project-dashboard.test.js 与代码工作区应用回归。",
+      "reviewedAt": "2026-12-20"
+    },
+    {
+      "file": "server/services/workspace-project-bindings.js",
+      "count": 2,
+      "rationale": "按账号和主键对编程会话、原始任务执行参数化条件更新。仅允许首次绑定或重复同一设备与项目，避免并发改绑。",
+      "verification": "tests/workspace-development.test.js、tests/agent-task-drafts.test.js 与 tests/workspace-multiple-projects.test.js。",
+      "reviewedAt": "2026-12-19"
+    },
+    {
       "file": "server/repositories/document-mutations.js",
       "count": 9,
       "rationale": "复核与执行器共用作业锁。页级提交沿用持锁连接开启与回滚事务，按作业、所有者、执行代次校验后替换本页文字块，复核计数与分派状态均使用绑定参数。",
@@ -138,8 +152,8 @@
     },
     {
       "file": "server/services/agent-local-connector.js",
-      "count": 15,
-      "rationale": "连接器租约回收对已领取且超时的本机桌面控制任务执行参数化状态更新，标记结果不明并清除领取凭据，避免点击或输入自动重放；迟到回执继续校验设备、租户、用户、领取凭据与租约期限。未拼接外部输入或扩大任务范围。",
+      "count": 19,
+      "rationale": "已验签设备只批量核对当前账号最多四个活动浏览器任务，按用户和任务编号参数查询，排除已删除和终态。编程应用停用时按主键拒绝未领取的工作区操作，已领取工作区操作过期按结果未知处理。本机操作前以任务、租户、用户、设备、领取凭据和有效期查询，取消时按租户、用户和任务仅过期等待或执行中的记录。租约回收对已领取且超时的桌面、浏览器和 Blender 任务执行参数化状态更新，标记结果不明并清除领取凭据，避免点击或输入自动重放；迟到回执继续校验设备、租户、用户、领取凭据与租约期限。未拼接外部输入或扩大任务范围。",
       "verification": "tests/agent-delivery-control-plane.test.js 在隔离 PostgreSQL 验证桌面操作不重放、迟到回执拒绝，以及只读任务仍可恢复。"
     },
     {

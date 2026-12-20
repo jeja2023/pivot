@@ -79,6 +79,27 @@ test('代码工作区接受中文相对路径，保留长度限制和授权目�
     }
 });
 
+test('全仓搜索覆盖隐藏项目模板并排除凭据、硬链接和其他工作树', async t => {
+    const root = createWorkspace();
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const run = (toolName, input) => runLocalWorkspaceTask({ toolName, input, grant: { path: root } });
+    const paths = ['.env.example', '.env.local.js', 'config.json', 'credentials.json', '.pivot-worktrees/other/a.js', '.githooks/pre-commit'];
+    for (const file of paths) {
+        fs.mkdirSync(path.dirname(path.join(root, file)), { recursive: true });
+        fs.writeFileSync(path.join(root, file), '工作区标记\n');
+    }
+    fs.linkSync(path.join(root, 'config.json'), path.join(root, 'linked.js'));
+    const search = await run('workspace.search', { query: '工作区标记' });
+    assert.deepEqual(search.matches, ['.env.example:1:工作区标记', '.githooks/pre-commit:1:工作区标记']);
+    assert.equal((await run('workspace.search', { query: '工作区标记', limit: 1 })).truncated, true);
+    await assert.rejects(run('workspace.read', { path: 'linked.js' }), { status: 403 });
+    await assert.rejects(run('workspace.patch', { changes: [{ path: 'linked.js', content: '新内容' }] }), { code: 'LOCAL_WORKSPACE_PATH_DENIED' });
+    await assert.rejects(run('workspace.search', { query: '工作区标记', path: 'config.json' }), { status: 403 });
+    assert.equal(spawnSync('git', ['add', '--force', 'config.json'], { cwd: root, windowsHide: true }).status, 0);
+    fs.writeFileSync(path.join(root, 'config.json'), '私人配置');
+    await assert.rejects(run('workspace.git_diff', {}), { code: 'LOCAL_WORKSPACE_DIFF_PROTECTED' });
+});
+
 test('中文工作区中的文件可读写、搜索、定位定义并以原名显示 Git 状态和差异', async () => {
     const root = createWorkspace('pivot-中文工作区-');
     const dir = '源码/业务 模块';

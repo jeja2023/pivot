@@ -8,6 +8,7 @@ module.exports = {
     workers: process.env.PIVOT_E2E_WORKERS ? Number(process.env.PIVOT_E2E_WORKERS) : 1,
     use: {
         baseURL,
+        ...(process.env.PIVOT_CHROMIUM_PATH ? { launchOptions: { executablePath: process.env.PIVOT_CHROMIUM_PATH } } : {}),
         trace: 'retain-on-failure',
         screenshot: 'only-on-failure'
     },

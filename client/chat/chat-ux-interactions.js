@@ -13,9 +13,7 @@
         if (!bars) return;
         const quoteHidden = document.getElementById('chat-quote-bar')?.hidden !== false;
         const mentionHidden = document.getElementById('chat-mention-chips')?.hidden !== false;
-        const queueHidden = document.getElementById('chat-send-queue-bar')?.hidden !== false;
-        const continuityHidden = document.getElementById('chat-continuity-bar')?.hidden !== false;
-        bars.hidden = quoteHidden && mentionHidden && queueHidden && continuityHidden;
+        bars.hidden = quoteHidden && mentionHidden;
     }
 
     /* ------------------------------------------------------------------------

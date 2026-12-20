@@ -10,6 +10,24 @@ const mockIdentity = {
     getIdentityStatus: () => ({ available: true, deviceId: 'desktop-test-device' })
 };
 
+test('浏览器回执不明确时要求重检，开启会话失败也传回新建标识以释放窗口', async () => {
+    let ambiguous;
+    const connector = createLocalMcpConnector({
+        identity: mockIdentity, ensureRegistered: async () => {},
+        getLocalAuthorizationStatus: () => ({ grants: { local_browser: { authorized: true } } }),
+        request: async ({ path, body }) => {
+            if (path.endsWith('/claim')) return { status: 200, data: { status: 'claimed', claimToken: 'one',
+                task: { id: 'task', toolName: 'browser.start', input: { runId: 'first' } } } };
+            if (path.endsWith('/result') && body.success) throw new Error('模拟回执断开');
+            return { status: 200, data: { nonce: 'nonce' } };
+        },
+        executeLocalTool: async () => ({ sessionId: 'new' }),
+        requireInspection: (input, result) => { ambiguous = [input.runId, result.sessionId]; }
+    });
+    assert.equal((await connector.runOnce()).status, 'failed');
+    assert.deepEqual(ambiguous, ['first', 'new']);
+});
+
 test('本机连接器重试抖动始终受 ±20% 边界约束', () => {
     assert.equal(withRetryJitter(10000, () => 0), 8000);
     assert.equal(withRetryJitter(10000, () => 0.5), 10000);
@@ -96,7 +114,8 @@ test('本机连接器在存在授权工具时正常发起任务认领并执行�
                 local_browser: { authorized: true }
             }
         }),
-        executeLocalTool: async ({ taskId, toolName }) => {
+        executeLocalTool: async ({ taskId, toolName, check }) => {
+            await check();
             assert.equal(taskId, 'task-001');
             assert.equal(toolName, 'browser.open');
             toolExecuted = true;
@@ -107,6 +126,8 @@ test('本机连接器在存在授权工具时正常发起任务认领并执行�
     const result = await connector.runOnce();
     assert.equal(result.status, 'completed');
     assert.equal(result.taskId, 'task-001');
+    const check = requests.find(item => item.path.endsWith('/task-001/check'));
+    assert.equal(check.body.signature, mockIdentity.signPayload('check:connector-result:nonce-456:' + mockIdentity.getDeviceId() + ':task-001:token-abc'));
     assert.equal(toolExecuted, true);
 
     assert.ok(requests.some(r => r.path === '/api/mcp/local-device/connector/tasks/claim'));
@@ -218,4 +239,32 @@ test('停止并排空也等待手动授权同步结束，旧同步不能登记�
     await Promise.resolve(); assert.equal(finished, false);
     release(); await assert.rejects(syncing, { code: 'LOCAL_CONNECTOR_STOPPED' }); await drained;
     assert.equal(finished, true);
+});
+
+test('两棵隔离工作树断网检查分别领取，停止后清空在途检查且不接收旧回执', { timeout: 10000 }, async () => {
+    const entered = [];
+    let ready;
+    const both = new Promise(resolve => { ready = resolve; });
+    const connector = createLocalMcpConnector({
+        identity: mockIdentity, ensureRegistered: async () => {},
+        getLocalAuthorizationStatus: () => ({ grants: { local_workspace: { authorized: true } } }),
+        request: async ({ path }) => {
+            if (path.endsWith('/challenge')) return { status: 200, data: { nonce: 'nonce-test' } };
+            if (path.endsWith('/tasks/claim')) {
+                const name = 'tree-' + entered.length;
+                return { status: 200, data: { status: 'claimed', claimToken: 'claim', task: { id: name,
+                    toolName: 'workspace.test', input: { worktreeName: name, runId: name } } } };
+            }
+            return { status: 200, data: {} };
+        },
+        logger: { warn() {} },
+        executeLocalTool({ input, signal }) {
+            entered.push(input.worktreeName);
+            if (entered.length === 2) ready();
+            return new Promise(resolve => signal.addEventListener('abort', () => resolve({}), { once: true }));
+        }
+    });
+    connector.start();
+    try { await both; } finally { await connector.stopAndDrain(); }
+    assert.deepEqual(entered, ['tree-0', 'tree-1']);
 });

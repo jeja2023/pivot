@@ -43,12 +43,15 @@ async function resumeWaitingConversationTask(run, user, deps = {}) {
     const fresh = await (deps.currentExecutionScope || turns.currentExecutionScope)(run.id, user.id);
     if (!fresh || fresh.status !== 'needs_input') return false;
     const revisedMetadata = parseConversationRunMetadata(fresh.metadata);
+    const workspaceTarget = revisedMetadata.workspaceTarget &&
+        await require('./workspace-project-bindings').requireTarget(user, revisedMetadata.workspaceTarget);
     if (revisedMetadata.taskTransactionId) {
         await (deps.resumeTaskTransactionAfterInput || require('./agent-task-transactions').resumeTaskTransactionAfterInput)(revisedMetadata.taskTransactionId, user, revisedMetadata.taskContract);
     }
     const resumeContext = await (deps.buildAgentResumeContext || buildAgentResumeContext)(run.id);
     await (deps.updateMetadata || updateAgentRunMetadataWithRetry)(run.id, current => ({
         ...current,
+        ...(workspaceTarget ? { workspaceTarget, approvalGrants: [], approvedTools: [], approvedApprovalKeys: [] } : {}),
         resumeContext: { ...resumeContext, previousStatus: run.status, previousAnswer: String(run.final_answer || '').slice(0, 4000), previousError: run.error_message || '' }
     }), { userId: user.id });
     // 同一运行只认领一次队列位置；重复点击不创建子任务，也不重新预留整份余额。

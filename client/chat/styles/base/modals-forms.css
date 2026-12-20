@@ -337,58 +337,60 @@ body.auth-active {
 .auth-orbit-ring {
     content: "";
     position: absolute;
-    inset: 0 4% 12%;
+    left: 50%;
+    top: 38%;
+    width: 82%;
+    height: auto;
+    aspect-ratio: 1 / 1;
     border-radius: 50%;
-    background:
-        repeating-radial-gradient(circle, rgba(20, 184, 166, 0.13) 0 1px, transparent 1px 18px),
-        conic-gradient(from 28deg, transparent 0 12%, rgba(20, 184, 166, 0.32) 13% 14%, transparent 15% 42%, rgba(6, 182, 212, 0.2) 43% 44%, transparent 45% 100%);
-    opacity: 0.82;
+    transform: translate(-50%, -50%);
+    background: radial-gradient(circle, color-mix(in srgb, var(--auth-green) 14%, transparent) 0%, color-mix(in srgb, var(--auth-cyan) 5%, transparent) 45%, transparent 72%);
+    opacity: 0.72;
+    pointer-events: none;
 }
 .auth-orbit::after {
-    inset: 20% 20% 28%;
+    width: 58%;
     opacity: 0.42;
-    background: radial-gradient(circle, rgba(20, 184, 166, 0.17), transparent 66%);
+    background: radial-gradient(circle, color-mix(in srgb, var(--auth-green-soft) 20%, transparent), transparent 68%);
 }
 .auth-orbit-ring {
-    inset: 8% 12% 20%;
-    border: 1px solid rgba(20, 184, 166, 0.16);
+    width: 86%;
+    border: 2px solid color-mix(in srgb, var(--auth-green) 14%, transparent);
+    border-top-color: var(--auth-green);
+    border-right-color: color-mix(in srgb, var(--auth-cyan) 72%, transparent);
     background: none;
+    box-shadow: 0 0 18px color-mix(in srgb, var(--auth-green) 18%, transparent);
+    animation: auth-ring-spin 7s linear infinite;
 }
 .auth-orbit-ring-soft {
-    inset: 20% 23% 31%;
-    border-color: rgba(6, 182, 212, 0.12);
+    width: 66%;
+    border: 1.5px solid color-mix(in srgb, var(--auth-cyan) 14%, transparent);
+    border-bottom-color: var(--auth-cyan);
+    border-left-color: color-mix(in srgb, var(--auth-green) 65%, transparent);
+    background: none;
+    animation: auth-ring-spin 11s linear infinite reverse;
 }
 .auth-orbit-sweep {
-    position: absolute;
-    z-index: 1;
-    width: 41%;
-    height: 1.5%;
-    left: 50%;
-    top: 42%;
-    border-radius: 999px;
-    background: linear-gradient(90deg, rgba(20, 184, 166, 0.62), rgba(20, 184, 166, 0));
-    transform-origin: left center;
-    animation: auth-sweep 8s linear infinite;
-    opacity: 0.58;
+    display: none;
 }
 .auth-orbit-node {
     position: absolute;
-    z-index: 1;
-    width: 5px;
-    height: 5px;
+    z-index: 3;
+    width: 7px;
+    height: 7px;
     border-radius: 999px;
-    background: #28d7a1;
-    box-shadow: 0 0 0 5px rgba(40, 215, 161, 0.12);
+    background: var(--auth-green);
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--auth-green) 20%, transparent), 0 0 16px color-mix(in srgb, var(--auth-green) 55%, transparent);
 }
-.auth-orbit-node-a { left: 13%; top: 34%; animation: auth-float 4.5s ease-in-out infinite; }
-.auth-orbit-node-b { right: 16%; top: 28%; animation: auth-float 5.2s ease-in-out .4s infinite; }
-.auth-orbit-node-c { right: 21%; bottom: 34%; animation: auth-float 4.8s ease-in-out .8s infinite; }
+.auth-orbit-node-a { left: 10%; top: 32%; animation: auth-float 3.6s ease-in-out infinite; }
+.auth-orbit-node-b { right: 12%; top: 24%; width: 6px; height: 6px; background: var(--auth-cyan); box-shadow: 0 0 0 5px color-mix(in srgb, var(--auth-cyan) 20%, transparent), 0 0 14px color-mix(in srgb, var(--auth-cyan) 55%, transparent); animation: auth-float 4.2s ease-in-out .6s infinite; }
+.auth-orbit-node-c { right: 16%; bottom: 34%; animation: auth-float 3.9s ease-in-out 1.2s infinite; }
 .auth-orbit-platform {
     position: absolute;
     left: 50%;
     z-index: 2;
     display: block;
-    border-radius: 28px;
+    border-radius: 26px;
     transform: translateX(-50%) perspective(500px) rotateX(60deg);
     transform-origin: center center;
 }
@@ -396,50 +398,52 @@ body.auth-active {
     bottom: 2%;
     width: 78%;
     height: 27%;
-    background: linear-gradient(180deg, #ffffff, #f0fff9);
-    border: 1px solid rgba(255, 255, 255, 0.9);
+    background: linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--auth-green-soft) 10%, var(--surface)) 100%);
+    border: 1px solid color-mix(in srgb, var(--surface) 95%, transparent);
     box-shadow:
-        inset 0 2px 3px rgba(255, 255, 255, 0.9),
-        0 1px 0 #e6f6f0,
-        0 2px 0 #dcf0e7,
-        0 3px 0 #d2ebde,
-        0 4px 0 #c8e5d5,
-        0 5px 0 #bedecb,
-        0 6px 0 #b4d8c2,
-        0 7px 0 #a9d2b8,
-        0 8px 0 #9fccae,
-        0 9px 0 #95c6a4,
-        0 10px 0 #8bc09a,
-        0 12px 24px rgba(8, 164, 91, 0.22),
-        0 20px 35px rgba(15, 23, 42, 0.15);
+        inset 0 2px 3px color-mix(in srgb, var(--surface) 95%, transparent),
+        0 1px 0 color-mix(in srgb, var(--auth-green) 12%, var(--surface)),
+        0 2px 0 color-mix(in srgb, var(--auth-green) 16%, var(--surface)),
+        0 3px 0 color-mix(in srgb, var(--auth-green) 20%, var(--surface)),
+        0 4px 0 color-mix(in srgb, var(--auth-green) 24%, var(--surface)),
+        0 5px 0 color-mix(in srgb, var(--auth-green) 28%, var(--surface)),
+        0 6px 0 color-mix(in srgb, var(--auth-green) 32%, var(--surface)),
+        0 7px 0 color-mix(in srgb, var(--auth-green) 36%, var(--surface)),
+        0 8px 0 color-mix(in srgb, var(--auth-green) 40%, var(--surface)),
+        0 9px 0 color-mix(in srgb, var(--auth-green) 44%, var(--surface)),
+        0 10px 0 color-mix(in srgb, var(--auth-green) 48%, var(--surface)),
+        0 14px 28px color-mix(in srgb, var(--auth-green) 24%, transparent),
+        0 24px 40px color-mix(in srgb, var(--auth-ink) 16%, transparent);
 }
 .auth-orbit-platform-front {
     bottom: 11%;
-    width: 66%;
+    width: 64%;
     height: 23%;
-    background: linear-gradient(180deg, #ffffff 30%, #e6fcf0 100%);
-    border: 1px solid rgba(255, 255, 255, 0.95);
+    background: linear-gradient(180deg, var(--surface) 22%, color-mix(in srgb, var(--auth-green-soft) 16%, var(--surface)) 100%);
+    border: 1px solid color-mix(in srgb, var(--surface) 98%, transparent);
     box-shadow:
-        inset 0 2px 2px rgba(255, 255, 255, 0.95),
-        0 1px 0 #e6f6f0,
-        0 2px 0 #dcf0e7,
-        0 3px 0 #d2ebde,
-        0 4px 0 #c8e5d5,
-        0 5px 0 #bedecb,
-        0 6px 0 #b4d8c2,
-        0 8px 16px rgba(8, 164, 91, 0.25),
-        0 12px 20px rgba(15, 23, 42, 0.1);
+        inset 0 2px 2px color-mix(in srgb, var(--surface) 98%, transparent),
+        0 1px 0 color-mix(in srgb, var(--auth-green) 12%, var(--surface)),
+        0 2px 0 color-mix(in srgb, var(--auth-green) 17%, var(--surface)),
+        0 3px 0 color-mix(in srgb, var(--auth-green) 22%, var(--surface)),
+        0 4px 0 color-mix(in srgb, var(--auth-green) 27%, var(--surface)),
+        0 5px 0 color-mix(in srgb, var(--auth-green) 32%, var(--surface)),
+        0 6px 0 color-mix(in srgb, var(--auth-green) 37%, var(--surface)),
+        0 10px 20px color-mix(in srgb, var(--auth-green) 28%, transparent),
+        0 14px 24px color-mix(in srgb, var(--auth-ink) 12%, transparent);
 }
 .auth-orbit-platform-front::before {
     content: '';
     position: absolute;
     left: 50%;
     top: 50%;
-    width: 75%;
-    height: 75%;
+    width: 58%;
+    height: 58%;
     border-radius: 50%;
-    background: radial-gradient(circle, rgba(40, 215, 161, 0.28) 0%, rgba(40, 215, 161, 0.04) 70%, transparent 100%);
-    transform: translate(-50%, -50%);
+    border: 2px solid color-mix(in srgb, var(--auth-green) 55%, transparent);
+    background: transparent;
+    transform: translate(-50%, -50%) scale(0.75);
+    animation: auth-pulse-ring 3s ease-out infinite;
     pointer-events: none;
 }
 .auth-orbit-platform-front::after {
@@ -447,40 +451,42 @@ body.auth-active {
     position: absolute;
     left: 50%;
     top: 50%;
-    width: 55%;
-    height: 55%;
+    width: 50%;
+    height: 50%;
     border-radius: 50%;
-    border: 1px solid rgba(40, 215, 161, 0.45);
-    background: radial-gradient(circle, rgba(40, 215, 161, 0.75) 0%, rgba(40, 215, 161, 0.15) 35%, transparent 75%);
+    border: 1.5px solid color-mix(in srgb, var(--auth-green) 58%, transparent);
+    background: radial-gradient(circle, color-mix(in srgb, var(--auth-green-soft) 78%, transparent) 0%, color-mix(in srgb, var(--auth-green) 18%, transparent) 42%, transparent 76%);
     transform: translate(-50%, -50%);
-    box-shadow: 0 0 12px rgba(40, 215, 161, 0.35), inset 0 0 8px rgba(40, 215, 161, 0.25);
+    box-shadow: 0 0 18px color-mix(in srgb, var(--auth-green) 42%, transparent);
+    animation: auth-glow-pulse 3s ease-in-out infinite;
     pointer-events: none;
 }
 .auth-orbit-platform-glow {
     position: absolute;
     left: 50%;
-    bottom: 25%;
+    bottom: 22%;
     z-index: 3;
-    width: 25%;
-    height: 10%;
+    width: 36%;
+    height: 14%;
     display: block;
     border-radius: 50%;
-    background: rgba(40, 215, 161, 0.45);
+    background: radial-gradient(circle, color-mix(in srgb, var(--auth-green-soft) 50%, transparent) 0%, transparent 70%);
     filter: blur(12px);
     transform: translateX(-50%);
+    animation: auth-shadow-breathe 3.8s ease-in-out infinite;
     pointer-events: none;
 }
 .auth-hero-logo {
     position: absolute;
     z-index: 4;
     left: 50%;
-    top: 10%;
+    top: 9%;
     width: clamp(136px, 19vh, 196px);
     height: clamp(136px, 19vh, 196px);
     object-fit: contain;
-    filter: drop-shadow(0 20px 28px rgba(0, 127, 89, 0.2));
+    filter: drop-shadow(0 22px 30px color-mix(in srgb, var(--auth-green) 24%, transparent));
     transform: translateX(-50%);
-    animation: auth-logo-breathe 5.5s ease-in-out infinite;
+    animation: auth-logo-breathe 3.8s ease-in-out infinite;
 }
 .auth-trust-strip,
 .auth-showcase-announcements-slot {
@@ -882,22 +888,44 @@ body.auth-active {
     to { transform: rotate(360deg); }
 }
 @keyframes auth-float {
-    0%, 100% { transform: translate3d(0, 0, 0); opacity: 0.72; }
-    50% { transform: translate3d(0, -8px, 0); opacity: 1; }
+    0%, 100% { transform: translate3d(0, 0, 0) scale(0.92); opacity: 0.58; }
+    50% { transform: translate3d(0, -14px, 0) scale(1.18); opacity: 1; }
 }
 @keyframes auth-feature-float {
     0%, 100% { transform: translate3d(0, 0, 0); }
-    50% { transform: translate3d(0, -7px, 0); }
+    50% { transform: translate3d(0, -8px, 0); }
+}
+@keyframes auth-ring-spin {
+    from { transform: translate(-50%, -50%) rotate(0deg); }
+    to { transform: translate(-50%, -50%) rotate(360deg); }
+}
+@keyframes auth-pulse-ring {
+    0% { transform: translate(-50%, -50%) scale(0.65); opacity: 0.85; }
+    100% { transform: translate(-50%, -50%) scale(1.55); opacity: 0; }
+}
+@keyframes auth-glow-pulse {
+    0%, 100% { opacity: 0.58; transform: translate(-50%, -50%) scale(0.96); }
+    50% { opacity: 1; transform: translate(-50%, -50%) scale(1.06); }
+}
+@keyframes auth-shadow-breathe {
+    0%, 100% { transform: translateX(-50%) scale(1.12); opacity: 0.88; }
+    50% { transform: translateX(-50%) scale(0.76); opacity: 0.36; }
 }
 @keyframes auth-logo-breathe {
     0%, 100% { transform: translateX(-50%) translateY(0) scale(1); }
-    50% { transform: translateX(-50%) translateY(-4px) scale(1.018); }
+    50% { transform: translateX(-50%) translateY(-11px) scale(1.03); }
 }
 @keyframes auth-button-sheen {
     0%, 64% { transform: translateX(-120%); }
     100% { transform: translateX(120%); }
 }
 @media (prefers-reduced-motion: reduce) {
+    .auth-orbit::after,
+    .auth-orbit-ring,
+    .auth-orbit-ring-soft,
+    .auth-orbit-platform-front::before,
+    .auth-orbit-platform-front::after,
+    .auth-orbit-platform-glow,
     .auth-orbit-sweep,
     .auth-orbit-node,
     .auth-feature-node,
@@ -1418,8 +1446,8 @@ body.pivot-desktop-runtime .desktop-window-drag-region {
     height: var(--pivot-desktop-titlebar-height, 30px);
     display: flex;
     align-items: center;
-    background: #ffffff;
-    border-bottom: 0;
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    border-bottom: 1px solid color-mix(in srgb, var(--border) 65%, transparent);
     -webkit-app-region: drag;
     z-index: 2600;
 }
@@ -1579,17 +1607,44 @@ body.pivot-desktop-runtime a {
 .auth-feature-orbit::before {
     content: "";
     position: absolute;
-    inset: 2% 13% 5%;
+    left: 50%;
+    top: 40%;
+    width: min(72%, 520px);
+    height: auto;
+    aspect-ratio: 1 / 1;
     z-index: 0;
-    border-radius: 999px;
-    opacity: 0.58;
+    border-radius: 50%;
+    opacity: 0.72;
+    transform: translate(-50%, -50%);
     background:
-        radial-gradient(circle at 50% 52%, rgba(16, 185, 129, 0.14), transparent 58%),
-        repeating-radial-gradient(circle at 50% 52%, rgba(5, 150, 105, 0.13) 0 1px, transparent 1px 19px),
-        conic-gradient(from 22deg, transparent 0 9%, rgba(5, 150, 105, 0.18) 10% 10.8%, transparent 12% 37%, rgba(8, 145, 178, 0.11) 38% 38.8%, transparent 40% 100%);
-    -webkit-mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 0 56%, transparent 82%);
-    mask-image: radial-gradient(circle, rgba(0, 0, 0, 0.9) 0 56%, transparent 82%);
+        radial-gradient(circle, color-mix(in srgb, var(--auth-green) 13%, transparent), color-mix(in srgb, var(--auth-cyan) 4%, transparent) 44%, transparent 68%),
+        repeating-radial-gradient(circle, color-mix(in srgb, var(--auth-green) 8.5%, transparent) 0 1px, transparent 1px 32px);
+    -webkit-mask-image: radial-gradient(circle, var(--auth-ink) 0 56%, transparent 78%);
+    mask-image: radial-gradient(circle, var(--auth-ink) 0 56%, transparent 78%);
     pointer-events: none;
+}
+.auth-hub-lines {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+    z-index: 1;
+    pointer-events: none;
+    overflow: visible;
+}
+.auth-hub-line {
+    stroke: color-mix(in srgb, var(--auth-green) 36%, transparent);
+    stroke-width: 1.5;
+    stroke-dasharray: 5 5;
+}
+.auth-hub-dot {
+    fill: color-mix(in srgb, var(--auth-green) 52%, transparent);
+}
+@media (max-width: 1080px) {
+    .auth-hub-lines {
+        display: none;
+    }
 }
 .auth-feature-orbit::after {
     display: none;
@@ -1597,97 +1652,103 @@ body.pivot-desktop-runtime a {
 .auth-feature-node {
     position: absolute;
     z-index: 3;
-    width: clamp(104px, 9vw, 138px);
-    min-width: 0;
+    width: auto;
+    min-width: 126px;
     min-height: 0;
-    display: grid;
-    grid-template-columns: 1fr;
-    justify-items: center;
-    align-content: center;
-    gap: 7px;
-    padding: 2px 4px;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-    backdrop-filter: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    padding: 8px 14px 8px 8px;
+    border: 1px solid color-mix(in srgb, var(--border) 92%, transparent);
+    border-radius: 12px;
+    background: color-mix(in srgb, var(--surface) 86%, transparent);
+    box-shadow: 0 12px 28px color-mix(in srgb, var(--auth-ink) 6%, transparent), 0 2px 8px color-mix(in srgb, var(--auth-green) 6%, transparent);
+    backdrop-filter: blur(12px);
     animation: auth-feature-float 6.8s ease-in-out infinite;
+    transition: transform 0.2s ease, box-shadow 0.2s ease, border-color 0.2s ease;
+}
+.auth-feature-node:hover {
+    border-color: color-mix(in srgb, var(--auth-green) 42%, transparent);
+    box-shadow: 0 14px 32px color-mix(in srgb, var(--auth-ink) 9%, transparent), 0 4px 12px color-mix(in srgb, var(--auth-green) 12%, transparent);
 }
 .auth-feature-node-models {
-    left: 8%;
+    left: 6%;
     right: auto;
-    top: 13%;
+    top: 14%;
     bottom: auto;
     animation-delay: -0.4s;
 }
 .auth-feature-node-knowledge {
     left: auto;
-    right: 10%;
-    top: 10%;
+    right: 6%;
+    top: 14%;
     bottom: auto;
-    animation-delay: -1.2s;
+    animation-delay: -1.4s;
 }
 .auth-feature-node-workflow {
     left: 0;
     right: auto;
-    top: 43%;
+    top: 44%;
     bottom: auto;
-    animation-delay: -2s;
+    animation-delay: -2.2s;
 }
 .auth-feature-node-tools {
     left: auto;
-    right: 1%;
-    top: 45%;
+    right: 0;
+    top: 44%;
     bottom: auto;
-    animation-delay: -0.8s;
+    animation-delay: -0.9s;
 }
 .auth-feature-node-data {
-    left: 10%;
+    left: 6%;
     right: auto;
     top: auto;
-    bottom: 6%;
-    animation-delay: -2.6s;
+    bottom: 14%;
+    animation-delay: -2.8s;
 }
 .auth-feature-node-security {
     left: auto;
-    right: 12%;
+    right: 6%;
     top: auto;
-    bottom: 9%;
-    animation-delay: -1.7s;
+    bottom: 14%;
+    animation-delay: -1.8s;
 }
 .auth-feature-node::after {
     display: none;
 }
 .auth-feature-icon {
-    width: clamp(40px, 5vh, 52px);
-    height: clamp(40px, 5vh, 52px);
-    border-radius: 8px;
-    background: linear-gradient(145deg, rgba(255,255,255,0.98), rgba(226,252,239,0.92));
-    box-shadow: 0 12px 24px rgba(15, 23, 42, 0.08);
+    width: 34px;
+    height: 34px;
+    flex: 0 0 34px;
+    border-radius: 9px;
+    background: linear-gradient(145deg, color-mix(in srgb, var(--auth-green-soft) 10%, var(--surface)), color-mix(in srgb, var(--auth-green-soft) 18%, var(--surface)));
+    color: var(--auth-green);
+    box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--auth-green) 14%, transparent);
 }
 .auth-feature-icon svg {
-    width: clamp(19px, 2.4vh, 24px);
-    height: clamp(19px, 2.4vh, 24px);
+    width: 18px;
+    height: 18px;
 }
 .auth-feature-node strong {
-    font-size: clamp(0.78rem, 1.16vh, 0.9rem);
+    font-size: 0.85rem;
     line-height: 1.2;
-    font-weight: 850;
-    white-space: normal;
-    text-align: center;
+    font-weight: 700;
+    color: var(--auth-ink);
+    white-space: nowrap;
+    text-align: left;
 }
 .auth-feature-node small {
     display: block;
     margin-top: -4px;
-    color: #64748b;
+    color: var(--auth-muted);
     font-size: 0.7rem;
     line-height: 1.2;
-    text-align: center;
+    text-align: left;
 }
 .auth-orbit {
     position: absolute;
     left: 50%;
-    top: 53%;
+    top: 52%;
     z-index: 2;
     width: clamp(235px, 31vh, 360px);
     height: clamp(260px, 36vh, 400px);
@@ -1697,19 +1758,26 @@ body.pivot-desktop-runtime a {
 .auth-orbit::before,
 .auth-orbit::after,
 .auth-orbit-ring {
-    opacity: 0.64;
+    opacity: 0.85;
+}
+.auth-orbit-ring-soft {
+    opacity: 0.78;
 }
 .auth-orbit-sweep {
-    opacity: 0.44;
+    display: none;
 }
 .auth-orbit-platform {
-    border-radius: 20px;
+    border-radius: 24px;
+    opacity: 1;
+}
+.auth-orbit-platform-glow {
+    opacity: 0.92;
 }
 .auth-hero-logo {
-    top: 9%;
-    width: clamp(112px, 15vh, 168px);
-    height: clamp(112px, 15vh, 168px);
-    filter: drop-shadow(0 24px 32px rgba(0, 127, 89, 0.22));
+    top: 10%;
+    width: clamp(114px, 15vh, 168px);
+    height: clamp(114px, 15vh, 168px);
+    filter: drop-shadow(0 20px 28px color-mix(in srgb, var(--auth-green) 20%, transparent));
 }
 .auth-trust-strip,
 .auth-showcase-announcements-slot {
@@ -1719,8 +1787,8 @@ body.pivot-desktop-runtime a {
     align-self: center;
     width: var(--auth-panel-width);
     max-height: min(800px, calc(100dvh - clamp(54px, 8vh, 88px)));
-    min-height: min(760px, calc(100dvh - clamp(54px, 8vh, 88px)));
-    padding: clamp(32px, 4vh, 52px) clamp(34px, 3.2vw, 56px) clamp(30px, 4vh, 46px);
+    min-height: min(540px, calc(100dvh - clamp(54px, 8vh, 88px)));
+    padding: clamp(36px, 4.4vh, 52px) clamp(34px, 3.2vw, 56px) clamp(30px, 4vh, 46px);
     border: 1px solid rgba(226, 232, 240, 0.86);
     border-radius: 8px;
     background: rgba(255, 255, 255, 0.9);
@@ -1735,23 +1803,18 @@ body.pivot-desktop-runtime a {
     display: none;
 }
 .auth-panel-mark {
-    display: block;
-    width: clamp(74px, 8.5vh, 108px);
-    height: clamp(74px, 8.5vh, 108px);
-    object-fit: contain;
-    margin: 0 auto clamp(20px, 3vh, 32px);
-    filter: drop-shadow(0 18px 26px rgba(0, 127, 89, 0.18));
+    display: none;
 }
 .auth-panel-header {
-    margin-bottom: clamp(24px, 3.6vh, 40px);
+    margin-bottom: clamp(24px, 3.6vh, 36px);
     text-align: center;
 }
 .auth-panel-kicker {
     display: none;
 }
 #auth-container .auth-panel-title {
-    font-size: clamp(1.68rem, 3vh, 2.18rem);
-    line-height: 1.18;
+    font-size: clamp(1.75rem, 3.2vh, 2.25rem);
+    line-height: 1.2;
 }
 .auth-title-brand {
     gap: 8px;
@@ -1844,7 +1907,11 @@ body.pivot-desktop-runtime a {
     border-radius: 8px;
 }
 .auth-copyright {
-    bottom: clamp(12px, 2.4vh, 24px);
+    bottom: clamp(14px, 2.4vh, 26px);
+    color: var(--auth-muted) !important;
+    font-size: 0.9rem;
+    font-weight: 500;
+    letter-spacing: 0.01em;
 }
 @media (min-width: 1680px) and (min-height: 860px) {
     .auth-shell {

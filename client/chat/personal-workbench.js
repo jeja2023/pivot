@@ -37,7 +37,7 @@
     const shortcutOptions = () => state.dashboard?.shortcutOptions || [];
     const DISPLAY_LIMITS = {
         attention: 8,
-        recentWork: 8,
+        recentWork: 9,
         automationPlans: 2,
         automationWorkflows: 2,
         automationRecentRuns: 5,
@@ -92,12 +92,6 @@
         const hours = Math.floor(minutes / 60);
         if (hours < 24) return `${hours} 小时后`;
         return `${Math.floor(hours / 24)} 天后`;
-    }
-
-    function formatWorkbenchDate() {
-        const now = new Date();
-        const weekdays = ['星期日', '星期一', '星期二', '星期三', '星期四', '星期五', '星期六'];
-        return `今天是${now.getFullYear()}年 ${now.getMonth() + 1} 月 ${now.getDate()} 日，${weekdays[now.getDay()]}`;
     }
 
     function getSearchShortcutLabel() {
@@ -473,21 +467,7 @@
 
     function renderDashboard(dashboard = {}) {
         state.dashboard = dashboard;
-        const user = getCurrentUser();
-        const userName = user?.nickname || user?.username || '你';
-        const hour = new Date().getHours();
-        const greeting = hour < 12 ? '上午好' : hour < 18 ? '下午好' : '晚上好';
-        const initial = String(userName).trim().slice(0, 1) || '我';
-
-        const heroTitle = document.getElementById('personal-hero-title');
-        if (heroTitle) heroTitle.textContent = `${greeting}，${userName}。今天想先处理什么？`;
-
-        const date = document.getElementById('personal-workbench-date');
-        if (date) date.textContent = formatWorkbenchDate();
-
-        const railUserInitial = document.getElementById('personal-rail-user-initial');
-        if (railUserInitial) railUserInitial.textContent = initial;
-
+        window.Pivot.moduleApi('workspaces.personalHeader')?.render(dashboard, getCurrentUser());
         renderAttention(dashboard.inbox, dashboard.inboxUnavailable);
         renderAutomation(dashboard.automation);
         renderRecentWork(dashboard.recentWork);
@@ -533,10 +513,7 @@
         if (countBadge) { countBadge.textContent = ''; countBadge.classList.add('hidden'); }
         const input = document.getElementById('personal-quick-task');
         if (input) input.value = '';
-        const title = document.getElementById('personal-hero-title');
-        if (title) title.textContent = '今天想先处理什么？';
-        const avatar = document.getElementById('personal-rail-user-initial');
-        if (avatar) avatar.textContent = '我';
+        window.Pivot.moduleApi('workspaces.personalHeader')?.reset();
     }
 
     async function openPersonalWorkbench() {

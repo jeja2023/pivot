@@ -155,6 +155,9 @@ function buildMcpTraceMessage(actionName, serverName, fallback = '工具服务',
 
 async function executeChatMcpTool(tool, input, user, options = {}) {
     const executableTool = isLocalBrowserMcpTool(tool) ? { ...tool, source: 'mcp' } : tool;
+    if (/^mcp\.0\.(?:blender\.|browser\.(?!(?:open|inspect|screenshot)$))/.test(executableTool.fullName || executableTool.name) || input?.sessionId && isLocalBrowserMcpTool(tool)) {
+        throw Object.assign(new Error('请通过显式任务确认本机操作。'), { code: 'AGENT_APPROVAL_REQUIRED', status: 409 });
+    }
     const allowLocalBrowser = options.allowLocalBrowser === true && isLocalBrowserMcpTool(executableTool);
     const run = {
             // 普通只读请求没有持久运行 ID；真实任务仍按运行账本复核最新约束。

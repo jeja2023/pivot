@@ -372,7 +372,7 @@ function bindScrollUserInterrupt(container) {
     }, { passive: true });
 }
 
-function isFollowingMessageBottom(threshold = 48) {
+function isFollowingMessageBottom(threshold = 120) {
     const container = document.getElementById('message-container');
     if (!container) return false;
     bindScrollUserInterrupt(container);
@@ -390,7 +390,7 @@ function pinMessageBottomNow() {
     return true;
 }
 
-function followMessageBottomIfPinned(threshold = 48) {
+function followMessageBottomIfPinned(threshold = 120) {
     const container = document.getElementById('message-container');
     if (!container) return false;
     bindScrollUserInterrupt(container);
@@ -428,6 +428,7 @@ window.Pivot.legacy.scrollMessagesToBottom = function(options = {}) {
     const container = document.getElementById('message-container');
     if (!container) return;
     bindScrollUserInterrupt(container);
+    bindComposerClearanceObserver();
     if (options.passive) {
         followMessageBottomIfPinned(Number.isFinite(Number(options.threshold)) ? Number(options.threshold) : 48);
         return;
@@ -476,11 +477,42 @@ window.Pivot?.exposeModule?.('chat.scroll', {
     isAutoFollowPaused: () => scrollAutoFollowPaused
 });
 
+let composerClearanceObserver = null;
+function syncComposerClearance() {
+    const container = document.getElementById('message-container');
+    const inputArea = document.querySelector('.chat-workspace-view .input-area') || document.querySelector('.input-area');
+    if (!container || !inputArea) return;
+    const height = Math.ceil(inputArea.getBoundingClientRect?.().height || inputArea.offsetHeight || 0);
+    if (height <= 0) return;
+    const clearance = Math.max(180, height + 28);
+    const nextValue = `${clearance}px`;
+    if (container.style.getPropertyValue('--chat-composer-clearance') === nextValue) return;
+    const wasFollowing = isFollowingMessageBottom(160);
+    container.style.setProperty('--chat-composer-clearance', nextValue);
+    if (wasFollowing) {
+        container.scrollTop = container.scrollHeight;
+        scrollLastKnownTop = container.scrollTop;
+    }
+}
+
+function bindComposerClearanceObserver() {
+    if (composerClearanceObserver || typeof ResizeObserver === 'undefined') return;
+    const inputArea = document.querySelector('.chat-workspace-view .input-area') || document.querySelector('.input-area');
+    if (!inputArea) return;
+    composerClearanceObserver = new ResizeObserver(() => syncComposerClearance());
+    composerClearanceObserver.observe(inputArea);
+    syncComposerClearance();
+}
+
 if (typeof document !== 'undefined' && typeof document.getElementById === 'function') {
     if (document.readyState === 'loading') {
-        document.addEventListener?.('DOMContentLoaded', () => bindScrollUserInterrupt(document.getElementById('message-container')));
+        document.addEventListener?.('DOMContentLoaded', () => {
+            bindScrollUserInterrupt(document.getElementById('message-container'));
+            bindComposerClearanceObserver();
+        });
     } else {
         bindScrollUserInterrupt(document.getElementById('message-container'));
+        bindComposerClearanceObserver();
     }
 }
 function pivotChartMarkup(raw) {

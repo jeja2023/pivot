@@ -60,17 +60,38 @@ const localAuthManager = createLocalAuthorizationManager({
     app,
     dialog,
     getMainWindow: () => mainWindow,
-    getRuntimeConfig: () => runtimeConfig
+    getRuntimeConfig: () => runtimeConfig,
+    onLocalOutput: output => interactiveMenu.remember(output),
+    workspaceRequest: options => getDeliveryController().request(options),
+    deviceId: () => require('./delivery/device-identity').getDeviceId()
+});
+const interactiveMenu = require('./local-interactive-menu').createInteractiveMenu({
+    Menu, dialog, shell, getWindow: () => mainWindow, manager: localAuthManager
 });
 const getLocalMcpConnector = createLazyLocalMcpController({
     request: options => getDeliveryController().request(options),
     canPoll: () => getDeliveryController().canPoll(),
     ensureRegistered: deviceId => getDeliveryController().ensureRegistered(deviceId),
-    getLocalAuthorizationStatus: () => localAuthManager.buildLocalAuthorizationStatus(),
+    getLocalAuthorizationStatus: () => localAuthManager.buildLocalAuthorizationStatus({ includeProjects: false }),
+    closeSessions: () => {
+        interactiveMenu.reset();
+        return localAuthManager.closeSessions();
+    },
+    sessionList: localAuthManager.sessionList,
+    endSession: localAuthManager.endSession,
+    requireInspection: (input, result) => localAuthManager.requireInspection(input, result),
     executeLocalTool: payload => localAuthManager.executeLocalMcpTool(payload, { connectorTask: true }),
     logger: console
 });
 const workerApprovals = createWorkerApprovalStore();
+let workspaceEditor;
+
+function openWorkspaceEditor(key, mode, worktreeName = '', check) {
+    workspaceEditor ||= require('./workspace-editor').desktopEditorActions({
+        localAuthManager, getWindow: () => mainWindow, dialog, isTrustedMainRendererUrl
+    });
+    return workspaceEditor.open(key, mode, worktreeName, check || assertWorkspaceEnabled);
+}
 
 function randomSecret() {
     return crypto.randomBytes(48).toString('hex');
@@ -319,6 +340,13 @@ function runWindowAction(action) {
         case 'server-config': showServerConfigDialog(); return true;
         case 'configure-delivery': void getDeliveryController().configureDirectoryFromMenu(); return true;
         case 'delivery-status': void getDeliveryController().showStatusFromMenu(); return true;
+        case 'interactive-menu': interactiveMenu.show(); return true;
+        case 'external-editors': {
+            const editors = Menu.getApplicationMenu()?.getMenuItemById('external-editors')?.submenu;
+            if (!editors) return false;
+            editors.popup({ window: mainWindow });
+            return true;
+        }
         default:
             return false;
     }
@@ -558,6 +586,7 @@ function createMainWindow(config) {
     });
 
     mainWindow.webContents.on('dom-ready', () => {
+        if (!shuttingDown && isTrustedMainRendererUrl(mainWindow.webContents.getURL())) getLocalMcpConnector().start();
         if (!mainWindow || mainWindow.isDestroyed() || initialZoomApplied || hasManualZoomAdjustment) return;
         const loadedUrl = mainWindow.webContents.getURL();
         if (!loadedUrl || loadedUrl === 'about:blank') return;
@@ -627,20 +656,7 @@ async function loadTarget() {
     if (!mainWindow) return;
     if (!currentTargetUrl) currentTargetUrl = await resolveTargetUrl(runtimeConfig);
     try {
-        let timeoutId;
-        const loadPromise = mainWindow.loadURL(currentTargetUrl);
-        const timeoutPromise = new Promise((_, reject) => {
-            timeoutId = setTimeout(() => {
-                const timeoutError = new Error(`连接服务器超时 (${currentTargetUrl})，请检查网络连接或服务器配置。`);
-                timeoutError.code = 'ETIMEDOUT';
-                reject(timeoutError);
-            }, 8000);
-        });
-        try {
-            await Promise.race([loadPromise, timeoutPromise]);
-        } finally {
-            clearTimeout(timeoutId);
-        }
+        await require('./load-workspace').loadWorkspace(mainWindow, currentTargetUrl);
     } catch (err) {
         if (!mainWindow || mainWindow.isDestroyed()) return;
         if (err?.code === 'ERR_ABORTED' || err?.errno === -3) {
@@ -697,18 +713,47 @@ async function shutdownServer() {
     pivotServer = null;
 }
 
-ipcMain.handle('pivot-local-auth:status', async (event) => {
+ipcMain.handle('pivot-local-auth:disconnect', async event => {
     assertTrustedIpcSender(event);
-    return localAuthManager.buildLocalAuthorizationStatus();
+    workspaceEditor?.dispose();
+    getLocalMcpConnector().stop();
+    await localAuthManager.closeSessions();
+});
+
+ipcMain.handle('pivot-local-auth:status', async (event, options = {}) => {
+    assertTrustedIpcSender(event);
+    return localAuthManager.buildLocalAuthorizationStatus({ includeProjects: options?.includeProjects !== false });
+});
+
+async function assertWorkspaceEnabled() {
+    const response = await getDeliveryController().request({ path: '/api/apps/catalog' });
+    if (response.status !== 200 || !response.data?.apps?.some(item => item.id === 'code-workspace' && item.enabled)) {
+        throw new Error('代码工作区已停用或当前登录已过期，请刷新后核对。');
+    }
+}
+
+ipcMain.handle('pivot-workspace-project:action', async (event, input) => {
+    assertTrustedIpcSender(event);
+    try {
+        return { value: await localAuthManager.workspacePanel(input, openWorkspaceEditor) };
+    } catch (error) {
+        const message = !error.code && /^[\u4e00-\u9fff]/.test(error.message) || error.code?.startsWith('LOCAL_WORKSPACE_') && error.code !== 'LOCAL_WORKSPACE_GIT_FAILED'
+            ? error.message : '本机操作未能确认，请核对授权、工作树和交付记录后刷新。';
+        return { error: message };
+    }
 });
 
 ipcMain.handle('pivot-local-auth:grant', async (event, type, options = {}) => {
     assertTrustedIpcSender(event);
-    return localAuthManager.grantLocalAuthorization(String(type || ''), options || {});
+    if (type === 'local_workspace' && options?.action !== 'forget') await assertWorkspaceEnabled();
+    const result = await localAuthManager.grantLocalAuthorization(String(type || ''), options || {});
+    if (!result.canceled && type === 'local_workspace') workspaceEditor?.dispose();
+    return result;
 });
 
 ipcMain.handle('pivot-local-auth:revoke', async (event, type) => {
     assertTrustedIpcSender(event);
+    if (type === 'local_workspace') workspaceEditor?.dispose();
     return localAuthManager.revokeLocalAuthorization(String(type || ''));
 });
 
@@ -865,6 +910,7 @@ ipcMain.handle('pivot-desktop:status', async (event) => {
     };
 });
 
+let shuttingDown = false;
 const gotLock = app.requestSingleInstanceLock();
 if (!gotLock) {
     app.quit();
@@ -887,11 +933,15 @@ if (!gotLock) {
             showServerConfigDialog,
             configureDeliveryDirectory: () => getDeliveryController().configureDirectoryFromMenu(),
             showDeliveryStatus: () => getDeliveryController().showStatusFromMenu(),
+            openWorkspaceEditor,
+            showInteractiveMenu: interactiveMenu.show,
             checkForUpdates: () => updaterController?.checkForUpdates?.(true),
             showAboutDialog,
             quit: () => app.quit()
         }));
         try {
+            await require('./local-interactive-storage').sweepTemporaryDirectories(app.getPath('userData'))
+                .catch(() => console.warn('本机交互临时目录清理未完成。'));
             runtimeConfig = loadDesktopConfig(app);
             if (runtimeConfig.partition) {
                 attachStealthHeaderInterceptor(session.fromPartition(runtimeConfig.partition));
@@ -916,12 +966,17 @@ if (!gotLock) {
     });
 
     app.on('before-quit', (event) => {
+        event.preventDefault();
+        if (shuttingDown) return;
+        shuttingDown = true;
+        workspaceEditor?.dispose();
         desktopVoice.stop();
         try { updaterController?.destroy?.(); deliveryController?.stop?.(); } catch (_) {}
-        try { getLocalMcpConnector().stop(); } catch (_) {}
-        if (!pivotServer) return;
-        event.preventDefault();
-        shutdownServer().finally(() => app.exit(0));
+        const deadline = setTimeout(() => app.exit(0), 6000);
+        Promise.allSettled([getLocalMcpConnector().stopAndDrain(), shutdownServer()]).finally(() => {
+            clearTimeout(deadline);
+            app.exit(0);
+        });
     });
 
     app.on('window-all-closed', () => {

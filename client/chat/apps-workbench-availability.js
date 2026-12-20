@@ -328,6 +328,7 @@
                 if (!response.ok || !Array.isArray(data.apps)) throw new Error('应用列表加载失败，请重试。');
                 if (identity() !== requestOwner || sequence !== requestSequence) return false;
                 catalog = data;
+                if (!isEnabled('code-workspace')) window.Pivot.moduleApi?.('chat.workspaceStatus')?.reset?.();
                 checkedAt = Date.now();
                 errorMessage = '';
                 syncRelatedEntrances();

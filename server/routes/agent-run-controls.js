@@ -33,7 +33,7 @@ function registerAgentRunControlRoutes(router, { authMiddleware, automationGuard
     }));
 
     router.post('/agents/runs/:id/resume', authMiddleware, asyncHandler(async (req, res) => {
-        const run = await resumeAgentRun(req.params.id, req.user);
+        const run = await resumeAgentRun(req.params.id, req.user, req.body?.workspaceInstruction);
         if (!run) return res.status(404).json({ error: '智能体任务不存在。' });
         logAction(req, '断点续跑智能体任务', `任务ID: ${run.id}，来源任务ID: ${req.params.id}`);
         res.status(202).json({ success: true, run });

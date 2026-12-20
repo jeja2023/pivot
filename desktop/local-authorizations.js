@@ -5,10 +5,11 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { chooseLocalBrowserAuthorization, sanitizeLocalBrowserGrant } = require('./local-browser-authorization');
+const { registry, projectList, projectEnvironment, chooseProject, saveProject } = require('./workspace-registry');
 const { writeJsonAtomic } = require('./atomic-json');
 const { readWatchFile, watchAuthorizedDirectory } = require('./ocr-watch-directory');
 
-const LOCAL_AUTH_TYPES = new Set(['local_database', 'local_report_dir', 'local_browser', 'local_workspace', 'local_desktop_control', 'local_ocr_watch_dir']);
+const LOCAL_AUTH_TYPES = new Set(['local_database', 'local_report_dir', 'local_browser', 'local_blender', 'local_workspace', 'local_desktop_control', 'local_ocr_watch_dir']);
 
 function randomSecret() {
     return crypto.randomBytes(48).toString('hex');
@@ -32,20 +33,29 @@ function localPathHint(resourcePath) {
 
 function normalizeLocalAuthorizationStore(value) {
     const grants = value && typeof value.grants === 'object' && value.grants ? value.grants : {};
-    return { version: 1, grants };
+    const store = { version: 1, grants };
+    if (Array.isArray(value?.workspaceProjects)) store.workspaceProjects = value.workspaceProjects.filter(item => item?.path && item.projectId);
+    registry(store);
+    return store;
 }
 
 function sanitizeLocalGrant(type, grant) {
     if (!grant || typeof grant !== 'object') return { type, authorized: false };
+    if (type === 'local_blender') {
+        const metadata = [1, 2].includes(grant.adapterVersion) &&
+            require('../server/services/local-blender-tools').blenderGrant({ ...grant, adapterVersion: 2 });
+        return { type, authorized: !!metadata, ...metadata, label: 'Blender', grantedAt: grant.grantedAt };
+    }
     if (type === 'local_browser') {
         return sanitizeLocalBrowserGrant(grant, os.hostname());
     }
     if (type === 'local_workspace') {
         return {
             type, authorized: true, resourceKind: 'git_workspace', editVersion: 2, checkVersion: 2, projectVersion: 3,
+            projectId: grant.projectId, activationId: grant.activationId,
             label: grant.label || localPathHint(grant.path) || '已授权 Git 工作区', pathHint: localPathHint(grant.path),
             provider: grant.provider || 'desktop', deviceName: grant.deviceName || os.hostname(),
-            gitProvider: grant.gitProvider === 'github_cli' ? 'github_cli' : 'none',
+            gitProvider: ['github_cli', 'gitlab_cli'].includes(grant.gitProvider) ? grant.gitProvider : 'none',
             grantedAt: grant.grantedAt || '', updatedAt: grant.updatedAt || grant.grantedAt || ''
         };
     }
@@ -78,8 +88,27 @@ function createLocalAuthorizationManager(options = {}) {
     const app = options.app;
     const dialog = options.dialog;
     const getMainWindow = typeof options.getMainWindow === 'function' ? options.getMainWindow : () => null;
+    const onOutput = options.onLocalOutput;
     const getRuntimeConfig = typeof options.getRuntimeConfig === 'function' ? options.getRuntimeConfig : () => null;
     let ocrWatchStop = null;
+    let browserSessions;
+    let blenderController;
+    let browserController = new AbortController();
+    function endBrowsing() {
+        browserController.abort();
+        browserController = new AbortController();
+        return browserSessions?.closeAll();
+    }
+    function closeSessions() {
+        blenderController?.abort();
+        return endBrowsing();
+    }
+    async function confirmLocal(message, detail, signal) {
+        signal?.throwIfAborted();
+        return (await dialog.showMessageBox(getMainWindow() || undefined, {
+            type: 'question', title: '确认本机操作', message, detail, signal, buttons: ['确认', '取消'], defaultId: 1, cancelId: 1, noLink: true
+        })).response === 0;
+    }
 
     function getUserDataPath() {
         return typeof app?.getPath === 'function' ? app.getPath('userData') : process.cwd();
@@ -123,7 +152,7 @@ function createLocalAuthorizationManager(options = {}) {
         process.env.LOG_DIR = process.env.LOG_DIR || path.join(userData, 'logs');
     }
 
-    function buildLocalAuthorizationStatus() {
+    function buildLocalAuthorizationStatus({ includeProjects = true } = {}) {
         configureLocalAuthorizationEnvironment();
         const store = readLocalAuthorizations();
         const runtimeConfig = getRuntimeConfig();
@@ -133,9 +162,11 @@ function createLocalAuthorizationManager(options = {}) {
             mode: runtimeConfig && runtimeConfig.mode ? runtimeConfig.mode : 'unknown',
             deviceName: os.hostname(),
             supportedTypes: Array.from(LOCAL_AUTH_TYPES),
+            ...(includeProjects ? { workspaceRegistry: projectList(store, app?.isPackaged) } : {}),
             grants: {
                 local_database: sanitizeLocalGrant('local_database', store.grants.local_database),
                 local_report_dir: sanitizeLocalGrant('local_report_dir', store.grants.local_report_dir),
+                local_blender: sanitizeLocalGrant('local_blender', store.grants.local_blender),
                 local_browser: sanitizeLocalGrant('local_browser', store.grants.local_browser),
                 local_workspace: sanitizeLocalGrant('local_workspace', store.grants.local_workspace),
                 local_desktop_control: sanitizeLocalGrant('local_desktop_control', store.grants.local_desktop_control),
@@ -143,6 +174,48 @@ function createLocalAuthorizationManager(options = {}) {
             },
             message: '桌面客户端已就绪，本机授权信息仅保存在当前设备。'
         };
+    }
+
+    // 渲染页仅提交编号。归属、测试与独立审查证据由主进程通过当前登录会话直接取得。
+    async function workspacePanel(input, editor) {
+        const { projectId, activationId, runId, worktreeName, action } = input || {};
+        const grant = readLocalAuthorizations().grants.local_workspace;
+        const changed = () => new Error('授权或任务已变化，请同步本机项目后重试。');
+        if (!grant?.path || !activationId || grant.projectId !== projectId || grant.activationId !== activationId
+            || !/^[a-f0-9]{32}$/.test(projectId) || !/^[a-f0-9]{32}$/.test(activationId)) throw changed();
+        if (action !== 'overview' && (!/^[\w-]{1,128}$/.test(runId || '') || !/^[\w][\w.-]{0,63}$/.test(worktreeName || ''))) throw changed();
+        const scope = item => JSON.stringify([item?.path, item?.activationId, item?.projectId, item?.image, item?.gitProvider,
+            item?.requiredTest, worktreeName ? item?.managedWorktrees?.[worktreeName] : item?.managedWorktrees]);
+        const current = () => { if (scope(readLocalAuthorizations().grants.local_workspace) !== scope(grant)) throw changed(); };
+        const route = '/api/apps/code-workspace/projects/' + projectId;
+        const request = async () => {
+            const response = await options.workspaceRequest({ path: route + '/overview', query: action === 'overview'
+                ? { page: input.page, sessionId: input.sessionId, runId: input.runId } : { runId } });
+            current();
+            const data = response.data;
+            if (response.status !== 200 || data?.deviceId !== options.deviceId() || data.projectId !== projectId
+                || data.activationId !== activationId) throw changed();
+            return data;
+        };
+        const panel = require('./workspace-project-dashboard');
+        if (action === 'overview') return panel.buildWorkspaceProjectDashboard(grant, await request(), current);
+        const recheck = async () => {
+            const task = (await request()).tasks.find(item => item.id === runId);
+            if (!task) throw changed();
+            return task;
+        };
+        const audit = async (operation, state) => {
+            const response = await options.workspaceRequest({ path: route + '/actions', method: 'POST', body: { runId, action: operation, state } });
+            if (response.status !== 200) throw new Error('交付审计无法确认，请先核对本机和远程结果。');
+        };
+        const remove = async () => {
+            current();
+            const store = readLocalAuthorizations();
+            delete store.grants.local_workspace.managedWorktrees[worktreeName];
+            writeLocalAuthorizations(store);
+        };
+        return panel.workspaceAction(input, { grant, task: await recheck(), current, recheck, audit, remove,
+            editor, confirm: confirmLocal, folder: getUserDataPath() });
     }
 
     function showLocalAuthorizationDialog(dialogOptions) {
@@ -155,6 +228,9 @@ function createLocalAuthorizationManager(options = {}) {
     async function chooseLocalAuthorizationTarget(type, chooseOptions = {}) {
         assertLocalAuthorizationType(type);
         const now = new Date().toISOString();
+        if (type === 'local_blender') {
+            return require('./local-blender').chooseBlender(showLocalAuthorizationDialog, confirmLocal);
+        }
         if (type === 'local_browser') {
             return await chooseLocalBrowserAuthorization(chooseOptions, {
                 showDialog: showLocalAuthorizationDialog,
@@ -164,18 +240,12 @@ function createLocalAuthorizationManager(options = {}) {
             });
         }
         if (type === 'local_workspace') {
-            const result = await showLocalAuthorizationDialog({ title: '选择本机 Git 代码工作区', properties: ['openDirectory'] });
-            if (result.canceled || !result.filePaths?.[0]) return null;
-            const selectedPath = path.resolve(result.filePaths[0]);
-            if (!fs.existsSync(path.join(selectedPath, '.git'))) throw new Error('所选目录不是 Git 工作区。');
-            const previous = readLocalAuthorizations().grants.local_workspace;
-            const sameWorkspace = previous?.path && path.resolve(previous.path) === selectedPath;
-            return {
-                resourceKind: 'git_workspace', label: path.basename(selectedPath) || '本机 Git 工作区', path: selectedPath,
-                provider: 'desktop', deviceName: os.hostname(), gitProvider: chooseOptions.gitProvider === 'github_cli' ? 'github_cli' : 'none',
-                managedWorktrees: sameWorkspace && previous?.managedWorktrees && typeof previous.managedWorktrees === 'object' ? previous.managedWorktrees : {},
-                grantedAt: sameWorkspace ? previous.grantedAt || now : now, updatedAt: now
-            };
+            return chooseProject(chooseOptions, {
+                readStore: readLocalAuthorizations, choose: showLocalAuthorizationDialog,
+                confirm: async (title, detail) => (await dialog.showMessageBox(getMainWindow() || undefined, {
+                    type: 'question', title, message: title, detail, buttons: ['确认', '取消'], defaultId: 1, cancelId: 1, noLink: true
+                })).response === 0
+            });
         }
         if (type === 'local_desktop_control') {
             const windowTitle = String(chooseOptions.windowTitle || '').trim().slice(0, 240);
@@ -225,11 +295,18 @@ function createLocalAuthorizationManager(options = {}) {
     }
 
     async function grantLocalAuthorization(type, grantOptions = {}) {
+        const projectScope = store => JSON.stringify(registry(store).map(grant => [grant.projectId, grant.activationId]));
+        const before = type === 'local_workspace' ? projectScope(readLocalAuthorizations()) : null;
         const grant = await chooseLocalAuthorizationTarget(type, grantOptions);
         if (!grant) return { canceled: true, status: buildLocalAuthorizationStatus() };
         const store = readLocalAuthorizations();
-        store.grants[type] = grant;
+        if (type === 'local_workspace') {
+            if (before !== projectScope(store)) throw new Error('项目授权已变化，请刷新后重试。');
+            saveProject(store, grant);
+        } else store.grants[type] = grant;
         writeLocalAuthorizations(store);
+        if (type === 'local_browser') void endBrowsing();
+        if (type === 'local_blender') blenderController?.abort();
         if (type === 'local_ocr_watch_dir') ensureOcrWatchDirectory();
         return { canceled: false, status: buildLocalAuthorizationStatus() };
     }
@@ -238,7 +315,10 @@ function createLocalAuthorizationManager(options = {}) {
         assertLocalAuthorizationType(type);
         const store = readLocalAuthorizations();
         delete store.grants[type];
+        if (type === 'local_workspace') delete store.workspaceProjects;
         writeLocalAuthorizations(store);
+        if (type === 'local_browser') void endBrowsing();
+        if (type === 'local_blender') blenderController?.abort();
         if (type === 'local_ocr_watch_dir' && ocrWatchStop) {
             ocrWatchStop();
             ocrWatchStop = null;
@@ -267,26 +347,78 @@ function createLocalAuthorizationManager(options = {}) {
             if (!grant?.path) throw new Error('尚未授权文字识别监控目录。');
             return { action: toolName, file: await readWatchFile(grant, payload.input?.fileName) };
         }
-        if (/^browser\./.test(toolName)) {
+        if (/^(browser|blender)\./.test(toolName)) {
+            const type = toolName.startsWith('blender.') ? 'local_blender' : 'local_browser';
+            const grant = readLocalAuthorizations().grants[type];
+            const input = payload.input || {};
+            const scoped = type === 'local_blender' || input.sessionId !== undefined || input.tabId !== undefined
+                || require('../server/services/local-interactive-tools').browserActions.includes(toolName) || toolName === 'browser.click';
+            if (scoped && (!connectorTask || !input.sessionOwner || !input.runId || !payload.check)) {
+                throw new Error('请通过当前已审批的本机任务执行。');
+            }
+            const browserSignal = type === 'local_browser' ? browserController.signal : null;
+            const combined = browserSignal && payload.signal ? AbortSignal.any([browserSignal, payload.signal]) : browserSignal || payload.signal;
+            const check = async () => {
+                combined?.throwIfAborted();
+                if (connectorTask && input.activationId) await payload.check();
+                combined?.throwIfAborted();
+                if (!grant || JSON.stringify(readLocalAuthorizations().grants[type]) !== JSON.stringify(grant)
+                    || input.activationId && sanitizeLocalGrant(type, grant).activationId !== input.activationId) {
+                    throw new Error('本机授权已变化，请重新确认。');
+                }
+            };
+            await check();
+            const options = { toolName, input, grant, check, signal: combined, onOutput,
+                choose: async settings => {
+                    await check();
+                    const selected = await showLocalAuthorizationDialog(settings);
+                    await check();
+                    if (settings.properties.includes('openDirectory') && selected.filePaths?.[0]) {
+                        const actual = await fs.promises.realpath(selected.filePaths[0]);
+                        const base = await fs.promises.realpath(getUserDataPath());
+                        const relative = path.relative(base, actual);
+                        if (!relative || !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)) {
+                            throw new Error('请在客户端配置目录以外选择保存位置。');
+                        }
+                    }
+                    return selected;
+                } };
+            if (type === 'local_blender') {
+                if (blenderController) throw new Error('本机正在处理另一个 Blender 操作，请稍后重试。');
+                blenderController = new AbortController();
+                const signal = payload.signal ? AbortSignal.any([payload.signal, blenderController.signal]) : blenderController.signal;
+                try {
+                    return await require('./local-blender').runBlender({ ...options, grant: { ...grant, adapterVersion: 2 }, signal, confirm: (message, detail) => confirmLocal(message, detail, signal), tempRoot: getUserDataPath() });
+                } catch (error) {
+                    if (!error.code && /^[\u4e00-\u9fff]/.test(error.message)) throw error;
+                    throw new Error('Blender 操作未完成，请核对版本、授权和文件后重试。');
+                } finally { blenderController = null; }
+            }
+            if (toolName === 'browser.start' || input.sessionId !== undefined) {
+                browserSessions ||= require('./local-browser-sessions').createBrowserSessions();
+                return browserSessions.run({ ...options, profileRoot: getUserDataPath(),
+                    confirmAction: details => confirmLocal(details.message, details.browser + '\n' + details.url, details.signal) });
+            }
             const { runLocalBrowserTask } = require('./local-browser-automation');
-            const grant = readLocalAuthorizations().grants.local_browser;
             const mainWindow = getMainWindow();
             return await runLocalBrowserTask({
-                toolName,
+                toolName, signal: combined,
                 input: payload.input && typeof payload.input === 'object' ? payload.input : {},
                 grant,
                 profileRoot: path.join(getUserDataPath(), 'browser-automation-profiles'),
                 confirmAction: async details => {
                     const response = await dialog.showMessageBox(mainWindow || undefined, {
                         type: 'question',
+                        signal: combined,
                         title: String(details.title || '确认本机浏览器操作'),
                         message: String(details.message || '确认继续？'),
-                        detail: `${details.browser || '浏览器'}\n${details.url || ''}`,
+                        detail: [details.browser || '浏览器', details.url, details.target && JSON.stringify(details.target)].filter(Boolean).join('\n'),
                         buttons: ['继续', '取消'],
                         defaultId: 1,
                         cancelId: 1,
                         noLink: true
                     });
+                    if (response.response === 0) await check();
                     return response.response === 0;
                 }
             });
@@ -300,23 +432,29 @@ function createLocalAuthorizationManager(options = {}) {
             }
             const { runLocalWorkspaceTask } = require('./local-workspace-automation');
             const grant = readLocalAuthorizations().grants.local_workspace;
+            if (!grant?.projectId || grant.projectId !== payload.input?.workspaceProjectId || grant.activationId !== payload.input?.workspaceActivationId) {
+                throw Object.assign(new Error('代码工作区授权已变化，请切回原项目并等待设备同步后重试。'), { code: 'LOCAL_WORKSPACE_PROJECT_CHANGED', status: 409 });
+            }
             const mainWindow = getMainWindow();
             // 另一棵工作树的登记不改变当前权限，但授权和本次目标在确认前后必须一致。
             const target = payload.input?.worktreeName || payload.input?.name || payload.input?.delivery?.worktreeName;
-            const scope = value => JSON.stringify([value?.path, value?.grantedAt, value?.gitProvider, value?.managedWorktrees?.[target]]);
+            const scope = value => JSON.stringify([value?.projectId, value?.activationId, value?.path, value?.image, value?.requiredTest, value?.grantedAt, value?.gitProvider, value?.managedWorktrees?.[target]]);
             const assertAuthorization = () => {
                 if (scope(readLocalAuthorizations().grants.local_workspace) !== scope(grant)) {
                     throw new Error('代码工作区授权已变化，请重新核对授权和当前工作树。');
                 }
             };
-            return await runLocalWorkspaceTask({
+            await payload.check?.();
+            assertAuthorization();
+            const result = await runLocalWorkspaceTask({
                 toolName,
                 input: payload.input && typeof payload.input === 'object' ? payload.input : {},
                 grant,
-                env: app?.isPackaged ? { ...process.env, PIVOT_CAPABILITY_WORKER_SIGNATURE_REQUIRED: 'true' } : process.env,
+                env: projectEnvironment(grant, app?.isPackaged),
                 signal: payload.signal instanceof AbortSignal ? payload.signal : undefined,
                 assertAuthorization,
                 onManagedWorktreeCreated: async record => {
+                    assertAuthorization();
                     const store = readLocalAuthorizations();
                     const current = store.grants.local_workspace;
                     if (!current?.path || path.resolve(current.path) !== path.resolve(grant?.path || '')) throw new Error('代码工作区授权已变化，拒绝登记工作树。');
@@ -328,6 +466,7 @@ function createLocalAuthorizationManager(options = {}) {
                     writeLocalAuthorizations(store);
                 },
                 onManagedWorktreeRemoved: async record => {
+                    assertAuthorization();
                     const store = readLocalAuthorizations();
                     const current = store.grants.local_workspace;
                     if (!current?.path || path.resolve(current.path) !== path.resolve(grant?.path || '')) throw new Error('代码工作区授权已变化，拒绝移除工作树登记。');
@@ -345,10 +484,14 @@ function createLocalAuthorizationManager(options = {}) {
                         detail: `${details.workspace || '代码工作区'}\n${Array.isArray(details.files) ? details.files.join('\n') : ''}`,
                         buttons: ['继续', '取消'], defaultId: 1, cancelId: 1, noLink: true
                     });
-                    if (response.response === 0) assertAuthorization();
+                    if (response.response === 0) { await payload.check?.(); assertAuthorization(); }
                     return response.response === 0;
                 }
             });
+            if (readLocalAuthorizations().grants.local_workspace?.activationId !== grant.activationId) {
+                throw new Error('项目授权已变化，请先核对原工作区的执行结果。');
+            }
+            return { ...result, workspaceProjectId: grant.projectId, workspaceActivationId: grant.activationId };
         }
         if (/^desktop\./.test(toolName)) {
             const control = require('./local-desktop-control');
@@ -390,7 +533,13 @@ function createLocalAuthorizationManager(options = {}) {
 
     return {
         LOCAL_AUTH_TYPES,
+        closeSessions,
+        requireInspection: (input, result) => browserSessions?.requireInspection(input, result),
+        sessionList: () => browserSessions?.list() || [],
+        endSession: id => browserSessions?.close(id),
+        focusSession: id => browserSessions.focus(id),
         buildLocalAuthorizationStatus,
+        workspacePanel,
         chooseLocalAuthorizationTarget,
         configureLocalAuthorizationEnvironment,
         executeLocalMcpTool,

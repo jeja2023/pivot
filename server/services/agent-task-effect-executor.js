@@ -194,8 +194,15 @@ async function executeEffect(effect, user, transaction, run) {
             throw Object.assign(new Error('工作区交付操作与已审核任务不匹配。'), { code: 'AGENT_WORKSPACE_DELIVERY_INVALID', status: 403 });
         }
         // 提交可能晚于原审批数小时，按当前账号、设备和工具策略重新核验并签发短期授权。
-        const workspaceDelivery = name.endsWith('.git_merge')
-            ? require('./workspace-verification').reviewedMerge(transaction.verification, request.input) : null;
+        const merge = name.endsWith('.git_merge');
+        const treeName = request.input?.worktreeName || request.input?.worktree_name;
+        const tree = !merge && transaction.verification?.workspaceChecks?.find(item => item.worktreeName === treeName);
+        const workspaceDelivery = require('./workspace-verification').reviewedMerge(transaction.verification, merge ? request.input : {
+            branch: tree?.diff?.branch, deviceId: request.input?.deviceId || request.input?.device_id
+        });
+        if (!merge && (!treeName || treeName !== workspaceDelivery.worktreeName)) {
+            throw Object.assign(new Error('远程交付必须指定已审查的隔离工作树。'), { status: 409, code: 'AGENT_WORKSPACE_DELIVERY_INVALID' });
+        }
         const context = { source: 'task_transaction_commit', approvalGranted: true, operationKey: effect.id, workspaceDelivery,
             traceContext: { runId: transaction.runId, transactionId: transaction.id } };
         return require('./tool-policy-engine').invoke({

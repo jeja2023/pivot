@@ -56,9 +56,13 @@ test('主机规范化正确处理多种格式', () => {
 
 
 test('本服务自有域名与容器宿主机别名会被解析为本地 IP，用于识别同服务器模型', async () => {
-    const prevContainer = process.env.PIVOT_RUNNING_IN_CONTAINER;
-    process.env.PIVOT_RUNNING_IN_CONTAINER = 'true';
+    // 在模拟解析器中验证容器默认行为，避免制备机的显式部署策略覆盖测试条件。
+    const previous = new Map(['PIVOT_RUNNING_IN_CONTAINER', 'PIVOT_TRUST_DOCKER_INTERNAL_HOSTS', 'PIVOT_DISABLE_DNS_LOOKUP']
+        .map(name => [name, process.env[name]]));
     try {
+        process.env.PIVOT_RUNNING_IN_CONTAINER = 'true';
+        delete process.env.PIVOT_TRUST_DOCKER_INTERNAL_HOSTS;
+        delete process.env.PIVOT_DISABLE_DNS_LOOKUP;
         const names = new Set(['localhost', '127.0.0.1', 'host.docker.internal', 'pivot.company.com', 'api.openai.com']);
         const lookedUp = [];
         await addResolvedHostAliases(names, async host => {
@@ -71,8 +75,13 @@ test('本服务自有域名与容器宿主机别名会被解析为本地 IP，�
         assert.equal(isLocalModelHost('http://192.168.10.20:8000/v1', names), true);
         assert.equal(isLocalModelHost('http://172.17.0.1:11434/v1', names), true);
         assert.equal(isLocalModelHost('https://api.deepseek.com/v1', names), false);
+        process.env.PIVOT_TRUST_DOCKER_INTERNAL_HOSTS = 'false';
+        await addResolvedHostAliases(new Set(['host.docker.internal']), async host => { lookedUp.push(host); return []; });
+        assert.equal(lookedUp.length, 2);
     } finally {
-        if (prevContainer === undefined) delete process.env.PIVOT_RUNNING_IN_CONTAINER;
-        else process.env.PIVOT_RUNNING_IN_CONTAINER = prevContainer;
+        for (const [name, value] of previous) {
+            if (value === undefined) delete process.env[name];
+            else process.env[name] = value;
+        }
     }
 });

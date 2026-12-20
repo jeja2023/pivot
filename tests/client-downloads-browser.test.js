@@ -68,11 +68,20 @@ test('独立助手只引导授权原生桌面，浏览器授权由完整客户�
         await body.getByText('请在 Windows 独立助手中授权目标应用。').waitFor();
 
         await value.page.evaluate(() => renderMcpLocalAuthorizationCenter({
-            provider: 'desktop', available: true, supportedTypes: ['local_browser'], grants: {}
+            provider: 'desktop', available: true, supportedTypes: ['local_browser', 'local_blender'], grants: {}
         }));
         await body.getByRole('button', { name: '授权本机浏览器自动化' }).click();
         assert.equal(await browserGrant.getByRole('button', { name: '选择浏览器并授权' }).isEnabled(), true);
         assert.equal(await browserGrant.locator('[data-mcp-local-browser-origins]').count(), 1);
+        for (const width of [1280, 390]) {
+            await value.page.setViewportSize({ width, height: 800 });
+            await body.getByRole('button', { name: '授权 Blender' }).click();
+            const blender = body.locator('[data-mcp-local-auth-item="local_blender"]');
+            assert.ok(await blender.getByRole('button', { name: '选择 Blender 程序' }).isEnabled());
+            assert.ok(await blender.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+            await body.getByRole('button', { name: '授权本机浏览器自动化' }).click();
+            assert.ok(await browserGrant.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+        }
     } finally { await value.close(); }
 });
 
@@ -160,15 +169,16 @@ test('未发布和包缺失时没有可点击地址，发布后刷新即可下�
         const helper = value.page.locator('#client-downloads-helper');
         await helper.getByText('暂未发布', { exact: true }).waitFor();
         assert.equal(await helper.locator('a[href]').count(), 0);
+        const refreshButton = value.page.locator('#client-downloads-refresh');
         const manifest = await value.publish();
-        await helper.getByRole('button', { name: '刷新下载信息' }).click();
+        await refreshButton.click();
         await helper.getByRole('link', { name: '下载 Windows 本机助手' }).waitFor();
         await fs.unlink(path.join(value.downloads, 'local-helper', manifest.filename));
-        await helper.getByRole('button', { name: '刷新下载信息' }).click();
+        await refreshButton.click();
         await helper.getByText('暂未发布', { exact: true }).waitFor();
         assert.equal(await helper.locator('a[href]').count(), 0);
         value.fail(true);
-        await helper.getByRole('button', { name: '刷新下载信息' }).click();
+        await refreshButton.click();
         await helper.getByText('下载信息暂时不可用，请稍后重试。', { exact: true }).waitFor();
         assert.equal(await helper.locator('a[href]').count(), 0);
     } finally { await value.close(); }

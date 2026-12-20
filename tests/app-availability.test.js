@@ -35,7 +35,7 @@ test('应用全局开关持久保存，仅系统 admin 可修改，普通管理�
     };
     t.after(async () => {
         await new Promise(resolve => server.close(resolve));
-        for (const id of ['ocr', 'presentations', 'data-analysis', 'data-modeling', 'modeling-3d']) await execute('DELETE FROM app_settings WHERE key = ?', [`app_enabled:${id}`]);
+        for (const id of ['ocr', 'presentations', 'data-analysis', 'data-modeling', 'modeling-3d', 'code-workspace']) await execute('DELETE FROM app_settings WHERE key = ?', [`app_enabled:${id}`]);
     });
 
     await t.test('旧数据默认开启，目录不缓存且仅 admin 收到管理权限', async () => {
@@ -45,11 +45,12 @@ test('应用全局开关持久保存，仅系统 admin 可修改，普通管理�
             const result = await call('/apps/catalog', actor);
             assert.equal(result.status, 200);
             assert.equal(result.body.canManage, actor === 'admin');
-            assert.equal(result.body.apps.length, 10);
+            assert.equal(result.body.apps.length, 11);
             const modeling = result.body.apps.find(item => item.id === 'modeling-3d');
             assert.equal(modeling.name, '三维建模');
             assert.equal(modeling.pinnable, true);
             assert.equal(result.body.apps.some(item => item.id === 'transcription'), true);
+            assert.equal(result.body.apps.some(item => item.id === 'code-workspace'), true);
         }
     });
     await t.test('普通管理员、伪造系统权限标识和用户均不能修改', async () => {

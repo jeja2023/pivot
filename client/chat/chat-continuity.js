@@ -187,27 +187,37 @@
         const entry = state;
         if (entry && current(entry)) {
             for (const turn of entry.turns) {
-                addStatus(bar, '正在生成另一设备发起的回答', [['停止生成', () => stopTurn(entry.id, turn.request_key)]]);
+                addStatus(bar, '正在继续生成回答（完成后自动刷新）', [['停止生成', () => stopTurn(entry.id, turn.request_key)]]);
             }
             if (entry.interrupted && (input()?.value.trim() || legacy.pendingAttachments?.length)) {
                 clearRetryNotice(entry);
             }
             if (entry.interrupted && !moduleApi('chat.generations')?.busy?.()) {
                 const turn = entry.interrupted;
-                const dismiss = () => {
-                    if (!current(entry) || entry.interrupted !== turn) return;
+                const container = document.getElementById('message-container');
+                const hasInlineRetry = Boolean(container && Array.from(container.querySelectorAll('.chat-error-actions [data-chat-retry-session-id]')).some(btn => {
+                    const msgId = btn.dataset.chatRetryMessageId || '';
+                    const sameSession = String(btn.dataset.chatRetrySessionId || '') === String(entry.id);
+                    return sameSession && (!msgId || msgId === String(turn.user_message_id || '') || msgId === String(turn.assistant_message_id || ''));
+                }));
+                if (hasInlineRetry) {
                     clearRetryNotice(entry);
-                    render();
-                };
-                addStatus(bar, '上次回答已中断', [
-                    ['重试原提问', async () => {
-                        if (!current(entry) || entry.interrupted !== turn || moduleApi('chat.generations')?.busy?.()) return;
-                        const saved = await legacy.sendMessage({ regenerate: true, regenerateMessageId: turn.user_message_id,
-                            replaceReplyId: turn.assistant_message_id || undefined });
-                        if (saved) dismiss();
-                    }],
-                    ['关闭', dismiss]
-                ]);
+                } else {
+                    const dismiss = () => {
+                        if (!current(entry) || entry.interrupted !== turn) return;
+                        clearRetryNotice(entry);
+                        render();
+                    };
+                    addStatus(bar, '上次回答已中断', [
+                        ['重试原提问', async () => {
+                            if (!current(entry) || entry.interrupted !== turn || moduleApi('chat.generations')?.busy?.()) return;
+                            const saved = await legacy.sendMessage({ regenerate: true, regenerateMessageId: turn.user_message_id,
+                                replaceReplyId: turn.assistant_message_id || undefined });
+                            if (saved) dismiss();
+                        }],
+                        ['关闭', dismiss]
+                    ]);
+                }
             }
             if (entry.conflict) {
                 addStatus(bar, '另一设备有一份不同的草稿', [

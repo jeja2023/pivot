@@ -2,11 +2,9 @@
  * 桌面连接器的本机浏览器执行面。
  * 仅使用授权的浏览器可执行文件与 Pivot 自己的隔离 Profile；绝不接管用户日常浏览器 Profile、Cookie 或密码库。
  */
-const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
 const {
-    clickBrowserTarget,
     closeAgentBrowserContext,
     createManagedBrowserContext
 } = require('../server/services/agent-browser');
@@ -17,8 +15,7 @@ const {
     normalizeLocalBrowserTask
 } = require('../server/services/local-browser-connector-tools');
 
-const MAX_TEXT_CHARS = 12000;
-const MAX_SCREENSHOT_BYTES = 1024 * 1024;
+const { pageAction, MAX_SCREENSHOT_BYTES } = require('./browser-session-actions');
 const activeProfiles = new Set();
 
 function browserExecutionError(message, code = 'LOCAL_BROWSER_EXECUTION_FAILED', status = 400) {
@@ -62,19 +59,23 @@ async function confirmLocalBrowserAction(confirmAction, details) {
     if (accepted !== true) throw browserExecutionError('用户取消了本机浏览器操作。', 'LOCAL_BROWSER_USER_CANCELLED', 409);
 }
 
-async function runLocalBrowserTask({ toolName, input, grant, profileRoot, confirmAction } = {}) {
-    if (!isLocalBrowserConnectorTool(toolName)) {
+async function runLocalBrowserTask({ toolName, input, grant, profileRoot, confirmAction, signal } = {}) {
+    if (!isLocalBrowserConnectorTool(toolName) || require('../server/services/local-interactive-tools').browserActions.includes(toolName)
+        || input?.sessionId !== undefined || input?.tabId !== undefined) {
         throw browserExecutionError('不支持的本机浏览器任务。', 'LOCAL_BROWSER_TOOL_INVALID');
     }
     const normalizedGrant = normalizeLocalBrowserGrant(grant);
     const task = await normalizeLocalBrowserTask(toolName, input, normalizedGrant);
     const browser = resolveGrantedBrowser(grant, task.browserId);
-    const policy = browserNetworkPolicy(normalizedGrant);
+    const policy = browserNetworkPolicy({ ...normalizedGrant, allowedOrigins: [new URL(task.url).origin] });
     const profile = profileDirectory(profileRoot, browser.id);
     if (activeProfiles.has(profile)) throw browserExecutionError('该浏览器正在执行其他本机操作，请稍后重试。', 'LOCAL_BROWSER_BUSY', 409);
     activeProfiles.add(profile);
     let context;
+    const abort = () => { if (context) void closeAgentBrowserContext(context).catch(() => {}); };
+    signal?.addEventListener('abort', abort, { once: true });
     try {
+        signal?.throwIfAborted();
         context = await createManagedBrowserContext({
             engine: browser.engine,
             executablePath: browser.executablePath,
@@ -83,6 +84,7 @@ async function runLocalBrowserTask({ toolName, input, grant, profileRoot, confir
             networkPolicy: policy,
             viewport: { width: 1440, height: 900 }
         });
+        signal?.throwIfAborted();
         const page = context.pages()[0] || await context.newPage();
         let navigationError = null;
         try {
@@ -97,62 +99,46 @@ async function runLocalBrowserTask({ toolName, input, grant, profileRoot, confir
                 throw navErr;
             }
         }
-        const base = {
-            browserId: browser.id,
-            browser: browser.label,
-            engine: browser.engine,
-            url: page.url(),
-            title: await page.title().catch(() => '')
+        const origin = new URL(task.url).origin;
+        const current = () => {
+            signal?.throwIfAborted();
+            const parsed = new URL(page.url());
+            if (parsed.origin !== origin || parsed.username || parsed.password || !['http:', 'https:'].includes(parsed.protocol)) {
+                throw browserExecutionError('页面已离开当前授权站点，请重新核对。', 'LOCAL_BROWSER_ORIGIN_FORBIDDEN', 403);
+            }
+            return parsed.origin + parsed.pathname;
         };
+        let revision = 0;
+        page.on('framenavigated', frame => { if (frame === page.mainFrame()) revision++; });
+        const base = { browserId: browser.id, browser: browser.label, engine: browser.engine };
         if (toolName === 'browser.open') {
             await confirmLocalBrowserAction(confirmAction, {
-                kind: 'login',
-                title: '本机浏览器已打开',
-                url: page.url(),
-                browser: browser.label,
-                message: navigationError
-                    ? '页面已在独立浏览器窗口中打开（网页响应或加载耗时较长，请在窗口中查看）。完成后点击“继续”；不会读取或上传登录凭据。'
-                    : '如需要，请在独立浏览器窗口中完成登录。完成后点击“继续”；不会读取或上传登录凭据。'
+                kind: 'login', title: '本机浏览器已打开', url: current(), browser: browser.label,
+                message: '请在独立浏览器窗口中完成登录或验证后点击“继续”。请勿在对话中输入凭据。'
             });
-            return {
-                ...base,
-                action: 'opened',
-                url: page.url(),
-                title: await page.title().catch(() => ''),
-                profile: 'isolated',
-                ...(navigationError ? { warning: '页面加载耗时较长，已在浏览器中打开。' } : {})
-            };
+            return { ...base, action: 'opened', url: current(), title: await page.title().catch(() => ''), profile: 'isolated',
+                ...(navigationError ? { warning: '页面加载耗时较长，已在浏览器中打开。' } : {}) };
         }
-        if (toolName === 'browser.click') {
-            if (navigationError) await page.waitForTimeout?.(2000).catch(() => {});
+        const action = toolName.slice(8);
+        const initial = revision;
+        const confirm = async message => {
             await confirmLocalBrowserAction(confirmAction, {
-                kind: 'click', title: '确认本机浏览器点击', url: page.url(), browser: browser.label,
-                target: task.target, message: '此操作会在本机浏览器中点击页面元素，可能触发外部副作用。'
+                kind: action, title: '确认本机浏览器操作', url: current(), browser: browser.label, message,
+                ...(action === 'click' ? { target: task.target } : {})
             });
-            const target = await clickBrowserTarget(page, task.target);
-            await page.waitForLoadState('domcontentloaded', { timeout: Math.min(task.timeoutMs, 30000) }).catch(() => {});
-            return { ...base, action: 'clicked', target, url: page.url(), title: await page.title().catch(() => '') };
-        }
-        if (toolName === 'browser.screenshot') {
-            if (navigationError) await page.waitForTimeout?.(2000).catch(() => {});
-            await confirmLocalBrowserAction(confirmAction, {
-                kind: 'screenshot', title: '确认截取本机浏览器页面', url: page.url(), browser: browser.label,
-                message: '页面截图将作为本次任务结果回传。请确认当前页面不含不应分享的内容。'
-            });
-            const screenshot = await page.screenshot({ type: 'png', fullPage: false });
-            if (screenshot.length > MAX_SCREENSHOT_BYTES) {
-                throw browserExecutionError('页面截图超过 1 MB 安全上限，未回传。', 'LOCAL_BROWSER_SCREENSHOT_TOO_LARGE', 413);
-            }
-            return { ...base, action: 'screenshot', screenshot: { mimeType: 'image/png', sha256: crypto.createHash('sha256').update(screenshot).digest('hex'), dataBase64: screenshot.toString('base64') } };
-        }
-        if (navigationError) await page.waitForTimeout?.(2000).catch(() => {});
-        await confirmLocalBrowserAction(confirmAction, {
-            kind: 'inspect', title: '确认读取本机网页内容', url: page.url(), browser: browser.label,
-            message: '页面正文将作为本次任务结果回传。请确认当前页面不含不应分享的内容。'
-        });
-        const bodyText = await page.locator('body').innerText().catch(() => '');
-        return { ...base, action: 'inspected', text: String(bodyText).slice(0, MAX_TEXT_CHARS) };
+            current();
+            if (revision !== initial) throw browserExecutionError('确认时页面已变化，请重新检查。', 'LOCAL_BROWSER_TARGET_CHANGED');
+        };
+        const result = await pageAction({ session: { origin }, page, action, task, confirm });
+        if (action !== 'click' && revision !== initial) throw browserExecutionError('读取时页面已变化，请重新核对。', 'LOCAL_BROWSER_TARGET_CHANGED');
+        return { ...base, url: current(), title: await page.title().catch(() => ''),
+            ...(action === 'click' ? { action: 'clicked', target: result } :
+                action === 'inspect' ? { action: 'inspected', text: result.text } : { action, ...result }) };
+    } catch (error) {
+        if (/^(LOCAL_BROWSER_|AGENT_BROWSER_)/.test(error.code || '')) throw error;
+        throw browserExecutionError('操作未确认，请检查浏览器和实际业务结果，勿重复提交。', 'LOCAL_BROWSER_RECHECK_REQUIRED', 409);
     } finally {
+        signal?.removeEventListener('abort', abort);
         try { await closeAgentBrowserContext(context); } finally { activeProfiles.delete(profile); }
     }
 }

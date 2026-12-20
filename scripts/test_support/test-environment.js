@@ -35,7 +35,7 @@ function isolatedStorageEnvironment(root, schema) {
 function assertTestStorage(root) {
     const stat = fs.statfsSync(root, { bigint: true }), free = stat.bavail * stat.bsize;
     const minimum = 2n * (8n * 1024n ** 3n + 200n * 1024n ** 2n);
-    if (free < minimum) throw new Error(`测试临时目录 ${root} 剩余空间不足 ${Number(minimum / 1024n ** 3n)} GiB；请设置 PIVOT_TEST_TMP_ROOT 指向空间充足的目录。`);
+    if (free < minimum) throw new Error(`测试临时目录 ${root} 剩余空间不足 ${Number(minimum / 1024n ** 2n)} MiB，请设置 PIVOT_TEST_TMP_ROOT 指向空间充足的目录。`);
     const total = stat.blocks * stat.bsize;
     if (total > 0n && (total - free) * 100n >= total * 85n) throw new Error(`测试临时目录 ${root} 所在盘占用率达到分析批处理的 85% 限制；请设置 PIVOT_TEST_TMP_ROOT 指向占用率较低的目录。`);
     return free;

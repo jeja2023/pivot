@@ -184,7 +184,7 @@ function createAgentRunFactory(deps = {}) {
             'workflowApprovals', 'workflowDelays', 'pendingWorkflowApproval', 'pendingWorkflowDelay']) delete runMetadata[key];
         if (runMetadata.resumeContext) {
             runMetadata.resumeContext = { ...runMetadata.resumeContext };
-            for (const key of ['approvedTool', 'approvedInputHash', 'approvedApprovalKey', 'approvalHashVersion']) delete runMetadata.resumeContext[key];
+            for (const key of ['approvedTool', 'approvedInputHash', 'approvedApprovalKey', 'approvalHashVersion', 'approvedWorkspaceInput']) delete runMetadata.resumeContext[key];
         }
         // 新运行必须建立独立的消息和验收关联，不能把父任务的回写标记当作本次结果。
         if (runMetadata.chatBridge) {
@@ -381,12 +381,12 @@ function createAgentRunFactory(deps = {}) {
                         id, user_id, session_id, model_id, title, goal, status, max_steps, parent_run_id,
                         priority, run_mode, tool_policy, tool_allowlist, approval_policy, timeout_ms, tool_timeout_ms,
                         retry_limit, max_token_budget, template_id, schedule_id, dedupe_key, context_config, resume_from_step,
-                        metadata, model_router, budget_config, usage_stats, network_policy, tenant_id, created_at, updated_at, helper_browser_key
+                        metadata, model_router, budget_config, usage_stats, network_policy, tenant_id, created_at, updated_at, helper_browser_key, workspace_project_binding
                     )
                     VALUES (
                         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                     )
                 `, [
                     runId,
@@ -420,7 +420,8 @@ function createAgentRunFactory(deps = {}) {
                     user.tenant_id || user.tenantId || null,
                     now,
                     now,
-                    require('../request-context').getRequestContext().helperBrowserKey || null
+                    require('../request-context').getRequestContext().helperBrowserKey || null,
+                    require('../workspace-project-bindings').targetKey(runMetadata.workspaceTarget) || null
                 ]);
             if (typeof createTaskTransaction === 'function') {
                 const taskTransaction = await createTaskTransaction({

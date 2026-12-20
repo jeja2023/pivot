@@ -1,6 +1,14 @@
 /* global window, document */
 const { contextBridge, ipcRenderer } = require('electron');
 
+ipcRenderer.on('pivot-workspace:location', (_event, text) => {
+    const input = document.getElementById('user-input');
+    if (!input || input.disabled || input.readOnly || !input.getClientRects().length) return;
+    input.setRangeText((input.value ? '\n' : '') + text, input.value.length, input.value.length, 'end');
+    input.dispatchEvent(new window.Event('input', { bubbles: true }));
+    input.focus();
+});
+
 contextBridge.exposeInMainWorld('pivotDesktop', {
     speakReply({ id, text, language } = {}) { return ipcRenderer.invoke('pivot-voice:speak-reply', { id, text, language }); },
     stopReplySpeech(id) { return ipcRenderer.invoke('pivot-voice:stop-reply', id); },
@@ -36,17 +44,26 @@ contextBridge.exposeInMainWorld('pivotDesktop', {
     quit() {
         return ipcRenderer.invoke('pivot-desktop:quit');
     },
+    localToolsMenu: true,
     windowAction(action) {
         return ipcRenderer.invoke('pivot-desktop:window-action', action);
     },
-    getLocalAuthorizationStatus() {
-        return ipcRenderer.invoke('pivot-local-auth:status');
+    disconnectLocalTasks() {
+        return ipcRenderer.invoke('pivot-local-auth:disconnect');
+    },
+    getLocalAuthorizationStatus(options = {}) {
+        return ipcRenderer.invoke('pivot-local-auth:status', options || {});
     },
     requestLocalAuthorization(type, options = {}) {
         return ipcRenderer.invoke('pivot-local-auth:grant', type, options || {});
     },
     revokeLocalAuthorization(type) {
         return ipcRenderer.invoke('pivot-local-auth:revoke', type);
+    },
+    async workspaceProjectAction(input) {
+        const result = await ipcRenderer.invoke('pivot-workspace-project:action', input);
+        if (result?.error) throw new Error(result.error);
+        return result?.value;
     },
     onOcrWatchFile(callback) {
         if (typeof callback !== 'function') return () => {};

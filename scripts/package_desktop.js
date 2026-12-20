@@ -268,6 +268,7 @@ try {
         bundledConfig: bundledDesktopConfig.config,
         environment: process.env,
         runtimeProfile: { config: bundledDesktopConfig.config },
+        windowsTarget: isWindowsTarget,
         windowsRelease
     });
     const desktopRuntimeProfile = desktopBuildStaging.desktopRuntimeProfile;

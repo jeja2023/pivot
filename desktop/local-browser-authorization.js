@@ -59,6 +59,9 @@ function sanitizeLocalBrowserGrant(grant, deviceName = os.hostname()) {
     return {
         type: 'local_browser',
         authorized: browsers.length > 0,
+        sessionVersion: 2,
+        resultCheck: true,
+        activationId: grant.activationId || crypto.createHash('sha256').update(JSON.stringify(grant)).digest('hex').slice(0, 32),
         resourceKind: 'browser_automation',
         label: grant.label || `${browsers.length} 个已授权浏览器`,
         pathHint: '',
@@ -104,6 +107,7 @@ async function chooseLocalBrowserAuthorization(options = {}, deps = {}) {
         resourceKind: 'browser_automation',
         label: `${browsers.length} 个已授权浏览器`,
         browsers,
+        activationId: crypto.randomBytes(16).toString('hex'),
         allowedOrigins,
         provider: 'desktop',
         deviceName: deps.deviceName || os.hostname(),

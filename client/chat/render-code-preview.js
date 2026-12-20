@@ -352,13 +352,6 @@
             errEl.textContent = `沙箱运行异常：${state.sandboxError}`;
             parts.push(errEl);
         }
-        if (state.mappedLibraries?.length) {
-            const names = [...new Set(state.mappedLibraries.map(item => item.name))];
-            const mappedEl = document.createElement('div');
-            mappedEl.className = 'code-preview-banner-line';
-            mappedEl.textContent = `已使用内置库：${names.join('、')}`;
-            parts.push(mappedEl);
-        }
         if (state.unmappedExternalUrls?.length) {
             if (!state.sandboxError) banner.classList.add('is-warning');
             const previewUrls = state.unmappedExternalUrls.slice(0, 3).join('、');

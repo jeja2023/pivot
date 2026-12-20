@@ -98,8 +98,9 @@ async function resolveInvocationTool({ safeName, suppliedTool = null, toolList =
                     // 不能擅自收窄为 object，否则数组/文本型查询结果会在 PEP 被拒绝。
                     output_schema: cached.output_schema || cached.outputSchema || {},
                     source: 'mcp',
-                    risk: Math.max(normalizeRisk(cached.governance?.riskLevel, managedReadSource ? 3 : 4), normalizeRisk(cached.risk, 1)),
-                    approvalRequired: cached.governance?.approvalRequired || cached.requiresApproval,
+                    risk: Math.max(normalizeRisk(cached.governance?.riskLevel, managedReadSource || require('./local-interactive-tools').sessionObservation(cached) ? 3 : 4), normalizeRisk(cached.risk, 1)),
+                    // 与工作区目录保持相同审批属性，避免只读操作确认后因契约摘要不同被误判为过期。
+                    approvalRequired: cached.localWorkspaceConnector === true || cached.governance?.approvalRequired || cached.requiresApproval,
                     localBrowserConnector: cached.localBrowserConnector === true,
                     localWorkspaceConnector: cached.localWorkspaceConnector === true,
                     localDesktopControl: cached.localDesktopControl === true,

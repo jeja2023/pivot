@@ -7,7 +7,7 @@ const { reviewedMerge } = require('./workspace-verification');
 function evidenceForReview(tree, observations) {
     const items = observations.filter(item => {
         const output = item.output?.structuredContent || item.output;
-        return !item.error && output?.worktreeName === tree.worktreeName && (output.workspaceDeviceId || item.input?.deviceId || '') === tree.device;
+        return !item.error && (output?.workspaceProjectId || '') === (tree.projectId || '') && output?.worktreeName === tree.worktreeName && (output.workspaceDeviceId || item.input?.deviceId || '') === tree.device;
     });
     const last = name => items.findLast(item => item.tool === 'mcp.0.workspace.' + name);
     const value = item => item?.output?.structuredContent || item?.output;
@@ -55,6 +55,8 @@ async function independentReview(tree, { run, user, observations, signal, budget
         }
         const clean = text => require('./diagnostic-redaction').redactDiagnostic(text).replace(/[\r\n]+/g, ' ');
         return { passed: result.passed, summary: clean(result.summary), sourceDigest: tree.diff.sourceDigest, diffDigest: tree.diff.digest,
+            findings: result.findings.slice(0, 12).map(item => ({ path: item.path, line: item.line,
+                detail: clean(item.trigger + '，' + item.impact + '。' + item.fix) })),
             verifier: 'workspace-review-v1', modelId: model.id, gaps: result.findings.slice(0, 12).map(item =>
                 clean(item.path + ' 第 ' + item.line + ' 行，' + item.trigger + '，' + item.impact + '。' + item.fix)) };
     } catch (_) {

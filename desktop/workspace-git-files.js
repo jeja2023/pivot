@@ -5,7 +5,57 @@ const path = require('node:path');
 const { spawn } = require('node:child_process');
 const { createTwoFilesPatch } = require('diff');
 const { isSensitiveSnapshotFile } = require('./workspace-recovery-snapshot');
-const { workspaceError } = require('../server/services/local-workspace-connector-tools');
+const { safeRelativePath, workspaceError } = require('../server/services/local-workspace-connector-tools');
+const { excluded } = require('./workspace-check');
+
+const projectTextNames = new Set(['Dockerfile', '.dockerignore', '.gitignore', '.gitattributes', '.python-version',
+    '.gitkeep', 'requirements.lock', 'preview-requirements.lock', 'Cargo.lock', 'Makefile', 'go.work']);
+
+function supportedWorkspaceText(relative, extensions) {
+    if (excluded(relative)) return false;
+    return relative === '.env.example' || relative === '.githooks/pre-commit'
+        || projectTextNames.has(path.posix.basename(relative)) || extensions.has(path.extname(relative).toLowerCase());
+}
+
+function regularWorkspaceText(root, relative, extensions) {
+    if (!supportedWorkspaceText(relative, extensions)) return false;
+    try {
+        if (safeRelativePath(relative) !== relative) return false;
+        const file = path.join(root, relative);
+        const stat = fs.lstatSync(file);
+        return stat.isFile() && stat.nlink === 1 && !path.relative(file, fs.realpathSync.native(file));
+    } catch (_) { return false; }
+}
+
+async function searchWorkspace(root, task, git, extensions) {
+    // 先按项目清单筛选，避免搜索私人配置、链接和其他任务的工作树。每批控制 Windows 参数长度。
+    const list = await git(root, ['--literal-pathspecs', 'ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', task.path]);
+    const files = [...new Set(list.split('\0').filter(Boolean))];
+    if (files.length > 20000) throw workspaceError('搜索目录过大，请指定更小的目录。', 'LOCAL_WORKSPACE_CHECK_SIZE_LIMIT', 413);
+    const matches = [];
+    let batch = [], size = 0;
+    async function searchBatch() {
+        const result = await git(root, ['--literal-pathspecs', 'grep', '-n', '-I', '-E', '-z', '--untracked', '--exclude-standard',
+            '-e', task.query, '--', ...batch], { allowNoMatch: true });
+        for (const line of result.split('\n')) {
+            const [file, number, content] = line.split('\0');
+            if (content == null || !batch.includes(file) || !/^\d+$/.test(number)) continue;
+            matches.push(file + ':' + number + ':' + content.slice(0, 2000));
+            if (matches.length > task.limit) break;
+        }
+        batch = [];
+        size = 0;
+    }
+    for (const file of files) {
+        if (!regularWorkspaceText(root, file, extensions)) continue;
+        batch.push(file);
+        size += file.length + 3;
+        if (size >= 20000) await searchBatch();
+        if (matches.length > task.limit) break;
+    }
+    if (batch.length) await searchBatch();
+    return { action: task.action, query: task.query, matches: matches.slice(0, task.limit), truncated: matches.length > task.limit };
+}
 
 async function untrackedFiles(root, git) {
     return (await git(root, ['ls-files', '-z', '--others', '--exclude-standard', '--', '.', ':(exclude).pivot-worktrees']))
@@ -27,12 +77,19 @@ async function changedWorkspacePaths(root, git) {
 }
 
 async function workspaceDiff(root, task, git, extensions) {
-    if (task.base) return git(root, ['diff', '--no-ext-diff', task.base + '...HEAD']);
-    if (!task.worktreeName) return git(root, ['diff', '--no-ext-diff']);
+    if (task.base || !task.worktreeName) {
+        const refs = task.base ? [task.base + '...HEAD'] : [];
+        const options = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames'];
+        const paths = await git(root, [...options, '--name-only', '-z', ...refs, '--']);
+        if (paths.split('\0').some(file => file && excluded(file))) {
+            throw workspaceError('差异包含受保护文件，请先在本机核对。', 'LOCAL_WORKSPACE_DIFF_PROTECTED', 403);
+        }
+        return git(root, [...options, ...refs, '--']);
+    }
     let diff = await git(root, ['diff', '--no-ext-diff', '--no-textconv', task.baseline || 'HEAD', '--']);
     // Git 默认不展示新建的未跟踪文件，补充受支持文本的预览，不改变暂存区。
     for (const relative of await untrackedFiles(root, git)) {
-        if (!extensions.has(path.extname(relative).toLowerCase()) || isSensitiveSnapshotFile(relative)) continue;
+        if (!regularWorkspaceText(root, relative, extensions)) continue;
         const file = path.resolve(root, relative);
         const stat = fs.lstatSync(file);
         if (!stat.isFile() || path.relative(fs.realpathSync(file), file) || stat.size > 512 * 1024) continue;
@@ -113,4 +170,4 @@ async function restoreGitFiles(root, git, env, head, excluded, target, result) {
     }
 }
 
-module.exports = { changedWorkspacePaths, restoreGitFiles, workspaceChanges, workspaceDiff };
+module.exports = { changedWorkspacePaths, restoreGitFiles, workspaceChanges, workspaceDiff, supportedWorkspaceText, regularWorkspaceText, searchWorkspace };

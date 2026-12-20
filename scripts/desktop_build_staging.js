@@ -26,7 +26,8 @@ function createDesktopBuildStaging(rootDir, {
     environment = process.env,
     packageJson,
     runtimeProfile,
-    windowsRelease = false
+    windowsRelease = false,
+    windowsTarget = windowsRelease
 } = {}) {
     const root = path.resolve(rootDir || path.resolve(__dirname, '..'));
     if (!bundledConfig || typeof bundledConfig !== 'object') throw new Error('桌面构建 staging 缺少分发配置。');
@@ -68,6 +69,7 @@ function createDesktopBuildStaging(rootDir, {
         }
         // staging 配置不再依赖配置文件所在目录；所有脚本都显式相对工作区解析。
         manifest.build.afterPack = path.join(root, 'scripts', 'after-pack.js');
+        if (windowsTarget && manifest.build.win?.signAndEditExecutable !== false) manifest.build.afterSign = path.join(root, 'scripts', 'after-windows-sign.js');
         writePrivateJson(builderConfigPath, manifest.build);
         return {
             builderConfigPath,

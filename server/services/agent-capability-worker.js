@@ -67,6 +67,14 @@ function verifyWorkerSignature(definition, options = {}) {
     const publicKey = String(env.PIVOT_CAPABILITY_WORKER_SIGNING_PUBLIC_KEY || '').trim();
     if (!publicKey) throw workerError('已启用 Worker 签名校验，但未配置签名公钥。', 'CAPABILITY_WORKER_SIGNING_KEY_REQUIRED', 503);
     const { manifest, resolved } = readSignedWorkerManifest(env);
+    const trust = verifySignedDefinition(definition, manifest, publicKey, resolved);
+    if (trust.development && definition.command[0] === 'pivot-workspace-runner' && env.NODE_ENV === 'production') {
+        throw workerError('生产工作区需要正式发布签名，请更新发布清单与可信公钥。', 'CAPABILITY_WORKER_DEVELOPMENT_ONLY', 403);
+    }
+    return trust;
+}
+
+function verifySignedDefinition(definition, manifest, publicKey, resolved) {
     const signed = { ...manifest };
     delete signed.signature;
     delete signed.signatureAlgorithm;
@@ -93,7 +101,8 @@ function verifyWorkerSignature(definition, options = {}) {
     if (!allowedCommands.includes(command)) {
         throw workerError('当前 Worker 入口命令不在已签名信任清单中。', 'CAPABILITY_WORKER_COMMAND_UNTRUSTED', 403);
     }
-    return { verified: true, mode: 'signed_manifest', manifestPath: resolved, manifestVersion: Number(manifest.version) || 1 };
+    return { verified: true, mode: 'signed_manifest', manifestPath: resolved, manifestVersion: Number(manifest.version) || 1,
+        ...(manifest.development === true ? { development: true } : {}) };
 }
 function normalizeDefinition(value = {}) {
     const image = String(value.image || '').trim().toLowerCase();
@@ -109,7 +118,7 @@ function normalizeDefinition(value = {}) {
 }
 function dockerCommand(env = process.env) { return String(env.PIVOT_CAPABILITY_WORKER_DOCKER || 'docker').trim() || 'docker'; }
 function isWorkerEnabled(env = process.env) { return String(env.PIVOT_CAPABILITY_WORKER_ENABLED || '').toLowerCase() === 'true'; }
-function buildWorkerDockerArguments(spec, { containerName, workspaceMount = null, limits = spec.limits, workspaceCheck = false } = {}) {
+function buildWorkerDockerArguments(spec, { containerName, workspaceMount = null, limits = spec.limits, workspaceCheck = false, testCommand } = {}) {
     const effectiveLimits = { ...spec.limits, ...(limits || {}) };
     const mountSource = workspaceMount?.source ? String(workspaceMount.source) : '';
     const mountTarget = workspaceMount?.target ? String(workspaceMount.target) : '/workspace';
@@ -119,7 +128,9 @@ function buildWorkerDockerArguments(spec, { containerName, workspaceMount = null
             throw workerError('离线检查仅支持只读项目副本。', 'CAPABILITY_WORKER_MOUNT_INVALID');
         }
         // 依赖、数据库和浏览器输出共用受内存限额约束的临时盘。其它执行器沿用原有隔离参数。
-        args.push('--tmpfs', `/work:rw,nosuid,nodev,mode=0700,uid=65532,gid=65532,size=${Math.floor(effectiveLimits.memoryMb * 0.75)}m`);
+        // 原生工具链必须启动刚编译的测试程序。仅对应命令的受限临时盘允许执行，源码及宿主目录仍只读。
+        const mode = ['cmake_test', 'go_test', 'cargo_test'].includes(testCommand) ? 'exec' : 'noexec';
+        args.push('--tmpfs', `/work:rw,nosuid,nodev,${mode},mode=0700,uid=65532,gid=65532,size=${Math.floor(effectiveLimits.memoryMb * 0.75)}m`);
     }
     if (mountSource) args.push('--mount', `type=bind,src=${mountSource},dst=${mountTarget}${workspaceMount.readOnly === true ? ',readonly' : ''}`, '--workdir', mountTarget);
     return [...args, spec.image, ...spec.command];
@@ -165,7 +176,8 @@ async function runCapabilityWorker(definition, input, options = {}) {
     // 防止演练的隔离标志与真实生产执行路径发生漂移。
     // 即使 image@sha256 被签名清单锁定，Docker 默认 pull=missing 仍会访问 registry；
     // 生产执行面只接受部署流水线验证并预置在受控节点的镜像，缺失即 fail-closed。
-    const args = buildWorkerDockerArguments(spec, { containerName, workspaceMount, limits: effectiveLimits, workspaceCheck });
+    const args = buildWorkerDockerArguments(spec, { containerName, workspaceMount, limits: effectiveLimits, workspaceCheck,
+        testCommand: input?.action === 'workspace.test' ? input.command : null });
     const spawnProcess = options.spawn || spawn;
     return await new Promise((resolve, reject) => {
         const child = spawnProcess(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { PATH: process.env.PATH || '' } });
@@ -224,5 +236,5 @@ module.exports = {
     runCapabilityWorker,
     shutdownCapabilityWorkers,
     signatureRequired,
-    verifyWorkerSignature
+    verifyWorkerSignature, verifySignedDefinition
 };

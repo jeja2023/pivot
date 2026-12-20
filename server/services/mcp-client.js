@@ -10,10 +10,8 @@ const {
     executeDatabaseMcpTool,
     getDatabaseConnectionForServerAsync,
     listDatabaseMcpTools,
-    listDatabaseConnectionMcpTools,
     normalizeDatabaseConnection
 } = require('./database-mcp');
-const { listReportTools } = require('./builtin-mcp-reports');
 const {
     executeBuiltinMcpTool,
     getBuiltinConfigForServerAsync,
@@ -29,13 +27,8 @@ const {
     isLocalDeviceMcpServerId,
     listLocalDeviceMcpTools
 } = require('./local-device-mcp');
-const {
-    executeConnectorTool,
-    listConnectorDevices
-} = require('./agent-local-connector');
-const { localBrowserToolDefinitions } = require('./local-browser-connector-tools');
-const { localWorkspaceToolDefinitions, requiresWorkspaceGrant } = require('./local-workspace-connector-tools');
-const { localDesktopControlToolDefinitions } = require('./local-desktop-control-tools');
+const { executeConnectorTool } = require('./agent-local-connector');
+const { localConnectorInputSchema, listPersistentLocalConnectorTools } = require('./local-connector-catalog');
 const { isSuperAdmin } = require('../permissions');
 const {
     canAccessSharedResource,
@@ -76,142 +69,12 @@ const SHARED_READONLY_DATABASE_TOOLS = new Set([
     'db.aggregate'
 ]);
 
-function localConnectorInputSchema(tool, device = null, options = {}) {
-    const base = tool.inputSchema || tool.input_schema || { type: 'object' };
-    const properties = base.properties && typeof base.properties === 'object' ? base.properties : {};
-    const devices = Array.isArray(options.devices) && options.devices.length ? options.devices : (device ? [device] : []);
-    const deviceIds = [...new Set(devices.map(item => String(item?.deviceId || '')).filter(Boolean))].slice(0, 12);
-    const browserIds = [...new Set(devices
-        .flatMap(item => Array.isArray(item?.grants?.local_browser?.browsers)
-            ? item.grants.local_browser.browsers.map(browser => String(browser?.id || '')) : [])
-        .filter(Boolean))].slice(0, 12);
-    const browserCatalog = devices.map(item => ({
-        deviceId: String(item?.deviceId || ''),
-        deviceName: String(item?.deviceName || '我的电脑'),
-        browsers: Array.isArray(item?.grants?.local_browser?.browsers)
-            ? item.grants.local_browser.browsers.map(browser => ({ id: String(browser?.id || ''), label: String(browser?.label || ''), engine: String(browser?.engine || '') })).filter(browser => browser.id)
-            : [],
-        // Origin 不包含浏览器 Cookie 或本机路径，且本来就是用户在授权界面中显式录入的
-        // 白名单。随工具 Schema 返回，使单步测试能够生成一个可实际访问的安全样例。
-        allowedOrigins: Array.isArray(item?.grants?.local_browser?.allowedOrigins)
-            ? item.grants.local_browser.allowedOrigins.map(origin => String(origin || '')).filter(Boolean).slice(0, 32)
-            : []
-    })).filter(item => item.deviceId && item.browsers.length);
-    return {
-        ...base,
-        type: 'object',
-        properties: {
-            ...properties,
-            deviceId: {
-                type: 'string',
-                ...(deviceIds.length ? { enum: deviceIds } : {}),
-                ...(deviceIds.length === 1 ? { default: deviceIds[0] } : {}),
-                description: deviceIds.length === 1 ? '当前已授权的本机连接器设备；省略时由服务端自动选择。' : '从当前已授权的本机连接器设备中选择。'
-            },
-            ...(browserIds.length ? { browserId: { ...properties.browserId, type: 'string', enum: browserIds, ...(browserIds.length === 1 ? { default: browserIds[0] } : {}), description: '从当前设备已授权的浏览器中选择；只有一个时可省略。' } } : {})
-        }
-        ,localBrowserDevices: browserCatalog
-    };
-}
-
-async function listPersistentLocalConnectorTools(user) {
-    const devices = await listConnectorDevices(user);
-    const tools = [];
-    const browserDevices = devices.filter(device => device.grants.local_browser?.authorized === true);
-    const workspaceDevices = devices.filter(device => device.grants.local_workspace?.authorized === true);
-    const desktopControlDevices = devices.filter(device => device.grants.local_desktop_control?.authorized === true);
-    devices.forEach(device => {
-        const owner = { id: user?.id || null, username: user?.username || '', nickname: user?.nickname || '', unit: user?.unit || '', role: user?.role || '', displayName: user?.nickname || user?.username || '' };
-        if (device.grants.local_database) {
-            listDatabaseConnectionMcpTools({ database_type: 'sqlite', database_name: 'local-connector://authorized-sqlite', max_rows: 500 })
-                .forEach(tool => tools.push(presentMcpTool({ serverId: LOCAL_MCP_SERVER_ID, serverName: `${device.deviceName || '我的电脑'}：本机 SQLite`, serverType: 'database', databaseType: 'sqlite', owner, name: tool.name, fullName: `mcp.${LOCAL_MCP_SERVER_ID}.${tool.name}`, title: tool.title || '', description: tool.description || '', input_schema: localConnectorInputSchema(tool, device), localDevice: { online: true, deviceId: device.deviceId, deviceName: device.deviceName, grants: device.grants } })));
-        }
-        if (device.grants.local_report_dir) {
-            listReportTools().forEach(tool => tools.push(presentMcpTool({ serverId: LOCAL_MCP_SERVER_ID, serverName: `${device.deviceName || '我的电脑'}：本机报表目录`, serverType: 'reports', databaseType: '', owner, name: tool.name, fullName: `mcp.${LOCAL_MCP_SERVER_ID}.${tool.name}`, title: tool.title || '', description: tool.description || '', input_schema: localConnectorInputSchema(tool, device), localDevice: { online: true, deviceId: device.deviceId, deviceName: device.deviceName, grants: device.grants } })));
-        }
-    });
-    // 浏览器工具按「工具名」聚合：模型能在同一份 Schema 中看到可用设备和浏览器，
-    // 避免同名 mcp.0.browser.* 被首个设备遮蔽或选错设备。
-    localBrowserToolDefinitions().forEach(tool => {
-        if (!browserDevices.length) return;
-        const catalog = browserDevices.map(device => ({
-            deviceId: device.deviceId,
-            deviceName: device.deviceName,
-            browsers: (device.grants.local_browser?.browsers || []).map(browser => `${browser.label || browser.id} (${browser.id})`).join('、')
-        })).map(item => `${item.deviceName} [${item.deviceId}]：${item.browsers}`).join('；');
-        tools.push(presentMcpTool({
-            serverId: LOCAL_MCP_SERVER_ID,
-            serverName: '我的电脑：本机浏览器',
-            serverType: 'browser',
-            databaseType: '',
-            owner: { id: user?.id || null, username: user?.username || '', nickname: user?.nickname || '', unit: user?.unit || '', role: user?.role || '', displayName: user?.nickname || user?.username || '' },
-            name: tool.name,
-            fullName: `mcp.${LOCAL_MCP_SERVER_ID}.${tool.name}`,
-            description: `${tool.description || ''} 可用设备与浏览器：${catalog}`.slice(0, 3000),
-            input_schema: localConnectorInputSchema(tool, null, { devices: browserDevices }),
-            // 本机浏览器网络访问由桌面连接器按已同步 Origin 单独校验；服务端不直连该站点。
-            network: false,
-            localBrowserConnector: true,
-            localDevice: { online: true, devices: browserDevices.map(device => ({ deviceId: device.deviceId, deviceName: device.deviceName, grants: { local_browser: device.grants.local_browser } })) }
-        }));
-    });
-    localWorkspaceToolDefinitions().forEach(tool => {
-        if (!workspaceDevices.length) return;
-        const mutating = requiresWorkspaceGrant(tool.name);
-        const catalog = workspaceDevices.map(device => `${device.deviceName} [${device.deviceId}]：${device.grants.local_workspace?.label || 'Git 工作区'}`).join('；');
-        tools.push(presentMcpTool({
-            serverId: LOCAL_MCP_SERVER_ID,
-            serverName: '我的电脑：代码工作区',
-            serverType: 'workspace',
-            databaseType: '',
-            owner: { id: user?.id || null, username: user?.username || '', nickname: user?.nickname || '', unit: user?.unit || '', role: user?.role || '', displayName: user?.nickname || user?.username || '' },
-            name: tool.name,
-            fullName: `mcp.${LOCAL_MCP_SERVER_ID}.${tool.name}`,
-            title: tool.title || '',
-            description: `${tool.description || ''} 可用设备与工作区：${catalog}`.slice(0, 3000),
-            input_schema: localConnectorInputSchema(tool, null, { devices: workspaceDevices }),
-            risk: mutating ? 'high' : 'medium',
-            requiresApproval: mutating,
-            side_effect: mutating,
-            idempotent: !mutating,
-            concurrency: mutating ? 'exclusive' : 'read',
-            localWorkspaceConnector: true,
-            ...(['workspace.git_worktree', 'workspace.analyze', 'workspace.test', 'workspace.install'].includes(tool.name) ? { timeout: { default_seconds: 360, max_seconds: 600 } } : {}),
-            localDevice: { online: true, devices: workspaceDevices.map(device => ({ deviceId: device.deviceId, deviceName: device.deviceName, grants: { local_workspace: device.grants.local_workspace } })) }
-        }));
-    });
-    localDesktopControlToolDefinitions().forEach(tool => {
-        if (!desktopControlDevices.length) return;
-        const catalog = desktopControlDevices.map(device => `${device.deviceName} [${device.deviceId}]：${device.grants.local_desktop_control?.label || '桌面应用'}`).join('；');
-        tools.push(presentMcpTool({
-            serverId: LOCAL_MCP_SERVER_ID,
-            serverName: '我的电脑：原生桌面应用',
-            serverType: 'desktop_control',
-            databaseType: '',
-            owner: { id: user?.id || null, username: user?.username || '', nickname: user?.nickname || '', unit: user?.unit || '', role: user?.role || '', displayName: user?.nickname || user?.username || '' },
-            name: tool.name,
-            fullName: `mcp.${LOCAL_MCP_SERVER_ID}.${tool.name}`,
-            title: tool.title || '',
-            description: `${tool.description || ''} 可用设备与应用：${catalog}`.slice(0, 3000),
-            input_schema: localConnectorInputSchema(tool, null, { devices: desktopControlDevices }),
-            risk: 'high',
-            requiresApproval: true,
-            side_effect: true,
-            idempotent: false,
-            concurrency: 'exclusive',
-            localDesktopControl: true,
-            localDevice: { online: true, devices: desktopControlDevices.map(device => ({ deviceId: device.deviceId, deviceName: device.deviceName, grants: { local_desktop_control: device.grants.local_desktop_control } })) }
-        }));
-    });
-    return tools;
-}
-
 function mergeLocalMcpTools(directTools = [], connectorTools = []) {
     const direct = Array.isArray(directTools) ? directTools : [];
     const persistent = Array.isArray(connectorTools) ? connectorTools : [];
     if (!direct.length) return persistent;
     const directNames = new Set(direct.map(tool => String(tool.name || '')));
-    return [...direct, ...persistent.filter(tool => ['browser', 'workspace', 'desktop_control'].includes(tool.serverType) || !directNames.has(String(tool.name || '')))];
+    return [...direct, ...persistent.filter(tool => ['browser', 'blender', 'workspace', 'desktop_control'].includes(tool.serverType) || !directNames.has(String(tool.name || '')))];
 }
 
 function isUnitSharedMcpServer(server) {
@@ -240,9 +103,12 @@ function previewValue(value, limit = PREVIEW_LIMIT) {
 function recordMcpCallLog({ user, serverId, toolName, source = 'manual', status = 'success', durationMs = 0, input, output, error }) {
     try {
         // 代码与图形源码属于业务原文，审计仅保留体积及结果摘要，避免在日志中复制敏感资料。
+        const localInteraction = isLocalDeviceMcpServerId(serverId) && /^(?:browser|blender)\./.test(toolName);
         const contentTool = ['run_ast_audit', 'render_diagram'].includes(String(toolName));
-        const auditInput = contentTool ? { contentBytes: Buffer.byteLength(String(input?.source_code || input?.source || '')) } : input;
-        const auditOutput = contentTool ? { status: output?.isError ? 'error' : 'completed', kind: output?.structuredContent?.pivotArtifact?.kind || '' } : output;
+        const auditInput = localInteraction ? { deviceId: input?.deviceId, browserId: input?.browserId, chars: input?.value?.length }
+            : contentTool ? { contentBytes: Buffer.byteLength(String(input?.source_code || input?.source || '')) } : input;
+        const auditOutput = localInteraction ? { status, bytes: output?.download?.bytes ?? output?.output?.bytes, chars: output?.text?.length }
+            : contentTool ? { status: output?.isError ? 'error' : 'completed', kind: output?.structuredContent?.pivotArtifact?.kind || '' } : output;
         enqueueMcpCallLog({
             userId: user?.id || null,
             serverId: isLocalDeviceMcpServerId(serverId) ? null : (serverId ?? null),
@@ -252,7 +118,7 @@ function recordMcpCallLog({ user, serverId, toolName, source = 'manual', status 
             durationMs: Math.max(Number(durationMs) || 0, 0),
             inputPreview: previewValue(auditInput),
             outputPreview: status === 'error' ? '' : previewValue(auditOutput),
-            errorMessage: status === 'error' ? previewValue(error?.message || error || '', 1000) : '',
+            errorMessage: status === 'error' ? (localInteraction ? '本机操作未完成' : previewValue(error?.message || error || '', 1000)) : '',
             createdAt: getBeijingTimestamp()
         });
     } catch (e) {
@@ -847,6 +713,8 @@ async function executeMcpTool(fullName, input, user, options = {}) {
                 ? await executeLocalDeviceMcpTool(toolName, input || {}, user)
                 : await executeConnectorTool(toolName, input || {}, user, {
                     workspaceRunId: options.run?.id || options.runId,
+                    localActivations: options.localActivations,
+                    signal: options.signal,
                     workspaceDelivery: options.workspaceDelivery,
                     executionGrant: options.executionGrant,
                     executionGrantExpected: options.executionGrantExpected

@@ -18,6 +18,15 @@ function createApprovalDecision({ getRunForUser, getRunMetadata, getBeijingTimes
             throw Object.assign(new Error('请刷新任务后核对本次审批请求。'), { status: 409, code: 'AGENT_APPROVAL_STALE' });
         }
         assertApprovalBinding(pending, expected, approve);
+        if (approve && /^mcp\.0\.workspace\./.test(pending.tool)) {
+            const projects = require('../workspace-project-bindings');
+            if (metadata.workspaceTarget) {
+                const active = await projects.requireTarget(user, metadata.workspaceTarget);
+                if (metadata.workspaceTarget.activationId && metadata.workspaceTarget.activationId !== active.activationId) {
+                    throw Object.assign(new Error('审批期间项目授权已变化，请拒绝原操作后重新发起。'), { code: 'AGENT_APPROVAL_STALE', status: 409 });
+                }
+            } else await projects.assertEnabled();
+        }
         const now = getBeijingTimestamp();
         if (!approve) {
             const changed = await updateRunCas(runId, ['approval_required'], {
@@ -55,7 +64,7 @@ function createApprovalDecision({ getRunForUser, getRunMetadata, getBeijingTimes
         const approvedApprovalKeys = new Set(Array.isArray(metadata.approvedApprovalKeys) ? metadata.approvedApprovalKeys : []);
         if (pending.key) approvedApprovalKeys.add(pending.key);
         else if (pending.tool) approvedTools.add(pending.tool);
-        const rememberForRun = Boolean(expected?.rememberForRun);
+        const rememberForRun = Boolean(expected?.rememberForRun) && !/^mcp\.0\.(?:browser|blender)\./.test(pending.tool);
         const approvalGrant = {
             tool: pending.tool || '',
             key: pending.key || '',
@@ -81,6 +90,8 @@ function createApprovalDecision({ getRunForUser, getRunMetadata, getBeijingTimes
                 ...resumeContext,
                 previousStatus: run.status,
                 approvedTool: pending.tool || '',
+                ...(metadata.taskDraft?.source === 'chat_task_draft' && pending.binding && /^mcp\.0\.(?:workspace|browser|blender)\./.test(pending.tool)
+                    ? { approvedWorkspaceInput: pending.input } : {}),
                 approvedInputHash: approvalGrant.inputHash,
                 approvedApprovalKey: approvalGrant.key,
                 approvalHashVersion: approvalGrant.hashVersion

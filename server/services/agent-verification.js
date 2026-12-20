@@ -5,6 +5,7 @@ const { queryOne, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { buildChatAttachmentEvidenceObservation, buildChatRagEvidenceObservation } = require('./chat-rag-context');
 const { normalizeBusinessScope } = require('./chat-task-contract-update');
+const { canAttemptVerificationRepair, workspaceRepairKey, MAX_WORKSPACE_REPAIRS } = require('./agent-verification-repair');
 
 const MAX_CONTRACT_ITEMS = 32;
 
@@ -53,7 +54,10 @@ function normalizeTaskContract(value = {}, goal = '', { verifyByDefault = false 
         ...(Object.keys(normalizeBusinessScope(source.businessScope)).length ? { businessScope: normalizeBusinessScope(source.businessScope) } : {}),
         deliverables: Array.isArray(source.deliverables) ? source.deliverables.slice(0, 16) : [],
         acceptance,
-        repairAttempts: Math.max(0, Math.min(Number.parseInt(source.repairAttempts || source.repair_attempts, 10) || 0, 3)),
+        repairAttempts: Math.max(0, Math.min(Number.parseInt(source.repairAttempts || source.repair_attempts, 10) || 0, MAX_WORKSPACE_REPAIRS)),
+        ...(source.repairAttempts && Array.isArray(source.workspaceRepairHistory) ? {
+            workspaceRepairHistory: source.workspaceRepairHistory.filter(key => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key)).slice(-MAX_WORKSPACE_REPAIRS)
+        } : {}),
         source: text(source.source || 'server_generated', 40) || 'server_generated',
         ...(source.authorizationRef ? { authorizationRef: text(source.authorizationRef, 160) } : {}),
         ...(source.budgetRef ? { budgetRef: text(source.budgetRef, 160) } : {})
@@ -218,9 +222,11 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
         }, deps.workspaceReview);
     }
     if (/^[a-f0-9]{64}$/.test(String(run?.executionModelIdentity || ''))) report.executionModelIdentity = run.executionModelIdentity;
-    if (require('./agent-verification-repair').canAttemptVerificationRepair(report, { ...repairOptions, budget })) {
+    if (canAttemptVerificationRepair(report, { ...repairOptions, budget })) {
+        const key = workspaceRepairKey(report);
+        if (key) report.taskContract.workspaceRepairHistory = [...(report.taskContract.workspaceRepairHistory || []), key].slice(-MAX_WORKSPACE_REPAIRS);
         report.taskContract.repairAttempts += 1;
-        report.repair = { allowed: true, attempt: report.taskContract.repairAttempts, maxAttempts: 2 };
+        report.repair = { allowed: true, attempt: report.taskContract.repairAttempts, maxAttempts: key ? MAX_WORKSPACE_REPAIRS : 2 };
     }
     // DAG 的验收报告、事务和终态在同一行锁内写入，暂停与换租约共享这道边界。
     const persist = async executor => {

@@ -46,6 +46,36 @@ function fixture(t) {
     return { root, tree, start, run, env, grant, initialize };
 }
 
+async function checkProjectSessions(t, user, projectId) {
+    const express = require('express');
+    const { normalizePage, normalizeLimit } = require('../server/http');
+    const { createSessionsRouter } = require('../server/routes/sessions');
+    const { execute } = require('../server/db/client');
+    const app = express();
+    app.use(express.json(), createSessionsRouter({ normalizePage, normalizeLimit, logAction() {},
+        authMiddleware(req, res, next) { req.user = user; next(); } }));
+    app.use((error, req, res, _next) => res.status(error.status || 500).json({ error: error.code }));
+    const server = await new Promise(resolve => { const listener = app.listen(0, '127.0.0.1', () => resolve(listener)); });
+    t.after(() => server.close());
+    const url = 'http://127.0.0.1:' + server.address().port + '/sessions';
+    const create = async workspaceProjectId => fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ workspaceProjectId, title: '项目会话测试' }) });
+    const ids = [];
+    t.after(async () => { for (const id of ids) await execute('DELETE FROM sessions WHERE user_id = ? AND id = ?', [user.id, id]); });
+    for (const id of [projectId, undefined]) {
+        const res = await create(id);
+        assert.equal(res.status, 200);
+        ids.push((await res.json()).id);
+    }
+    assert.equal((await create('invalid')).status, 400);
+    assert.equal((await create('c'.repeat(32))).status, 409);
+    const response = await fetch(url + '?workspaceProjectId=' + projectId);
+    assert.equal(response.status, 200);
+    const sessions = await response.json();
+    assert.equal(sessions.total, 1);
+    assert.deepEqual(sessions.data.map(item => item.id), [ids[0]]);
+}
+
 test('隔离数据库的 Agent 经授权账本、连接器队列和桌面执行器登记工作树与增量快照',
     { skip: !/^pivot_test_/.test(process.env.PG_TEST_SCHEMA || ''), timeout: 360000 }, async t => {
         const crypto = require('node:crypto');
@@ -95,7 +125,10 @@ test('隔离数据库的 Agent 经授权账本、连接器队列和桌面执行�
                     try {
                         const result = await runLocalWorkspaceTask({ toolName: task.toolName, input: task.input, grant, env, confirmAction: async () => true,
                             onManagedWorktreeCreated: async record => { grant.managedWorktrees[record.name] = record; } });
-                        return await completeConnectorTask(user, task.id, { deviceId, claimToken, result });
+                        assert.equal(task.input.workspaceProjectId, project.projectId);
+                        assert.equal(task.input.workspaceActivationId, project.activationId);
+                        return await completeConnectorTask(user, task.id, { deviceId, claimToken, result: { ...result,
+                            workspaceProjectId: project.projectId, workspaceActivationId: project.activationId } });
                     } catch (error) {
                         await completeConnectorTask(user, task.id, { deviceId, claimToken, success: false, error: { code: error.code, message: error.message } });
                         throw error;
@@ -118,10 +151,43 @@ test('隔离数据库的 Agent 经授权账本、连接器队列和桌面执行�
         const check = { worktreeName, command: 'node_test', args: ['feature.test.js'] };
         const { createConnectorTask } = require('../server/services/agent-local-connector');
         await assert.rejects(createConnectorTask('workspace.test', { ...check, deviceId }, user), { code: 'LOCAL_WORKSPACE_CHECK_VERSION_REQUIRED' });
-        await heartbeatConnector(user, { deviceId, grants: { local_workspace: { authorized: true, editVersion: 2, checkVersion: 2, projectVersion: 3 } } });
+        const project = { authorized: true, editVersion: 2, checkVersion: 2, projectVersion: 3, projectId: 'a'.repeat(32), activationId: '1'.repeat(32) };
+        Object.assign(grant, project);
+        await heartbeatConnector(user, { deviceId, grants: { local_workspace: project } });
         await assert.rejects(createConnectorTask('workspace.test', { ...check, deviceId }, user), { code: 'AGENT_EXECUTION_GRANT_REQUIRED' });
+        await checkProjectSessions(t, user, project.projectId);
         const created = await invoke('git_worktree', { name: worktreeName, branch: 'codex/demo', steps: [{ title: '修复入口', paths: ['业务/入口.js'], check: { command: 'node_test', args: ['feature.test.js'] } }] });
         assert.equal(created.worktreeName, worktreeName);
+        assert.equal(created.workspaceProjectId, project.projectId);
+        const { getWorkspaceProjectDashboard } = require('../server/services/workspace-project-dashboard');
+        const overview = await getWorkspaceProjectDashboard(user, project.projectId, { runId: run.id });
+        assert.equal(overview.tasks[0].owner, grant.managedWorktrees.demo.owner);
+        await assert.rejects(getWorkspaceProjectDashboard(user, project.projectId, { runId: 'missing' }), { status: 404 });
+        await assert.rejects(getWorkspaceProjectDashboard(user, project.projectId, { limit: '1.5' }), { status: 400 });
+        const connector = require('../server/services/agent-local-connector');
+        const probe = await createConnectorTask('workspace.inspect', { deviceId }, user, { workspaceRunId: run.id });
+        const claim = await claimConnectorTask(user, { deviceId });
+        const proof = { deviceId, claimToken: claim.claimToken };
+        await connector.checkConnectorTask(user, probe.id, proof);
+        const queued = await createConnectorTask('workspace.inspect', { deviceId }, user, { workspaceRunId: run.id });
+        const { updateAppAvailability } = require('../server/services/app-availability');
+        const admin = await queryOne("SELECT id, role, username FROM users WHERE username = 'admin'");
+        await updateAppAvailability(admin, 'code-workspace', false);
+        try {
+            await assert.rejects(getWorkspaceProjectDashboard(user, project.projectId), { code: 'APP_DISABLED' });
+            await assert.rejects(connector.checkConnectorTask(user, probe.id, proof), { code: 'APP_DISABLED' });
+            await assert.rejects(createConnectorTask('workspace.inspect', { deviceId }, user), { code: 'APP_DISABLED' });
+            assert.equal((await claimConnectorTask(user, { deviceId })).task, null);
+            await assert.rejects(connector.waitForConnectorTask(queued.id, user), { code: 'APP_DISABLED' });
+        } finally { await updateAppAvailability(admin, 'code-workspace', true); }
+        await execute("UPDATE agent_local_connector_tasks SET lease_expires_at = NOW() - INTERVAL '1 minute' WHERE id = ?", [probe.id]);
+        await connector.reclaimConnectorTasks();
+        await assert.rejects(connector.waitForConnectorTask(probe.id, user), { code: 'LOCAL_CONNECTOR_EXECUTION_UNCERTAIN' });
+        await assert.rejects(completeConnectorTask(user, probe.id, { ...proof, result: {} }), { code: 'LOCAL_CONNECTOR_CLAIM_INVALID' });
+        await heartbeatConnector(user, { deviceId, grants: { local_workspace: { ...project, projectId: 'b'.repeat(32) } } });
+        await assert.rejects(createConnectorTask('workspace.inspect', { deviceId }, user, { workspaceRunId: run.id }),
+            { code: 'LOCAL_WORKSPACE_PROJECT_CHANGED' });
+        await heartbeatConnector(user, { deviceId, grants: { local_workspace: project } });
         if (docker) assert.equal((await invoke('test', check)).result.exitCode, 1);
         const file = '业务/入口.js';
         const read = await invoke('read', { path: file, worktreeName });
@@ -136,6 +202,7 @@ test('隔离数据库的 Agent 经授权账本、连接器队列和桌面执行�
         const resume = await buildAgentResumeContext(run.id);
         const restored = resume.observations.find(item => item.tool === 'task.workspace_resume').output.trees[0];
         assert.equal(restored.worktreeName, worktreeName);
+        assert.equal(restored.projectId, project.projectId);
         assert.equal(restored.lastTool, 'mcp.0.workspace.patch');
         assert.equal(restored.plan.steps[0].status, 'changed');
         const transactions = require('../server/services/agent-task-transactions');
@@ -216,6 +283,26 @@ test('大仓库在隔离分支读取分层规范，修改、新建、改名和�
     await assert.rejects(run('restore_snapshot', { ...snapshot, targetName }), { code: 'AGENT_WORKSPACE_RECOVERY_RESTORE_TARGET_EXISTS' });
 });
 
+test('受控工作树支持部署脚本与根配置模板，保护私人设置并完整登记新文件差异', async t => {
+    const { start, run, root } = fixture(t);
+    await start();
+    const paths = ['Dockerfile', 'docker/服务/App.Dockerfile', '.gitignore', '.dockerignore', '.env.example',
+        '.githooks/pre-commit', 'desktop/安装.nsh', 'scripts/安装.ps1', 'scripts/打包.bat', 'docker/requirements.lock'];
+    const changes = paths.map(file => ({ op: 'create', path: file, content: '# 项目配置\n' }));
+    const patch = await run('patch', { changes });
+    const diff = await run('git_diff');
+    assert.ok(patch.sourceDigest);
+    assert.equal(patch.sourceDigest, diff.sourceDigest);
+    for (const file of paths) {
+        assert.equal((await run('read', { path: file })).content, '# 项目配置\n');
+        assert.ok(diff.diff.includes(file));
+        assert.ok(!fs.existsSync(path.join(root, file)));
+    }
+    for (const file of ['.env', '.env.local', '.env.local.js', 'nested/.env.example', 'config.json', 'secret.pem', 'data.bin']) {
+        await assert.rejects(run('patch', { changes: [{ path: file, op: 'create', content: '拒绝' }] }), { status: 403 });
+    }
+});
+
 test('操作前拒绝歧义、重复路径、覆盖和缺失摘要，确认期间文件变化回滚整批', async t => {
     const { start, run, tree } = fixture(t);
     await start();
@@ -285,7 +372,8 @@ test('桌面确认期间撤销授权会阻止创建工作树，目录和分支�
     await assert.rejects(manager.executeLocalMcpTool({ toolName: 'workspace.git_merge', input: { branch: 'codex/demo' } },
         { connectorTask: true }), { code: 'LOCAL_WORKSPACE_CONNECTOR_REQUIRED' });
     await assert.rejects(manager.executeLocalMcpTool({ toolName: 'workspace.git_worktree',
-        input: { branch: 'codex/demo', name: 'demo' } }, { connectorTask: true }), /授权已变化/);
+        input: { branch: 'codex/demo', name: 'demo', workspaceProjectId: result.status.grants.local_workspace.projectId,
+            workspaceActivationId: result.status.grants.local_workspace.activationId } }, { connectorTask: true }), /授权已变化/);
     assert.equal(fs.existsSync(path.join(root, '.pivot-worktrees')), false);
     assert.equal(execFileSync('git', ['branch', '--list', 'codex/demo'], { cwd: root, encoding: 'utf8', windowsHide: true }), '');
 });

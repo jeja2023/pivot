@@ -29,7 +29,9 @@ function metadataOf(run) {
 
 function findApprovalGrant(run, toolName, key, input) {
     const grants = metadataOf(run).approvalGrants || [];
+    const singleUse = /^mcp\.0\.(?:browser|blender)\./.test(toolName);
     return Array.isArray(grants) ? grants.find(grant => grant && !grant.consumedAt && grant.tool === toolName
+        && (!singleUse || grant.rememberForRun !== true && !!grant.binding)
         && approvalExpiryMs(grant.expiresAt) > Date.now()
         && (grant.rememberForRun === true && (!grant.binding || approvalInputMatches(grant, input))
             || (String(grant.key || '') === String(key || '') && approvalInputMatches(grant, input)))) || null : null;
@@ -65,6 +67,7 @@ async function completeApprovalInvocation(run, user, toolName, key, input) {
         const resume = { ...(current.resumeContext || {}) };
         if (resume.approvedTool === toolName && approvalInputMatches({ inputHash: resume.approvedInputHash, hashVersion: resume.approvalHashVersion }, input)) {
             delete resume.approvedTool; delete resume.approvedInputHash; delete resume.approvedApprovalKey; delete resume.approvalHashVersion;
+            delete resume.approvedWorkspaceInput;
         }
         return { ...current, resumeContext: resume, approvalGrants: (current.approvalGrants || []).map(item => item && item.tool === toolName
             && String(item.key || '') === String(key || '') && approvalInputMatches(item, input) && item.rememberForRun !== true

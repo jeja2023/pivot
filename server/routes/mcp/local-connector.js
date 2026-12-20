@@ -1,7 +1,7 @@
 const { asyncHandler } = require('../../http');
 const { assertDeviceSignature } = require('../../services/agent-local-devices');
 const {
-    claimConnectorTask, completeConnectorTask, connectorClaimPayload,
+    checkConnectorTask, claimConnectorTask, completeConnectorTask, connectorClaimPayload,
     connectorHeartbeatPayload, connectorResultPayload, heartbeatConnector, listConnectorDevices
 } = require('../../services/agent-local-connector');
 
@@ -21,10 +21,17 @@ function mountLocalConnectorRoutes(router, authMiddleware) {
     }));
     router.post('/mcp/local-device/connector/tasks/claim', authMiddleware, asyncHandler(async (req, res) => {
         const body = req.body || {};
-        await assertDeviceSignature(req.user, { deviceId: body.deviceId, purpose: 'connector', nonce: body.nonce, signature: body.signature, payload: connectorClaimPayload({ nonce: body.nonce, deviceId: body.deviceId }) });
+        await assertDeviceSignature(req.user, { deviceId: body.deviceId, purpose: 'connector', nonce: body.nonce, signature: body.signature, payload: connectorClaimPayload(body) });
         const result = await claimConnectorTask(req.user, body);
         if (req.operationAudit && result.status === 'idle' && !result.task) req.operationAudit.idlePoll = true;
         res.json({ success: true, ...result });
+    }));
+    router.post('/mcp/local-device/connector/tasks/:id/check', authMiddleware, asyncHandler(async (req, res) => {
+        const body = req.body || {};
+        const payload = 'check:' + connectorResultPayload({ nonce: body.nonce, deviceId: body.deviceId, taskId: req.params.id, claimToken: body.claimToken });
+        await assertDeviceSignature(req.user, { deviceId: body.deviceId, purpose: 'connector', nonce: body.nonce, signature: body.signature, payload });
+        await checkConnectorTask(req.user, req.params.id, body);
+        res.json({ success: true });
     }));
     router.post('/mcp/local-device/connector/tasks/:id/result', authMiddleware, asyncHandler(async (req, res) => {
         const body = req.body || {};

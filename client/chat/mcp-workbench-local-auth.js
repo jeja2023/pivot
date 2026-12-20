@@ -27,10 +27,18 @@ const MCP_LOCAL_AUTH_TYPES = [
     {
         type: 'local_workspace',
         title: '授权本机代码工作区',
-        description: '选择一个 Git 工作区。文件读写、提交、推送和 Pull Request 都会在本机再次确认；测试只允许在认证隔离 Worker 中运行。',
+        description: '登记已有 Git 仓库或从空目录创建项目。修改需在本机确认，测试在断网容器内执行。',
         grantLabel: '选择 Git 工作区',
         revokeTitle: '撤销本机代码工作区授权',
-        revokeMessage: '确定撤销当前设备上的代码工作区授权吗？后续任务不能继续读取、修改或交付该工作区。'
+        revokeMessage: '确定撤销本机所有代码项目的授权并清除工作树登记吗？磁盘上的仓库和分支会保留。'
+    },
+    {
+        type: 'local_blender',
+        title: '授权 Blender',
+        description: '选择可信的 Blender 程序。在聊天中输入 /task @blender 和建模要求，可检查场景、修改网格副本、组合建模、渲染预览或导出新文件。',
+        grantLabel: '选择 Blender 程序',
+        revokeTitle: '撤销 Blender 授权',
+        revokeMessage: '撤销后将停止后续本机建模和交付，已保存文件会保留。'
     },
     {
         type: 'local_desktop_control',
@@ -135,6 +143,7 @@ function mcpLocalAuthFallbackStatus(message = '') {
             local_database: { type: 'local_database', authorized: false },
             local_report_dir: { type: 'local_report_dir', authorized: false },
             local_browser: { type: 'local_browser', authorized: false, browsers: [], allowedOrigins: [] },
+            local_blender: { type: 'local_blender', authorized: false },
             local_workspace: { type: 'local_workspace', authorized: false },
             local_desktop_control: { type: 'local_desktop_control', authorized: false }
         },
@@ -153,6 +162,7 @@ function mcpLocalAuthNormalizeStatus(status) {
             local_database: grants.local_database || fallback.grants.local_database,
             local_report_dir: grants.local_report_dir || fallback.grants.local_report_dir,
             local_browser: grants.local_browser || fallback.grants.local_browser,
+            local_blender: grants.local_blender || fallback.grants.local_blender,
             local_workspace: grants.local_workspace || fallback.grants.local_workspace,
             local_desktop_control: grants.local_desktop_control || fallback.grants.local_desktop_control
         }
@@ -207,8 +217,9 @@ function mcpLocalAuthCardStatusText(status, type) {
     if (grant.authorized) return `${grant.label || '已授权资源'} · ${status.deviceName || grant.deviceName || '当前设备'}`;
     if (status.provider === 'helper') return mcpLocalAuthDeviceHint(status, type);
     if (type === 'local_database') return '打开授权中心选择本机 SQLite 文件';
+    if (type === 'local_blender') return '选择本机可信的 Blender 程序';
     if (type === 'local_browser') return '选择浏览器并填写允许访问的站点';
-    if (type === 'local_workspace') return '打开授权中心选择本机 Git 工作区';
+    if (type === 'local_workspace') return '在代码工作区登记 Git 项目';
     if (type === 'local_desktop_control') return '填写当前前台应用的窗口标题和进程名后授权';
     return '打开授权中心选择本机文件目录';
 }
@@ -254,14 +265,14 @@ function renderMcpLocalAuthGrant(type, status) {
         ? `${grant.label || '已授权资源'}${grant.pathHint ? ` · ${grant.pathHint}` : ''}`
         : canGrant ? '尚未选择本机资源。' : mcpLocalAuthDeviceHint(status, type);
     const timeText = authorized ? mcpLocalAuthFormatTime(grant.updatedAt || grant.grantedAt) : '';
+    const interactive = ['local_browser', 'local_workspace', 'local_blender', 'local_desktop_control'].includes(type);
     const browserDetails = type === 'local_browser' ? `
         <div class="mcp-local-browser-grant">
             <label><span>允许访问的站点（每行一个 Origin）</span><textarea class="form-input" rows="3" data-mcp-local-browser-origins placeholder="https://oa.example.internal">${mcpEscape((grant.allowedOrigins || []).join('\n'))}</textarea></label>
-            <small>仅允许精确站点，例如 https://oa.example.internal。可再次选择浏览器来增加 Edge、Firefox、Brave 等。</small>
+            <small>填写协议、主机和端口。多步任务请在聊天中输入 /task @browser https://oa.example.internal 和任务说明。每个会话只访问一个站点，登录与验证码由本人完成。可从「文件 → 浏览器会话与本机文件」查看会话状态、关闭窗口或定位本次保存的文件。</small>
             ${authorized && Array.isArray(grant.browsers) ? `<div class="mcp-local-browser-list">${grant.browsers.map(browser => `<span>${mcpEscape(`${browser.label || browser.id} · ${browser.engine || ''}`)}</span>`).join('')}</div>` : ''}
         </div>` : '';
-    const workspaceDetails = type === 'local_workspace' ? `
-        <div class="mcp-local-browser-grant"><label><span>GitHub Pull Request 交付</span><select class="form-input" data-mcp-local-workspace-provider><option value="none"${grant.gitProvider === 'github_cli' ? '' : ' selected'}>不授权</option><option value="github_cli"${grant.gitProvider === 'github_cli' ? ' selected' : ''}>授权本机 GitHub CLI</option></select></label><small>选择 GitHub CLI 后，创建 Pull Request 仍会在当前设备确认。</small></div>` : '';
+    const registry = type === 'local_workspace' && canGrant && status.workspaceRegistry;
     const desktopDetails = type === 'local_desktop_control' ? `
         <div class="mcp-local-browser-grant"><label><span>当前窗口标题</span><input class="form-input" data-mcp-local-desktop-window-title maxlength="240" value="${mcpEscape(grant.windowTitle || '')}" placeholder="例如：企业管理系统"></label><label><span>当前进程名</span><input class="form-input" data-mcp-local-desktop-process-name maxlength="160" value="${mcpEscape(grant.processName || '')}" placeholder="例如：erp-client.exe"></label><small>运行时会再次校验当前前台窗口标题与进程名；密码字段不会读写。</small></div>` : '';
     return `
@@ -276,17 +287,18 @@ function renderMcpLocalAuthGrant(type, status) {
             <div class="mcp-local-auth-tags">
                 <span><b>执行</b>我的电脑</span>
                 <span><b>归属</b>个人</span>
-                <span><b>风险</b>中风险</span>
-                <span><b>自动化</b>仅当前设备在线</span>
+                <span><b>风险</b>${interactive ? '高风险' : '中风险'}</span>
+                <span><b>自动化</b>${interactive ? '需在线并由本人确认' : '仅当前设备在线'}</span>
             </div>
             <div class="mcp-local-auth-resource">
                 <strong>${mcpEscape(pathText)}</strong>
                 <span>${timeText ? `授权时间：${mcpEscape(timeText)}` : '本机路径只保存在桌面客户端或本地助手，不上传到服务器。'}</span>
             </div>
-            ${canGrant ? `${browserDetails}${workspaceDetails}${desktopDetails}
+            ${canGrant ? `${browserDetails}${desktopDetails}
                 <footer>
-                    <button class="btn-primary" type="button" data-mcp-local-grant="${mcpEscape(type)}">${mcpEscape(authorized ? '重新授权' : config.grantLabel)}</button>
-                    <button class="btn-secondary" type="button" data-mcp-local-revoke="${mcpEscape(type)}" ${authorized ? '' : 'disabled'}>撤销</button>
+                    ${type === 'local_workspace' ? '<button class="btn-primary" type="button" data-workspace-manage>打开代码工作区</button>'
+                        : `<button class="btn-primary" type="button" data-mcp-local-grant="${mcpEscape(type)}">${mcpEscape(authorized ? '重新授权' : config.grantLabel)}</button>`}
+                    <button class="btn-secondary" type="button" data-mcp-local-revoke="${mcpEscape(type)}" ${authorized || registry?.projects?.length ? '' : 'disabled'}>${registry ? '撤销全部项目' : '撤销'}</button>
                 </footer>` : ''}
         </article>
     `;
@@ -359,6 +371,10 @@ function renderMcpLocalAuthorizationCenter(status) {
 function bindMcpLocalAuthorizationCenter(status) {
     const body = document.getElementById('mcp-local-auth-body');
     if (!body) return;
+    body.querySelector('[data-workspace-manage]')?.addEventListener('click', () => {
+        closeMcpLocalAuthorizationCenter();
+        window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'code-workspace' });
+    });
     body.querySelectorAll('[data-mcp-local-auth-tab]').forEach(button => {
         button.addEventListener('click', () => {
             mcpLocalAuthorizationActiveType = button.dataset.mcpLocalAuthTab || 'local_database';
@@ -369,10 +385,9 @@ function bindMcpLocalAuthorizationCenter(status) {
         button.addEventListener('click', () => {
             const type = button.dataset.mcpLocalGrant;
             const origins = body.querySelector('[data-mcp-local-browser-origins]')?.value || '';
-            const gitProvider = body.querySelector('[data-mcp-local-workspace-provider]')?.value || 'none';
             const windowTitle = body.querySelector('[data-mcp-local-desktop-window-title]')?.value || '';
             const processName = body.querySelector('[data-mcp-local-desktop-process-name]')?.value || '';
-            requestMcpLocalAuthorization(type, type === 'local_browser' ? { allowedOrigins: origins } : type === 'local_workspace' ? { gitProvider } : type === 'local_desktop_control' ? { windowTitle, processName } : {});
+            requestMcpLocalAuthorization(type, type === 'local_browser' ? { allowedOrigins: origins } : type === 'local_desktop_control' ? { windowTitle, processName } : {});
         });
     });
     body.querySelectorAll('[data-mcp-local-revoke]').forEach(button => {
@@ -403,7 +418,7 @@ async function requestMcpLocalAuthorization(type, options = {}) {
         }
         renderMcpLocalAuthorizationCenter(mcpLocalAuthorizationStatusCache);
         const synced = await registerMcpLocalExecutionBridge({ status: mcpLocalAuthorizationStatusCache, force: true });
-        if (typeof window.pivotDesktop?.syncLocalMcpConnector === 'function' && !synced?.active) {
+        if (typeof window.pivotDesktop?.syncLocalMcpConnector === 'function' && !synced?.active && options.action !== 'forget') {
             throw new Error('本机授权已保存，但桌面连接器尚未同步到服务器；请保持桌面客户端在线后重试。');
         }
         await window.Pivot.legacy.loadMcpWorkbench?.();

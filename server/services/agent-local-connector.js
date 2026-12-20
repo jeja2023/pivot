@@ -1,5 +1,5 @@
 /**
- * 持久化桌面连接器：为只读本机 MCP 工具提供设备签名、显式设备绑定和可恢复任务租约。
+ * 持久化桌面连接器：为本机工具提供设备签名、显式设备绑定与任务租约。
  * 不保存本机绝对路径；实际路径始终只留在桌面端已有授权存储中。
  */
 const crypto = require('crypto');
@@ -12,10 +12,13 @@ const { getLocalDeviceMcpServerTypeForTool } = require('./local-device-mcp');
 const { isLocalBrowserConnectorTool, normalizeLocalBrowserGrant, normalizeLocalBrowserTask } = require('./local-browser-connector-tools');
 const { isLocalWorkspaceConnectorTool, normalizeWorkspaceGrant, normalizeWorkspaceTask, requiresWorkspaceGrant } = require('./local-workspace-connector-tools');
 const { isLocalDesktopControlTool, normalizeDesktopControlGrant, normalizeDesktopControlTask } = require('./local-desktop-control-tools');
+const { browserActions, requiresInteractiveGrant } = require('./local-interactive-tools');
+const { blenderDefinitions, blenderGrant, normalizeBlenderTask } = require('./local-blender-tools');
+const projects = require('./workspace-project-bindings');
 const { verifyExecutionGrant } = require('./agent-execution-grant');
 const { consumeExecutionGrant } = require('./agent-execution-grant-ledger');
 
-const GRANT_TYPES = Object.freeze(['local_database', 'local_report_dir', 'local_browser', 'local_workspace', 'local_desktop_control']);
+const GRANT_TYPES = Object.freeze(['local_database', 'local_report_dir', 'local_browser', 'local_blender', 'local_workspace', 'local_desktop_control']);
 const CONNECTOR_LEASE_SECONDS = 60;
 const CONNECTOR_TASK_TTL_SECONDS = 120;
 const LOCAL_BROWSER_TASK_TTL_SECONDS = 10 * 60;
@@ -33,6 +36,7 @@ function connectorError(message, code = 'LOCAL_CONNECTOR_INVALID', status = 400)
 function hash(value) { return crypto.createHash('sha256').update(String(value)).digest('hex'); }
 function parseJson(value, fallback = {}) { try { return typeof value === 'object' ? value : JSON.parse(String(value || '')); } catch (_) { return fallback; } }
 function grantTypeForTool(toolName) {
+    if (blenderDefinitions().some(item => item.name === toolName)) return 'local_blender';
     if (isLocalBrowserConnectorTool(toolName)) return 'local_browser';
     if (isLocalWorkspaceConnectorTool(toolName)) return 'local_workspace';
     if (isLocalDesktopControlTool(toolName)) return 'local_desktop_control';
@@ -44,19 +48,28 @@ function normalizeConnectorGrants(value = {}) {
     return GRANT_TYPES.map(grantType => {
         const item = source[grantType] && typeof source[grantType] === 'object' ? source[grantType] : {};
         const browser = grantType === 'local_browser' ? normalizeLocalBrowserGrant(item) : null;
+        const blender = grantType === 'local_blender' ? blenderGrant(item) : null;
         const workspace = grantType === 'local_workspace' ? normalizeWorkspaceGrant(item) : null;
         const desktopControl = grantType === 'local_desktop_control' ? normalizeDesktopControlGrant(item) : null;
         return {
             grantType,
-            authorized: item.authorized === true && (grantType !== 'local_browser' || browser.browsers.length > 0),
+            authorized: item.authorized === true && (grantType !== 'local_blender' || !!blender) && (grantType !== 'local_browser' || browser.browsers.length > 0),
             pathHint: String(item.pathHint || '').slice(0, 255),
             label: String(item.label || '').slice(0, 255),
-            metadata: browser || workspace || desktopControl || {}
+            metadata: blender || browser || workspace || desktopControl || {}
         };
     });
 }
 function connectorHeartbeatPayload({ nonce, deviceId }) { return `connector:${nonce}:${deviceId}`; }
-function connectorClaimPayload({ nonce, deviceId }) { return `connector-claim:${nonce}:${deviceId}`; }
+function connectorClaimPayload({ nonce, deviceId, browserRuns }) {
+    const base = 'connector-claim:' + nonce + ':' + deviceId;
+    if (browserRuns === undefined) return base;
+    if (!Array.isArray(browserRuns) || browserRuns.length > 4 ||
+        !browserRuns.every(id => typeof id === 'string' && /^[\w.-]{1,160}$/.test(id))) {
+        throw connectorError('请刷新本机浏览器任务。');
+    }
+    return base + ':' + JSON.stringify(browserRuns);
+}
 function connectorResultPayload({ nonce, deviceId, taskId, claimToken }) { return `connector-result:${nonce}:${deviceId}:${taskId}:${claimToken}`; }
 
 async function heartbeatConnector(user, input = {}) {
@@ -113,6 +126,7 @@ async function listConnectorDevices(user) {
         if (!grouped.has(row.device_id)) grouped.set(row.device_id, { deviceId: row.device_id, deviceName: row.device_name, provider: row.provider, lastSeenAt: row.last_seen_at, grants: {} });
         const grant = { authorized: true, pathHint: row.path_hint, label: row.label };
         if (row.grant_type === 'local_browser') Object.assign(grant, normalizeLocalBrowserGrant(parseJson(row.metadata_json, {})));
+        if (row.grant_type === 'local_blender') Object.assign(grant, blenderGrant(parseJson(row.metadata_json, {})));
         if (row.grant_type === 'local_workspace') Object.assign(grant, normalizeWorkspaceGrant(parseJson(row.metadata_json, {})));
         if (row.grant_type === 'local_desktop_control') Object.assign(grant, normalizeDesktopControlGrant(parseJson(row.metadata_json, {})));
         grouped.get(row.device_id).grants[row.grant_type] = grant;
@@ -158,21 +172,22 @@ async function resolveConnectorDeviceForTool(user, toolName, input = {}, grantTy
 }
 
 function requiresConnectorExecutionGrant(toolName) {
-    return requiresWorkspaceGrant(toolName);
+    return requiresWorkspaceGrant(toolName) || requiresInteractiveGrant(toolName);
 }
 
 async function consumeConnectorExecutionGrant(toolName, input, user, options = {}, deps = {}) {
     if (!requiresConnectorExecutionGrant(toolName)) return null;
     const token = String(options.executionGrant || '').trim();
-    if (!token) throw connectorError('可变本机工作区操作缺少一次性执行授权。', 'AGENT_EXECUTION_GRANT_REQUIRED', 403);
+    if (!token) throw connectorError('本机写操作缺少一次性执行授权，请通过任务审批后继续。', 'AGENT_EXECUTION_GRANT_REQUIRED', 403);
     const expected = options.executionGrantExpected && typeof options.executionGrantExpected === 'object' ? options.executionGrantExpected : {};
     const verifyGrant = deps.verifyExecutionGrant || verifyExecutionGrant;
     const consumeGrant = deps.consumeExecutionGrant || consumeExecutionGrant;
     let verified;
     try {
-        verified = verifyGrant(token, { ...expected, tool: 'mcp.0.' + toolName, userId: user?.id, input });
+        verified = verifyGrant(token, { ...expected,
+            ...(requiresInteractiveGrant(toolName) ? { runId: options.workspaceRunId } : {}), tool: 'mcp.0.' + toolName, userId: user?.id, input });
     } catch (error) {
-        throw connectorError(error.message || '本机工作区执行授权无效。', error.code || 'AGENT_EXECUTION_GRANT_INVALID', error.status || 403);
+        throw connectorError(error.message || '本机操作的执行授权无效。', error.code || 'AGENT_EXECUTION_GRANT_INVALID', error.status || 403);
     }
     try {
         await consumeGrant({
@@ -181,13 +196,13 @@ async function consumeConnectorExecutionGrant(toolName, input, user, options = {
             consumer: `local-connector:${process.pid}`
         });
     } catch (error) {
-        throw connectorError(error.message || '本机工作区执行授权账本校验失败。', error.code || 'AGENT_EXECUTION_GRANT_UNAVAILABLE', error.status || 403);
+        throw connectorError(error.message || '本机执行授权账本校验失败。', error.code || 'AGENT_EXECUTION_GRANT_UNAVAILABLE', error.status || 403);
     }
     return verified.summary;
 }
 
 // 只沿同账号的真实续跑关系回溯，避免普通重跑、子任务或模型传入的标识继承写权限。
-async function workspaceOwner(user, deviceId, runId) {
+async function workspaceOwner(user, deviceId, runId, projectId) {
     if (!runId) return '';
     const { getRunForUser } = require('../repositories/agent-runs');
     const seen = new Set();
@@ -196,13 +211,12 @@ async function workspaceOwner(user, deviceId, runId) {
         const row = await getRunForUser(runId, user.id);
         if (!row) break;
         const metadata = parseJson(row.metadata) || {};
+        await projects.bindRun(row, metadata, user, deviceId, projectId, queryOne);
         if (row.parent_run_id && row.parent_run_id === metadata.resumedFromRunId && row.parent_run_id === metadata.resumeContext?.sourceRunId) {
             runId = row.parent_run_id;
             continue;
         }
-        const scope = metadata.goalKind === 'goal' && metadata.goalId && metadata.goalVersion
-            ? ['goal', metadata.goalId, metadata.goalVersion] : ['run', row.id];
-        return hash(JSON.stringify([String(user.id), deviceId, scope]));
+        return projects.ownerKey(user, deviceId, row, metadata);
     }
     throw connectorError('任务不存在或续跑关系不可用，请重新核对授权。', 'LOCAL_WORKSPACE_RUN_REQUIRED', 403);
 }
@@ -210,20 +224,38 @@ async function workspaceOwner(user, deviceId, runId) {
 async function createConnectorTask(toolName, input = {}, user, options = {}) {
     const grantType = grantTypeForTool(toolName);
     if (!grantType) throw connectorError('不支持的本机连接器工具。', 'LOCAL_CONNECTOR_TOOL_INVALID');
+    if (grantType === 'local_workspace') await projects.assertEnabled();
     const deviceId = await resolveConnectorDeviceForTool(user, toolName, input, grantType);
     const device = await loadActiveDevice(user.id, deviceId);
     if (device.provider === 'web-helper' && !await require('../repositories/web-local-helper').activeDevice(user.id,require('./request-context').getRequestContext().helperBrowserKey || '',deviceId)) throw connectorError('当前浏览器没有绑定此本机助手，请重新配对。','LOCAL_HELPER_BINDING_REQUIRED',403);
     if (!isDeviceOnline(device)) throw connectorError('目标本机设备已离线，请在当前电脑启动助手后重试。', 'LOCAL_CONNECTOR_DEVICE_OFFLINE', 409);
     const grant = await getConnectorGrant(user, deviceId, grantType);
-    if (!grant) throw connectorError('指定设备未授权该本机只读资源。', 'LOCAL_CONNECTOR_GRANT_REQUIRED', 403);
+    if (!grant) throw connectorError('指定设备未授权该本机资源。', 'LOCAL_CONNECTOR_GRANT_REQUIRED', 403);
     const tenant = await assertTenantContext(user);
-    const safeInput = grantType === 'local_browser'
+    const interactive = grantType === 'local_blender' || grantType === 'local_browser'
+        && (browserActions.includes(toolName) || input.sessionId !== undefined || input.tabId !== undefined || requiresInteractiveGrant(toolName));
+    if (interactive && (!input.deviceId || !options.workspaceRunId || grantType === 'local_browser' && !input.browserId)) {
+        throw connectorError('请通过显式任务选择已授权设备及应用。', 'LOCAL_INTERACTIVE_TASK_REQUIRED', 403);
+    }
+    const safeInput = grantType === 'local_blender'
+        ? normalizeBlenderTask(toolName, input, parseJson(grant.metadata_json, {}))
+        : grantType === 'local_browser'
         ? await normalizeLocalBrowserTask(toolName, input, parseJson(grant.metadata_json, {}))
         : grantType === 'local_workspace'
             ? normalizeWorkspaceTask(toolName, input, parseJson(grant.metadata_json, {}))
             : grantType === 'local_desktop_control'
                 ? normalizeDesktopControlTask(toolName, input, parseJson(grant.metadata_json, {}))
             : { ...(input || {}) };
+    if (interactive) {
+        if (!safeInput.activationId) throw connectorError('请升级桌面客户端并重新同步授权。', 'LOCAL_INTERACTIVE_VERSION_REQUIRED', 409);
+        // 实时目录校验与设备入队之间也可能发生撤权和重新授权。
+        if (options.localActivations !== undefined && (!Array.isArray(options.localActivations)
+            || !options.localActivations.some(item => Array.isArray(item) && item[0] === deviceId && item[1] === safeInput.activationId))) {
+            throw connectorError('本机授权已变化，请刷新设备并重新确认操作。', 'AGENT_APPROVAL_STALE', 409);
+        }
+        safeInput.runId = options.workspaceRunId;
+        safeInput.sessionOwner = hash(JSON.stringify([tenant.tenantId, user.id, deviceId, options.workspaceRunId, safeInput.activationId]));
+    }
     delete safeInput.deviceId;
     delete safeInput.device_id;
     // 旧桌面会把不含 content 的增量指令当作空文件写入。
@@ -236,16 +268,25 @@ async function createConnectorTask(toolName, input = {}, user, options = {}) {
     const executionGrant = await consumeConnectorExecutionGrant(toolName, input, user, options);
     if (grantType === 'local_workspace') {
         if (toolName === 'workspace.inspect' && options.revisionOnly === true) safeInput.revisionOnly = true;
-        const project = parseJson(grant.metadata_json, {}).projectVersion === 3;
+        const workspace = normalizeWorkspaceGrant(parseJson(grant.metadata_json, {}));
+        if (executionGrant?.runId || options.workspaceRunId) safeInput.runId = executionGrant?.runId || options.workspaceRunId;
+        if (workspace.projectId) {
+            safeInput.workspaceProjectId = workspace.projectId;
+            safeInput.workspaceActivationId = workspace.activationId;
+        }
+        const project = workspace.projectVersion === 3;
         if (!project && (['workspace.analyze', 'workspace.git_conflicts', 'workspace.git_sync', 'workspace.git_resolve'].includes(toolName)
             || executionGrant && toolName !== 'workspace.restore_snapshot')) {
             throw connectorError('请升级完整桌面客户端并等待设备同步工程协议。', 'LOCAL_WORKSPACE_PROJECT_VERSION_REQUIRED', 409);
         }
-        if (safeInput.worktreeName || safeInput.name || toolName === 'workspace.git_merge') {
-            safeInput.workspaceOwner = await workspaceOwner(user, deviceId, executionGrant?.runId || options.workspaceRunId);
+        if (workspace.projectId || safeInput.worktreeName || safeInput.name || toolName === 'workspace.git_merge' || options.workspaceRunId) {
+            safeInput.workspaceOwner = await workspaceOwner(user, deviceId, executionGrant?.runId || options.workspaceRunId, workspace.projectId);
         }
-        if (toolName === 'workspace.git_merge') {
-            if (!options.workspaceDelivery || options.workspaceDelivery.device !== deviceId || !safeInput.workspaceOwner || safeInput.worktreeName) {
+        if (toolName === 'workspace.git_merge' || workspace.projectId && ['workspace.git_pr', 'workspace.git_push'].includes(toolName)) {
+            if (!options.workspaceDelivery || options.workspaceDelivery.device !== deviceId
+                || (options.workspaceDelivery.projectId || '') !== (workspace.projectId || '')
+                || (options.workspaceDelivery.activationId || '') !== (workspace.activationId || '') || !safeInput.workspaceOwner
+                || (toolName === 'workspace.git_merge' ? safeInput.worktreeName : options.workspaceDelivery.worktreeName !== safeInput.worktreeName)) {
                 throw connectorError('只能合并已经独立审查并由用户确认的任务提交。', 'LOCAL_WORKSPACE_DELIVERY_REQUIRED', 403);
             }
             safeInput.delivery = options.workspaceDelivery;
@@ -255,7 +296,7 @@ async function createConnectorTask(toolName, input = {}, user, options = {}) {
     const inputJson = JSON.stringify(safeInput);
     const id = crypto.randomUUID();
     const now = getBeijingTimestamp();
-    const ttlSeconds = ['local_browser', 'local_workspace'].includes(grantType) ? LOCAL_BROWSER_TASK_TTL_SECONDS : CONNECTOR_TASK_TTL_SECONDS;
+    const ttlSeconds = ['local_browser', 'local_blender', 'local_workspace'].includes(grantType) ? LOCAL_BROWSER_TASK_TTL_SECONDS : CONNECTOR_TASK_TTL_SECONDS;
     const expiresAt = getBeijingTimestamp(new Date(Date.now() + ttlSeconds * 1000));
     await execute(`
         INSERT INTO agent_local_connector_tasks (id, tenant_id, user_id, device_id, grant_type, tool_name, input_json, input_digest, state, expires_at, created_at, updated_at)
@@ -268,7 +309,7 @@ async function createConnectorTask(toolName, input = {}, user, options = {}) {
 async function reclaimConnectorTasks() {
     const now = getBeijingTimestamp();
     // 前台操作已被领取后可能已经生效，租约或任务超时不能证明本机动作未执行。
-    await execute(`UPDATE agent_local_connector_tasks SET state = 'failed', failure_code = 'LOCAL_CONNECTOR_EXECUTION_UNCERTAIN', failure_reason = '本机桌面操作的执行结果无法确认，请先检查目标应用，再决定是否重新操作。', claim_token_hash = NULL, lease_expires_at = NULL, updated_at = ? WHERE state = 'claimed' AND grant_type = 'local_desktop_control' AND (lease_expires_at <= ? OR expires_at <= ?)`, [now, now, now]);
+    await execute(`UPDATE agent_local_connector_tasks SET state = 'failed', failure_code = 'LOCAL_CONNECTOR_EXECUTION_UNCERTAIN', failure_reason = '本机桌面操作的执行结果无法确认，请先检查目标应用，再决定是否重新操作。', claim_token_hash = NULL, lease_expires_at = NULL, updated_at = ? WHERE state = 'claimed' AND grant_type IN ('local_desktop_control', 'local_browser', 'local_blender', 'local_workspace') AND (lease_expires_at <= ? OR expires_at <= ?)`, [now, now, now]);
     await execute(`UPDATE agent_local_connector_tasks SET state = 'expired', updated_at = ? WHERE state IN ('pending', 'claimed') AND expires_at <= ?`, [now, now]);
     await execute(`UPDATE agent_local_connector_tasks SET state = CASE WHEN attempt_count >= ? THEN 'failed' ELSE 'pending' END, claim_token_hash = NULL, lease_expires_at = NULL, updated_at = ? WHERE state = 'claimed' AND lease_expires_at <= ?`, [CONNECTOR_MAX_ATTEMPTS, now, now]);
 }
@@ -277,6 +318,19 @@ async function reclaimConnectorTasks() {
 const connectorRecovery = createQueueRunner(reclaimConnectorTasks);
 
 async function claimConnectorTask(user, input = {}) {
+    connectorClaimPayload(input);
+    if (!input.browserRuns?.length) return claimNextTask(user, input);
+    await loadActiveDevice(user.id, normalizeDeviceId(input.deviceId));
+    // 空闲会话与本次领取分开核对。任务进入终态或账号切换后，不再保留原窗口。
+    const rows = await query(`
+        SELECT id FROM agent_runs WHERE id = ANY(?::text[]) AND user_id = ? AND deleted_at IS NULL
+        AND status IN ('queued', 'running', 'planning', 'executing', 'replanning', 'verifying', 'approval_required',
+                       'paused', 'needs_input', 'resuming', 'awaiting_commit', 'waiting_approval')
+    `, [input.browserRuns, user.id]);
+    return { ...await claimNextTask(user, input), liveBrowserRuns: rows.map(row => row.id) };
+}
+
+async function claimNextTask(user, input) {
     const tenant = await assertTenantContext(user);
     const deviceId = normalizeDeviceId(input.deviceId);
     await loadActiveDevice(user.id, deviceId);
@@ -288,10 +342,14 @@ async function claimConnectorTask(user, input = {}) {
         ORDER BY created_at ASC LIMIT 1
     `, [tenant.tenantId, user.id, deviceId, now]);
     if (!candidate) return { status: 'idle', task: null };
+    if (candidate.grant_type === 'local_workspace' && !await projects.workspaceEnabled()) {
+        await execute("UPDATE agent_local_connector_tasks SET state = 'failed', failure_code = 'APP_DISABLED', failure_reason = '代码工作区已停用', updated_at = ? WHERE id = ? AND state = 'pending'", [now, candidate.id]);
+        return { status: 'idle', task: null };
+    }
     const token = crypto.randomBytes(32).toString('hex');
     // 本机浏览器可能需要用户在可见窗口完成登录；使用与任务同级的长租约，
     // 避免登录尚未完成时被 60 秒通用租约错误回收。
-    const leaseSeconds = ['local_browser', 'local_workspace'].includes(candidate.grant_type) ? LOCAL_BROWSER_TASK_TTL_SECONDS : CONNECTOR_LEASE_SECONDS;
+    const leaseSeconds = ['local_browser', 'local_blender', 'local_workspace'].includes(candidate.grant_type) ? LOCAL_BROWSER_TASK_TTL_SECONDS : CONNECTOR_LEASE_SECONDS;
     const lease = getBeijingTimestamp(new Date(Date.now() + leaseSeconds * 1000));
     const rows = await query(`
         UPDATE agent_local_connector_tasks
@@ -304,6 +362,50 @@ async function claimConnectorTask(user, input = {}) {
     return { status: 'claimed', claimToken: token, leaseExpiresAt: lease, task: { id: task.id, toolName: task.tool_name, input: parseJson(task.input_json), inputDigest: task.input_digest } };
 }
 
+async function assertInteractiveCurrent(task, user, executor) {
+    const saved = parseJson(task.input_json);
+    const current = await getConnectorGrant(user, task.device_id, task.grant_type, executor);
+    const metadata = parseJson(current?.metadata_json, {});
+    if (!current || saved.activationId !== metadata.activationId) {
+        throw connectorError('本机授权已撤销或变更，请重新确认。', 'LOCAL_CONNECTOR_GRANT_REQUIRED', 403);
+    }
+    if (task.grant_type === 'local_browser') await normalizeLocalBrowserTask(task.tool_name, saved, metadata);
+    if (saved.runId) {
+        const run = await require('../repositories/agent-runs').getRunForUser(saved.runId, user.id);
+        if (!run || !['running', 'executing'].includes(run.status)) {
+            throw connectorError('任务不在执行中，本机操作已停止。', 'LOCAL_CONNECTOR_RUN_STOPPED', 409);
+        }
+    }
+}
+
+async function checkConnectorTask(user, taskId, input) {
+    const deviceId = normalizeDeviceId(input.deviceId);
+    await loadActiveDevice(user.id, deviceId);
+    const tenant = await assertTenantContext(user);
+    const task = await queryOne(`
+        SELECT * FROM agent_local_connector_tasks WHERE id = ? AND device_id = ? AND user_id = ? AND tenant_id = ?
+          AND state = 'claimed' AND claim_token_hash = ? AND expires_at > NOW() AND lease_expires_at > NOW()
+    `, [taskId, deviceId, user.id, tenant.tenantId, hash(input.claimToken || '')]);
+    if (task?.grant_type === 'local_workspace') {
+        await projects.assertEnabled();
+        const grant = await getConnectorGrant(user, deviceId, 'local_workspace');
+        const current = normalizeWorkspaceGrant(parseJson(grant?.metadata_json));
+        const saved = parseJson(task.input_json);
+        if (!current.projectId || current.projectId !== saved.workspaceProjectId || current.activationId !== saved.workspaceActivationId) throw projects.changed();
+        if (saved.runId) {
+            const row = await require('../repositories/agent-runs').getRunForUser(saved.runId, user.id);
+            if (!row || !['running', 'executing', 'observing', 'awaiting_commit', 'verifying'].includes(row.status)) {
+                throw connectorError('任务已暂停或结束，请核对工作树。', 'LOCAL_CONNECTOR_RUN_STOPPED', 409);
+            }
+        }
+        return;
+    }
+    if (!task || !['local_browser', 'local_blender'].includes(task.grant_type)) {
+        throw connectorError('执行租约已变化，请重新核对任务。', 'LOCAL_CONNECTOR_CLAIM_INVALID', 403);
+    }
+    await assertInteractiveCurrent(task, user);
+}
+
 async function completeConnectorTask(user, taskId, input = {}) {
     const tenant = await assertTenantContext(user);
     const deviceId = normalizeDeviceId(input.deviceId);
@@ -312,7 +414,7 @@ async function completeConnectorTask(user, taskId, input = {}) {
         const updated = await execute(`
             UPDATE agent_local_connector_tasks SET state = 'failed', failure_code = ?, failure_reason = ?, claim_token_hash = NULL, lease_expires_at = NULL, updated_at = ?
             WHERE id = ? AND tenant_id = ? AND user_id = ? AND device_id = ? AND state = 'claimed' AND claim_token_hash = ?
-              AND (grant_type <> 'local_desktop_control' OR (lease_expires_at > ? AND expires_at > ?))
+              AND (grant_type NOT IN ('local_desktop_control', 'local_browser', 'local_blender') OR (lease_expires_at > ? AND expires_at > ?))
         `, [String(input.error?.code || 'device_failed').slice(0, 80), String(input.error?.message || '桌面端执行失败。').slice(0, 2000), now, taskId, tenant.tenantId, user.id, deviceId, hash(input.claimToken || ''), now, now]);
         if (updated !== 1) throw connectorError('连接器任务凭据无效或已被重新领取。', 'LOCAL_CONNECTOR_CLAIM_INVALID', 403);
         return { success: false };
@@ -323,14 +425,18 @@ async function completeConnectorTask(user, taskId, input = {}) {
             WHERE id = ? AND tenant_id = ? AND user_id = ? FOR UPDATE
         `, [now, now, taskId, tenant.tenantId, user.id]);
         if (!task) throw connectorError('本机连接器任务不存在。', 'LOCAL_CONNECTOR_TASK_NOT_FOUND', 404);
-        if (task.device_id !== deviceId || task.state !== 'claimed' || task.claim_token_hash !== hash(input.claimToken || '') || (['local_desktop_control', 'local_workspace'].includes(task.grant_type) && task.lease_is_current !== true)) {
+        if (task.device_id !== deviceId || task.state !== 'claimed' || task.claim_token_hash !== hash(input.claimToken || '') || (['local_desktop_control', 'local_browser', 'local_blender', 'local_workspace'].includes(task.grant_type) && task.lease_is_current !== true)) {
             throw connectorError('连接器任务凭据无效或已被重新领取。', 'LOCAL_CONNECTOR_CLAIM_INVALID', 403);
         }
+        if (['local_browser', 'local_blender'].includes(task.grant_type)) await assertInteractiveCurrent(task, user, trx);
         let result = input.result ?? null;
         if (task.grant_type === 'local_workspace') {
             const current = await getConnectorGrant(user, deviceId, 'local_workspace', trx);
             if (!current) throw connectorError('工作区授权已撤销，请重新授权后检查。', 'LOCAL_CONNECTOR_GRANT_REQUIRED', 403);
-            result = { ...result, workspaceDeviceId: deviceId };
+            const grant = normalizeWorkspaceGrant(parseJson(current.metadata_json, {}));
+            projects.checkProjectResult(grant, parseJson(task.input_json), result);
+            result = { ...result, workspaceDeviceId: deviceId,
+                ...(grant.activationId ? { workspaceActivationId: grant.activationId } : {}) };
         }
         const { workspaceEventForConnectorTask, enqueueWorkspaceMemorySourceEvent } = require('./workspace-memory-source-lifecycle');
         const workspaceEvent = workspaceEventForConnectorTask(task, result || {});
@@ -364,11 +470,17 @@ async function waitForConnectorTask(taskId, user, timeoutMs = LOCAL_BROWSER_TASK
 
 async function executeConnectorTool(toolName, input, user, options = {}) {
     const task = await createConnectorTask(toolName, input, user, options);
-    return await waitForConnectorTask(task.id, user);
+    const stop = () => execute("UPDATE agent_local_connector_tasks SET state = 'expired', claim_token_hash = NULL WHERE id = ? AND user_id = ? AND tenant_id = ? AND state IN ('pending','claimed')", [task.id, user.id, task.tenant_id]).catch(() => {});
+    if (!['local_browser', 'local_blender', 'local_workspace'].includes(task.grant_type)) return waitForConnectorTask(task.id, user);
+    options.signal?.addEventListener('abort', stop, { once: true });
+    try {
+        if (options.signal?.aborted) { await stop(); options.signal.throwIfAborted(); }
+        return await waitForConnectorTask(task.id, user);
+    } finally { options.signal?.removeEventListener('abort', stop); }
 }
 
 module.exports = {
-    claimConnectorTask, completeConnectorTask, connectorClaimPayload, connectorHeartbeatPayload, connectorResultPayload,
+    checkConnectorTask, claimConnectorTask, completeConnectorTask, connectorClaimPayload, connectorHeartbeatPayload, connectorResultPayload,
     consumeConnectorExecutionGrant, createConnectorTask, executeConnectorTool, heartbeatConnector, listConnectorDevices,
     reclaimConnectorTasks, requiresConnectorExecutionGrant, resolveConnectorDeviceForTool, resolveConnectorDeviceId, waitForConnectorTask
 };

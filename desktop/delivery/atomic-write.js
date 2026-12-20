@@ -191,7 +191,12 @@ async function writeDeliveryFile(options = {}) {
                 throw writeError('交付内容超过本机单次写入体积上限，已中止写入。', 'DELIVERY_SIZE_LIMIT_EXCEEDED', false);
             }
             hash.update(buffer);
-            fs.writeSync(fd, buffer, 0, buffer.length);
+            let offset = 0;
+            while (offset < buffer.length) {
+                const size = fs.writeSync(fd, buffer, offset, buffer.length - offset);
+                if (!size) throw writeError('交付写入未完成，请检查可用空间。', 'DELIVERY_WRITE_INCOMPLETE');
+                offset += size;
+            }
         }
         // fsync 临时文件，确保数据在 rename 前已落到存储介质。
         fs.fsyncSync(fd);
@@ -216,7 +221,12 @@ async function writeDeliveryFile(options = {}) {
     }
     try {
         if (typeof hooks.beforeRename === 'function') await hooks.beforeRename({ tempPath, targetPath: target.targetPath, digest, bytes });
-        fs.renameSync(tempPath, target.targetPath);
+        if (allowOverwrite) fs.renameSync(tempPath, target.targetPath);
+        else {
+            // 仅在目标仍不存在时发布完整内容。避免确认期间出现的同名文件被替换。
+            fs.linkSync(tempPath, target.targetPath);
+            safeUnlink(tempPath);
+        }
     } catch (error) {
         // rename 之前失败：临时文件删除，目标路径保持原样（不存在或仍是完整旧文件）。
         safeUnlink(tempPath);

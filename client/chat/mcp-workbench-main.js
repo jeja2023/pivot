@@ -226,12 +226,8 @@ async function loadMcpServers() {
     const imService = mcpPersonalBuiltinServices.find(item => item.type === 'im');
 
     // 将数据库与目录本地授权操作合并为统一的 UI 入口
-    const localDatabaseGrant = localAuthorizationStatus?.grants?.local_database?.authorized;
-    const localDirectoryGrant = localAuthorizationStatus?.grants?.local_report_dir?.authorized;
-    const localBrowserGrant = localAuthorizationStatus?.grants?.local_browser?.authorized;
-    const localWorkspaceGrant = localAuthorizationStatus?.grants?.local_workspace?.authorized;
-    const localDesktopControlGrant = localAuthorizationStatus?.grants?.local_desktop_control?.authorized;
-    const isAnyAuthorized = localDatabaseGrant || localDirectoryGrant || localBrowserGrant || localWorkspaceGrant || localDesktopControlGrant;
+    const isAnyAuthorized = ['local_database', 'local_report_dir', 'local_browser', 'local_blender', 'local_workspace', 'local_desktop_control']
+        .some(type => localAuthorizationStatus?.grants?.[type]?.authorized);
     const localFallbackTools = mcpLocalAuthorizedFallbackTools(localAuthorizationStatus);
     const localTools = mcpToolsForServer(0, localFallbackTools);
     const localToolCount = localTools.length;

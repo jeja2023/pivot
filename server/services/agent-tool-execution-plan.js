@@ -16,6 +16,9 @@ function extractNetworkUrl(input = {}) {
 function sandboxChoice(tool, context = {}) {
     const name = String(tool?.name || '').trim();
     const explicit = String(context.sandboxMode || context.sandbox_mode || '').trim().toLowerCase();
+    if (name.startsWith('mcp.0.') && require('./local-interactive-tools').requiresInteractiveGrant(name)) {
+        return { mode: 'local-interactive', required: true, escalationAllowed: false };
+    }
     if (name.startsWith('mcp.0.') && requiresWorkspaceGrant(name)) {
         return { mode: 'local-workspace', required: true, escalationAllowed: false };
     }

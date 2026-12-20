@@ -627,6 +627,7 @@ const toggleArchiveSession = async (id, currentArchived) => {
                 window.Pivot.moduleApi('chat.sessions').clearActiveChatSession();
             } else {
                 currentSessionId = null;
+                window.Pivot.moduleApi('chat.workspaceStatus')?.update?.();
                 window.Pivot.moduleApi('chat.generations').syncControls?.();
                 window.Pivot.legacy.persistActiveChatSession?.('');
                 document.getElementById('current-title').innerText = '请选择或新建对话';

@@ -17,6 +17,20 @@
                         <p>安全 · 可控 · 可审计 · 高效</p>
                     </div>
                     <div class="auth-feature-orbit" aria-label="平台能力">
+                        <svg class="auth-hub-lines" width="100%" height="100%" aria-hidden="true">
+                            <line x1="50%" y1="40%" x2="26%" y2="20%" class="auth-hub-line" stroke-width="1.5" stroke-dasharray="5 5" />
+                            <line x1="50%" y1="40%" x2="74%" y2="20%" class="auth-hub-line" stroke-width="1.5" stroke-dasharray="5 5" />
+                            <line x1="50%" y1="40%" x2="21%" y2="50%" class="auth-hub-line" stroke-width="1.5" stroke-dasharray="5 5" />
+                            <line x1="50%" y1="40%" x2="79%" y2="50%" class="auth-hub-line" stroke-width="1.5" stroke-dasharray="5 5" />
+                            <line x1="50%" y1="40%" x2="26%" y2="79%" class="auth-hub-line" stroke-width="1.5" stroke-dasharray="5 5" />
+                            <line x1="50%" y1="40%" x2="74%" y2="79%" class="auth-hub-line" stroke-width="1.5" stroke-dasharray="5 5" />
+                            <circle cx="26%" cy="20%" r="3.5" class="auth-hub-dot" />
+                            <circle cx="74%" cy="20%" r="3.5" class="auth-hub-dot" />
+                            <circle cx="21%" cy="50%" r="3.5" class="auth-hub-dot" />
+                            <circle cx="79%" cy="50%" r="3.5" class="auth-hub-dot" />
+                            <circle cx="26%" cy="79%" r="3.5" class="auth-hub-dot" />
+                            <circle cx="74%" cy="79%" r="3.5" class="auth-hub-dot" />
+                        </svg>
                         <article class="auth-feature-node auth-feature-node-models">
                             <span class="auth-feature-icon" aria-hidden="true">
                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/><path d="M8 9h8"/><path d="M8 13h5"/></svg>
@@ -77,9 +91,7 @@
             </section>
 
             <div class="modal auth-panel">
-                <img src="/common/logo.png" alt="" class="auth-panel-mark" aria-hidden="true">
                 <div class="auth-panel-header">
-                    <span class="auth-panel-kicker">&#20869;&#32593;&#23433;&#20840;&#35775;&#38382;</span>
                     <h2 id="auth-title" class="auth-panel-title">
                         <span id="auth-title-action">欢迎登录</span>
                         <span class="auth-title-brand"><strong>Pivot</strong><em>智枢</em></span>
@@ -145,13 +157,16 @@
     </div>
     <div id="client-downloads-modal" class="modal-overlay client-downloads-overlay hidden" aria-hidden="true">
         <div class="modal workspace-modal client-downloads-modal" role="dialog" aria-modal="true" aria-labelledby="client-downloads-title">
-            <header class="workspace-modal-header">
+            <header class="workspace-modal-header client-downloads-header">
                 <div><h3 id="client-downloads-title">客户端下载</h3><p>选择完整桌面客户端或浏览器配套的本机助手。</p></div>
-                <button id="client-downloads-close" class="btn-secondary workspace-modal-close" type="button">关闭</button>
+                <div class="client-downloads-header-actions">
+                    <button id="client-downloads-refresh" class="btn-secondary client-downloads-refresh" type="button" title="刷新下载信息">刷新</button>
+                    <button id="client-downloads-close" class="btn-secondary client-downloads-close" type="button" aria-label="关闭" title="关闭">×</button>
+                </div>
             </header>
             <div class="workspace-modal-body client-downloads-list">
-                <section id="client-downloads-helper" aria-label="Windows 本机助手"></section>
                 <section id="client-downloads-desktop" aria-label="完整桌面客户端"></section>
+                <section id="client-downloads-helper" aria-label="Windows 本机助手"></section>
             </div>
         </div>
     </div>

@@ -58,7 +58,7 @@ const {
     getRunStatus,
     insertStep,
     listSteps,
-    getRunMetadata,
+    getRunMetadata = require('./metadata').getRunMetadata,
     getAgentRunTitle,
     formatToolList,
     listToolReliability,
@@ -136,6 +136,8 @@ const {
         if (!run) throw new Error('任务不存在。');
         if (run.deleted_at || TERMINAL_STATUSES.has(run.status)) return;
         await startClaimedRun(run, user, execution);
+        const workspaceTarget = getRunMetadata(run).workspaceTarget;
+        if (workspaceTarget) await require('../workspace-project-bindings').requireTarget(user, workspaceTarget);
         await assertRunNotCancelled(runId);
         await require('../agent-knowledge-boundary').prepareAgentKnowledgeBoundary(run, user, deps);
         if (await require('../agent-child-wait').waitBeforePlanning({ run, user }, deps)) return;
@@ -340,7 +342,8 @@ const {
             0
         );
         let stopReason = '';
-        if (isStreamingToolsEnabled(modelCfg) && (!planningGate || !missingModelCapabilities(modelCfg, ['tool_arguments']).length)) {
+        const resumeWorkspace = runtimeMetadata.taskDraft?.source === 'chat_task_draft' && runtimeMetadata.resumeContext?.approvedWorkspaceInput;
+        if (!resumeWorkspace && isStreamingToolsEnabled(modelCfg) && (!planningGate || !missingModelCapabilities(modelCfg, ['tool_arguments']).length)) {
             const streamingDeps = getAgentRuntimeDeps(runController.signal, taskBudget);
             if (chatBridge || longTermMemoryContext || plannerChatContext.goalContext || plannerChatContext.projectContextPack || plannerChatContext.skillInstructions || plannerChatContext.skillInputMessage) {
                 streamingDeps.synthesizeFinalAnswer = (streamModelCfg, streamGoal, streamObservations, streamUser, streamRunId, options = {}) => (
@@ -386,7 +389,10 @@ const {
         let planningKnowledgeRevision = 0;
         for (let step = roundsUsed + 1; step <= sliceEndStep; step += 1) {
             lastExecutedStep = step;
-            await beginPlanningRound(taskBudget);
+            // 已在暂停前记过规划轮。续行只执行一次已批准的调用，执行预算和工具调用次数仍照常核算。
+            const continuingApproval = resumeWorkspace && step === roundsUsed + 1;
+            if (runtimeMetadata.workspaceTarget) await require('../workspace-project-bindings').requireTarget(user, runtimeMetadata.workspaceTarget);
+            if (!continuingApproval) await beginPlanningRound(taskBudget);
             await updateRun(runId, { status: 'planning', updated_at: getBeijingTimestamp() });
             assertRunWithinBudget();
             await assertRunNotCancelled(runId);
@@ -461,190 +467,202 @@ const {
             } catch (eventError) {
                 logger.warn({ runId, err: eventError.message }, 'Agent StepContext 事件写入失败');
             }
-            const plannerContextConfig = {
-                ...(parseJsonObject(run.context_config) || {}),
-                ...plannerChatContext,
-                workspaceAvailable: toolList.some(tool => tool.localWorkspaceConnector === true),
-                agentProfileContext: getRunMetadata(run).agentProfileContext || '',
-                feedbackSignals: getRunMetadata(run).feedbackSignals || null,
-                projectContextPack: runtimeMetadata.projectContextPack,
-                taskWorkingState,
-                chatHistory: plannerChatHistory,
-                chatAgent: runtimeMetadata.chatBridge
-                    ? { ...runtimeMetadata.chatBridge, memoryContext: longTermMemoryContext, currentMessage: plannerCurrentMessage }
-                    : null
-            };
-            const activePlannerCore = await resolveActivePromptSection('agent_planner_core', plannerCoreSection(), user);
-            const plannerMessages = buildPlannerMessages(run.goal, plannerToolList, observations, run.run_mode, plannerContextConfig, modelCfg, stepContext.worldState, stepContext.worldStateInjection, activePlannerCore);
-            const semanticCompaction = plannerMessages.contextCompaction;
-            if (semanticCompaction?.applied) {
-                // 压缩本身是影响后续模型决策的运行时边界，必须留下可关联的审计；
-                // 只记层级、Token 与引用数量，绝不把历史正文、Working Memory 正文或
-                // CAS 引用写入事件日志。
-                const compactionAudit = {
-                    targetTokens: Number(semanticCompaction.targetTokens || 0),
-                    inputTokensBefore: Number(semanticCompaction.inputTokensBefore || 0),
-                    inputTokensAfter: Number(semanticCompaction.inputTokensAfter || 0),
-                    levelOne: {
-                        applied: Boolean(semanticCompaction.levelOne?.applied),
-                        evidenceCards: Number(semanticCompaction.levelOne?.evidenceCards || 0),
-                        referencesRetained: Number(semanticCompaction.levelOne?.referencesRetained || 0)
-                    },
-                    levelTwo: { applied: Boolean(semanticCompaction.levelTwo?.applied) },
-                    levelThree: {
-                        applied: Boolean(semanticCompaction.levelThree?.applied),
-                        summarizedMessages: Number(semanticCompaction.levelThree?.summarizedMessages || 0)
-                    },
-                    retained: {
-                        constraints: Array.isArray(semanticCompaction.retention?.constraintIds) ? semanticCompaction.retention.constraintIds.length : 0,
-                        pending: Array.isArray(semanticCompaction.retention?.pendingIds) ? semanticCompaction.retention.pendingIds.length : 0,
-                        evidenceReferences: Array.isArray(semanticCompaction.retention?.evidenceRefs) ? semanticCompaction.retention.evidenceRefs.length : 0,
-                        constraintRetentionRate: Number(semanticCompaction.retention?.constraintRetentionRate ?? 0),
-                        pendingRetentionRate: Number(semanticCompaction.retention?.pendingRetentionRate ?? 0),
-                        evidenceReferenceRetentionRate: Number(semanticCompaction.retention?.evidenceReferenceRetentionRate ?? 0),
-                        hardFieldLoss: Boolean(semanticCompaction.retention?.blockingLoss)
-                    }
-                };
-                try {
-                    await recordAgentEvent({
-                        runId,
-                        userId: user.id,
-                        turnId: stepContext.turnId,
-                        stepIndex: step,
-                        type: 'context.compacted',
-                        payload: {
-                            ...buildAgentAuditFields(stepContext, { entrypoint: 'agent', purpose: 'agent_semantic_context_compacted' }),
-                            compaction: compactionAudit
-                        },
-                        eventKey: `${stepContext.contextHash}:semantic_context_compacted`
-                    });
-                } catch (eventError) {
-                    logger.warn({ runId, step, err: eventError.message }, 'Agent 语义上下文压缩审计写入失败');
-                }
-                try {
-                    await persistWorkingMemoryRevision({
-                        run, user, state: taskWorkingState, taskContract, reason: 'context_compacted'
-                    });
-                } catch (revisionError) {
-                    logger.warn({ runId, step, err: revisionError.message }, 'Agent 语义上下文压缩工作记忆修订失败');
-                }
-            }
-            try {
-                await recordPromptInvocation({ runId, user, source: 'agent_planner', manifest: plannerMessages.promptManifest || null });
-            } catch (promptAuditError) {
-                logger.warn({ runId, step, err: promptAuditError.message }, 'Agent Prompt Section 审计写入失败');
-            }
-            plannerMessages.push({ role: 'system', content: taskBudget.planningHint() });
             const plannerStartedAt = Date.now();
-            const plannerSpanId = await startAgentTraceSpan(runId, {
-                type: 'model',
-                name: `规划模型调用 #${step}`,
-                input: { messageCount: plannerMessages.length, model: modelCfg.name || modelCfg.model_name || modelCfg.id },
-                details: { purpose: 'agent_planner', step },
-                contextHash: stepContext.contextHash
-            });
-            let plannedText;
             let plannedTextUsageRef = null;
             let plannedUsageResult = null;
-            try {
-                await recordPlannerModelEvent('requested', { runId, user, turnId: stepContext.turnId, step, stepContext, model: modelCfg, purpose: 'agent_planner_requested', messageCount: plannerMessages.length });
-                const usageRef = {};
-                // 规划一步可能直接内联 {"action":"final","answer":"…"} 给出完整答案，
-                // 那段 answer 同样受本次调用的输出预算限制，因此按最终答案的下限给足。
-                const modelRequestTimeoutMs = remainingModelRequestMs();
-                plannedText = await withTimeout(signal => callModelText(modelCfg, plannerMessages, {
-                    budget: taskBudget,
-                    user,
-                    signal,
-                    usageRef, taskId: runId, source: 'agent_planner',
-                    onProviderMessages: recordPlannerMemoryUsage,
-                    refreshMemoryMessages,
-                    minMaxTokens: AGENT_ANSWER_MIN_MAX_TOKENS,
-                    enableThinking: resolveAgentPlanningThinking(modelCfg),
-                    timeoutMs: modelRequestTimeoutMs
-                }), modelRequestTimeoutMs, '智能体规划', { signal: runController.signal });
-                plannedTextUsageRef = usageRef;
-                if (usageRef.truncated) {
-                    logger.warn({
+            let plan = null;
+            if (continuingApproval) {
+                plan = await require('./workspace-approval').consumeApprovedPlan(runId, setRunMetadata, runtimeMetadata.resumeContext,
+                    claimedControlMessages.length || controlMessages.length,
+                    { run, user, resume: resumeContext, toolList, state: toolDiscoveryState, signal: runController.signal, budget: taskBudget });
+                if (plan) observations = observations.filter(item => item.tool !== 'task.workspace_resume');
+                if (!plan) await beginPlanningRound(taskBudget);
+            }
+            if (!plan) {
+                const plannerContextConfig = {
+                    ...(parseJsonObject(run.context_config) || {}),
+                    ...plannerChatContext,
+                    workspaceAvailable: toolList.some(tool => tool.localWorkspaceConnector === true),
+                    agentProfileContext: getRunMetadata(run).agentProfileContext || '',
+                    feedbackSignals: getRunMetadata(run).feedbackSignals || null,
+                    projectContextPack: runtimeMetadata.projectContextPack,
+                    taskWorkingState,
+                    chatHistory: plannerChatHistory,
+                    chatAgent: runtimeMetadata.chatBridge
+                        ? { ...runtimeMetadata.chatBridge, memoryContext: longTermMemoryContext, currentMessage: plannerCurrentMessage }
+                        : null
+                };
+                const activePlannerCore = await resolveActivePromptSection('agent_planner_core', plannerCoreSection(), user);
+                const plannerMessages = buildPlannerMessages(run.goal, plannerToolList, observations, run.run_mode, plannerContextConfig, modelCfg, stepContext.worldState, stepContext.worldStateInjection, activePlannerCore);
+                const semanticCompaction = plannerMessages.contextCompaction;
+                if (semanticCompaction?.applied) {
+                    // 压缩本身是影响后续模型决策的运行时边界，必须留下可关联的审计；
+                    // 只记层级、Token 与引用数量，绝不把历史正文、Working Memory 正文或
+                    // CAS 引用写入事件日志。
+                    const compactionAudit = {
+                        targetTokens: Number(semanticCompaction.targetTokens || 0),
+                        inputTokensBefore: Number(semanticCompaction.inputTokensBefore || 0),
+                        inputTokensAfter: Number(semanticCompaction.inputTokensAfter || 0),
+                        levelOne: {
+                            applied: Boolean(semanticCompaction.levelOne?.applied),
+                            evidenceCards: Number(semanticCompaction.levelOne?.evidenceCards || 0),
+                            referencesRetained: Number(semanticCompaction.levelOne?.referencesRetained || 0)
+                        },
+                        levelTwo: { applied: Boolean(semanticCompaction.levelTwo?.applied) },
+                        levelThree: {
+                            applied: Boolean(semanticCompaction.levelThree?.applied),
+                            summarizedMessages: Number(semanticCompaction.levelThree?.summarizedMessages || 0)
+                        },
+                        retained: {
+                            constraints: Array.isArray(semanticCompaction.retention?.constraintIds) ? semanticCompaction.retention.constraintIds.length : 0,
+                            pending: Array.isArray(semanticCompaction.retention?.pendingIds) ? semanticCompaction.retention.pendingIds.length : 0,
+                            evidenceReferences: Array.isArray(semanticCompaction.retention?.evidenceRefs) ? semanticCompaction.retention.evidenceRefs.length : 0,
+                            constraintRetentionRate: Number(semanticCompaction.retention?.constraintRetentionRate ?? 0),
+                            pendingRetentionRate: Number(semanticCompaction.retention?.pendingRetentionRate ?? 0),
+                            evidenceReferenceRetentionRate: Number(semanticCompaction.retention?.evidenceReferenceRetentionRate ?? 0),
+                            hardFieldLoss: Boolean(semanticCompaction.retention?.blockingLoss)
+                        }
+                    };
+                    try {
+                        await recordAgentEvent({
+                            runId,
+                            userId: user.id,
+                            turnId: stepContext.turnId,
+                            stepIndex: step,
+                            type: 'context.compacted',
+                            payload: {
+                                ...buildAgentAuditFields(stepContext, { entrypoint: 'agent', purpose: 'agent_semantic_context_compacted' }),
+                                compaction: compactionAudit
+                            },
+                            eventKey: `${stepContext.contextHash}:semantic_context_compacted`
+                        });
+                    } catch (eventError) {
+                        logger.warn({ runId, step, err: eventError.message }, 'Agent 语义上下文压缩审计写入失败');
+                    }
+                    try {
+                        await persistWorkingMemoryRevision({
+                            run, user, state: taskWorkingState, taskContract, reason: 'context_compacted'
+                        });
+                    } catch (revisionError) {
+                        logger.warn({ runId, step, err: revisionError.message }, 'Agent 语义上下文压缩工作记忆修订失败');
+                    }
+                }
+                try {
+                    await recordPromptInvocation({ runId, user, source: 'agent_planner', manifest: plannerMessages.promptManifest || null });
+                } catch (promptAuditError) {
+                    logger.warn({ runId, step, err: promptAuditError.message }, 'Agent Prompt Section 审计写入失败');
+                }
+                plannerMessages.push({ role: 'system', content: taskBudget.planningHint() });
+                const plannerSpanId = await startAgentTraceSpan(runId, {
+                    type: 'model',
+                    name: `规划模型调用 #${step}`,
+                    input: { messageCount: plannerMessages.length, model: modelCfg.name || modelCfg.model_name || modelCfg.id },
+                    details: { purpose: 'agent_planner', step },
+                    contextHash: stepContext.contextHash
+                });
+                let plannedText;
+                try {
+                    await recordPlannerModelEvent('requested', { runId, user, turnId: stepContext.turnId, step, stepContext, model: modelCfg, purpose: 'agent_planner_requested', messageCount: plannerMessages.length });
+                    const usageRef = {};
+                    // 规划一步可能直接内联 {"action":"final","answer":"…"} 给出完整答案，
+                    // 那段 answer 同样受本次调用的输出预算限制，因此按最终答案的下限给足。
+                    const modelRequestTimeoutMs = remainingModelRequestMs();
+                    plannedText = await withTimeout(signal => callModelText(modelCfg, plannerMessages, {
+                        budget: taskBudget,
+                        user,
+                        signal,
+                        usageRef, taskId: runId, source: 'agent_planner',
+                        ...(runtimeMetadata.taskDraft?.source === 'chat_task_draft' && plannerContextConfig.workspaceAvailable
+                            && modelCfg.tool_call_mode === 'disabled' ? { responseFormat: { type: 'json_object' } } : {}),
+                        onProviderMessages: recordPlannerMemoryUsage,
+                        refreshMemoryMessages,
+                        minMaxTokens: AGENT_ANSWER_MIN_MAX_TOKENS,
+                        enableThinking: resolveAgentPlanningThinking(modelCfg),
+                        timeoutMs: modelRequestTimeoutMs
+                    }), modelRequestTimeoutMs, '智能体规划', { signal: runController.signal });
+                    plannedTextUsageRef = usageRef;
+                    if (usageRef.truncated) {
+                        logger.warn({
+                            runId,
+                            step,
+                            maxTokens: usageRef.maxTokens,
+                            outputTokens: usageRef.usage?.completion_tokens ?? usageRef.usage?.output_tokens ?? null
+                        }, 'Agent 规划输出因预算耗尽被截断，本步结果可能不完整');
+                    }
+                    await recordPlannerModelEvent('completed', { runId, user, turnId: stepContext.turnId, step, stepContext, model: modelCfg, purpose: 'agent_planner_completed', responseLength: String(plannedText || '').length });
+                    await finishAgentTraceSpan(plannerSpanId, {
+                        output: { responseLength: String(plannedText || '').length },
+                        durationMs: Date.now() - plannerStartedAt,
+                        contextHash: stepContext.contextHash
+                    });
+                } catch (plannerError) {
+                    await recordPlannerModelEvent('failed', { runId, user, turnId: stepContext.turnId, step, stepContext, model: modelCfg, purpose: 'agent_planner_failed', error: plannerError });
+                    await finishAgentTraceSpan(plannerSpanId, {
+                        status: 'error',
+                        errorMessage: plannerError.message,
+                        durationMs: Date.now() - plannerStartedAt,
+                        contextHash: stepContext.contextHash
+                    });
+                    if (plannerError.code === 'MODEL_ADMIN_STOPPED') throw plannerError;
+                    // 固定模型与非可恢复错误不能降级；可恢复的供应方故障最多只切换一次。
+                    const failover = await executeAutomaticModelFailover({
+                        routerStrategy,
+                        error: plannerError,
+                        user,
+                        currentModel: modelCfg,
+                        messages: plannerMessages, budget: taskBudget,
+                        endpointStatusGetter: getModelEndpointRuntimeStatus,
+                        isRecoverableModelProviderFailure,
+                        modelProviderFailureReason,
+                        pickFailoverModel,
+                        isEligible,
+                        onModelChosen: fallback => {
+                            modelCfg = fallback;
+                            modelCfgForSummary = fallback;
+                            run.chosen_model_id = fallback.id;
+                            run.executionModelIdentity = require('../agent-model-quality').modelQualityIdentity(fallback);
+                        },
                         runId,
                         step,
-                        maxTokens: usageRef.maxTokens,
-                        outputTokens: usageRef.usage?.completion_tokens ?? usageRef.usage?.output_tokens ?? null
-                    }, 'Agent 规划输出因预算耗尽被截断，本步结果可能不完整');
+                        turnId: stepContext.turnId,
+                        contextHash: stepContext.contextHash,
+                        stepContext,
+                        signal: runController.signal,
+                        getTimestamp: getBeijingTimestamp,
+                        updateRun,
+                        listSteps,
+                        insertStep,
+                        recordAgentTraceSpan,
+                        startAgentTraceSpan,
+                        finishAgentTraceSpan,
+                        recordAgentEvent,
+                        buildAgentAuditFields,
+                        callModelText,
+                        remainingModelRequestMs,
+                        resolveAgentPlanningThinking,
+                        withTimeout,
+                        minMaxTokens: AGENT_ANSWER_MIN_MAX_TOKENS,
+                        recordPlannerModelEvent
+                    });
+                    if (!failover) throw plannerError;
+                    modelCfg = failover.model;
+                    run.chosen_model_id = modelCfg.id;
+                    run.executionModelIdentity = require('../agent-model-quality').modelQualityIdentity(modelCfg);
+                    modelCfgForSummary = failover.model;
+                    plannedText = failover.plannedText;
+                    plannedTextUsageRef = failover.usageRef;
                 }
-                await recordPlannerModelEvent('completed', { runId, user, turnId: stepContext.turnId, step, stepContext, model: modelCfg, purpose: 'agent_planner_completed', responseLength: String(plannedText || '').length });
-                await finishAgentTraceSpan(plannerSpanId, {
-                    output: { responseLength: String(plannedText || '').length },
-                    durationMs: Date.now() - plannerStartedAt,
-                    contextHash: stepContext.contextHash
+                plannedUsageResult = await recordAgentModelUsage(user, modelCfg, plannerMessages, plannedText, 'agent_planner', runId, {
+                    budget: taskBudget,
+                    usageRef: plannedTextUsageRef,
+                    allowBudgetExceeded: true
                 });
-            } catch (plannerError) {
-                await recordPlannerModelEvent('failed', { runId, user, turnId: stepContext.turnId, step, stepContext, model: modelCfg, purpose: 'agent_planner_failed', error: plannerError });
-                await finishAgentTraceSpan(plannerSpanId, {
-                    status: 'error',
-                    errorMessage: plannerError.message,
-                    durationMs: Date.now() - plannerStartedAt,
-                    contextHash: stepContext.contextHash
-                });
-                if (plannerError.code === 'MODEL_ADMIN_STOPPED') throw plannerError;
-                // 固定模型与非可恢复错误不能降级；可恢复的供应方故障最多只切换一次。
-                const failover = await executeAutomaticModelFailover({
-                    routerStrategy,
-                    error: plannerError,
-                    user,
-                    currentModel: modelCfg,
-                    messages: plannerMessages, budget: taskBudget,
-                    endpointStatusGetter: getModelEndpointRuntimeStatus,
-                    isRecoverableModelProviderFailure,
-                    modelProviderFailureReason,
-                    pickFailoverModel,
-                    isEligible,
-                    onModelChosen: fallback => {
-                        modelCfg = fallback;
-                        modelCfgForSummary = fallback;
-                        run.chosen_model_id = fallback.id;
-                        run.executionModelIdentity = require('../agent-model-quality').modelQualityIdentity(fallback);
-                    },
-                    runId,
-                    step,
-                    turnId: stepContext.turnId,
-                    contextHash: stepContext.contextHash,
-                    stepContext,
-                    signal: runController.signal,
-                    getTimestamp: getBeijingTimestamp,
-                    updateRun,
-                    listSteps,
-                    insertStep,
-                    recordAgentTraceSpan,
-                    startAgentTraceSpan,
-                    finishAgentTraceSpan,
-                    recordAgentEvent,
-                    buildAgentAuditFields,
-                    callModelText,
-                    remainingModelRequestMs,
-                    resolveAgentPlanningThinking,
-                    withTimeout,
-                    minMaxTokens: AGENT_ANSWER_MIN_MAX_TOKENS,
-                    recordPlannerModelEvent
-                });
-                if (!failover) throw plannerError;
-                modelCfg = failover.model;
-                run.chosen_model_id = modelCfg.id;
-                run.executionModelIdentity = require('../agent-model-quality').modelQualityIdentity(modelCfg);
-                modelCfgForSummary = failover.model;
-                plannedText = failover.plannedText;
-                plannedTextUsageRef = failover.usageRef;
+                if (!plannedUsageResult?.budgetExceeded) taskBudget.assertWithin();
+                await assertRunNotCancelled(runId);
+                await require('../agent-knowledge-boundary').assertAgentKnowledgeCurrent({ run, user, observations }, deps);
+                if (knowledgeScopeRevision(run) !== plannedKnowledgeRevision) continue;
+                plan = parseJsonObject(plannedText) || {};
             }
-            plannedUsageResult = await recordAgentModelUsage(user, modelCfg, plannerMessages, plannedText, 'agent_planner', runId, {
-                budget: taskBudget,
-                usageRef: plannedTextUsageRef,
-                allowBudgetExceeded: true
-            });
-            if (!plannedUsageResult?.budgetExceeded) taskBudget.assertWithin();
-            await assertRunNotCancelled(runId);
-            await require('../agent-knowledge-boundary').assertAgentKnowledgeCurrent({ run, user, observations }, deps);
-            if (knowledgeScopeRevision(run) !== plannedKnowledgeRevision) continue;
-            const plan = parseJsonObject(plannedText) || {};
             await insertStep(runId, step, {
                 type: 'plan',
                 title: plan.thought || '智能体规划',
@@ -828,6 +846,7 @@ const {
                     toolName: progressiveExecution.approvalToolName || plan.tool, output }, deps)) return;
             } catch (toolErr) {
                 if (require('../agent-execution-control').isExecutionControlError(toolErr) || isRunCancelled(runId)) throw toolErr;
+                if (runtimeMetadata.workspaceTarget && require('../workspace-project-bindings').workspaceInterrupted(toolErr)) throw toolErr;
                 if (toolErr.code === 'AGENT_RECOVERY_REQUIRES_APPROVAL') {
                     const now = getBeijingTimestamp();
                     await setRunMetadata(runId, {

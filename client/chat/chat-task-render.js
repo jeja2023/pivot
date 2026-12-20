@@ -31,13 +31,27 @@
             </div></li>`;
     }
 
-    function approvalMarkup(state) {
+    const dockedApprovals = new Map();
+    let lastDockHtml = '';
+
+    function clearApprovalDock() {
+        dockedApprovals.clear();
+        lastDockHtml = '';
+        const dock = document.getElementById('chat-task-approval-dock');
+        if (!dock) return;
+        dock.replaceChildren();
+        dock.hidden = true;
+    }
+
+    function approvalMarkup(state, options = {}) {
         const approval = state.approval;
         if (!approval) return '';
         const expired = approval.expiresAt && model().timestamp(approval.expiresAt) <= Date.now();
-        const rememberHtml = !expired ? '<label class="chat-task-approval-remember"><input type="checkbox" data-task-approval-remember="1"> <span>在此次任务中信任该工具后续操作（免密继续）</span></label>' : '';
-        return `<section class="chat-task-approval" aria-label="操作授权">
-            <strong>${escape(approval.title)}需要你的确认</strong>
+        const rememberHtml = !expired && !approval.singleUse ? '<label class="chat-task-approval-remember"><input type="checkbox" data-task-approval-remember="1"> <span>在此次任务中信任该工具后续操作（免密继续）</span></label>' : '';
+        const taskTag = options.docked && state.run.title ? `<span class="chat-task-approval-task" title="${attr(state.run.title)}">${escape(state.run.title)}</span>` : '';
+        const runAttr = options.docked && options.runId ? ` data-task-run-id="${attr(options.runId)}"` : '';
+        return `<section class="chat-task-approval${options.docked ? ' is-docked' : ''}"${runAttr} aria-label="操作授权">
+            <div class="chat-task-approval-head"><strong>${escape(approval.title)}需要你的确认</strong>${taskTag}</div>
             <p>执行位置：${escape(approval.location)}。本次决定仅作用于当前操作和参数。</p>
             ${approval.fields?.length ? `<dl>${approval.fields.map(field => `<div><dt>${escape(field.label)}</dt><dd>${escape(field.value)}</dd></div>`).join('')}</dl>` : ''}
             ${approval.expiresAt ? `<p>${expired ? '本次请求已过期，请刷新任务状态后处理。' : `本次请求有效至 ${escape(dateText(approval.expiresAt))}。`}</p>` : ''}
@@ -46,6 +60,65 @@
                 ${button('reject', '拒绝并停止', '拒绝当前操作并停止后续处理', 'btn-danger-outline')}
                 ${button('details', '查看完整范围', '查看任务详情中的完整操作范围')}</div>
         </section>`;
+    }
+
+    function syncApprovalDock(entry) {
+        const dock = document.getElementById('chat-task-approval-dock');
+        if (!dock) return false;
+        const activeRunId = entry?.runId;
+        if (activeRunId != null) {
+            const shouldDock = Boolean(entry.element?.isConnected && !entry.disposed && entry.state.connection !== 'forbidden'
+                && entry.state.approval && !model().isTerminal(entry.state.run.status));
+            if (shouldDock) dockedApprovals.set(String(activeRunId), entry);
+            else dockedApprovals.delete(String(activeRunId));
+        }
+        for (const [id, item] of dockedApprovals.entries()) {
+            if (!item || item.disposed || !item.element?.isConnected || item.state.connection === 'forbidden'
+                || !item.state.approval || model().isTerminal(item.state.run.status)) {
+                dockedApprovals.delete(id);
+            }
+        }
+        const entries = Array.from(dockedApprovals.values());
+        if (!entries.length) {
+            clearApprovalDock();
+            return true;
+        }
+        const html = entries.map(item => approvalMarkup(item.state, { docked: true, runId: item.runId })).join('');
+        if (html === lastDockHtml && !dock.hidden) return true;
+        const previousFocus = dock.contains(document.activeElement) ? document.activeElement : null;
+        const focusRunId = previousFocus?.closest('[data-task-run-id]')?.dataset.taskRunId;
+        const rememberedByRun = new Map();
+        dock.querySelectorAll('[data-task-run-id]').forEach(node => {
+            const checked = node.querySelector('[data-task-approval-remember]')?.checked;
+            if (checked) rememberedByRun.set(node.dataset.taskRunId, true);
+        });
+        PivotSafeHtml.setHtml(dock, html);
+        lastDockHtml = html;
+        dock.hidden = false;
+        entries.forEach(item => {
+            const id = String(item.runId);
+            const node = Array.from(dock.querySelectorAll('[data-task-run-id]')).find(el => el.dataset.taskRunId === id);
+            if (!node) return;
+            const binding = item.state.approval?.binding;
+            const sameBinding = item.renderedApprovalBinding && binding && ['inputHash', 'key', 'requestedAt']
+                .every(key => item.renderedApprovalBinding[key] === binding[key]);
+            if (sameBinding && rememberedByRun.get(id)) {
+                const checkbox = node.querySelector('[data-task-approval-remember]');
+                if (checkbox) checkbox.checked = true;
+            }
+            node.onclick = event => handleAction(item, event);
+        });
+        if (focusRunId && previousFocus?.dataset.taskAction) {
+            const targetNode = Array.from(dock.querySelectorAll('[data-task-run-id]')).find(el => el.dataset.taskRunId === focusRunId);
+            const replacement = targetNode && Array.from(targetNode.querySelectorAll('[data-task-action]'))
+                .find(el => !el.disabled && el.dataset.taskAction === previousFocus.dataset.taskAction
+                    && el.getAttribute('aria-label') === previousFocus.getAttribute('aria-label'));
+            replacement?.focus({ preventScroll: true });
+        } else if (focusRunId && previousFocus?.hasAttribute('data-task-approval-remember')) {
+            const targetNode = Array.from(dock.querySelectorAll('[data-task-run-id]')).find(el => el.dataset.taskRunId === focusRunId);
+            targetNode?.querySelector('[data-task-approval-remember]')?.focus({ preventScroll: true });
+        }
+        return true;
     }
 
     function artifactMarkup(artifact) {
@@ -227,6 +300,11 @@
                 ${rows.length ? `<ol class="chat-task-records">${rows.map(row => recordMarkup(row, state)).join('')}</ol>` : `<p class="chat-task-empty">${escape(emptyText)}</p>`}
                 ${showVerificationInline ? '' : verificationMarkup}
                 ${controlsMarkup(entry)}</div>` : '';
+        const dockActive = syncApprovalDock(entry);
+        const showApproval = !unavailable && Boolean(state.approval) && !terminal;
+        const approvalInlineHtml = !showApproval ? '' : dockActive
+            ? `<div class="chat-task-approval-hint is-docked">等待确认：${escape(state.approval.title)} · 请在输入框上方处理</div>`
+            : approvalMarkup(state);
         const html = `<div class="chat-task-header"><details class="chat-task-process"${expanded ? ' open' : ''}>
                 <summary title="${processTitle}"><span class="chat-task-process-label">执行记录</span><span class="chat-task-status-summary" role="status">${escape(statusLabel)}</span>${processMeta ? `<span class="chat-task-process-meta">${escape(processMeta)}</span>` : ''}</summary>
             </details>${controlsMarkup(entry, true)}</div>${detailMarkup}
@@ -234,7 +312,7 @@
             ${!expanded && !terminal && !recent.length && state.run.title ? `<p class="chat-task-current-title" title="${attr(state.run.title)}">${escape(state.run.title)}</p>` : ''}
             ${summary ? `<p class="chat-task-current-action" role="status">${escape(summary)}${connectionProblem && state.highWater >= 0 ? ` · 上次状态 ${escape(state.run.statusText || model().labels[state.run.status] || '')}` : ''}</p>` : ''}
             ${state.actionFeedback ? `<p class="chat-task-feedback" role="status">${escape(state.actionFeedback)}</p>` : ''}
-            ${unavailable ? '' : approvalMarkup(state)}
+            ${approvalInlineHtml}
             ${['waiting_approval', 'awaiting_approval'].includes(state.run.status) && !state.approval ? `<div class="chat-task-approval-hint">审批已发起 ${button('details', '查看审批进度', '查看审批对象与处理进度')}</div>` : ''}
             ${showVerificationInline ? verificationMarkup : ''}
             ${terminalNote ? `<p class="chat-task-result-note chat-task-error-note">${escape(terminalNote)}</p>` : ''}
@@ -284,5 +362,5 @@
         else if (sameApproval && focused?.hasAttribute('data-task-approval-remember')) rememberInput?.focus({ preventScroll: true });
     }
 
-    window.Pivot.exposeModule('chat.taskRender', { render, dateText });
+    window.Pivot.exposeModule('chat.taskRender', { render, dateText, clearApprovalDock, syncApprovalDock });
 })();

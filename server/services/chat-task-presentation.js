@@ -58,9 +58,15 @@ function safeTaskText(value, limit = 320) {
         .trim().slice(0, limit);
 }
 
+const localTitles = new Map([
+    ...require('./local-browser-connector-tools').localBrowserToolDefinitions({ sessions: true }),
+    ...require('./local-blender-tools').blenderDefinitions()
+].map(tool => ['mcp.0.' + tool.name, tool.title]));
+
 function toolLabel(tool = '', input = {}) {
     const name = String(tool);
     if (name === 'terminal.runtime') return ({ read: '读取文件', list: '查看文件', write: '写入文件', exec: '运行命令' })[input.action] || TOOL_LABELS[name];
+    if (localTitles.has(name)) return localTitles.get(name);
     if (TOOL_LABELS[name]) return TOOL_LABELS[name];
     if (/^(?:local\.|desktop\.|browser\.local)/.test(name)) return '执行本机操作';
     if (/browser/.test(name)) return '操作浏览器';
@@ -72,6 +78,8 @@ function toolLabel(tool = '', input = {}) {
 }
 
 function executionLocation(tool = '', plan = {}) {
+    if (/^(?:mcp\.0\.)?workspace\.(?:test|install)$/.test(tool)) return '我的电脑（断网容器）';
+    if (/^mcp\.0\.(?:workspace|blender|browser)\./.test(tool)) return '我的电脑';
     if (/^(?:workspace\.|local\.|desktop\.)/.test(tool) || /local.*browser|browser.*local/.test(tool)) return '我的电脑';
     if (tool === 'terminal.runtime' || plan.sandboxRequired === true) return '隔离执行环境';
     if (/^mcp\./.test(tool) || /^api\.operation\./.test(tool)) return '外部服务';
@@ -87,9 +95,20 @@ function approvalSummary(pending) {
         if (typeof input[key] === 'string') fields.push({ label: ({ action: '操作', command: '命令', filename: '文件', fileName: '文件', format: '格式', deviceId: '设备', url: '目标站点' })[key],
             value: key === 'command' && !/^[\w.-]{1,80}$/.test(input[key]) ? '完整命令请在任务详情中查看' : safeTaskText(input[key], 160) });
     }
+    const singleUse = /^mcp\.0\.(?:browser|blender)\./.test(value.tool);
+    if (singleUse) {
+        for (const [name, label] of Object.entries({ browserId: '浏览器', tabId: '标签', key: '按键', state: '目标状态', expectedText: '预期新提示',
+            objectName: '网格', view: '视角', lighting: '灯光', metallic: '金属度', roughness: '粗糙度', shape: '形状', dimensions: '尺寸', location: '位置', rotation: '旋转角度', color: '颜色' })) {
+            if (input[name] !== undefined) fields.push({ label, value: safeTaskText(String(input[name]), 160) });
+        }
+        if (Array.isArray(input.parts)) fields.push({ label: '物体数量', value: String(1 + input.parts.length) });
+        if (input.sourceDigest) fields.push({ label: '原场景摘要', value: safeTaskText(input.sourceDigest, 64) });
+        if (input.target) fields.push({ label: '目标元素', value: safeTaskText(JSON.stringify(input.target), 240) });
+        if (input.value !== undefined) fields.push({ label: '写入内容', value: String(input.value).length + ' 个字符，执行前请在本机核对' });
+    }
     if (input.path || input.filePath || input.cwd) fields.push({ label: '文件范围', value: '受控授权目录内，完整范围可在任务详情中查看' });
     if (Array.isArray(input.args)) fields.push({ label: '命令参数', value: `共 ${input.args.length} 项，完整内容可在任务详情中查看` });
-    return { title: value.tool !== 'terminal.runtime' && /[\u3400-\u9fff]/.test(String(value.title || '')) ? safeTaskText(value.title, 80) : toolLabel(value.tool, input), location: executionLocation(value.tool), fields,
+    return { ...(singleUse ? { singleUse } : {}), title: value.tool !== 'terminal.runtime' && /[\u3400-\u9fff]/.test(String(value.title || '')) ? safeTaskText(value.title, 80) : toolLabel(value.tool, input), location: executionLocation(value.tool), fields,
         requestedAt: value.requestedAt || null, expiresAt: value.expiresAt || null,
         binding: { inputHash: String(value.inputHash || require('./agent-approval-grants').approvalInputHash(input)), key: String(value.key || ''), requestedAt: value.requestedAt || '' } };
 }

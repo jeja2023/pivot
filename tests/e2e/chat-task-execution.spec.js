@@ -415,11 +415,12 @@ test('审批卡不被模型流覆盖，明确绑定决定并在断线时保留�
     const card = page.locator('[data-chat-agent-run-id="browser-approval"]');
     await expect(card).toHaveCount(1);
     await expect(card.locator('.chat-task-process')).not.toHaveAttribute('open');
-    await expect(card).toContainText('已授权工作目录');
+    await expect(card).toContainText('请在输入框上方处理');
+    await expect(page.locator('#chat-task-approval-dock [data-task-run-id="browser-approval"]')).toContainText('已授权工作目录');
     await page.evaluate(() => window.Pivot.legacy.handleChatAgentStreamingEvent({ runId: 'browser-approval', completed: true, partialToolCalls: [{ name: 'workspace.patch' }] }));
-    await expect(card.getByRole('button', { name: '允许当前操作并继续任务', exact: true })).toBeVisible();
-    await card.getByRole('button', { name: '允许当前操作并继续任务', exact: true }).click();
-    await expect(card.locator('.chat-task-approval')).toHaveCount(0);
+    await expect(page.locator('#chat-task-approval-dock').getByRole('button', { name: '允许当前操作并继续任务', exact: true })).toBeVisible();
+    await page.locator('#chat-task-approval-dock').getByRole('button', { name: '允许当前操作并继续任务', exact: true }).click();
+    await expect(page.locator('#chat-task-approval-dock .chat-task-approval')).toHaveCount(0);
     expect(decision).toEqual({ approve: true, ...binding });
     unavailable = true;
     await refreshTask(page, 'browser-approval');
@@ -463,10 +464,10 @@ test('实时连接持续不可用时，已成功刷新过的待审批任务仍�
     });
     await openSession(page, session.id);
     const card = page.locator(`[data-chat-agent-run-id="${runId}"]`);
-    await expect(card.locator('.chat-task-approval')).toBeVisible();
+    await expect(page.locator('#chat-task-approval-dock .chat-task-approval')).toBeVisible();
     await expect(card.locator('.chat-task-status-summary')).toHaveText('等待操作授权');
     await expect(card.locator('.text-body')).toHaveText('授权完成，已更新资料。', { timeout: 22000 });
-    await expect(card.locator('.chat-task-approval')).toHaveCount(0);
+    await expect(page.locator('#chat-task-approval-dock .chat-task-approval')).toHaveCount(0);
     expect(reads).toBeGreaterThanOrEqual(3);
 });
 
@@ -623,7 +624,7 @@ test('任务长文本、审批和文件卡适配深浅主题与桌面及窄屏',
     } }));
     await openSession(page, session.id);
     const card = page.locator('[data-chat-agent-run-id="browser-layout"]');
-    await expect(card.locator('.chat-task-approval')).toBeVisible();
+    await expect(page.locator('#chat-task-approval-dock .chat-task-approval')).toBeVisible();
     await expect(card.locator('.chat-task-record')).toHaveCount(0);
     await card.locator('.chat-task-process > summary').click();
     await expect(card.locator('.chat-task-record')).toHaveCount(2);

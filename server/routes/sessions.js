@@ -8,6 +8,7 @@ const { getBeijingTimestamp } = require('../time');
 const { buildFtsQuery } = require('../search');
 const { contextForSessionRequest, registerChatSessionContextRoutes } = require('./chat-session-context');
 const { referencedAttachmentPaths, rewriteChatAttachmentLinks } = require('../services/chat-attachment-links');
+const { sessionBinding } = require('../services/workspace-project-bindings');
 const sessionsRepository = require('../repositories/sessions');
 const { visibleConversationMessages, visibleMessageContent } = require('../services/chat-visible-messages');
 const {
@@ -126,6 +127,11 @@ function createSessionsRouter({
             WHERE s.user_id = ? AND ${SESSION_ARCHIVED_EXPR} = ? AND s.deleted_at IS NULL
         `;
         let params = [req.user.id, archived];
+        const binding = await sessionBinding(req.user, req.query.workspaceProjectId);
+        if (binding) {
+            queryStr += ' AND s.workspace_project_binding = ?';
+            params.push(binding);
+        }
 
         if (keyword) {
             queryStr += ` AND s.title ILIKE ? `;
@@ -172,6 +178,10 @@ function createSessionsRouter({
         if (includeTotal) {
             let countQuery = `SELECT COUNT(*) as count FROM sessions s WHERE s.user_id = ? AND ${SESSION_ARCHIVED_EXPR} = ? AND s.deleted_at IS NULL`;
             const countParams = [req.user.id, archived];
+            if (binding) {
+                countQuery += ' AND s.workspace_project_binding = ?';
+                countParams.push(binding);
+            }
             if (keyword) {
                 countQuery += ` AND s.title ILIKE ?`;
                 countParams.push(`%${keyword}%`);
@@ -198,6 +208,7 @@ function createSessionsRouter({
         const id = uuidv4();
         const title = req.body.title || '新对话';
         await sessionsRepository.createSession({
+            workspaceBinding: await sessionBinding(req.user, req.body.workspaceProjectId),
             id,
             userId: req.user.id,
             title,

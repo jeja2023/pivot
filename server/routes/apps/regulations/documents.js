@@ -1,4 +1,6 @@
+const path = require('node:path');
 const { asyncHandler } = require('../../../http');
+const { regulationsSourceRoot } = require('../../../services/regulations/shared');
 const {
     fs,
     isAdmin,
@@ -84,14 +86,21 @@ function registerDocumentRoutes(router, deps) {
         return await getRegulationDocumentById(documentId, { includeArchived: isAdmin(req.user) });
     }
 
+    // 仅对法规存储根内的相对路径应用隐藏文件策略，避免部署目录含 .tmp 时误拒正常原件。
+    const sourceOptions = { root: regulationsSourceRoot, headers: { 'Cache-Control': 'private, no-store' } };
+    async function readableSourcePath(version) {
+        const file = resolveRegulationVersionDownloadPath(version);
+        if (!file || !await fs.promises.access(file).then(() => true).catch(() => false)) return null;
+        return path.relative(regulationsSourceRoot, file);
+    }
+
     async function resolveReadableVersionSource(req, documentId, versionId) {
         const document = await getReadableDocument(req, documentId);
         if (!document) return null;
         const version = await getRegulationVersionStorageById(versionId, document.id);
         if (!version) return null;
-        const filePath = resolveRegulationVersionDownloadPath(version);
-        const exists = filePath && await fs.promises.access(filePath).then(() => true).catch(() => false);
-        return exists ? { document, version, filePath } : null;
+        const filePath = await readableSourcePath(version);
+        return filePath ? { document, version, filePath } : null;
     }
 
     router.get('/documents', authMiddleware, asyncHandler(async (req, res) => {
@@ -441,12 +450,12 @@ function registerDocumentRoutes(router, deps) {
             if (!sourceVersion) {
                 return res.status(404).json({ error: { message: '法规源文件不存在', type: 'not_found' } });
             }
-            const filePath = resolveRegulationVersionDownloadPath(sourceVersion);
-            if (!filePath || !await fs.promises.access(filePath).then(() => true).catch(() => false)) {
+            const filePath = await readableSourcePath(sourceVersion);
+            if (!filePath) {
                 return res.status(404).json({ error: { message: '源文件已被移动或删除', type: 'not_found' } });
             }
             await recordRegulationAccess({ userId: req.user.id, documentId: detail.document.id, action: 'download', detail: detail.document.title });
-            res.download(filePath, sourceVersion.source_name || `${detail.document.title}.txt`);
+            res.download(filePath, sourceVersion.source_name || `${detail.document.title}.txt`, sourceOptions);
         }));
 
         // 原页追溯使用版本级受控文件路由，不向客户端返回服务器源路径。
@@ -456,7 +465,7 @@ function registerDocumentRoutes(router, deps) {
                 return res.status(404).json({ error: { message: '法规版本源文件不存在或不可访问', type: 'not_found' } });
             }
             await recordRegulationAccess({ userId: req.user.id, documentId: source.document.id, action: 'source_download', detail: source.version.source_name || source.document.title });
-            res.download(source.filePath, source.version.source_name || `${source.document.title}.txt`);
+            res.download(source.filePath, source.version.source_name || `${source.document.title}.txt`, sourceOptions);
         }));
 
         router.get('/documents/:id/versions/:versionId/source-preview', authMiddleware, asyncHandler(async (req, res) => {
@@ -470,7 +479,7 @@ function registerDocumentRoutes(router, deps) {
             await recordRegulationAccess({ userId: req.user.id, documentId: source.document.id, action: 'source_preview', detail: source.version.source_name || source.document.title });
             res.setHeader('Content-Disposition', `inline; filename="${encodeURIComponent(source.version.source_name || 'regulation.pdf')}"`);
             res.type('application/pdf');
-            res.sendFile(source.filePath);
+            res.sendFile(source.filePath, sourceOptions);
         }));
     
         router.post('/documents/batch', authMiddleware, requireRegulationsAdminBeforeUpload, uploadLimiter, upload.array('file', 300), asyncHandler(async (req, res) => {

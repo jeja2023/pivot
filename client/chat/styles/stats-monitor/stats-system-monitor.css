@@ -1782,3 +1782,43 @@
     margin-top: 8px;
     padding: 6px 10px;
 }
+
+
+/* 进行中的模型请求：列表行改为单行横向排列 */
+#tab-content-monitor #monitor-requests .model-request-row {
+    align-items: center;
+    padding: 6px 4px;
+}
+
+#tab-content-monitor #monitor-requests .model-request-col {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    overflow: hidden;
+    white-space: nowrap;
+}
+
+#tab-content-monitor #monitor-requests .model-request-inline {
+    display: inline-flex;
+    align-items: center;
+    gap: 5px;
+    min-width: 0;
+    flex-shrink: 0;
+}
+
+#tab-content-monitor #monitor-requests .model-request-primary {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+}
+
+#tab-content-monitor #monitor-requests .model-request-sub {
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    min-width: 0;
+    flex-shrink: 1;
+}

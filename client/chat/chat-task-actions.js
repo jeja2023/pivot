@@ -397,7 +397,8 @@
             if (['approve', 'reject', 'renew-approval'].includes(action)) {
                 const binding = entry.state.approval?.binding;
                 if (!binding?.inputHash) throw new Error('授权请求已变化，请刷新状态后重新确认。');
-                const rememberEl = entry.element?.querySelector('[data-task-approval-remember]');
+                const dockCard = document.querySelector(`#chat-task-approval-dock [data-task-run-id="${typeof CSS !== 'undefined' && CSS.escape ? CSS.escape(String(entry.runId)) : String(entry.runId)}"]`);
+                const rememberEl = dockCard?.querySelector('[data-task-approval-remember]') || entry.element?.querySelector('[data-task-approval-remember]');
                 const rememberForRun = action === 'approve' && Boolean(rememberEl?.checked);
                 result = await request(entry.runId, action === 'renew-approval' ? '/approval/refresh' : '/approval', {
                     approve: action === 'approve',

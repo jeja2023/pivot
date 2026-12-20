@@ -224,6 +224,21 @@ test('tool grant only exists for a sandbox-required plan and freezes policy/inpu
     assert.equal(verified.payload.approvalKey, 'approval-1');
 });
 
+test('离线工作区检查遵守通用时限和进程配额，显式较短授权优先', () => {
+    const limits = (name, timeoutMs, command) => {
+        const grant = issueToolExecutionGrant({
+            run: { id: 'run-1', user_id: 7 }, tool: { name }, input: { command }, executionPlan: { sandbox: { required: true } }, context: { timeoutMs }
+        }, { secret: SECRET, nowMs: NOW });
+        return verifyExecutionGrant(grant.token, { tool: name }, { secret: SECRET, nowMs: NOW + 1000 }).payload.resources;
+    };
+    assert.equal(limits('mcp.0.workspace.test', 600000).timeoutMs, 120000);
+    assert.equal(limits('mcp.0.workspace.test', 600000, 'playwright_test').pids, 192);
+    assert.equal(limits('mcp.0.workspace.test', 600000, 'node_test').pids, 192);
+    assert.equal(limits('mcp.0.workspace.install', 15000).timeoutMs, 15000);
+    assert.equal(limits('mcp.1.workspace.test', 600000).timeoutMs, 120000);
+    assert.equal(limits('terminal.runtime', 600000).timeoutMs, 120000);
+});
+
 test('orchestrator injects only a signed execution grant into the high-risk tool context', async () => {
     const events = [];
     const issued = { token: 'grant-token-not-a-user-token', summary: { grantId: 'grant-1', tool: 'terminal.runtime' } };

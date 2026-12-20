@@ -4,8 +4,9 @@
  */
 const { normalizeNetworkPolicy, validateNetworkPolicyUrl } = require('./agent-network-policy');
 
+const { browserActions, browserSessionTools, sessionInput, sessionFields, targetSchema } = require('./local-interactive-tools');
 const LOCAL_BROWSER_ENGINES = Object.freeze(['chromium', 'firefox']);
-const LOCAL_BROWSER_TOOL_NAMES = Object.freeze(['browser.open', 'browser.inspect', 'browser.click', 'browser.screenshot']);
+const LOCAL_BROWSER_TOOL_NAMES = Object.freeze(['browser.open', 'browser.inspect', 'browser.click', 'browser.screenshot', ...browserActions]);
 const BROWSER_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,79}$/;
 const MAX_ALLOWED_ORIGINS = 32;
 
@@ -58,7 +59,8 @@ function normalizeLocalBrowserGrant(value = {}) {
     const source = value && typeof value === 'object' ? value : {};
     const browsers = normalizeGrantedBrowsers(source.browsers || source.metadata?.browsers);
     const allowedOrigins = normalizeAllowedOrigins(source.allowedOrigins || source.allowed_origins || source.metadata?.allowedOrigins);
-    return { browsers, allowedOrigins };
+    const version = source.sessionVersion === 2 && /^[a-f0-9]{32}$/.test(source.activationId || '');
+    return { browsers, allowedOrigins, ...(version ? { sessionVersion: 2, activationId: source.activationId, ...(source.resultCheck === true ? { resultCheck: true } : {}) } : {}) };
 }
 
 function browserNetworkPolicy(grant = {}) {
@@ -84,12 +86,18 @@ function browserNetworkPolicy(grant = {}) {
 
 function normalizeTarget(value) {
     const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
+    if (source.exact !== undefined && typeof source.exact !== 'boolean') {
+        throw localBrowserError('请用布尔值指定精确匹配。', 'LOCAL_BROWSER_TARGET_INVALID');
+    }
     const target = {};
     for (const key of ['selector', 'role', 'name', 'text']) {
+        if (source[key] !== undefined && (typeof source[key] !== 'string' || source[key].length > (key === 'role' ? 80 : 500))) {
+            throw localBrowserError('元素定位参数格式或长度无效。', 'LOCAL_BROWSER_TARGET_INVALID');
+        }
         const text = String(source[key] || '').trim();
-        if (text) target[key] = text.slice(0, 500);
+        if (text) target[key] = text;
     }
-    if (source.exact === true) target.exact = true;
+    if (typeof source.exact === 'boolean') target.exact = source.exact;
     return target;
 }
 
@@ -113,7 +121,7 @@ async function normalizeLocalBrowserTask(toolName, input = {}, grant = {}) {
     if (!url || url.length > 2048) throw localBrowserError('本机浏览器任务缺少有效页面地址。', 'LOCAL_BROWSER_URL_INVALID');
     try {
         const parsed = new URL(url);
-        if (!['http:', 'https:'].includes(parsed.protocol)) throw new Error('unsupported protocol');
+        if (!['http:', 'https:'].includes(parsed.protocol) || parsed.username || parsed.password) throw new Error('不支持的页面协议');
     } catch (_) {
         throw localBrowserError('浏览器页面地址必须是完整的 HTTP/HTTPS URL，例如 https://oa.example.internal/。', 'LOCAL_BROWSER_URL_INVALID');
     }
@@ -126,10 +134,27 @@ async function normalizeLocalBrowserTask(toolName, input = {}, grant = {}) {
         throw localBrowserError(error.message || '浏览器目标不在本机授权站点范围内。', 'LOCAL_BROWSER_ORIGIN_FORBIDDEN', 403);
     }
     const target = normalizeTarget(input.target);
-    if (name === 'browser.click' && !Object.keys(target).length) {
+    if (name === 'browser.click' && !(target.selector || target.text || target.role && target.name)) {
         throw localBrowserError('点击操作必须指定目标元素。', 'LOCAL_BROWSER_TARGET_REQUIRED');
     }
+    const session = browserActions.includes(name) || input.sessionId !== undefined || input.tabId !== undefined;
+    if (session && (!normalizedGrant.sessionVersion || name === 'browser.open' || !input.browserId)) {
+        throw localBrowserError('请升级桌面端并使用已授权的浏览器标识开启会话。', 'LOCAL_BROWSER_VERSION_REQUIRED', 409);
+    }
+    if (input.expectedText !== undefined && (!session || !normalizedGrant.resultCheck ||
+        !['browser.press', 'browser.click'].includes(name) || typeof input.expectedText !== 'string' ||
+        !input.expectedText.trim() || input.expectedText.length > 160 || /[\u0000-\u001f]/.test(input.expectedText))) {
+        throw localBrowserError('请使用支持结果核对的会话，并提供不超过 160 字的预期提示。', 'LOCAL_BROWSER_EXPECTATION_INVALID');
+    }
+    if (session) {
+        const parsed = new URL(url);
+        policy.allowed_origins = [parsed.origin.toLowerCase()];
+        policy.allowed_ports = [Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80))];
+    }
     return {
+        ...(input.expectedText ? { expectedText: input.expectedText.trim() } : {}),
+        ...(session ? sessionInput(name, input, target, localBrowserError) : {}),
+        ...(normalizedGrant.activationId ? { activationId: normalizedGrant.activationId } : {}),
         browserId: browser.id,
         browser: { id: browser.id, label: browser.label, engine: browser.engine },
         url,
@@ -139,7 +164,7 @@ async function normalizeLocalBrowserTask(toolName, input = {}, grant = {}) {
     };
 }
 
-function localBrowserToolDefinitions() {
+function localBrowserToolDefinitions({ sessions = false, resultCheck = false } = {}) {
     const common = {
         type: 'object',
         properties: {
@@ -149,12 +174,29 @@ function localBrowserToolDefinitions() {
         },
         required: ['url']
     };
-    return [
+    const legacy = [
         { name: 'browser.open', title: '打开本机浏览器页面', description: '在当前设备授权的隔离浏览器中打开页面，用户可在本机完成登录；不读取日常浏览器凭据。', inputSchema: common },
         { name: 'browser.inspect', title: '读取本机网页内容', description: '在当前设备授权的隔离浏览器中读取页面标题和受限正文文本。', inputSchema: common },
         { name: 'browser.click', title: '点击本机网页元素', description: '在当前设备授权的隔离浏览器中点击页面目标；桌面端会要求用户确认。', inputSchema: { ...common, properties: { ...common.properties, target: { type: 'object', description: '目标元素，支持 selector、role/name 或 text。' } }, required: ['url', 'target'] } },
         { name: 'browser.screenshot', title: '截取本机网页', description: '截取当前设备授权浏览器中的页面截图；桌面端会要求用户确认。', inputSchema: common }
     ];
+    if (!sessions) return legacy;
+    for (const tool of legacy.slice(1)) {
+        tool.description += ' 传入本任务 sessionId 可操作当前页，url 沿用起始网址，不重新导航。';
+        tool.inputSchema = { ...tool.inputSchema,
+            ...(tool.name === 'browser.click' ? { required: ['deviceId', 'browserId', 'url', 'target'] } : {}), properties: { ...tool.inputSchema.properties, ...sessionFields,
+            ...(tool.name === 'browser.click' ? { target: targetSchema } : {}) } };
+    }
+    const tools = legacy.concat(browserSessionTools(common));
+    if (resultCheck) {
+        for (const tool of tools.filter(item => ['browser.press', 'browser.click'].includes(item.name))) {
+            tool.inputSchema.properties.expectedText = {
+                type: 'string', minLength: 1, maxLength: 160,
+                description: '仅限多步会话。需要核对提交结果时指定预期新出现的完整可见提示，已出现或不唯一时停止。禁止填写敏感信息。'
+            };
+        }
+    }
+    return tools;
 }
 
 function isLocalBrowserConnectorTool(toolName) {

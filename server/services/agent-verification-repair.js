@@ -1,10 +1,25 @@
 'use strict';
 
+const { createHash } = require('node:crypto');
+const MAX_WORKSPACE_REPAIRS = 5;
 const REPAIRABLE_RULES = new Set(['final_answer_non_empty', 'required_phrase', 'forbidden_phrase', 'min_length', 'valid_json', 'output_schema', 'artifact_required', 'required_artifact', 'deliverables_verified', 'workspace_checks']);
 const REPAIRABLE_REASONS = new Set(['source_not_fully_read', 'artifact_not_materialized', 'artifact_format_missing', 'deliverables_missing']);
 
+// 仅将源码、实际检查与缺口的变化视为进展。重放相同失败、修改自评或耗时变化都不增加轮次。
+function workspaceRepairKey(report) {
+    const pending = report.workspaceChecks?.filter(tree => !tree.passed);
+    if (!pending?.length) return '';
+    const progress = pending.map(tree => [tree.device, tree.worktreeName, tree.diff?.sourceDigest, tree.gaps,
+        tree.checks.map(check => [check.request, check.sourceDigest, check.exitCode, check.diagnostic?.kind])]);
+    return createHash('sha256').update(JSON.stringify(progress)).digest('hex');
+}
+
 function canAttemptVerificationRepair(report, { allowed = false, remainingSteps = 0, budget = null } = {}) {
-    if (!allowed || remainingSteps < 2 || report.outcomeStatus !== 'needs_input' || Number(report.taskContract?.repairAttempts || 0) >= 2) return false;
+    if (!allowed || remainingSteps < 2 || report.outcomeStatus !== 'needs_input') return false;
+    const attempts = Number(report.taskContract?.repairAttempts || 0);
+    const history = attempts ? report.taskContract?.workspaceRepairHistory || [] : [];
+    const key = workspaceRepairKey(report);
+    if (attempts >= (key && history.length ? MAX_WORKSPACE_REPAIRS : 2) || history.includes(key)) return false;
     const reason = report.semanticVerification?.reason;
     if (report.workspaceChecks?.some(tree => tree.blocked)) return false;
     const failedCheck = report.workspaceChecks?.some(tree => !tree.passed);
@@ -35,4 +50,4 @@ function buildVerificationRepairMessage(report) {
 保留已完成的业务结果，不重复发送、写入或提交外部动作；不得声称 executed:false 的契约读取完成了业务操作。只有确实缺少用户才能提供的业务事实时才询问用户。${guidance}`;
 }
 
-module.exports = { buildVerificationRepairMessage, canAttemptVerificationRepair };
+module.exports = { buildVerificationRepairMessage, canAttemptVerificationRepair, workspaceRepairKey, MAX_WORKSPACE_REPAIRS };

@@ -43,6 +43,12 @@ function createAgentRunErrorHandler(deps = {}) {
         }
         // 暂停、审批、提交和终态已经接管控制权，旧执行器的迟到异常不能重新排队。
         if (TERMINAL_STATUSES.has(currentStatus) || ['needs_input', 'approval_required', 'awaiting_approval', 'waiting_approval', 'awaiting_commit'].includes(currentStatus)) return;
+        if (runForSummary && require('../workspace-project-bindings').workspaceInterrupted(e) && getRunMetadata(runForSummary)?.workspaceTarget) {
+            await updateRun(runId, { status: 'needs_input', error_message: e.message, updated_at: getBeijingTimestamp() });
+            await insertStep(runId, (await listSteps(runId)).length + 1, { type: 'control', title: '等待设备或人工核对工作树',
+                status: 'error', output: { reasonCode: e.code } });
+            return;
+        }
         if (e.code === 'MODEL_ADMIN_STOPPED') {
             await updateRun(runId, { status: 'needs_input', error_message: e.message, updated_at: getBeijingTimestamp() });
             await insertStep(runId, (await listSteps(runId)).length + 1, { type: 'control', title: '模型请求已由管理员停止',

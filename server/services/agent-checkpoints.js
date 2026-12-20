@@ -292,6 +292,7 @@ async function buildAgentResumeContext(runId) {
             node: item.state.nodeId || '',
             input: item.state.input || {},
             output: item.state.output,
+            ...(item.state.toolName === 'tools.describe' ? { describedAt: item.created_at } : {}),
             resumedFromCheckpointId: item.checkpoint_id
         }))
         .slice(-20);
@@ -312,9 +313,10 @@ async function buildAgentResumeContext(runId) {
         const name = state.input?.worktreeName || state.input?.name || result?.worktreeName;
         if (!name) continue;
         const deviceId = result?.workspaceDeviceId || state.input?.deviceId;
-        const key = JSON.stringify([deviceId, name]);
+        const projectId = result?.workspaceProjectId;
+        const key = JSON.stringify([deviceId, projectId, name]);
         if (state.toolName.endsWith('.git_worktree_remove') && result?.removed) { workspace.delete(key); continue; }
-        const tree = workspace.get(key) || { worktreeName: name, deviceId, checks: {} };
+        const tree = workspace.get(key) || { worktreeName: name, deviceId, ...(projectId ? { projectId } : {}), checks: {} };
         tree.lastTool = state.toolName;
         tree.lastStatus = status;
         const plan = result?.plan || result?.project?.plan;

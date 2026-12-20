@@ -389,7 +389,7 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
     assert.equal(hudText, 'THREE_OK:1:ORBIT:function:ISOLATED:true');
     assert.equal(await page.frameLocator('.code-preview-frame-interactive').locator('#hud').getAttribute('data-example'),
         "<link rel='stylesheet' href='https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'>");
-    assert.match(await page.locator('.code-preview-banner').textContent(), /已使用内置库.*Three\.js/);
+    assert.doesNotMatch(await page.locator('.code-preview-banner').textContent() || '', /已使用内置库/);
     assert.equal(await page.locator('.code-preview-banner.is-error').count(), 0);
     assert.deepEqual(outbound, [], '离线沙箱运行 Three.js 与 OrbitControls 不得产生任何外网请求');
 
@@ -517,7 +517,7 @@ test('离线沙箱将源码语法错误与已映射的库分开提示，保留�
     const banner = page.locator('.code-preview-banner.is-error');
     const feedback = await banner.textContent({ timeout: 15000 });
     assert.match(feedback, /HTML 脚本语法错误.*missing \) after argument list.*请查看源码/);
-    assert.match(feedback, /已使用内置库.*Chart\.js/);
+    assert.doesNotMatch(feedback, /已使用内置库/);
     assert.doesNotMatch(feedback, /Failed to execute 'write'/);
     assert.equal(await page.getByRole('button', { name: '重新运行' }).isVisible(), true);
     await page.getByRole('button', { name: '源码', exact: true }).click();

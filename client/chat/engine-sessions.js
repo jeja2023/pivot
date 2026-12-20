@@ -258,6 +258,7 @@ async function selectSession(id, title, options = {}) {
         clearPendingAttachments('已清空未发送附件，避免发送到错误会话');
     }
     currentSessionId = id;
+    window.Pivot.moduleApi('chat.workspaceStatus')?.update?.();
     if (previousSessionId !== requestedSessionId) {
         restoreSessionDraft(requestedSessionId);
         window.Pivot.moduleApi('chat.continuity')?.activate?.();
@@ -319,6 +320,7 @@ async function selectSession(id, title, options = {}) {
     if (!isCurrentSelection()) return;
 
     const session = data.session;
+    window.Pivot.moduleApi('chat.workspaceStatus')?.update?.(session);
     const messages = data.messages;
     const pendingSandboxMessages = messageVirtualizer?.loadRunningMessagesOutsidePage?.({
         sessionId: id, records: messages, page: data.page, signal: fetchController?.signal

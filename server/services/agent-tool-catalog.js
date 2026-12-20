@@ -106,6 +106,7 @@ async function formatToolList(user, options = {}) {
     const mcpTools = cachedMcpTools
         .filter(tool => tool.serverType !== 'database')
         .map(tool => {
+            const observation = require('./local-interactive-tools').sessionObservation(tool);
             const shortName = String(tool.name || '').replace(/^(?:mcp\.\d+\.)?/, '');
             const title = tool.displayTitle || ((tool.title && tool.title !== tool.name && hasCJK(tool.title))
                 ? tool.title
@@ -120,8 +121,8 @@ async function formatToolList(user, options = {}) {
                 ...(Array.isArray(tool.capabilities) ? { capabilities: tool.capabilities } : {}),
                 source: 'mcp',
                 serverType: tool.serverType,
-                risk: Math.max(normalizeRisk(tool.risk, 1), normalizeRisk(tool.governance?.riskLevel, tool.localBrowserConnector === true ? 4 : 1)),
-                approvalRequired: Boolean(tool.requiresApproval || tool.localBrowserConnector === true || tool.localWorkspaceConnector === true || tool.localDesktopControl === true || tool.governance?.approvalRequired || tool.governance?.riskLevel === 'high' || !tool.governance),
+                risk: Math.max(normalizeRisk(tool.risk, 1), normalizeRisk(tool.governance?.riskLevel, observation ? 3 : tool.localBrowserConnector === true ? 4 : 1)),
+                approvalRequired: Boolean(tool.requiresApproval || !observation && tool.localBrowserConnector === true || tool.localWorkspaceConnector === true || tool.localDesktopControl === true || tool.governance?.approvalRequired || tool.governance?.riskLevel === 'high' || !observation && !tool.governance),
                 governance: tool.governance || {},
                 serverName: tool.serverName,
                 owner: tool.owner || null,

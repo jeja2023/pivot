@@ -4,7 +4,7 @@
         <aside class="personal-rail" aria-label="工作台导航">
             <div class="personal-rail-brand" aria-label="Pivot 智枢"><img src="/common/logo.png" alt="Pivot 智枢"></div>
             <nav class="personal-rail-nav" aria-label="主要功能">
-                <button class="btn-secondary personal-rail-item active" type="button" data-personal-action="refresh" aria-label="个人工作台">
+                <button class="btn-secondary personal-rail-item active" type="button" aria-label="个人工作台" aria-current="page" disabled>
                     <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m3 9 9-7 9 7v11a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><polyline points="9 22 9 12 15 12 15 22"/></svg>
                     <small>工作台</small>
                 </button>
@@ -80,10 +80,28 @@
                 <button class="btn-secondary" type="button" data-personal-action="open-tools">工具库</button>
             </nav>
             <div class="personal-workbench-scroll">
-                <section class="personal-hero" aria-label="今日工作入口">
+                <section class="personal-hero" aria-label="今日工作概览">
                     <div class="personal-hero-copy">
-                        <h2 id="personal-hero-title">今天想先处理什么？</h2>
-                        <p class="personal-hero-subtitle">大模型对话直答，按需进入专业应用与自动化工作流</p>
+                        <h2 id="personal-hero-title">你好，今天想先处理什么？</h2>
+                        <p id="personal-hero-summary" class="personal-hero-subtitle">常用应用、待处理事项与自动化工作流一屏总览</p>
+                    </div>
+                    <div class="personal-hero-kpis" role="group" aria-label="工作台核心指标">
+                        <button type="button" class="btn-secondary personal-kpi-card" data-personal-action="open-inbox">
+                            <span id="personal-kpi-attention" class="personal-kpi-value">—</span>
+                            <span class="personal-kpi-label">待处理</span>
+                        </button>
+                        <button type="button" class="btn-secondary personal-kpi-card" data-personal-action="open-runs">
+                            <span id="personal-kpi-runs" class="personal-kpi-value">—</span>
+                            <span class="personal-kpi-label">近期运行</span>
+                        </button>
+                        <button type="button" class="btn-secondary personal-kpi-card" data-personal-action="open-automation">
+                            <span id="personal-kpi-workflows" class="personal-kpi-value">—</span>
+                            <span class="personal-kpi-label">已发布工作流</span>
+                        </button>
+                        <button type="button" class="btn-secondary personal-kpi-card" data-personal-action="open-search">
+                            <span id="personal-kpi-recent" class="personal-kpi-value">—</span>
+                            <span class="personal-kpi-label">可继续工作</span>
+                        </button>
                     </div>
                     <form id="personal-quick-task-form" class="personal-command-form" aria-label="快速开始对话">
                         <div class="personal-command-row">

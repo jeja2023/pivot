@@ -9,7 +9,7 @@ const source = fs.readFileSync(path.join(__dirname, '../client/chat/desktop-menu
 const coreSource = fs.readFileSync(path.join(__dirname, '../client/chat/pivot-core.js'), 'utf8');
 const updateErrorsSource = fs.readFileSync(path.join(__dirname, '../client/common/desktop-update-errors.js'), 'utf8');
 
-function createMenuHarness({ initialState, checkResult } = {}) {
+function createMenuHarness({ initialState, checkResult, serverConfig, localToolsMenu } = {}) {
     function element() {
         const classes = new Set();
         const listeners = new Map();
@@ -30,21 +30,44 @@ function createMenuHarness({ initialState, checkResult } = {}) {
     }
     const toasts = [];
     const menu = element();
-    const brand = element();
+    const triggers = {
+        file: element(),
+        edit: element(),
+        view: element(),
+        help: element()
+    };
+    Object.entries(triggers).forEach(([name, el]) => {
+        el.dataset.desktopMenu = name;
+    });
     const body = element();
-    menu.querySelector = () => brand;
-    brand.dataset.desktopMenu = 'pivot';
+    menu.querySelector = (selector) => {
+        const match = /^\[data-desktop-menu="([^"]+)"\]$/.exec(String(selector || ''));
+        return match ? triggers[match[1]] || null : null;
+    };
     let updateListener;
+    let keydownListener;
     let installs = 0;
+    const windowActions = [];
     const desktopApi = {
+        localToolsMenu,
+        async windowAction(action) { windowActions.push(action); return true; },
         onUpdateEvent(callback) { updateListener = callback; },
         async installUpdate() { installs += 1; },
         async checkForUpdates() { return checkResult; }
     };
     if (initialState) desktopApi.getUpdateStatus = () => initialState;
+    if (serverConfig) desktopApi.getServerConfig = () => Promise.resolve(serverConfig);
     const context = vm.createContext({
         window: { pivotDesktop: desktopApi, innerWidth: 1280, innerHeight: 800, addEventListener() {} },
-        document: { documentElement: element(), body, getElementById: () => menu, createElement: element, addEventListener() {} },
+        document: {
+            documentElement: element(),
+            body,
+            getElementById: () => menu,
+            createElement: element,
+            addEventListener(name, callback) {
+                if (name === 'keydown') keydownListener = callback;
+            }
+        },
         showToast: (message, type) => toasts.push({ message, type }),
         console
     });
@@ -54,11 +77,20 @@ function createMenuHarness({ initialState, checkResult } = {}) {
     vm.runInContext(source, context);
     const click = target => ({ target: { closest: () => target }, preventDefault() {}, stopPropagation() {} });
     return {
-        toasts, brand, menu, body,
-        clickBrand() { menu.dispatch('click', click(brand)); },
+        toasts,
+        windowActions,
+        invoke(item) { body.children[0].dispatch('click', click(item)); },
+        brand: triggers.help,
+        triggers,
+        menu,
+        body,
+        open(name) { menu.dispatch('click', click(triggers[name])); },
+        hover(name) { menu.dispatch('mouseover', click(triggers[name])); },
+        keydown(key) { keydownListener?.({ key, preventDefault() {} }); },
+        clickBrand() { menu.dispatch('click', click(triggers.file)); },
         emit: state => updateListener({ enabled: true, updateInfo: { version: '0.7.148' }, ...state }),
         updateAction() {
-            menu.dispatch('click', click(brand));
+            menu.dispatch('click', click(triggers.help));
             const popover = body.children[0];
             const action = popover.children.find(child => child.dataset.desktopAction === 'check-updates');
             return { popover, action };
@@ -72,17 +104,55 @@ function createMenuHarness({ initialState, checkResult } = {}) {
     };
 }
 
-test('桌面菜单使用真实模块注册表初始化，点击品牌按钮展开及关闭菜单', () => {
+test('桌面菜单使用真实模块注册表初始化，支持文件/编辑/视图/帮助切换与收起', () => {
     const menu = createMenuHarness();
     const popover = menu.body.children[0];
     assert.equal(menu.menu.hidden, false);
-    menu.clickBrand();
-    assert.equal(menu.brand.attributes['aria-expanded'], 'true');
+    menu.open('file');
+    assert.equal(menu.triggers.file.attributes['aria-expanded'], 'true');
     assert.equal(popover.classList.contains('hidden'), false);
     assert.ok(popover.children.some(item => item.dataset.desktopAction === 'server-config'));
-    menu.clickBrand();
-    assert.equal(menu.brand.attributes['aria-expanded'], 'false');
+    assert.ok(popover.children.some(item => item.dataset.desktopAction === 'quit-client'));
+
+    menu.hover('edit');
+    assert.equal(menu.triggers.file.attributes['aria-expanded'], 'false');
+    assert.equal(menu.triggers.edit.attributes['aria-expanded'], 'true');
+    assert.ok(popover.children.some(item => item.dataset.desktopAction === 'edit:undo'));
+    assert.ok(popover.children.some(item => item.dataset.desktopAction === 'edit:selectAll'));
+
+    menu.keydown('ArrowRight');
+    assert.equal(menu.triggers.view.attributes['aria-expanded'], 'true');
+    const zoomRow = popover.children.find(item => item.className === 'desktop-app-menu-zoom-row');
+    assert.ok(zoomRow);
+    const zoomActions = zoomRow.children[1].children.map(btn => btn.dataset.desktopAction);
+    assert.deepEqual(zoomActions, ['window:zoom-out', 'window:zoom-reset', 'window:zoom-in']);
+
+    menu.keydown('Escape');
+    assert.equal(menu.triggers.view.attributes['aria-expanded'], 'false');
     assert.equal(popover.classList.contains('hidden'), true);
+});
+
+test('标题栏按客户端能力打开浏览器会话和编辑器原生菜单，旧版不显示不可用入口', () => {
+    const legacy = createMenuHarness();
+    legacy.open('file');
+    assert.equal(legacy.body.children[0].children.some(item => item.dataset.desktopAction === 'window:interactive-menu'), false);
+    const menu = createMenuHarness({ localToolsMenu: true });
+    for (const name of ['interactive-menu', 'external-editors']) {
+        menu.open('file');
+        const item = menu.body.children[0].children.find(entry => entry.dataset.desktopAction === 'window:' + name);
+        assert.ok(item);
+        menu.invoke(item);
+    }
+    assert.deepEqual(menu.windowActions, ['interactive-menu', 'external-editors']);
+});
+
+test('锁定服务器配置时隐藏服务器连接配置且不残留首行分隔线', async () => {
+    const menu = createMenuHarness({ serverConfig: { lockServerConfig: true } });
+    await Promise.resolve();
+    menu.open('file');
+    const popover = menu.body.children[0];
+    assert.equal(popover.children.some(item => item.dataset.desktopAction === 'server-config'), false);
+    assert.notEqual(popover.children[0]?.attributes?.role, 'separator');
 });
 
 test('桌面更新的下载完成通知不被同版本下载通知去重，且仍可从菜单安装', async () => {

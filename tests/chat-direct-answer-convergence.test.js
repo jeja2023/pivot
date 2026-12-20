@@ -330,7 +330,7 @@ test('失败任务转普通问答重试：快照透出原用户消息 ID、预�
         addEventListener() {},
         removeEventListener() {},
         dispatchEvent() {},
-        getElementById: () => ({ value: '/task 整理上周汇报材料' })
+        getElementById: id => id === 'user-input' ? { value: '/task 整理上周汇报材料' } : null
     };
     const sandbox = {
         window: {

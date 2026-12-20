@@ -812,7 +812,7 @@ function showMainWorkspace(view = 'personal') {
     const current = document.body?.dataset.activeWorkspace;
     if (current === 'apps' && view !== 'apps' && window.Pivot.moduleApi('apps.transcription')?.leave?.() === false) return current;
     if (!workspaceRestoreDepth) hasExplicitWorkspaceNavigation = true;
-    if (view !== 'apps') ['apps.mindmaps', 'apps.modeling3d'].forEach(id => window.Pivot.moduleApi(id)?.suspend?.());
+    if (view !== 'apps') ['apps.mindmaps', 'apps.modeling3d', 'apps.codeWorkspace'].forEach(id => window.Pivot.moduleApi(id)?.suspend?.());
     const target = ['personal', 'chat', 'apps', 'agent', 'agent-dag', 'knowledge', 'mcp', 'manual', 'print', 'settings'].includes(view) ? view : 'personal';
     if (target !== 'agent-dag') window.Pivot.moduleApi('agent.workflowExperience')?.closeStart?.({ restoreFocus: false });
     if (['personal', 'chat'].includes(target)) {

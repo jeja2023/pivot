@@ -60,7 +60,12 @@
         return el;
     }
 
-    const who = item => (item.username || '用户') + '（' + (item.userId || '未知') + '）';
+    const who = item => {
+        const displayName = String(item.displayName || item.display_name || '').trim();
+        const username = String(item.username || '').trim();
+        if (displayName && username && displayName !== username) return username + '（' + displayName + '）';
+        return displayName || username || '未知用户';
+    };
     const purpose = item => item.purpose + (item.page ? ' · 第 ' + item.page + ' 页' : '');
     async function stop(item, button) {
         const user = owner;

@@ -56,7 +56,7 @@ function verifyPackagedDesktopSqlite(context, platform, arch) {
     const probe = "const p=require('node:path'),D=require(p.join(process.argv[1],'node_modules/better-sqlite3'));const d=new D(':memory:');const row=d.prepare('SELECT sqlite_version() AS version, 1 AS n').get();d.close();if(row.n!==1)throw Error('Packaged SQLite query failed');console.log(JSON.stringify({sqlite:row.version,electron:process.versions.electron,abi:process.versions.modules}));";
     const actual = JSON.parse(execFileSync(executable, ['-e', probe, path.join(resources, 'app.asar')], { windowsHide: true, encoding: 'utf8', timeout: 60000, env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' } }).trim());
     if (manifest && (actual.electron !== manifest.electronVersion || actual.abi !== manifest.abi || actual.sqlite !== manifest.sqlite)) throw new Error('打包后 SQLite 运行身份或查询结果不符。');
-    console.log(`[afterPack] 实际安装目录 SQLite 查询通过：Electron ${actual.electron} / ABI ${actual.abi} / SQLite ${actual.sqlite}。`);
+    console.log(`实际安装目录 SQLite 查询通过：Electron ${actual.electron} / ABI ${actual.abi} / SQLite ${actual.sqlite}。`);
 }
 
 module.exports = { prepareDesktopSqliteBinding, readDesktopSqliteBinding, verifyPackagedDesktopSqlite };

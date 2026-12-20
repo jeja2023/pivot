@@ -68,6 +68,11 @@ test('已保存的法规版本重建定位时仍使用持久化的真实页跨�
             assert.match(response.headers.get('content-type'), /application\/pdf/);
             const source = await PDFDocument.load(await response.arrayBuffer());
             assert.equal(source.getPageCount(), 2);
+            const download = await server.read(`documents/${documentId}/versions/${created.version.id}/source`);
+            assert.equal(download.status, 200);
+            assert.match(download.headers.get('content-disposition'), /^attachment/);
+            assert.equal((await PDFDocument.load(await download.arrayBuffer())).getPageCount(), 2);
+            assert.equal((await server.read(`documents/${documentId}/download`)).status, 403);
         } finally {
             await server.close();
         }

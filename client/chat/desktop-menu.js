@@ -11,27 +11,42 @@
 
     menuRoot.hidden = false;
 
+    const MENU_ORDER = ['file', 'edit', 'view', 'help'];
     const MENU_GROUPS = {
-        pivot: [
-            { header: '客户端与连接' },
-            { label: '服务器连接配置...', action: 'server-config', shortcut: 'Ctrl+,' },
-            { label: '配置受控交付目录...', action: 'configure-delivery' },
-            { label: '查看受控交付状态', action: 'delivery-status' },
-            { label: '检查客户端更新', action: 'check-updates' },
+        file: [
+            { label: '服务器连接配置', action: 'server-config', shortcut: 'Ctrl+,' },
             { separator: true },
-            { header: '视图与显示' },
-            { label: '实际大小', action: 'window:zoom-reset', shortcut: 'Ctrl+0' },
-            { label: '放大', action: 'window:zoom-in', shortcut: 'Ctrl+=' },
-            { label: '缩小', action: 'window:zoom-out', shortcut: 'Ctrl+-' },
+            { label: '受控交付目录', action: 'configure-delivery' },
+            { label: '受控交付状态', action: 'delivery-status' },
+            ...(desktopApi.localToolsMenu === true ? [
+                { separator: true },
+                { label: '浏览器会话与本机文件…', action: 'window:interactive-menu' },
+                { label: '外部编辑器…', action: 'window:external-editors' }
+            ] : []),
+            { separator: true },
+            { label: '退出客户端', action: 'quit-client', shortcut: 'Ctrl+Q', danger: true }
+        ],
+        edit: [
+            { label: '撤销', action: 'edit:undo', shortcut: 'Ctrl+Z' },
+            { label: '重做', action: 'edit:redo', shortcut: 'Ctrl+Y' },
+            { separator: true },
+            { label: '剪切', action: 'edit:cut', shortcut: 'Ctrl+X' },
+            { label: '复制', action: 'edit:copy', shortcut: 'Ctrl+C' },
+            { label: '粘贴', action: 'edit:paste', shortcut: 'Ctrl+V' },
+            { separator: true },
+            { label: '全选', action: 'edit:selectAll', shortcut: 'Ctrl+A' }
+        ],
+        view: [
+            { zoomControls: true },
             { label: '切换全屏', action: 'window:toggle-fullscreen', shortcut: 'F11' },
             { separator: true },
-            { header: '排障与维护' },
             { label: '刷新页面', action: 'reload', shortcut: 'Ctrl+R' },
-            { label: '清理缓存并刷新', action: 'clear-cache-and-reload', shortcut: 'Ctrl+Shift+R' },
+            { label: '清理缓存并刷新', action: 'clear-cache-and-reload', shortcut: 'Ctrl+Shift+R' }
+        ],
+        help: [
+            { label: '检查客户端更新', action: 'check-updates' },
             { separator: true },
-            { label: '关于 Pivot', action: 'about' },
-            { separator: true },
-            { label: '退出客户端', action: 'quit-client', shortcut: 'Ctrl+Q' }
+            { label: '关于 Pivot', action: 'about' }
         ]
     };
 
@@ -57,27 +72,27 @@
         updateStateRevision += 1;
         activeUpdateState = state;
         if (state.status !== 'error') lastNotifiedUpdateError = '';
-        const brandTrigger = menuRoot.querySelector('[data-desktop-menu="pivot"]');
-        if (!brandTrigger) return;
+        const helpTrigger = menuRoot.querySelector('[data-desktop-menu="help"]');
+        if (!helpTrigger) return;
         if (state.status === 'available' || state.status === 'downloading') {
-            brandTrigger.classList.add('has-update');
-            brandTrigger.classList.remove('is-ready');
+            helpTrigger.classList.add('has-update');
+            helpTrigger.classList.remove('is-ready');
             const version = state.updateInfo?.version ? 'v' + state.updateInfo.version : '';
             if (isBackground && version && version !== lastNotifiedDownloadVersion) {
                 lastNotifiedDownloadVersion = version;
                 toast('检测到客户端更新 ' + version + '，正在后台下载...', 'info');
             }
         } else if (state.status === 'downloaded') {
-            brandTrigger.classList.add('has-update', 'is-ready');
+            helpTrigger.classList.add('has-update', 'is-ready');
             const version = state.updateInfo?.version ? 'v' + state.updateInfo.version : '';
             if (isBackground && version && version !== lastNotifiedReadyVersion) {
                 lastNotifiedReadyVersion = version;
-                toast('客户端更新 ' + version + ' 已下载完毕，点击 Pivot 菜单即可重启安装', 'success');
+                toast('客户端更新 ' + version + ' 已下载完毕，点击「帮助」菜单即可重启安装', 'success');
             }
         } else if (state.status === 'not-available' || state.status === 'idle') {
-            brandTrigger.classList.remove('has-update', 'is-ready');
+            helpTrigger.classList.remove('has-update', 'is-ready');
         } else if (state.status === 'error') {
-            brandTrigger.classList.remove('has-update', 'is-ready');
+            helpTrigger.classList.remove('has-update', 'is-ready');
             if (state.error) {
                 const message = formatDesktopUpdateError(state.error);
                 const noticeKey = String(state.updateInfo?.version || '') + ':' + message;
@@ -119,31 +134,61 @@
         activeButton.classList.add('is-open');
         activeButton.setAttribute('aria-expanded', 'true');
         popover.replaceChildren();
-        MENU_GROUPS[name].forEach(item => {
-            if (item.action === 'server-config' && isServerConfigLocked) {
-                return;
-            }
+        const visibleItems = MENU_GROUPS[name].filter(item => !(item.action === 'server-config' && isServerConfigLocked));
+        let hasRenderedItem = false;
+        visibleItems.forEach((item, index) => {
             if (item.header) {
                 const header = document.createElement('div');
                 header.className = 'desktop-app-menu-section-header';
-                let headerText = item.header;
-                if (headerText === '客户端与连接' && isServerConfigLocked) {
-                    headerText = '受控文件交付';
-                }
-                header.textContent = headerText;
+                header.textContent = item.header;
                 popover.appendChild(header);
                 return;
             }
             if (item.separator) {
+                const hasNext = visibleItems.slice(index + 1).some(next => !next.separator);
+                if (!hasRenderedItem || !hasNext) return;
+                const previous = popover.children[popover.children.length - 1];
+                if (previous?.attributes?.role === 'separator') return;
                 const separator = document.createElement('div');
                 separator.className = 'desktop-app-menu-separator';
                 separator.setAttribute('role', 'separator');
                 popover.appendChild(separator);
                 return;
             }
+            if (item.zoomControls) {
+                const row = document.createElement('div');
+                row.className = 'desktop-app-menu-zoom-row';
+                row.setAttribute('role', 'group');
+                row.setAttribute('aria-label', '界面缩放');
+                const zoomLabel = document.createElement('span');
+                zoomLabel.className = 'desktop-app-menu-zoom-label';
+                zoomLabel.textContent = '缩放';
+                row.appendChild(zoomLabel);
+                const actions = document.createElement('div');
+                actions.className = 'desktop-app-menu-zoom-actions';
+                [
+                    { text: '−', action: 'window:zoom-out', title: '缩小 (Ctrl+-)' },
+                    { text: '100%', action: 'window:zoom-reset', title: '实际大小 (Ctrl+0)' },
+                    { text: '+', action: 'window:zoom-in', title: '放大 (Ctrl+=)' }
+                ].forEach(control => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'desktop-app-menu-zoom-btn';
+                    btn.dataset.desktopAction = control.action;
+                    btn.title = control.title;
+                    btn.setAttribute('role', 'menuitem');
+                    btn.setAttribute('aria-label', control.title);
+                    btn.textContent = control.text;
+                    actions.appendChild(btn);
+                });
+                row.appendChild(actions);
+                popover.appendChild(row);
+                hasRenderedItem = true;
+                return;
+            }
             const option = document.createElement('button');
             option.type = 'button';
-            option.className = 'desktop-app-menu-item';
+            option.className = 'desktop-app-menu-item' + (item.danger ? ' is-danger' : '');
             option.dataset.desktopAction = item.action;
             option.setAttribute('role', 'menuitem');
             const label = document.createElement('span');
@@ -181,6 +226,7 @@
                 option.appendChild(shortcut);
             }
             popover.appendChild(option);
+            hasRenderedItem = true;
         });
         popover.classList.remove('hidden');
         positionPopover(button);
@@ -286,6 +332,13 @@
         openMenu(button.dataset.desktopMenu, button);
     });
 
+    menuRoot.addEventListener('mouseover', (event) => {
+        if (!activeMenu) return;
+        const button = event.target.closest('[data-desktop-menu]');
+        if (!button || button.dataset.desktopMenu === activeMenu) return;
+        openMenu(button.dataset.desktopMenu, button);
+    });
+
     popover.addEventListener('click', (event) => {
         const item = event.target.closest('[data-desktop-action]');
         if (!item) return;
@@ -300,7 +353,21 @@
     });
 
     document.addEventListener('keydown', (event) => {
-        if (event.key === 'Escape' && activeMenu) closeMenu();
+        if (!activeMenu) return;
+        if (event.key === 'Escape') {
+            closeMenu();
+            return;
+        }
+        if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+            const index = MENU_ORDER.indexOf(activeMenu);
+            if (index === -1) return;
+            const nextIndex = (index + (event.key === 'ArrowRight' ? 1 : MENU_ORDER.length - 1)) % MENU_ORDER.length;
+            const nextName = MENU_ORDER[nextIndex];
+            const nextButton = menuRoot.querySelector('[data-desktop-menu="' + nextName + '"]');
+            if (!nextButton) return;
+            event.preventDefault();
+            openMenu(nextName, nextButton);
+        }
     });
 
     window.addEventListener('resize', closeMenu);

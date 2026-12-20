@@ -556,7 +556,12 @@ async function openAppsWorkbench(options = {}) {
     if (targetApp !== 'official-writing') void window.Pivot.moduleApi('apps.officialWriting')?.suspend?.();
     window.Pivot.moduleApi('apps.mindmaps')?.suspend?.();
     ['mindmaps-view', 'presentations-view', 'official-writing-view', 'ocr-view', 'pdf-tools-view'].forEach(id => document.getElementById(id)?.classList.add('hidden'));
-    if (targetApp === 'modeling-3d') {
+    window.Pivot.moduleApi('apps.codeWorkspace')?.suspend?.();
+    if (targetApp === 'code-workspace') {
+        const active = () => navigationSequence === appsWorkbenchNavigationSequence && document.body.dataset.activeWorkspace === 'apps';
+        try { await window.Pivot.moduleApi('workspaces.apps').showCodeWorkspaceAppFromRegistry(options, active); }
+        catch (error) { if (active()) { showAppsHome(); showToast(error.message, 'error'); } }
+    } else if (targetApp === 'modeling-3d') {
         const isCurrent = () => navigationSequence === appsWorkbenchNavigationSequence;
         try {
             await window.Pivot.moduleApi('workspaces.apps').showModeling3dAppFromRegistry(isCurrent);

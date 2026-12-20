@@ -1,0 +1,5 @@
+**
+!desktop/workspace-templates/App.csproj.txt
+!server/services/workspace-check-commands.js
+!docker/capability-workers/workspace-runner/*.js
+!docker/capability-workers/workspace-runner/offline/**

@@ -94,6 +94,15 @@ test('对话事件和审批摘要隐藏凭据、路径与原始推理，只保�
     assert.doesNotMatch(encoded, /private|token=hidden|C:\\/i);
     assert.equal(approval.title, '运行命令');
     assert.equal(approval.location, '隔离执行环境');
+    const form = approvalSummary({ tool: 'mcp.0.browser.fill', input: { value: '输入示例', browserId: 'test', target: { selector: '#name' } } });
+    assert.equal(form.singleUse, true);
+    assert.equal(form.location, '我的电脑');
+    assert.doesNotMatch(JSON.stringify(form), /输入示例/);
+    assert.equal(approvalSummary({ tool: 'mcp.0.blender.export' }).singleUse, true);
+    assert.equal(approvalSummary({ tool: 'mcp.0.workspace.inspect', inputHash: 'hash' }).location, '我的电脑');
+    assert.equal(approvalSummary({ tool: 'mcp.0.workspace.test', inputHash: 'hash' }).location, '我的电脑（断网容器）');
+    assert.equal(approvalSummary({ tool: 'mcp.8.workspace.test', inputHash: 'hash' }).location, '外部服务');
+    assert.equal(presentTaskEvent({ event_type: 'tool.started', payload: { tool: 'mcp.0.workspace.install' } }).location, '我的电脑（断网容器）');
     assert.equal(presentTaskEvent({ id: 'denied', event_seq: 1, event_type: 'tool.denied', payload: { tool: 'workspace.patch' } }).status, 'denied');
     assert.equal(presentTaskEvent({ id: 'uncertain', event_seq: 2, event_type: 'tool.failed', payload: { tool: 'message.send', outcomeMayBeUncertain: true } }).status, 'uncertain');
 });

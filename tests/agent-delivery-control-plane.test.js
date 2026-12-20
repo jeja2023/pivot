@@ -688,6 +688,113 @@ test('持久化桌面连接器按显式设备领取只读任务，服务端重�
     }
 });
 
+test('交互适配器绑定设备、任务、实时授权与领取租约，失联后不能重放', skipWithoutDatabase, async () => {
+    const { checkConnectorTask } = require('../server/services/agent-local-connector');
+    const tenantId = await ensureTenant('pivot-tenant-adapter-' + suffix);
+    const user = { ...(await ensureUser('pivot_adapter_' + suffix)), tenant_id: tenantId };
+    const deviceId = 'device-' + suffix + '-adapter';
+    const runId = 'adapter-' + suffix;
+    const previous = process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET;
+    process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET = crypto.randomBytes(32).toString('hex');
+    const browser = { authorized: true, sessionVersion: 2, activationId: '1'.repeat(32),
+        browsers: [{ id: 'edge', label: '测试浏览器', engine: 'chromium' }], allowedOrigins: ['https://oa.example.internal'] };
+    const grants = { local_browser: browser, local_blender: { authorized: true, adapterVersion: 1, activationId: '2'.repeat(32) } };
+    try {
+        await registerTestDevice(user, deviceId);
+        await pool().query("INSERT INTO agent_runs (id, user_id, goal, status, created_at, updated_at) VALUES ($1, $2, '交互测试', 'executing', NOW(), NOW())", [runId, user.id]);
+        await heartbeatConnector(user, { deviceId, grants });
+        const tools = await listCachedMcpTools(0, user);
+        for (const name of ['browser.start', 'browser.fill', 'blender.inspect', 'blender.export']) {
+            const tool = tools.find(item => item.fullName === 'mcp.0.' + name);
+            assert.ok(tool?.requiresApproval, name);
+            assert.deepEqual(tool.input_schema.properties.deviceId.enum, [deviceId]);
+        }
+        const signed = { deviceId, browserRuns: [runId, 'gone'] };
+        assert.deepEqual((await claimConnectorTask(user, signed)).liveBrowserRuns, [runId]);
+        await assert.rejects(claimConnectorTask(user, { deviceId, browserRuns: Array(5).fill(runId) }));
+        const { formatToolList } = require('../server/services/agent-tool-catalog');
+        const { executeToolByName } = require('../server/services/agent-tool-runtime');
+        const { captureToolApprovalBinding } = require('../server/services/tool-approval-binding');
+        const catalog = await formatToolList(user, { toolPolicy: 'all' });
+        const run = { id: runId, user_id: user.id, tenant_id: tenantId, status: 'executing', tool_policy: 'all',
+            approval_policy: 'safe_mcp_auto', metadata: {} };
+        for (const name of ['mcp.0.browser.wait', 'mcp.0.browser.tabs']) {
+            const tool = catalog.find(entry => entry.name === name);
+            assert.equal(tool.side_effect, false);
+            assert.equal(tool.approval_required, false);
+            assert.equal(tool.risk_level, 3);
+        }
+        for (const [name, params] of [
+            ['mcp.0.browser.fill', { deviceId, browserId: 'edge', url: browser.allowedOrigins[0], sessionId: '3'.repeat(32),
+                target: { selector: '#field' }, value: '非敏感字段' }],
+            ['mcp.0.blender.export', { deviceId, shape: 'sphere', dimensions: [1, 2, 3], format: 'glb' }]
+        ]) {
+            const tool = catalog.find(entry => entry.name === name);
+            const binding = await captureToolApprovalBinding(run, tool, params, user);
+            const approvalKey = crypto.randomUUID();
+            run.metadata.approvalGrants = [{ tool: name, binding, key: approvalKey, inputHash: binding.inputHash, hashVersion: 2 }];
+            await pool().query('UPDATE agent_runs SET metadata=$1 WHERE id=$2', [JSON.stringify(run.metadata), run.id]);
+            let done = false;
+            const invocation = executeToolByName(name, params, user, catalog, {
+                run, approvalKey, stepId: approvalKey, stepIndex: 1, autonomous: true, approvalGranted: true, allowApproval: true
+            }).finally(() => { done = true; });
+            const poll = async () => {
+                while (!done) {
+                    const { task, claimToken } = await claimConnectorTask(user, { deviceId });
+                    if (!task) { await new Promise(resolve => setTimeout(resolve, 50)); continue; }
+                    assert.equal('mcp.0.' + task.toolName, name);
+                    await checkConnectorTask(user, task.id, { deviceId, claimToken });
+                    await completeConnectorTask(user, task.id, { deviceId, claimToken, result: { action: task.toolName, testReceipt: true } });
+                    return;
+                }
+            };
+            const [receipt] = await Promise.all([invocation, poll()]);
+            assert.equal(receipt.structuredContent.testReceipt, true);
+            assert.ok(run.metadata.approvalGrants[0].consumedAt);
+        }
+        const input = { deviceId, browserId: 'edge', url: browser.allowedOrigins[0], sessionId: '3'.repeat(32),
+            target: { selector: '#name' }, value: '本机任务' };
+        const options = { workspaceRunId: runId };
+        await assert.rejects(createConnectorTask('browser.fill', input, user, {
+            ...options, localActivations: [[deviceId, 'b'.repeat(32)]]
+        }), { code: 'AGENT_APPROVAL_STALE' });
+        await assert.rejects(createConnectorTask('browser.fill', input, user, options), { code: 'AGENT_EXECUTION_GRANT_REQUIRED' });
+        const grant = issueExecutionGrant({ runId, userId: user.id, tenantId, tool: 'mcp.0.browser.fill', input,
+            workspace: { scopeId: 'run:' + runId, mode: 'rw', target: '/workspace' }, policy: { approvalGranted: true } });
+        await registerExecutionGrant(grant);
+        options.executionGrant = grant.token;
+        await assert.rejects(createConnectorTask('browser.fill', { ...input, value: '变化' }, user, options));
+        const task = await createConnectorTask('browser.fill', input, user, options);
+        await assert.rejects(createConnectorTask('browser.fill', input, user, options));
+        const claimed = await claimConnectorTask(user, { deviceId });
+        assert.ok(claimed.task.input.sessionOwner);
+        const credentials = { deviceId, claimToken: claimed.claimToken };
+        await checkConnectorTask(user, task.id, credentials);
+        await heartbeatConnector(user, { deviceId, grants: { ...grants, local_browser: { ...browser, activationId: '4'.repeat(32) } } });
+        await assert.rejects(checkConnectorTask(user, task.id, credentials), { code: 'LOCAL_CONNECTOR_GRANT_REQUIRED' });
+        await assert.rejects(completeConnectorTask(user, task.id, { ...credentials, result: {} }), { code: 'LOCAL_CONNECTOR_GRANT_REQUIRED' });
+        await pool().query("UPDATE agent_local_connector_tasks SET lease_expires_at=NOW()-INTERVAL '1 minute' WHERE id=$1", [task.id]);
+        await reclaimConnectorTasks();
+        assert.equal((await claimConnectorTask(user, { deviceId })).status, 'idle');
+        await assert.rejects(waitForConnectorTask(task.id, user, 1000), { code: 'LOCAL_CONNECTOR_EXECUTION_UNCERTAIN' });
+        const read = await createConnectorTask('blender.inspect', { deviceId }, user, options);
+        const second = await claimConnectorTask(user, { deviceId });
+        await checkConnectorTask(user, read.id, { deviceId, claimToken: second.claimToken });
+        await pool().query("UPDATE agent_runs SET status='cancelled' WHERE id=$1", [runId]);
+        assert.deepEqual((await claimConnectorTask(user, signed)).liveBrowserRuns, []);
+        await assert.rejects(checkConnectorTask(user, read.id, { deviceId, claimToken: second.claimToken }), { code: 'LOCAL_CONNECTOR_RUN_STOPPED' });
+    } finally {
+        if (previous === undefined) delete process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET;
+        else process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET = previous;
+        await pool().query('DELETE FROM agent_local_connector_tasks WHERE device_id=$1', [deviceId]);
+        await pool().query('DELETE FROM agent_execution_grants WHERE run_id=$1', [runId]);
+        await pool().query('DELETE FROM agent_runs WHERE id=$1', [runId]);
+        await pool().query('DELETE FROM agent_local_connector_grants WHERE device_id=$1', [deviceId]);
+        await pool().query('DELETE FROM agent_local_device_nonces WHERE device_id=$1', [deviceId]);
+        await pool().query('DELETE FROM agent_local_devices WHERE device_id=$1', [deviceId]);
+    }
+});
+
 test('本机浏览器连接器要求设备、授权浏览器和精确站点白名单', skipWithoutDatabase, async () => {
     const tenantId = await ensureTenant(`pivot-tenant-local-browser-${suffix}`);
     const user = { ...(await ensureUser(`pivot_local_browser_${suffix}`)), tenant_id: tenantId };

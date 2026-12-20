@@ -80,38 +80,51 @@
 .desktop-app-menu {
     display: none;
     align-items: center;
+    gap: 2px;
     height: 100%;
     padding: 0 8px;
     background: transparent;
-    -webkit-app-region: no-drag;
+    -webkit-app-region: drag;
 }
 body.pivot-desktop-runtime .desktop-app-menu {
     display: inline-flex;
 }
-.desktop-app-menu-trigger {
-    height: 24px;
+.desktop-app-brand-label {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    padding: 0 6px;
-    border: 1px solid transparent;
-    border-radius: 6px;
+    padding: 0 8px 0 4px;
+    margin-right: 2px;
+    height: 24px;
+    user-select: none;
+    -webkit-app-region: drag;
+}
+.desktop-app-menu-trigger,
+.desktop-app-menu-trigger.btn-secondary {
+    height: 24px;
+    display: inline-flex;
+    align-items: center;
+    padding: 0 8px;
+    border: 0;
+    border-radius: 5px;
     background: transparent;
-    color: #334155;
-    font-size: 0.74rem;
-    font-weight: 700;
+    color: var(--text-muted);
+    font-size: 0.75rem;
+    font-weight: 500;
+    letter-spacing: 0.01em;
+    box-shadow: none;
     cursor: pointer;
     position: relative;
-    transition: all 0.15s cubic-bezier(0.4, 0, 0.2, 1);
+    transition: background 0.12s ease, color 0.12s ease;
     -webkit-app-region: no-drag;
     user-select: none;
 }
 .desktop-app-menu-trigger:hover,
-.desktop-app-menu-trigger.is-open {
-    background: rgba(241, 245, 249, 0.9);
-    border-color: rgba(203, 213, 225, 0.65);
-    box-shadow: 0 1px 3px rgba(15, 23, 42, 0.05);
-    color: #0f172a;
+.desktop-app-menu-trigger.btn-secondary:hover,
+.desktop-app-menu-trigger.is-open,
+.desktop-app-menu-trigger.btn-secondary.is-open {
+    background: var(--bg-hover);
+    color: var(--text-main);
 }
 .desktop-app-brand-logo {
     width: 14px;
@@ -122,33 +135,26 @@ body.pivot-desktop-runtime .desktop-app-menu {
 }
 .desktop-app-brand-name {
     font-family: inherit;
-    font-weight: 700;
+    font-weight: 600;
     font-size: 0.75rem;
     letter-spacing: -0.01em;
-    color: #1e293b;
+    color: var(--text-main);
     line-height: 1;
-    transition: color 0.15s ease;
-}
-.desktop-app-menu-trigger:hover .desktop-app-brand-name,
-.desktop-app-menu-trigger.is-open .desktop-app-brand-name {
-    color: #0f172a;
 }
 .desktop-app-menu-trigger.has-update::after {
     content: '';
     position: absolute;
-    top: -2px;
-    right: -2px;
-    width: 8px;
-    height: 8px;
+    top: 3px;
+    right: 2px;
+    width: 6px;
+    height: 6px;
     border-radius: 50%;
-    background: #0284c7;
-    border: 2px solid #ffffff;
-    box-shadow: 0 0 0 1px rgba(2, 132, 199, 0.35);
+    background: var(--chart-blue);
+    box-shadow: 0 0 0 1.5px var(--surface);
     animation: desktop-menu-update-pulse 2.4s infinite ease-in-out;
 }
 .desktop-app-menu-trigger.has-update.is-ready::after {
-    background: #10b981;
-    box-shadow: 0 0 0 1px rgba(16, 185, 129, 0.35);
+    background: var(--success);
 }
 @keyframes desktop-menu-update-pulse {
     0%, 100% { transform: scale(1); opacity: 1; }
@@ -157,15 +163,15 @@ body.pivot-desktop-runtime .desktop-app-menu {
 .desktop-app-menu-popover {
     position: fixed;
     z-index: 2800;
-    min-width: 228px;
-    max-width: 270px;
-    padding: 6px;
-    border: 1px solid rgba(226, 232, 240, 0.85);
-    border-radius: 10px;
-    background: rgba(255, 255, 255, 0.98);
+    min-width: 196px;
+    max-width: 260px;
+    padding: 5px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--surface) 98%, transparent);
     backdrop-filter: blur(16px);
-    box-shadow: 0 14px 36px -4px rgba(15, 23, 42, 0.14), 0 4px 12px rgba(15, 23, 42, 0.06);
-    animation: desktop-menu-popover-in 0.14s cubic-bezier(0.16, 1, 0.3, 1);
+    box-shadow: var(--shadow-md);
+    animation: desktop-menu-popover-in 0.12s cubic-bezier(0.16, 1, 0.3, 1);
     -webkit-app-region: no-drag;
 }
 .desktop-app-menu-popover.hidden {
@@ -205,6 +211,48 @@ body.pivot-desktop-runtime .desktop-app-menu {
 .desktop-app-menu-item:hover {
     color: #0f172a;
     background: rgba(241, 245, 249, 0.95);
+}
+.desktop-app-menu-item.is-danger:hover {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 10%, transparent);
+}
+.desktop-app-menu-zoom-row {
+    height: 32px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 0 6px 0 10px;
+}
+.desktop-app-menu-zoom-label {
+    color: var(--text-main);
+    font-size: 0.77rem;
+    font-weight: 500;
+    user-select: none;
+}
+.desktop-app-menu-zoom-actions {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+}
+.desktop-app-menu-zoom-btn {
+    min-width: 26px;
+    height: 22px;
+    padding: 0 6px;
+    border: 1px solid var(--border);
+    border-radius: 5px;
+    background: var(--surface);
+    color: var(--text-main);
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1;
+    cursor: pointer;
+    transition: background 0.12s ease, color 0.12s ease, border-color 0.12s ease;
+}
+.desktop-app-menu-zoom-btn:hover {
+    background: var(--bg-hover);
+    border-color: var(--border);
+    color: var(--text-main);
 }
 .desktop-app-menu-item[disabled] {
     color: #94a3b8;
@@ -247,24 +295,39 @@ body.dark-mode .desktop-window-drag-region {
     background: #0f172a;
     border-bottom: 1px solid rgba(255, 255, 255, 0.08);
 }
-body.dark-mode .desktop-app-menu-trigger {
+body.dark-mode .desktop-app-menu-trigger,
+body.dark-mode .desktop-app-menu-trigger.btn-secondary {
     background: transparent;
-    border-color: transparent;
-    color: #94a3b8;
+    color: var(--text-muted);
 }
 body.dark-mode .desktop-app-menu-trigger:hover,
-body.dark-mode .desktop-app-menu-trigger.is-open {
-    background: rgba(30, 41, 59, 0.75);
-    border-color: rgba(255, 255, 255, 0.1);
-    box-shadow: 0 1px 4px rgba(0, 0, 0, 0.2);
-    color: #f1f5f9;
+body.dark-mode .desktop-app-menu-trigger.btn-secondary:hover,
+body.dark-mode .desktop-app-menu-trigger.is-open,
+body.dark-mode .desktop-app-menu-trigger.btn-secondary.is-open {
+    background: var(--bg-hover);
+    color: var(--text-main);
+}
+body.dark-mode .desktop-app-menu-trigger.has-update::after {
+    box-shadow: 0 0 0 1.5px var(--bg-side);
 }
 body.dark-mode .desktop-app-brand-name {
-    color: #cbd5e1;
+    color: var(--text-main);
 }
-body.dark-mode .desktop-app-menu-trigger:hover .desktop-app-brand-name,
-body.dark-mode .desktop-app-menu-trigger.is-open .desktop-app-brand-name {
-    color: #ffffff;
+body.dark-mode .desktop-app-menu-item.is-danger:hover {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 14%, transparent);
+}
+body.dark-mode .desktop-app-menu-zoom-label {
+    color: var(--text-main);
+}
+body.dark-mode .desktop-app-menu-zoom-btn {
+    background: var(--surface);
+    border-color: var(--border);
+    color: var(--text-main);
+}
+body.dark-mode .desktop-app-menu-zoom-btn:hover {
+    background: var(--bg-hover);
+    color: var(--text-main);
 }
 body.dark-mode .desktop-app-menu-popover {
     background: rgba(15, 23, 42, 0.96);

@@ -95,7 +95,14 @@
         if (policy.maxSteps) items.push({ label: '步数上限', value: `最多 ${policy.maxSteps} 步` });
         if (policy.maxTokenBudget) items.push({ label: 'Token 预算', value: `${Number(policy.maxTokenBudget).toLocaleString('zh-CN')}` });
         if (policy.timeoutMs) items.push({ label: '执行超时', value: `${Math.round(Number(policy.timeoutMs) / 60000)} 分钟` });
-        if (policy.toolPolicy) items.push({ label: '工具策略', value: policy.toolPolicy === 'builtin_only' ? '仅内置能力' : policy.toolPolicy });
+        if (policy.toolPolicy) {
+            const tools = policy.toolAllowlist || [];
+            const value = !tools.length ? '仅内置能力'
+                : tools.every(name => name.startsWith('mcp.0.browser.')) ? '仅本机单站点浏览器'
+                    : tools.every(name => name.startsWith('mcp.0.blender.')) ? '仅本机 Blender'
+                        : tools.every(name => name.startsWith('mcp.0.workspace.')) ? '仅本机代码工作区' : '仅指定工具';
+            items.push({ label: '工具策略', value });
+        }
         if (!items.length) items.push({ label: '运行模式', value: '受控执行' });
         items.forEach(it => {
             const card = make('div', 'chat-task-draft-policy-card');
@@ -253,6 +260,8 @@
             const existing = await request(`/agents/task-drafts?sessionId=${encodeURIComponent(payload.sessionId || '')}`);
             const reusable = (Array.isArray(existing) ? existing : []).find(item => (
                 item.goal === payload.goal && ['needs_clarification', 'ready_for_review', 'approved'].includes(item.status)
+                && (!payload.workspaceProjectId || item.plan?.workspaceTarget?.projectId === payload.workspaceProjectId
+                    && item.plan.workspaceTarget.activationId === options.workspaceActivationId)
             ));
             if (reusable) {
                 open(reusable, options);
@@ -403,16 +412,24 @@
             if (titleNode) titleNode.innerText = data.title;
         }
         try {
-            await createAndOpen({
-                sessionId: String(currentSessionId),
+            const sessionId = String(currentSessionId);
+            const desktop = window.pivotDesktop;
+            const local = /^@workspace\s+\S/.test(goal) && desktop?.getLocalAuthorizationStatus ? await desktop.getLocalAuthorizationStatus() : null;
+            if (local && !local.grants?.local_workspace?.projectId) throw new Error('请在代码工作区选择当前项目并同步。');
+            if (String(currentSessionId) !== sessionId) return false;
+            const created = await createAndOpen({
+                sessionId, ...(local ? { workspaceProjectId: local.grants.local_workspace.projectId } : {}),
                 goal,
                 modelId: document.getElementById('model-selector')?.value || ''
             }, {
+                workspaceActivationId: local?.grants.local_workspace.activationId,
                 opener: options.opener || document.activeElement,
                 onRunCreated: (draft) => {
-                    mountInitialTaskMessage(draft, { clearInput: options.clearInput, sessionId: currentSessionId });
+                    mountInitialTaskMessage(draft, { clearInput: options.clearInput, sessionId });
+                    window.Pivot.moduleApi('chat.workspaceStatus')?.bound?.(sessionId, draft?.plan?.workspaceTarget);
                 }
             });
+            if (local) window.Pivot.moduleApi('chat.workspaceStatus')?.bound?.(sessionId, created?.plan?.workspaceTarget);
             return true;
         } catch (error) {
             showToast(error.message || '创建任务草案失败。', 'error');

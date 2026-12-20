@@ -35,9 +35,30 @@ function tableFacts(text, line, facts) {
     }
 }
 
+// 非语法树语言仅提供声明与本地引用线索，显式标明部分分析。
+function nativeFacts(file, text, facts) {
+    facts.partial = true;
+    const rows = text.split('\n');
+    for (let index = 0; index < rows.length && facts.symbols.length + facts.imports.length < 1000; index++) {
+        const row = rows[index].trim().slice(0, 1000), line = index + 1;
+        if (!row || /^(?:\/\/|\/\*|\*|#(?!include))/.test(row)) continue;
+        const type = /\b(class|record|enum|struct|interface|trait|namespace|type|mod)\s+([A-Za-z_]\w*)/.exec(row);
+        const fn = /\b(?:func(?:\s+\([^)]*\))?|fn)\s+([A-Za-z_]\w*)\s*[(<[]/.exec(row);
+        const method = !/\.(?:rs|go)$/i.test(file) && !/^(?:return|throw|new|if|while|switch|for)\b/.test(row)
+            && /\b[\w<>:*]+\s+[*&]?([A-Za-z_]\w*)\s*\([^;]*\)\s*(?:const\s*)?(?:throws\s+\w+\s*)?(?:\{|=>|$)/.exec(row);
+        const name = type?.[2] || fn?.[1] || method?.[1];
+        if (name && name.length <= 160) facts.symbols.push({ name, kind: type?.[1] || 'function', line, column: rows[index].indexOf(name) + 1 });
+        const include = /^#include\s*"([\w./-]+)"/.exec(row);
+        if (include) facts.imports.push({ spec: include[1], line });
+        if (/\.rs$/i.test(file) && type?.[1] === 'mod' && row.endsWith(';')) facts.imports.push({ spec: name + '.rs', line });
+    }
+    return facts;
+}
+
 function extractProjectFacts(root, file, text) {
     const absolute = path.join(root, file);
     const facts = { symbols: [], imports: [], calls: [], endpoints: [], mounts: [], tables: [] };
+    if (/\.(?:java|cs|go|rs|c|cc|cpp|cxx|h|hpp|hh|hxx)$/i.test(file)) return nativeFacts(file, text, facts);
     if (/\.sql$/i.test(file)) {
         tableFacts(text, 1, facts);
         return facts;

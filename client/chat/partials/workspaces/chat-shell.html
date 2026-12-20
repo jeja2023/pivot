@@ -72,6 +72,14 @@
             </div>
             <div class="sidebar-session-section-label">最近会话</div>
             <div id="session-list" class="session-list"></div>
+            <details id="chat-project-sidebar" class="chat-project-sidebar" hidden>
+                <summary>项目</summary>
+                <div class="chat-project-sidebar-body">
+                    <strong id="chat-project-sidebar-name"></strong>
+                    <div id="chat-project-links"></div>
+                    <button type="button" class="btn-secondary" data-chat-project-action="manage">项目管理</button>
+                </div>
+            </details>
             <div class="sidebar-footer hidden" aria-hidden="true" style="display: none !important;">
                 <div class="footer-row">
                     <div class="footer-user" id="user-info-box">
@@ -201,6 +209,16 @@
                     </div>
                 </div>
             </header>
+            <div id="chat-project-status" class="chat-project-status" hidden aria-label="当前代码项目状态">
+                <div class="chat-project-status-main"><span>项目</span><strong data-chat-project-name></strong><small data-chat-project-detail></small></div>
+                <div class="chat-project-status-actions">
+                    <select class="form-input" aria-label="对话工作树" data-chat-tree hidden></select>
+                    <button type="button" class="btn-secondary" data-chat-project-action="diff">查看差异</button>
+                    <button type="button" class="btn-secondary" data-chat-project-action="editor" data-editor="vscode">用 VS Code 打开</button>
+                    <button type="button" class="btn-secondary" data-chat-project-action="editor" data-editor="cursor">用 Cursor 打开</button>
+                    <button type="button" class="btn-secondary" data-chat-project-action="manage">项目管理</button>
+                </div>
+            </div>
             <div id="chat-in-session-search" class="chat-in-session-search" role="search" aria-label="会话内查找" hidden>
                 <span class="chat-in-session-search-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
@@ -253,6 +271,9 @@
                     <button type="button" class="btn-secondary chat-scene-chip" data-scene-prompt="请先为以下主题起草清晰的结构大纲和每部分重点，待我确认后再展开正文：\n">起草大纲</button>
                     <button type="button" class="btn-secondary chat-scene-chip chat-scene-chip-mention" data-scene-action="mention">查资料 @</button>
                 </div>
+                <div id="chat-task-approval-dock" class="chat-task-approval-dock" aria-label="待处理的操作授权" hidden></div>
+                <div id="chat-continuity-bar" class="chat-send-queue-bar chat-continuity-dock" aria-label="草稿同步和回答状态" hidden></div>
+                <div id="chat-send-queue-bar" class="chat-send-queue-bar chat-continuity-dock" aria-label="待发送队列" hidden></div>
                 <div class="input-wrapper">
                     <button type="button" id="chat-scroll-bottom-btn" class="btn-secondary chat-scroll-bottom-btn" title="回到最新回复" aria-label="回到最新回复" hidden>
                         <span class="chat-scroll-bottom-dot" aria-hidden="true"></span>
@@ -265,8 +286,6 @@
                             <button type="button" id="chat-quote-bar-clear" class="btn-secondary btn-xs" aria-label="取消引用">取消引用</button>
                         </div>
                         <div id="chat-mention-chips" class="chat-mention-chips" aria-label="本轮已选引用" hidden></div>
-                        <div id="chat-send-queue-bar" class="chat-send-queue-bar" aria-label="待发送队列" hidden></div>
-                        <div id="chat-continuity-bar" class="chat-send-queue-bar" aria-label="草稿同步和回答状态" hidden></div>
                     </div>
                     <!-- 附件预览区域 -->
                     <div id="attachment-preview" class="attachment-preview hidden"></div>

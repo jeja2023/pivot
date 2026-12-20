@@ -17,7 +17,7 @@ function checkReceipt(action, input, output, ok, item) {
         && result.timedOut === false && result.phase === (action === 'workspace.install' ? 'install' : 'test')
         && IMAGE_PATTERN.test(result.image || '') && /^[a-f0-9]{64}$/.test(result.sourceDigest || '');
     return {
-        request, passed, exitCode: Number.isInteger(result.exitCode) ? result.exitCode : null,
+        request, passed, activationId: output.workspaceActivationId || '', exitCode: Number.isInteger(result.exitCode) ? result.exitCode : null,
         durationMs: result.durationMs, sourceDigest: result.sourceDigest, image: result.image,
         evidenceId: item.evidenceId, sourceRunId: item.sourceRunId,
         ...(!passed ? { diagnostic: result.diagnostic || { kind: 'unconfirmed', hint: '未取得有效回执，请检查授权和执行环境。' } } : {})
@@ -35,8 +35,9 @@ function verifyWorkspaceChecks(observations, runId) {
         const name = input.worktreeName || input.worktree_name || input.name || output.worktreeName;
         if (!name || (action === 'workspace.git_diff' && input.base)) continue;
         const device = output.workspaceDeviceId || input.deviceId || input.device_id || '';
-        const key = JSON.stringify([device, name]);
-        const tree = trees.get(key) || { device, worktreeName: name, checks: new Map(), files: new Set(), generation: 0 };
+        const projectId = output.workspaceProjectId || '';
+        const key = JSON.stringify([device, projectId, name]);
+        const tree = trees.get(key) || { device, projectId, worktreeName: name, checks: new Map(), files: new Set(), generation: 0 };
         const ok = !item.error && !item.output?.isError && (!item.status || ['completed', 'success'].includes(item.status))
             && output.action === action && output.worktreeName === name && (!input.deviceId || input.deviceId === device);
         if (action === 'workspace.git_worktree') {
@@ -56,14 +57,24 @@ function verifyWorkspaceChecks(observations, runId) {
         }
         if (action === 'workspace.git_diff') {
             if (ok && typeof output.diff === 'string' && output.diff.trim() && /^[a-f0-9]{64}$/.test(output.sourceDigest || '')) {
+                // 人工保存后先查看新差异，再在同版复测，最后再次核对差异。单次查看不能替代修改回执。
+                if (tree.confirmed && tree.sourceDigest !== output.sourceDigest && Array.isArray(output.project?.files)
+                    && output.project.files.length && (!runId || !item.sourceRunId || item.sourceRunId === runId)) {
+                    tree.pendingSource = output.sourceDigest;
+                } else tree.pendingSource = null;
                 tree.diff = { sourceDigest: output.sourceDigest, digest: createHash('sha256').update(output.diff).digest('hex'),
                     evidenceId: item.evidenceId, sourceRunId: item.sourceRunId, branch: output.workspace?.branch, head: output.workspace?.head,
                     clean: output.workspace?.dirty === false, primaryHead: output.project?.primaryHead, primaryBranch: output.project?.primaryBranch,
                     baseline: output.project?.baseline };
                 tree.manifest = output.project?.files;
+                tree.requiredTest = output.project?.requiredTest;
+                tree.activationId = output.workspaceActivationId || '';
                 tree.changes = output.project?.changes;
                 tree.steps ||= output.project?.plan?.steps;
-            } else tree.diff = null;
+            } else {
+                tree.diff = null;
+                tree.pendingSource = null;
+            }
             continue;
         }
         if (action === 'workspace.git_worktree_remove') {
@@ -74,6 +85,7 @@ function verifyWorkspaceChecks(observations, runId) {
         if (['workspace.patch', 'workspace.git_sync', 'workspace.git_resolve'].includes(action)) {
             tree.generation++;
             tree.diff = null;
+            tree.pendingSource = null;
             tree.manifest = null;
             tree.steps ||= output.plan?.steps;
             if (action === 'workspace.git_sync') tree.commit = output.workspace?.head;
@@ -92,6 +104,14 @@ function verifyWorkspaceChecks(observations, runId) {
             tree.install = receipt;
             continue;
         }
+        if (receipt.passed && tree.pendingSource && receipt.sourceDigest === tree.pendingSource
+            && (!runId || !item.sourceRunId || item.sourceRunId === runId)) {
+            tree.generation++;
+            tree.sourceDigest = tree.pendingSource;
+            tree.pendingSource = null;
+            tree.diff = null;
+            tree.externalEdits = true;
+        }
         if (tree.install && receipt.passed && Array.isArray(output.result.installations) && output.result.installations.some(entry =>
             entry.command === tree.install.request.command && entry.exitCode === 0)) tree.install = null;
         const command = JSON.stringify(receipt.request);
@@ -104,28 +124,50 @@ function verifyWorkspaceChecks(observations, runId) {
         const gaps = [];
         const latest = tree.diff?.sourceDigest || checks.at(-1)?.sourceDigest;
         const stale = record => runId && record?.sourceRunId && record.sourceRunId !== runId;
-        if (tree.invalid || tree.removed || tree.confirmed === false) gaps.push('请核对工作树和修改回执');
-        if (tree.sourceDigest && tree.diff && tree.sourceDigest !== tree.diff.sourceDigest) gaps.push('当前差异与最后一次修改的内容不一致，请检查并发修改');
+        if (tree.invalid) gaps.push('原检查命令或参数已不受支持，请保留工作树并重新制定测试计划。');
+        if (tree.removed || tree.confirmed === false) gaps.push('请核对工作树和修改回执');
+        if (tree.sourceDigest && tree.diff && tree.sourceDigest !== tree.diff.sourceDigest) gaps.push('当前差异与最后一次修改的内容不一致，请核对人工修改，原样复测后再次查看 git_diff');
         if (tree.install && !tree.install.passed) gaps.push('离线依赖安装未通过');
-        const modified = Boolean(tree.generation || tree.commit || tree.steps);
+        // 从已提交工作树复测时可能没有本轮补丁，仍要按当前差异执行独立审查。
+        const modified = Boolean(tree.generation || tree.commit || tree.steps || checks.length && tree.manifest?.length);
         if (modified && !checks.length) gaps.push('修改后尚未运行 workspace.test');
         if (modified && (!tree.diff || stale(tree.diff))) gaps.push('需查看当前工作树的 git_diff');
+        if (modified && tree.requiredTest && !checks.some(check => check.passed && check.request.command === tree.requiredTest
+            && check.generation === tree.generation && check.sourceDigest === latest && !stale(check))) {
+            gaps.push('请执行当前项目的必测命令 ' + tree.requiredTest);
+        }
         const files = Array.isArray(tree.manifest) ? tree.manifest : [...tree.files];
+        if (modified && files.some(file => !/\.(?:md|txt)$/i.test(file))) {
+            const active = checks.filter(check => check.passed && check.generation === tree.generation
+                && check.sourceDigest === latest && !stale(check)).map(check => check.request);
+            if (active.length && active.every(request => request.command === 'npm_run' && ['lint', 'typecheck', 'build', 'check'].includes(request.args[0]))) {
+                gaps.push('仅有静态检查，需补充运行相关功能测试');
+            }
+        }
         const steps = (tree.steps || []).map(step => {
             const pending = step.paths.filter(file => !files.includes(file));
             if (pending.length) gaps.push('步骤“' + step.title + '”尚缺变更 ' + pending.join('、'));
-            if (step.check && !tree.checks.has(JSON.stringify(normalizeCheckCommand('workspace.test', step.check)))) {
-                gaps.push('步骤“' + step.title + '”尚缺检查 ' + commandLabel(step.check));
+            if (step.check) {
+                // 已登记工作树可能保留旧版检查计划，不能跳过失效步骤或自动替换已批准的命令。
+                try {
+                    const request = normalizeCheckCommand('workspace.test', step.check);
+                    if (!tree.checks.has(JSON.stringify(request))) gaps.push('步骤“' + step.title + '”尚缺检查 ' + commandLabel(request));
+                } catch (error) {
+                    if (error.code !== 'LOCAL_WORKSPACE_TEST_COMMAND_DENIED') throw error;
+                    tree.invalid = true;
+                    gaps.push('步骤“' + step.title + '”的检查已不受支持，请保留工作树并重新制定测试计划。');
+                }
             }
             return { title: step.title, paths: step.paths, pending };
         });
         for (const check of checks) {
             const label = commandLabel(check.request);
+            if (tree.diff && check.activationId !== tree.activationId) gaps.push('项目授权或检查配置已变化，请在当前项目重新执行 ' + label);
             if (!check.passed) gaps.push(label + ' 未通过，' + check.diagnostic.hint);
             else if (check.generation !== tree.generation || check.sourceDigest !== latest || stale(check)) gaps.push('代码或运行已变化，需重跑 ' + label);
         }
-        return { device: tree.device, worktreeName: tree.worktreeName, files: files.slice(0, 256), steps, modified, commit: tree.commit,
-            changes: tree.changes?.slice(0, 256), checks, diff: tree.diff, install: tree.install,
+        return { device: tree.device, ...(tree.projectId ? { projectId: tree.projectId } : {}), worktreeName: tree.worktreeName, files: files.slice(0, 256), steps, modified, commit: tree.commit,
+            changes: tree.changes?.slice(0, 256), checks, diff: tree.diff, install: tree.install, externalEdits: Boolean(tree.externalEdits),
             passed: !gaps.length, gaps, blocked: Boolean(tree.invalid || tree.removed || tree.install && !tree.install.passed
                 || checks.some(check => ['dependency', 'database', 'unconfirmed'].includes(check.diagnostic?.kind))) };
     });
@@ -142,8 +184,10 @@ function reviewedMerge(verification, input = {}) {
         throw Object.assign(new Error('合并需要同一设备上已提交、同步、测试和独立审查的干净工作树，请核对 git_diff。'),
             { code: 'AGENT_WORKSPACE_DELIVERY_INVALID', status: 409 });
     }
-    const { device: id, worktreeName, diff } = candidates[0];
-    return { device: id, worktreeName, head: diff.head, primaryHead: diff.primaryHead, primaryBranch: diff.primaryBranch,
+    const { device: id, projectId, worktreeName, diff, checks } = candidates[0];
+    const activationId = checks[0].activationId;
+    return { device: id, ...(projectId ? { projectId } : {}), ...(activationId ? { activationId } : {}),
+        worktreeName, head: diff.head, primaryHead: diff.primaryHead, primaryBranch: diff.primaryBranch,
         sourceDigest: diff.sourceDigest, diffDigest: diff.digest };
 }
 
@@ -154,6 +198,7 @@ function workspaceDelivery(answer, verification, observations = []) {
     const previews = [];
     for (const tree of trees) {
         lines.push('工作树 ' + tree.worktreeName + (tree.passed ? '，检查通过' : '，尚未通过检查'));
+        if (tree.externalEdits) lines.push('工作树在工具修改后发生了外部编辑，已按新版本重新核对检查记录。');
         if (tree.review) lines.push(tree.review.passed ? '独立审查通过，' + tree.review.summary : '独立审查未通过');
         if (tree.steps?.length) lines.push(...tree.steps.map(step => step.title + '，' + (step.pending.length ? '待补齐 ' + step.pending.join('、') : '已修改 ' + step.paths.join('、'))));
         if (tree.changes?.length) {
@@ -169,7 +214,7 @@ function workspaceDelivery(answer, verification, observations = []) {
             lines.push('代码差异 SHA-256 ' + tree.diff.digest + '（详见 git_diff 工具记录）');
             // 只展示与核验摘要一致的原始差异，模型窗口截断时保留受控记录引用。
             const output = observations.map(item => item.output?.structuredContent || item.output).find(value =>
-                value?.action === 'workspace.git_diff' && value.sourceDigest === tree.diff.sourceDigest
+                value?.action === 'workspace.git_diff' && (value.workspaceProjectId || '') === (tree.projectId || '') && value.sourceDigest === tree.diff.sourceDigest
                 && typeof value.diff === 'string' && createHash('sha256').update(value.diff).digest('hex') === tree.diff.digest);
             if (output && previews.length < 3) {
                 const text = require('./diagnostic-redaction').redactDiagnostic(output.diff.slice(0, 4000));

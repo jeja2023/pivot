@@ -865,8 +865,8 @@
 }
 
 .input-wrapper:focus-within {
-    border-color: var(--primary);
-    box-shadow: var(--shadow-md), 0 0 0 3px color-mix(in srgb, var(--primary) 16%, transparent);
+    border-color: color-mix(in srgb, var(--text-main) 22%, var(--border));
+    box-shadow: var(--shadow-md);
 }
 
 .attachment-preview {
@@ -2831,44 +2831,29 @@
 }
 
 .chat-workspace-view .input-wrapper:hover {
-    background:
-        linear-gradient(var(--surface), var(--surface)) padding-box,
-        linear-gradient(
-            135deg,
-            color-mix(in srgb, var(--primary) 42%, var(--border)) 0%,
-            color-mix(in srgb, var(--chart-blue) 34%, var(--border)) 50%,
-            color-mix(in srgb, var(--primary) 38%, var(--border)) 100%
-        ) border-box;
-    box-shadow:
-        0 10px 28px -10px color-mix(in srgb, var(--text-main) 14%, transparent),
-        0 3px 10px -2px color-mix(in srgb, var(--primary) 12%, transparent);
+    border-color: color-mix(in srgb, var(--text-main) 20%, var(--border));
+    background: var(--surface);
+    box-shadow: 0 10px 28px -10px color-mix(in srgb, var(--text-main) 14%, transparent);
 }
 
 .chat-workspace-view .input-wrapper:focus-within {
-    border-color: transparent;
-    background:
-        linear-gradient(var(--surface), var(--surface)) padding-box,
-        linear-gradient(
-            120deg,
-            var(--primary) 0%,
-            var(--chart-blue) 50%,
-            var(--success) 100%
-        ) border-box;
+    border-color: color-mix(in srgb, var(--text-main) 28%, var(--border));
+    background: var(--surface);
     box-shadow:
-        0 12px 32px -10px color-mix(in srgb, var(--primary) 24%, transparent),
-        0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent);
+        0 12px 30px -10px color-mix(in srgb, var(--text-main) 16%, transparent),
+        0 0 0 2px color-mix(in srgb, var(--border) 60%, transparent);
 }
 
-/* 大模型生成中：渐变流光描边循环流动 + 柔和呼吸光晕 */
+/* 大模型生成中：描边流光与呼吸光晕随状态文字颜色联动（生成回复=绿色，深度思考=蓝色） */
 .chat-workspace-view .input-wrapper.is-generating {
+    --chat-composer-glow-color: var(--primary);
     border-color: transparent;
     background:
         linear-gradient(var(--surface), var(--surface)) padding-box,
         linear-gradient(
             120deg,
             var(--primary) 0%,
-            var(--chart-blue) 34%,
-            var(--success) 68%,
+            var(--success) 48%,
             var(--primary) 100%
         ) border-box;
     background-size: 100% 100%, 260% 260%;
@@ -2878,12 +2863,13 @@
 }
 
 .chat-workspace-view .input-wrapper.is-generating.is-thinking {
+    --chat-composer-glow-color: var(--chart-blue);
     background:
         linear-gradient(var(--surface), var(--surface)) padding-box,
         linear-gradient(
             120deg,
             var(--chart-blue) 0%,
-            var(--primary) 45%,
+            color-mix(in srgb, var(--chart-blue) 62%, var(--surface)) 48%,
             var(--chart-blue) 100%
         ) border-box;
     background-size: 100% 100%, 260% 260%;
@@ -2898,13 +2884,14 @@
 @keyframes chatComposerGlowPulse {
     0%, 100% {
         box-shadow:
-            0 10px 28px -10px color-mix(in srgb, var(--primary) 24%, transparent),
-            0 0 0 2px color-mix(in srgb, var(--primary) 14%, transparent);
+            0 8px 20px -10px color-mix(in srgb, var(--chat-composer-glow-color, var(--primary)) 24%, transparent),
+            0 0 0 1px color-mix(in srgb, var(--chat-composer-glow-color, var(--primary)) 20%, transparent);
     }
     50% {
         box-shadow:
-            0 14px 34px -8px color-mix(in srgb, var(--chart-blue) 28%, transparent),
-            0 0 0 4px color-mix(in srgb, var(--primary) 20%, transparent);
+            0 16px 40px -6px color-mix(in srgb, var(--chat-composer-glow-color, var(--primary)) 48%, transparent),
+            0 0 22px 3px color-mix(in srgb, var(--chat-composer-glow-color, var(--primary)) 32%, transparent),
+            0 0 0 5px color-mix(in srgb, var(--chat-composer-glow-color, var(--primary)) 28%, transparent);
     }
 }
 

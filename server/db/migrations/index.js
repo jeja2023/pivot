@@ -240,7 +240,8 @@ const migrationModules = [
     require('./workflow-publication-history'),
     require('./regulation-search-filters'),
     require('./transcription-recovery'),
-    require('./decision-history-retirement')
+    require('./decision-history-retirement'),
+    require('./workspace-project-bindings')
 ];
 
 module.exports = migrationModules

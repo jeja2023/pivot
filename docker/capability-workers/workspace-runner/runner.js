@@ -3,11 +3,13 @@
 
 const fs = require('node:fs');
 const { spawn } = require('node:child_process');
-const { normalizeCheckCommand } = require('./workspace-check-commands');
+const { runToolchain } = require('./toolchains');
+const { TOOLCHAIN_TESTS, normalizeCheckCommand } = require('./workspace-check-commands');
 const { diagnose, sanitize } = require('./diagnostics');
 
 const root = '/work/project';
 const started = Date.now();
+const budgetMs = 105000;
 const env = {
     PATH: process.env.PATH, HOME: '/tmp', CI: 'true', LANG: 'C.UTF-8', NODE_ENV: 'test',
     PIVOT_CHROMIUM_PATH: '/usr/bin/chromium', PLAYWRIGHT_SKIP_BROWSER_DOWNLOAD: '1',
@@ -17,7 +19,7 @@ const env = {
 };
 
 function run(program, args) {
-    const remaining = 105000 - (Date.now() - started);
+    const remaining = budgetMs - (Date.now() - started);
     if (remaining < 1) return Promise.resolve({ exitCode: null, timedOut: true, raw: '' });
     return new Promise(resolve => {
         const child = spawn(program, args, { cwd: root, env, detached: true, shell: false, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -54,9 +56,10 @@ function install(command) {
 
 async function database() {
     const data = '/work/pgdata';
+    const options = '-k /work -h 127.0.0.1 -c shared_buffers=16MB -c max_connections=24';
     for (const [name, args] of [
         ['initdb', ['-D', data, '-U', 'postgres', '--no-locale', '-E', 'UTF8', '-A', 'trust', '--no-sync']],
-        ['pg_ctl', ['-D', data, '-l', '/work/postgres.log', '-o', '-k /work -h 127.0.0.1 -c shared_buffers=16MB -c max_connections=24', '-w', 'start']],
+        ['pg_ctl', ['-D', data, '-l', '/work/postgres.log', '-o', options, '-w', 'start']],
         ['createdb', ['-h', '127.0.0.1', '-U', 'postgres', 'pivot_test']]
     ]) {
         const result = await run(name, args);
@@ -68,6 +71,7 @@ async function database() {
 }
 
 function test({ command, args }) {
+    if (TOOLCHAIN_TESTS.includes(command)) return runToolchain(command, run, env, root);
     if (command === 'npm_test') return run('npm', ['test']);
     if (command === 'npm_run') return run('npm', ['run', args[0]]);
     if (command === 'node_test') return run('node', ['--test', ...args]);
@@ -92,10 +96,10 @@ async function main() {
     const installations = [];
     const finish = (phase, result) => {
         const { raw, timedOut, exitCode } = result;
-        const empty = exitCode === 0 && phase === 'test' && (/(?:^|\n)(?:#|ℹ) (?:tests|pass) 0\s*(?:\n|$)/m.test(raw)
-            || (input.command === 'playwright_test' && !/\b[1-9]\d* passed\b/.test(raw)));
-        const passed = exitCode === 0 && !timedOut && !empty;
         const clean = sanitize(raw).trim();
+        const empty = result.empty || exitCode === 0 && phase === 'test' && (/(?:^|\n)(?:#|ℹ) (?:tests|pass) 0\s*(?:\n|$)/m.test(clean)
+            || (input.command === 'playwright_test' && !/\b[1-9]\d* passed\b/.test(clean)));
+        const passed = exitCode === 0 && !timedOut && !empty;
         const output = clean.length <= 5000 ? clean : clean.slice(0, 1200) + '\n…\n' + clean.slice(-3700);
         process.stdout.write(JSON.stringify({
             version: 2, ...input, phase, installations, passed, exitCode, timedOut,
@@ -107,7 +111,7 @@ async function main() {
     fs.cpSync('/workspace', root, { recursive: true });
     const python = input.command === 'python_pytest';
     const exists = name => fs.existsSync(root + '/' + name);
-    const dependency = python ? (exists('requirements.txt') ? 'pip_requirements' : null)
+    const dependency = TOOLCHAIN_TESTS.includes(input.command) ? null : python ? (exists('requirements.txt') ? 'pip_requirements' : null)
         : exists('package-lock.json') || exists('npm-shrinkwrap.json') ? 'npm_ci' : exists('package.json') ? 'npm_install' : null;
     const onlyInstall = request.action === 'workspace.install';
     if (onlyInstall || dependency) {

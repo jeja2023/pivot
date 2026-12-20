@@ -73,6 +73,27 @@ function stripVersionUpdateSections(markdown) {
     return kept.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd();
 }
 
+function stripInlineVersionReferences(markdown) {
+    return String(markdown || '')
+        .replace(/[（(]\s*v\d+\.\d+(?:\.\d+)?\s*[)）]/gi, '')
+        .replace(/从\s*v\d+\.\d+(?:\.\d+)?\s*或更早版本升级后[，,、\s]*/gi, '升级后，')
+        .replace(/从\s*v\d+\.\d+(?:\.\d+)?\s*起[，,、\s]*/gi, '')
+        .replace(/\bv\d+\.\d+(?:\.\d+)?\s*起[，,、\s]*/gi, '')
+        .replace(/\bv\d+\.\d+(?:\.\d+)?\s+/gi, '');
+}
+
+function parseTableCells(line) {
+    const trimmed = String(line || '').trim().replace(/^\|/, '').replace(/\|$/, '');
+    return trimmed.split('|').map(cell => cell.trim());
+}
+
+function isTableSeparatorLine(line) {
+    const trimmed = String(line || '').trim();
+    if (!trimmed.includes('|')) return false;
+    const cells = parseTableCells(trimmed);
+    return cells.length > 0 && cells.every(cell => /^:?-{3,}:?$/.test(cell));
+}
+
 function renderMarkdown(markdown) {
     const lines = String(markdown || '').replace(/\r\n/g, '\n').split('\n');
     const chunks = [];
@@ -86,7 +107,8 @@ function renderMarkdown(markdown) {
         state.codeLang = '';
     };
 
-    for (const rawLine of lines) {
+    for (let i = 0; i < lines.length; i += 1) {
+        const rawLine = lines[i];
         const line = rawLine.replace(/\s+$/g, '');
         const trimmed = line.trim();
 
@@ -109,6 +131,24 @@ function renderMarkdown(markdown) {
 
         if (!trimmed) {
             closeList(state, chunks);
+            continue;
+        }
+
+        if (trimmed.startsWith('|') && i + 1 < lines.length && isTableSeparatorLine(lines[i + 1])) {
+            closeList(state, chunks);
+            const headers = parseTableCells(trimmed);
+            const rows = [];
+            i += 2;
+            while (i < lines.length && lines[i].trim().startsWith('|')) {
+                rows.push(parseTableCells(lines[i]));
+                i += 1;
+            }
+            i -= 1;
+            const thead = `<thead><tr>${headers.map(cell => `<th>${renderInline(cell)}</th>`).join('')}</tr></thead>`;
+            const tbody = rows.length
+                ? `<tbody>${rows.map(row => `<tr>${headers.map((_, colIdx) => `<td>${renderInline(row[colIdx] || '')}</td>`).join('')}</tr>`).join('')}</tbody>`
+                : '';
+            chunks.push(`<div class="manual-table-wrap"><table>${thead}${tbody}</table></div>`);
             continue;
         }
 
@@ -144,7 +184,7 @@ function renderMarkdown(markdown) {
 }
 
 function renderManualHtml(markdown, { nonce = '', embedded = false } = {}) {
-    const body = renderMarkdown(stripVersionUpdateSections(markdown));
+    const body = renderMarkdown(stripInlineVersionReferences(stripVersionUpdateSections(markdown)));
     const safeNonce = escapeHtml(nonce || '');
     const topbarHtml = embedded ? '' : `        <header class="manual-topbar">
             <div class="manual-brand">
@@ -185,6 +225,12 @@ function renderManualHtml(markdown, { nonce = '', embedded = false } = {}) {
         pre code { padding: 0; background: transparent; color: inherit; }
         a { color: #047857; text-decoration: none; }
         a:hover { text-decoration: underline; }
+        .manual-table-wrap { margin: 14px 0 18px; overflow-x: auto; border: 1px solid var(--border); border-radius: 8px; }
+        table { width: 100%; border-collapse: collapse; font-size: 14px; line-height: 1.55; background: #fff; }
+        th, td { padding: 10px 12px; border-bottom: 1px solid #eef2f7; text-align: left; vertical-align: top; }
+        th { background: #f8fafc; color: var(--text); font-weight: 700; white-space: nowrap; }
+        tbody tr:last-child td { border-bottom: 0; }
+        tbody tr:hover td { background: #f8fafc; }
         body.manual-embedded { background: #fff; }
         body.manual-embedded main { width: 100%; min-height: 100vh; margin: 0; padding: 24px 32px 44px; border: 0; border-radius: 0; box-shadow: none; }
         body.manual-embedded h1 { font-size: 26px; }

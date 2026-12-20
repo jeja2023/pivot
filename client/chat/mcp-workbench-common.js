@@ -179,6 +179,15 @@ const mcpSourceActionCards = [
         action: 'local-auth'
     },
     {
+        type: 'local_blender',
+        title: '授权 Blender',
+        badge: '待授权',
+        description: '检查本机场景副本、按参数建模、渲染或导出新文件。',
+        statusText: '逐次确认，禁止外部脚本',
+        actionLabel: '授权',
+        action: 'local-auth'
+    },
+    {
         type: 'local_desktop_control',
         title: '授权原生桌面应用控制',
         badge: '待授权',
@@ -198,6 +207,7 @@ const MCP_CARD_METADATA = {
     local_report_dir: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '中风险', workflowAvailability: '仅当前设备在线' },
     local_browser: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '高风险', workflowAvailability: '仅当前设备在线且需本机确认' },
     local_workspace: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '高风险', workflowAvailability: '仅当前设备在线且需本机确认' },
+    local_blender: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '高风险', workflowAvailability: '仅当前设备在线且需本机确认' },
     local_desktop_control: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '高风险', workflowAvailability: '仅当前设备在线且需本机确认' },
     external: { executionLocation: '外部服务', ownerScope: '个人/全局', riskLevel: '中风险', workflowAvailability: '按服务策略' },
     im: { executionLocation: '外部服务', ownerScope: '个人/全局', riskLevel: '中风险', workflowAvailability: '可用于工作流' },
@@ -467,6 +477,22 @@ Object.assign(mcpToolDisplayMap, {
         description: '截取当前设备授权浏览器的页面，回传前会在本机请求确认。',
         prompt: '请在我确认后截取已授权页面当前画面。'
     },
+    'browser.start': { title: '开启单站点浏览器会话', description: '在当前设备建立单站点隔离会话。', prompt: '请开启已授权站点的独立浏览器会话。' },
+    'browser.fill': { title: '填写网页普通字段', description: '填写非敏感网页字段，可能触发自动保存。', prompt: '请在确认后填写网页中的普通字段。' },
+    'browser.select': { title: '选择网页选项', description: '在网页选择框中选择选项。', prompt: '请在确认后选择网页选项。' },
+    'browser.press': { title: '在网页按键', description: '在网页目标上按受控按键。', prompt: '请在确认后在网页目标上按键。' },
+    'browser.wait': { title: '等待网页元素', description: '等待当前页面元素达到指定状态。', prompt: '请等待网页元素出现。' },
+    'browser.tabs': { title: '列出浏览器标签', description: '列出当前单站点会话中的标签。', prompt: '请列出当前网页会话标签。' },
+    'browser.switch_tab': { title: '切换浏览器标签', description: '切换当前单站点会话的活动标签。' },
+    'browser.close_tab': { title: '关闭浏览器标签', description: '关闭指定标签，未保存修改可能丢失。' },
+    'browser.takeover': { title: '接管浏览器登录', description: '由本人在本机完成登录或验证码。' },
+    'browser.close': { title: '结束浏览器会话', description: '关闭本次会话并清理临时配置。' },
+    'browser.download': { title: '下载网页文件到本机', description: '把受控网页下载保存到用户选择的本机目录。', prompt: '请在确认后下载网页文件到本机。' },
+    'blender.inspect': { title: '检查 Blender 场景', description: '读取用户选择的 Blender 场景摘要。', prompt: '请检查我选择的 Blender 场景。' },
+    'blender.revise': { title: '修改 Blender 场景副本', description: '按检查摘要修改一个静态网格，另存副本。', prompt: '请核对场景摘要后修改指定网格并另存。' },
+    'blender.create': { title: '生成 Blender 模型', description: '使用有限参数生成独立 Blender 模型文件。', prompt: '请按参数生成独立 Blender 模型。' },
+    'blender.render': { title: '渲染 Blender 预览', description: '渲染参数模型的 PNG 预览。', prompt: '请渲染参数模型的 PNG 预览。' },
+    'blender.export': { title: '导出 Blender 模型', description: '按固定格式导出 GLB、OBJ 或 STL 模型。', prompt: '请按固定格式导出 Blender 模型。' },
     'reports.list_files': {
         title: '\u62a5\u8868\u6587\u4ef6',
         description: '扫描配置目录内的报表、表格和数据文件。',
@@ -662,7 +688,15 @@ function mcpLocalAuthorizedFallbackTools(status = null) {
         );
     }
     if (grants.local_browser?.authorized) {
-        tools.push('browser.open', 'browser.inspect', 'browser.click', 'browser.screenshot');
+        tools.push('browser.open', 'browser.inspect', 'browser.screenshot');
+        if (grants.local_browser.sessionVersion === 2) {
+            tools.push('browser.start', 'browser.click', 'browser.fill', 'browser.select', 'browser.press', 'browser.wait', 'browser.tabs',
+                'browser.switch_tab', 'browser.close_tab', 'browser.takeover', 'browser.download', 'browser.close');
+        }
+    }
+    if (grants.local_blender?.authorized) {
+        if (grants.local_blender.adapterVersion === 2) tools.push('blender.revise');
+        tools.push('blender.inspect', 'blender.create', 'blender.render', 'blender.export');
     }
     if (grants.local_workspace?.authorized) {
         tools.push('workspace.inspect', 'workspace.read', 'workspace.search', 'workspace.patch', 'workspace.install', 'workspace.test', 'workspace.git_status', 'workspace.git_diff', 'workspace.git_worktree', 'workspace.git_worktree_remove', 'workspace.git_merge', 'workspace.git_abort_merge', 'workspace.git_commit', 'workspace.git_push', 'workspace.git_pr');

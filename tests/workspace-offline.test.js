@@ -46,15 +46,19 @@ test('真实镜像从只读缓存安装锁定依赖、运行 Node 与 Python，�
     const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'pivot-offline-')));
     t.after(() => fs.rmSync(root, { recursive: true, force: true }));
     const write = (file, text) => fs.writeFileSync(path.join(root, file), text);
+    const scripts = ['scripts/run_node_tests.js', 'scripts/run_e2e_tests.js'];
+    fs.mkdirSync(path.join(root, 'scripts'));
+    for (const file of scripts) write(file, 'process.exit(1);');
     const run = (action, command, args = []) => runWorkspaceCheck(root, { action: 'workspace.' + action, command, args },
-        { git: async () => fs.readdirSync(root).join('\0') });
+        { git: async () => fs.readdirSync(root).filter(file => file !== 'scripts').concat(scripts).join('\0') });
     const core = require('../package-lock.json').packages['node_modules/playwright-core'];
     const manifest = { name: 'offline', version: '1.0.0', dependencies: { 'playwright-core': core.version },
         scripts: { postinstall: 'exit 10', check: 'node --check app.js' } };
     write('package.json', JSON.stringify(manifest));
     write('package-lock.json', JSON.stringify({ lockfileVersion: 3, packages: { '': manifest, 'node_modules/playwright-core': core } }));
     write('app.js', 'const value = ;');
-    write('app.test.js', "require('node:assert').ok(require.resolve('playwright-core'));");
+    write('app.test.js', "const assert = require('node:assert'); assert.ok(require.resolve('playwright-core'));"
+        + "assert.ok(!require('node:fs').existsSync('.git')); assert.equal(process.env.PIVOT_TEST_TMP_ROOT, undefined);");
     const syntax = await run('test', 'npm_run', ['check']);
     assert.equal(syntax.diagnostic?.kind, 'compile', JSON.stringify(syntax));
     const unit = await run('test', 'node_test', ['app.test.js']);

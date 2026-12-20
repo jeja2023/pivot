@@ -27,10 +27,11 @@ function normalizeWorktreeName(value) {
     return /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(name) ? name : 'primary';
 }
 
-function workspaceMemorySourceReference(deviceId, worktreeName = '') {
+function workspaceMemorySourceReference(deviceId, worktreeName = '', projectId = '') {
     const device = normalizeDeviceId(deviceId);
     if (!device) return '';
-    return `workspace:${device}:${normalizeWorktreeName(worktreeName)}`;
+    if (projectId && !/^[a-f0-9]{32}$/.test(projectId)) return '';
+    return `workspace:${device}:${normalizeWorktreeName(worktreeName)}${projectId ? ':' + projectId : ''}`;
 }
 
 function normalizeWorkspaceRevision(value) {
@@ -52,11 +53,11 @@ function workspaceEventKey({ userId, sourceRef, eventType, revision }) {
 function workspaceEventForConnectorTask(task = {}, result = {}) {
     if (String(task.grant_type || '') !== 'local_workspace') return null;
     const toolName = String(task.tool_name || '');
-    const input = typeof task.input === 'object' ? task.input : (() => { try { return JSON.parse(task.input_json || '{}'); } catch (_) { return {}; } })();
+    const input = task.input || (typeof task.input_json === 'object' ? task.input_json : null) || (() => { try { return JSON.parse(task.input_json || '{}'); } catch (_) { return {}; } })();
     const worktreeName = toolName === 'workspace.git_worktree_remove'
         ? (input.name || '')
         : (input.worktreeName || input.worktree_name || result.worktreeName || '');
-    const sourceRef = workspaceMemorySourceReference(task.device_id, worktreeName);
+    const sourceRef = workspaceMemorySourceReference(task.device_id, worktreeName, result.workspaceProjectId);
     if (!sourceRef) return null;
     if (toolName === 'workspace.git_worktree_remove') {
         return { sourceRef, eventType: 'source_removed', sourceRevision: '' };

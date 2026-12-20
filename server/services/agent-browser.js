@@ -284,6 +284,8 @@ async function assertWritableBrowserField(locator) {
         tagName: String(element.tagName || '').toLowerCase(),
         type: String(element.getAttribute('type') || '').toLowerCase(),
         autocomplete: String(element.getAttribute('autocomplete') || '').toLowerCase(),
+        sensitive: /password|passcode|captcha|验证码|口令|密码|一次性|动态码|安全码|(?:^|[^a-z])(?:otp|totp|mfa|2fa|cvv|cvc)(?:$|[^a-z])/i.test(
+            [element.id, element.name, element.placeholder, element.getAttribute('aria-label'), element.labels?.[0]?.innerText].join(' ')),
         disabled: Boolean(element.disabled),
         readOnly: Boolean(element.readOnly)
     }));
@@ -293,7 +295,7 @@ async function assertWritableBrowserField(locator) {
         error.category = 'schema';
         throw error;
     }
-    if (details.type === 'password' || /(?:password|current-password|new-password)/.test(details.autocomplete)) {
+    if (details.sensitive || ['password', 'file', 'hidden'].includes(details.type) || /(?:password|one-time-code|cc-)/.test(details.autocomplete)) {
         const error = new Error('浏览器 Agent 不会读取或填写密码及凭证字段，请由用户接管登录。');
         error.code = 'AGENT_BROWSER_CREDENTIAL_ACCESS_DENIED';
         error.category = 'policy';
@@ -416,6 +418,7 @@ async function closeAgentBrowserContext(context) {
 }
 
 module.exports = {
+    assertWritableBrowserField,
     assertSafeBrowserEvaluation,
     buildBrowserContextOptions,
     captureAgentScreenshot,

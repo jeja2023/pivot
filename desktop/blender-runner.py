@@ -1,0 +1,146 @@
+"""仅由桌面端的固定后台命令调用。参数由本机适配器校验，不读取用户脚本。"""
+import json
+import math
+from pathlib import Path
+
+import bpy
+from mathutils import Vector
+
+base = Path(__file__).resolve().parent
+request = json.loads((base / "request.json").read_text(encoding="utf-8"))
+action = request["action"]
+
+
+def open_copy():
+    # 只读用户刚刚选定的文件副本，不加载其界面，不运行内嵌脚本。
+    bpy.ops.wm.open_mainfile(filepath=str(base / "input.blend"), load_ui=False, use_scripts=False)
+    return bpy.context.scene
+
+
+def inspect_scene():
+    scene = open_copy()
+    objects = list(scene.objects)[:100]
+    return {
+        "objectCount": len(scene.objects),
+        "objects": [
+            {"name": item.name[:100], "type": item.type, "dimensions": list(item.dimensions),
+             "location": list(item.location), "rotation": [math.degrees(x) for x in item.rotation_euler]}
+            for item in objects
+        ],
+        "materials": [item.name[:100] for item in list(bpy.data.materials)[:100]],
+        "camera": scene.camera.name if scene.camera else None,
+        "truncated": len(scene.objects) > 100 or len(bpy.data.materials) > 100,
+    }
+
+
+def create_model(spec):
+    operation = {
+        "cube": bpy.ops.mesh.primitive_cube_add,
+        "sphere": bpy.ops.mesh.primitive_uv_sphere_add,
+        "cylinder": bpy.ops.mesh.primitive_cylinder_add,
+    }[spec["shape"]]
+    operation(location=spec.get("location", [0, 0, 0]))
+    model = bpy.context.object
+    model.dimensions = spec["dimensions"]
+    bpy.context.view_layer.update()
+    bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    model.rotation_euler = [math.radians(value) for value in spec.get("rotation", [0, 0, 0])]
+    material = bpy.data.materials.new("Pivot")
+    material.diffuse_color = (*spec.get("color", [0.12, 0.42, 0.76]), 1)
+    material.metallic = spec.get("metallic", 0)
+    material.roughness = spec.get("roughness", 0.45)
+    material.use_nodes = True
+    shader = material.node_tree.nodes.get("Principled BSDF")
+    shader.inputs["Base Color"].default_value = material.diffuse_color
+    shader.inputs["Roughness"].default_value = material.roughness
+    shader.inputs["Metallic"].default_value = material.metallic
+    model.data.materials.append(material)
+    bpy.context.view_layer.update()
+    return model
+
+
+def revise_copy():
+    scene = open_copy()
+    model = scene.objects.get(request["objectName"])
+    # 只调整静态、独立的本地网格。禁止写回链接数据或修改共享材质。
+    if (not model or model.type != "MESH" or model.library or model.parent or model.constraints
+            or model.animation_data or model.modifiers or model.data.library or model.data.users != 1
+            or model.data.animation_data or model.data.shape_keys or model.users_scene != (scene,)):
+        raise ValueError("请选择独立的静态网格。")
+    if "dimensions" in request:
+        if min(model.dimensions) <= 0:
+            raise ValueError("无法调整零尺寸网格。")
+        model.dimensions = request["dimensions"]
+    if "location" in request:
+        model.location = request["location"]
+    if "rotation" in request:
+        model.rotation_mode = "XYZ"
+        model.rotation_euler = [math.radians(x) for x in request["rotation"]]
+    if "color" in request:
+        material = bpy.data.materials.new("Pivot")
+        material.diffuse_color = (*request["color"], 1)
+        model.data.materials.clear()
+        model.data.materials.append(material)
+    bpy.context.view_layer.update()
+    bpy.ops.wm.save_as_mainfile(filepath=str(base / "output.blend"), copy=True)
+    return {"format": "blend", "objectName": model.name, "dimensions": list(model.dimensions)}
+
+
+def render_preview(models, output):
+    scene = bpy.context.scene
+    scene.render.engine = "CYCLES"
+    scene.cycles.device = "CPU"
+    scene.cycles.samples = 12
+    scene.render.resolution_x = scene.render.resolution_y = 768
+    scene.render.resolution_percentage = 100
+    scene.render.image_settings.file_format = "PNG"
+    scene.render.filepath = str(output)
+    scene.world = bpy.data.worlds.new("Pivot")
+    scene.world.color = (0.16, 0.18, 0.22)
+    corners = [model.matrix_world @ Vector(point) for model in models for point in model.bound_box]
+    low = Vector(min(point[i] for point in corners) for i in range(3))
+    high = Vector(max(point[i] for point in corners) for i in range(3))
+    radius = max((high - low).length / 2, 0.001)
+    center = (low + high) / 2
+    direction = {"perspective": (1, -1.5, 1), "front": (0, -1, 0), "side": (1, 0, 0),
+                 "top": (0, 0, 1)}[request.get("view", "perspective")]
+    bpy.ops.object.camera_add(location=center + Vector(direction).normalized() * radius * 3.6)
+    camera = bpy.context.object
+    camera.rotation_euler = (center - camera.location).to_track_quat("-Z", "Y").to_euler()
+    camera.data.clip_start = radius * 0.01
+    camera.data.clip_end = radius * 10
+    scene.camera = camera
+    key, fill, size = {"studio": (460, 220, 3), "soft": (360, 310, 5),
+                       "contrast": (620, 60, 1)}[request.get("lighting", "studio")]
+    for offset, power in [((-2, -3, 4), key), ((3, 1, 2), fill)]:
+        bpy.ops.object.light_add(type="AREA", location=center + Vector(offset) * radius)
+        light = bpy.context.object
+        light.rotation_euler = (center - light.location).to_track_quat("-Z", "Y").to_euler()
+        light.data.energy = power * radius**2
+        light.data.size = size * radius
+    bpy.ops.render.render(write_still=True)
+
+
+def generate():
+    bpy.ops.wm.read_factory_settings(use_empty=True)
+    models = [create_model(spec) for spec in [request] + request.get("parts", [])]
+    fmt = {"create": "blend", "render": "png", "export": request.get("format")}[action]
+    output = base / ("output." + fmt)
+    if fmt == "blend":
+        bpy.ops.wm.save_as_mainfile(filepath=str(output), copy=True)
+    elif fmt == "png":
+        render_preview(models, output)
+    elif fmt == "glb":
+        bpy.ops.export_scene.gltf(filepath=str(output), export_format="GLB")
+    elif fmt == "obj":
+        bpy.ops.wm.obj_export(filepath=str(output), export_materials=False)
+    elif fmt == "stl":
+        bpy.ops.wm.stl_export(filepath=str(output))
+    if not output.is_file():
+        raise RuntimeError("没有生成指定文件。")
+    return {"format": fmt, "objectCount": len(models), "shape": request["shape"], "dimensions": request["dimensions"]}
+
+
+result = inspect_scene() if action == "inspect" else revise_copy() if action == "revise" else generate()
+result["version"] = bpy.app.version_string
+(base / "result.json").write_text(json.dumps(result, allow_nan=False), encoding="utf-8")

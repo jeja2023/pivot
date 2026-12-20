@@ -11,7 +11,10 @@ const labels = { write: '写入', create: '新建', replace: '替换', rename: '
 const digest = data => crypto.createHash('sha256').update(data).digest('hex');
 
 function readSource(file, limit = MAX_SOURCE_BYTES) {
-    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (stat && (stat.isSymbolicLink() || stat.isFile() && stat.nlink !== 1)) {
+        throw workspaceError('不能通过链接读取或修改工作区文件。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
+    }
     if (!stat?.isFile()) throw workspaceError('工作区中没有指定文件。', 'LOCAL_WORKSPACE_FILE_NOT_FOUND', 404);
     if (stat.size > limit) throw workspaceError('文件超过读取上限，请按行读取或拆分文件。', 'LOCAL_WORKSPACE_FILE_TOO_LARGE', 413);
     const data = fs.readFileSync(file);

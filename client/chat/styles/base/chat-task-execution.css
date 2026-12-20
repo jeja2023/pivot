@@ -577,3 +577,234 @@ body.dark-mode .agent-run-metadata-grid > div > strong,
 .dark-mode .agent-run-metadata-grid > div > strong {
     color: var(--text-primary, #f1f5f9);
 }
+
+
+/* 任务执行卡片、时间线、操作按钮与确认区视觉层级优化 */
+.chat-task-panel {
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+    overflow: hidden;
+}
+
+.chat-task-header {
+    gap: 6px 10px;
+    padding: 8px 12px 6px;
+}
+
+.chat-task-process > summary {
+    padding: 4px 6px;
+}
+
+.chat-task-process-meta {
+    padding: 1px 6px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--bg-side) 85%, var(--border));
+    font-size: 0.72rem;
+    color: var(--text-muted);
+}
+
+.chat-task-panel p.chat-task-current-title {
+    margin: 4px 0 4px 6px;
+    padding: 4px 8px;
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--bg-side) 75%, var(--surface));
+    font-size: 0.76rem;
+    line-height: 1.4;
+}
+
+.chat-task-detail > small {
+    display: inline-block;
+    margin: 2px 0 6px 6px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid var(--border-subtle);
+    background: var(--bg-side);
+    font-size: 0.71rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.chat-task-panel ol.chat-task-records {
+    margin: 2px 12px 6px;
+    padding: 6px 10px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--bg-side) 55%, var(--surface));
+}
+
+.chat-task-panel li.chat-task-operation {
+    gap: 8px;
+    padding: 4px 6px;
+    font-size: 0.78rem;
+}
+
+.chat-task-record-detail {
+    margin-top: 3px;
+    font-size: 0.73rem;
+}
+
+.chat-task-record-detail summary {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    color: var(--text-muted);
+    font-size: 0.72rem;
+}
+
+.chat-task-record-detail summary:hover {
+    color: var(--primary);
+}
+
+.chat-task-record-detail p {
+    margin: 4px 0 2px;
+    padding: 5px 8px;
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+    background: var(--surface);
+    color: var(--text-main);
+    font-size: 0.74rem;
+    line-height: 1.45;
+}
+
+.chat-task-actions {
+    margin: 6px 12px 0;
+    padding: 7px 0 8px;
+    border-top: 1px dashed var(--border);
+    gap: 6px;
+}
+
+.chat-task-quick-actions {
+    margin: 0;
+    padding: 0;
+    border-top: 0;
+    gap: 4px;
+}
+
+.chat-task-approval {
+    margin-top: 8px;
+    padding: 10px 12px;
+    border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--border));
+    border-left: 3px solid var(--warning);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--warning) 5%, var(--surface));
+}
+
+.chat-task-approval > strong,
+.chat-task-approval h4 {
+    display: block;
+    margin: 0 0 4px;
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.chat-task-approval p {
+    margin: 4px 0;
+    font-size: 0.76rem;
+    line-height: 1.45;
+}
+
+.chat-task-approval dl {
+    margin: 6px 0;
+    padding: 6px 8px;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border-subtle);
+    background: var(--surface);
+}
+
+.chat-task-approval dl > div {
+    align-items: baseline;
+    gap: 10px;
+    margin: 3px 0;
+    font-size: 0.75rem;
+}
+
+.chat-task-approval-remember {
+    margin: 8px 0 6px;
+    font-size: 0.75rem;
+}
+
+.chat-task-approval-actions {
+    margin-top: 6px;
+    gap: 6px;
+}
+
+
+/* 输入框上方固定的待审批停靠区（Composer Approval Dock） */
+.chat-task-approval-dock {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    width: 100%;
+    max-width: 780px;
+    min-width: 0;
+    margin: 0 auto 8px;
+    padding: 0 2px;
+    box-sizing: border-box;
+    overflow-wrap: anywhere;
+    pointer-events: auto;
+}
+
+.chat-continuity-dock {
+    width: 100%;
+    max-width: min(var(--chat-read-width, 780px), 100%);
+    min-width: 0;
+    margin: 0 auto 8px;
+    box-sizing: border-box;
+    pointer-events: auto;
+}
+
+.chat-continuity-dock[hidden] {
+    display: none !important;
+}
+
+.chat-task-approval-dock[hidden] {
+    display: none !important;
+}
+
+.chat-task-approval-dock .chat-task-approval.is-docked {
+    margin: 0;
+    max-height: 42vh;
+    overflow-y: auto;
+    box-shadow: var(--shadow-md);
+}
+
+.chat-task-approval-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.chat-task-approval-head strong {
+    margin: 0;
+    font-size: 0.84rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.chat-task-approval-task {
+    max-width: 240px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    padding: 1px 7px;
+    border-radius: 999px;
+    border: 1px solid color-mix(in srgb, var(--warning) 35%, var(--border));
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 0.71rem;
+}
+
+.chat-task-approval-hint.is-docked {
+    margin-top: 6px;
+    padding: 5px 10px;
+    border-left: 2px solid var(--warning);
+    border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+    background: color-mix(in srgb, var(--warning) 8%, var(--surface));
+    color: var(--text-main);
+    font-size: 0.76rem;
+}
