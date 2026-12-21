@@ -45,6 +45,13 @@ function prepareProgressiveToolDiscovery(toolList = [], options = {}) {
     if (options.directWorkspaceTools === true) {
         const directTools = toolList.filter(isDirectWorkspaceTool);
         if (directTools.length) {
+            // 核心工作区工具均需单独确认授权，不支持 tools.batch_read；移除元工具避免模型误调浪费轮次。
+            for (let i = plannerToolList.length - 1; i >= 0; i -= 1) {
+                if (String(plannerToolList[i]?.name || '') === 'tools.batch_read') {
+                    plannerToolList.splice(i, 1);
+                    resolvedNames.delete('tools.batch_read');
+                }
+            }
             const seen = new Set(plannerToolList.map(tool => String(tool.name || '')));
             const nonMetaTools = toolList.filter(tool => !String(tool.name || '').startsWith('tools.'));
             const version = options.user

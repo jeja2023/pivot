@@ -363,8 +363,8 @@
    Agent 任务草案弹窗 (Chat Task Draft Modal)
    ===================================================================== */
 .modal.chat-task-draft-dialog {
-    width: min(820px, calc(100vw - 32px)) !important;
-    max-height: min(86vh, 860px) !important;
+    width: min(760px, calc(100vw - 32px)) !important;
+    max-height: min(88vh, 780px) !important;
     padding: 0 !important;
     text-align: left !important;
     display: flex;
@@ -380,8 +380,8 @@
     display: flex;
     align-items: flex-start;
     justify-content: space-between;
-    gap: 16px;
-    padding: 18px 24px 15px;
+    gap: 12px;
+    padding: 12px 18px 10px;
     background: linear-gradient(180deg, var(--surface, #ffffff) 0%, var(--bg-main, #f8fafc) 100%);
     border-bottom: 1px solid var(--border, #e2e8f0);
     flex-shrink: 0;
@@ -422,12 +422,12 @@
 }
 
 .chat-task-draft-head h3 {
-    margin: 0 0 4px;
+    margin: 0 0 2px;
     color: var(--text-main, #0f172a);
-    font-size: 1.15rem;
+    font-size: 1.02rem;
     font-weight: 700;
     letter-spacing: -0.01em;
-    line-height: 1.35;
+    line-height: 1.3;
 }
 
 .chat-task-draft-head p {
@@ -467,22 +467,22 @@
 .chat-task-draft-body {
     display: flex;
     flex-direction: column;
-    gap: 14px;
+    gap: 10px;
     min-height: 0;
-    padding: 18px 24px;
+    padding: 12px 18px;
     overflow-y: auto;
     flex: 1;
 }
 
 .chat-task-draft-status {
     margin: 0;
-    padding: 10px 14px;
+    padding: 7px 12px;
     border: 1px solid var(--primary-border, rgba(16,185,129,.22));
-    border-radius: 9px;
+    border-radius: 8px;
     background: var(--primary-light, rgba(16,185,129,.07));
     color: var(--text-main, #334155);
-    font-size: 0.78rem;
-    line-height: 1.5;
+    font-size: 0.76rem;
+    line-height: 1.4;
     font-weight: 500;
 }
 
@@ -506,22 +506,22 @@
 .chat-task-draft-fields-card {
     display: flex;
     flex-direction: column;
-    gap: 12px;
-    padding: 14px 16px;
+    gap: 8px;
+    padding: 10px 12px;
     background: var(--bg-main, #f8fafc);
     border: 1px solid var(--border, #e2e8f0);
-    border-radius: 12px;
+    border-radius: 10px;
 }
 
 .chat-task-draft-field {
     display: flex;
     flex-direction: column;
-    gap: 6px;
+    gap: 4px;
     text-align: left;
 }
 
 .chat-task-draft-label-text {
-    font-size: 0.78rem;
+    font-size: 0.75rem;
     font-weight: 650;
     color: var(--text-main, #334155);
 }
@@ -529,14 +529,14 @@
 .chat-task-draft-field .form-input {
     margin-bottom: 0 !important;
     height: auto !important;
-    min-height: 38px;
-    padding: 8px 12px !important;
-    font-size: 0.85rem !important;
-    border-radius: 8px !important;
+    min-height: 32px;
+    padding: 6px 10px !important;
+    font-size: 0.82rem !important;
+    border-radius: 7px !important;
     border: 1px solid var(--border, #cbd5e1) !important;
     background: var(--surface, #ffffff) !important;
     color: var(--text-main, #0f172a) !important;
-    line-height: 1.5;
+    line-height: 1.4;
     text-align: left !important;
     transition: border-color .15s ease, box-shadow .15s ease;
 }
@@ -547,22 +547,22 @@
 }
 
 .chat-task-draft-field textarea.form-input {
-    min-height: 70px;
+    min-height: 48px;
     resize: vertical;
 }
 
 .chat-task-draft-plan {
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 8px;
 }
 
 .chat-task-draft-summary,
 .chat-task-draft-section,
 .chat-task-draft-clarification {
-    padding: 14px 16px;
+    padding: 10px 12px;
     border: 1px solid var(--border, #e2e8f0);
-    border-radius: 12px;
+    border-radius: 10px;
     background: var(--surface, #ffffff);
     text-align: left;
 }
