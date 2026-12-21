@@ -233,7 +233,7 @@
         const back = document.getElementById('apps-back-btn');
         back?.classList.remove('hidden');
         back?.focus();
-        api('workspaces.apps').setAppsTitle('代码工作区', '在本机管理 Git 项目、审查差异和交付代码');
+        api('workspaces.apps').setAppsTitle('代码开发', '在本机管理 Git 项目、审查差异和交付代码');
         api('workspaces.apps').setStoredAppsActiveApp('code-workspace');
         view.addEventListener('click', event => {
             const button = event.target.closest('[data-cw]');

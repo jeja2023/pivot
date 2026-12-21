@@ -7,7 +7,7 @@
     overflow: auto;
     border: 1px solid rgba(148, 163, 184, 0.14);
     border-radius: 8px;
-    background: white;
+    background: var(--surface);
 }
 
 .data-table { width: 100%; border-collapse: collapse; font-size: 0.78rem; text-align: left; table-layout: fixed; }
@@ -20,7 +20,7 @@
     white-space: normal; line-height: 1.2; 
     color: #64748b; font-weight: 800; 
     text-transform: uppercase; font-size: 0.68rem; 
-    letter-spacing: 0; background: #f8fafc; 
+    letter-spacing: 0; background: var(--bg-side); 
 }
 .data-table td { 
     white-space: nowrap; 
@@ -592,7 +592,7 @@
     display: flex;
     flex-direction: column;
     border: 1px solid var(--border); box-shadow: var(--shadow-lg);
-    background: #ffffff;
+    background: var(--surface);
 }
 .model-config-modal {
     width: min(980px, calc(100vw - 32px));
@@ -600,7 +600,7 @@
 }
 .model-modal-header { 
     flex: 0 0 auto;
-    padding: 18px 24px 14px; background: #f8fafc; 
+    padding: 18px 24px 14px; background: var(--bg-side); 
     border-bottom: 1px solid var(--border); text-align: left; 
 }
 .model-modal-header h3 { margin: 0; font-size: 1.1rem; color: var(--text-main); line-height: 1.2; }
@@ -695,7 +695,7 @@
     border: 1px solid #e2e8f0;
     border-radius: 8px;
     padding: 10px 12px;
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 .model-capability-row small {
     display: block;
@@ -796,7 +796,7 @@
 }
 .model-form .form-input { 
     margin-bottom: 0; height: 40px; font-size: 0.88rem; 
-    background: #ffffff; border: 1.5px solid #e2e8f0;
+    background: var(--surface); border: 1.5px solid #e2e8f0;
 }
 .model-config-modal .form-input {
     min-width: 0;
@@ -817,7 +817,7 @@
     margin-top: 0;
     padding: 8px 18px;
     border-top: 1px solid var(--border);
-    background: #fff;
+    background: var(--surface);
     box-shadow: 0 -8px 18px rgba(15, 23, 42, 0.035);
 }
 .model-modal-actions button { flex: 1; height: 38px; font-weight: 600; font-size: 0.82rem; }
@@ -884,5 +884,19 @@
     border-radius: 4px; transition: 0.2s;
 }
 .btn-toggle-pw:hover { color: var(--primary); background: rgba(0,0,0,0.05); }
+
+body.dark-mode .model-form .form-input {
+    background: var(--bg-side);
+    border-color: var(--border);
+    color: var(--text-main);
+}
+body.dark-mode .model-form .form-input:focus {
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 10%, var(--bg-side));
+}
+body.dark-mode .model-config-modal .model-modal-actions {
+    background: var(--surface);
+    border-top-color: var(--border);
+}
 
 /* 分页组件样式 */

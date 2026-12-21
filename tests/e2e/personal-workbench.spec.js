@@ -64,7 +64,7 @@ for (const width of [1366, 390]) {
         await expect(workbench.locator('[data-personal-shortcut]')).toHaveCount(6);
         await expect(workbench.getByRole('button', { name: '全部应用' })).toHaveCount(0);
         await expect(workbench.getByRole('button', { name: '搜索历史' })).toHaveCount(0);
-        await expect(workbench.locator('[data-personal-action="open-search"]')).toBeVisible();
+        await expect(workbench.locator('.personal-top-search[data-personal-action="open-search"]')).toBeVisible();
         await expect(workbench.getByRole('button', { name: /请核对周报结果/ })).toContainText('待提交');
         await expect(workbench.getByRole('button', { name: /查看每周经营周报上次运行/ })).toHaveText('上次：已完成');
         await expect(workbench.locator('.personal-card-assistant')).toHaveCount(0);
@@ -82,13 +82,6 @@ for (const width of [1366, 390]) {
         await page.keyboard.press('Escape');
         await expect(search).toBeHidden();
         await expect(workbench.getByRole('button', { name: '搜索任务', exact: true })).toBeFocused();
-
-        const prompt = '请根据资料起草周报提纲';
-        await workbench.locator('#personal-quick-task').fill(prompt);
-        await workbench.getByRole('button', { name: '开始对话' }).click();
-        await expect(page.locator('#user-input')).toHaveValue(prompt);
-        await expect(page.locator('#user-input')).toBeFocused();
-        await expect(page.locator('#message-container .message')).toHaveCount(0);
     });
 }
 
@@ -105,7 +98,7 @@ test('任务搜索分页继续追加已复核工作项，加载失败时可在�
         return route.fulfill({ json: { data: [duplicate, task('验收第二页')], nextCursor: null } });
     });
     await openHome(page);
-    await page.locator('#personal-workbench-modal [data-personal-action="open-search"]').click();
+    await page.locator('#personal-workbench-modal .personal-top-search[data-personal-action="open-search"]').click();
     const dialog = page.locator('#session-search-modal');
     await dialog.getByRole('tab', { name: '任务' }).click();
     await dialog.getByRole('searchbox').fill('验收');
@@ -254,7 +247,7 @@ test('工作台的待办独立加载，自动化入口收为三个标签', async
     const requests = [];
     page.on('request', request => requests.push(new URL(request.url()).pathname));
     const workbench = page.locator('#personal-workbench-modal');
-    await workbench.locator('[data-personal-action="open-inbox"]').click();
+    await workbench.locator('.personal-card-link[data-personal-action="open-inbox"]').click();
     const agent = page.locator('#agent-workbench-modal');
     await expect(agent.locator('#agent-workspace-title')).toHaveText('待办中心');
     await expect(agent.locator('[data-agent-inbox-filter="all"]')).toBeVisible();

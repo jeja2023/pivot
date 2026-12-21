@@ -37,7 +37,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
     gap: 12px;
     padding: 18px 20px 20px;
-    background: #fff;
+    background: var(--surface);
 }
 .announcement-editor .form-item {
     display: flex;
@@ -54,7 +54,7 @@
 .announcement-editor .form-input {
     height: 34px !important;
     margin-bottom: 0;
-    background: #fff;
+    background: var(--surface);
     font-size: 0.78rem;
 }
 .announcement-editor textarea.form-input {
@@ -87,7 +87,7 @@
     padding: 0 10px;
     border: 1px solid rgba(148, 163, 184, 0.16);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     color: #475569;
     font-size: 0.76rem;
     font-weight: 800;
@@ -160,7 +160,7 @@
     gap: 16px;
     padding: 18px 20px 14px;
     border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-    background: #fff;
+    background: var(--surface);
 }
 .announcement-modal-head h3 {
     margin: 0 0 4px;
@@ -183,7 +183,7 @@
     display: grid;
     gap: 14px;
     padding: 18px 20px 20px;
-    background: #fff;
+    background: var(--surface);
 }
 .announcement-detail-meta {
     display: grid;
@@ -195,7 +195,7 @@
     padding: 10px 12px;
     border: 1px solid rgba(148, 163, 184, 0.16);
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 .announcement-detail-meta-item span {
     display: block;
@@ -218,7 +218,7 @@
     padding: 14px 16px;
     border: 1px solid rgba(148, 163, 184, 0.16);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
 }
 .announcement-detail-content h4 {
     margin: 0 0 10px;
@@ -336,11 +336,11 @@
 .announcement-tag.type-system { background: #e0f2fe; color: #0369a1; }
 .announcement-tag.type-security { background: #fee2e2; color: #b91c1c; }
 .announcement-tag.type-knowledge { background: #f3e8ff; color: #6b21a8; }
-.announcement-tag.type-normal { background: #f1f5f9; color: #475569; }
+.announcement-tag.type-normal { background: var(--bg-side); color: #475569; }
 
 /* 优先级样式 */
-.announcement-tag.priority-low { background: #f8fafc; color: #64748b; border: 1px solid #cbd5e1; }
-.announcement-tag.priority-normal { background: #f1f5f9; color: #475569; }
+.announcement-tag.priority-low { background: var(--bg-side); color: #64748b; border: 1px solid #cbd5e1; }
+.announcement-tag.priority-normal { background: var(--bg-side); color: #475569; }
 .announcement-tag.priority-high { background: #fef3c7; color: #d97706; }
 .announcement-tag.priority-critical { background: #ffe4e6; color: #e11d48; font-weight: bold; }
 

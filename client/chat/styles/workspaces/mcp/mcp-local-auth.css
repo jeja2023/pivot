@@ -85,7 +85,7 @@
     padding: 0 8px;
     border: 1px solid rgba(148, 163, 184, 0.24);
     border-radius: 999px;
-    background: #ffffff;
+    background: var(--surface);
     color: var(--text-main);
     font-size: 0.62rem;
     font-style: normal;
@@ -107,7 +107,7 @@
 
 .mcp-local-auth-tabs .btn-secondary.active {
     border-color: rgba(16, 163, 127, 0.3);
-    background: #ecfdf5;
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
     color: var(--primary);
 }
 
@@ -122,7 +122,7 @@
     padding: 10px;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: #ffffff;
+    background: var(--surface);
 }
 
 .mcp-local-auth-item.is-authorized {
@@ -130,7 +130,7 @@
 }
 
 .mcp-local-auth-item.is-unavailable {
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 .mcp-local-auth-item header {
@@ -167,7 +167,7 @@
     padding: 0 8px;
     border: 1px solid rgba(148, 163, 184, 0.22);
     border-radius: 999px;
-    background: #f8fafc;
+    background: var(--bg-side);
     color: var(--text-main);
     font-size: 0.62rem;
     font-style: normal;
@@ -177,7 +177,7 @@
 
 .mcp-local-auth-item.is-authorized header em {
     border-color: rgba(16, 163, 127, 0.22);
-    background: #ecfdf5;
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
     color: var(--primary);
 }
 
@@ -194,7 +194,7 @@
     padding: 0 6px;
     border: 1px solid rgba(148, 163, 184, 0.18);
     border-radius: 6px;
-    background: #f8fafc;
+    background: var(--bg-side);
     color: var(--text-main);
     font-size: 0.62rem;
     font-weight: 700;
@@ -214,7 +214,7 @@
     padding: 7px 8px;
     border: 1px dashed rgba(148, 163, 184, 0.26);
     border-radius: 7px;
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 .mcp-local-auth-resource strong,
@@ -321,7 +321,7 @@
     padding: 8px 10px;
     border: 1px solid rgba(148, 163, 184, 0.18);
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 .mcp-local-auth-note strong {

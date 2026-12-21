@@ -33,7 +33,7 @@
     width: 100%;
     box-sizing: border-box;
     max-height: min(760px, calc(100vh - 72px));
-    background: #fff;
+    background: var(--surface);
 }
 .api-call-logs-panel .table-container {
     flex: 1;

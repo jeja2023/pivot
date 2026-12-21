@@ -293,7 +293,7 @@
         backdrop-filter: blur(8px);
     }
     .rag-graph-summary span {
-        background: #fff;
+        background: var(--surface);
     }
     .rag-graph-summary span small {
         color: var(--text-muted);
@@ -347,7 +347,7 @@
         padding: 6px 8px;
         margin-bottom: 5px;
         border-radius: 7px;
-        background: #fff;
+        background: var(--surface);
         box-shadow: 0 3px 10px rgba(15, 23, 42, 0.03);
     }
     .rag-graph-relation.is-owner { border-left: 2px solid #059669; }
@@ -478,7 +478,7 @@
     }
     .rag-graph-editor-grid input[readonly] {
         color: var(--text-muted);
-        background: #f8fafc;
+        background: var(--bg-side);
     }
     @media (max-width: 1200px) {
         .rag-graph-layout {

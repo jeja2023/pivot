@@ -218,7 +218,7 @@
     margin-top: 14px;
     padding: 14px 16px;
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--bg-side);
     border: 1px solid rgba(148, 163, 184, 0.14);
     border-left: 3px solid var(--primary);
 }
@@ -297,7 +297,7 @@
 }
 .settings-row {
     display: flex; align-items: center; justify-content: space-between; gap: 24px;
-    border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px 20px; background: white;
+    border: 1px solid var(--border); border-radius: var(--radius-md); padding: 18px 20px; background: var(--surface);
 }
 .settings-row h4 { margin: 0 0 6px; font-size: 1rem; color: var(--text-main); }
 .settings-row p { margin: 0; color: var(--text-muted); font-size: 0.88rem; line-height: 1.5; }
@@ -309,7 +309,7 @@
 }
 .switch-slider:before {
     position: absolute; content: ""; width: 22px; height: 22px; left: 3px; top: 3px;
-    background: white; transition: 0.2s; border-radius: 50%; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
+    background: var(--surface); transition: 0.2s; border-radius: 50%; box-shadow: 0 1px 4px rgba(15, 23, 42, 0.25);
 }
 .switch input:checked + .switch-slider { background: var(--primary); }
 .switch input:checked + .switch-slider:before { transform: translateX(20px); }
@@ -326,7 +326,7 @@
     padding: 0 10px;
     border: 1px solid rgba(148, 163, 184, 0.22);
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--bg-side);
     cursor: pointer;
 }
 .public-registration-label {
@@ -351,6 +351,14 @@
 .public-registration-badge.is-off {
     color: #64748b;
     background: rgba(100, 116, 139, 0.12);
+}
+body.dark-mode .public-registration-badge {
+    color: var(--success);
+    background: color-mix(in srgb, var(--success) 16%, transparent);
+}
+body.dark-mode .public-registration-badge.is-off {
+    color: var(--text-muted);
+    background: color-mix(in srgb, var(--text-muted) 16%, transparent);
 }
 
 .users-tab .user-filter-bar,

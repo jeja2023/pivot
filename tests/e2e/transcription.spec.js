@@ -104,7 +104,7 @@ test('应用中心可实际上传、回听、修订和导出，在窄屏提交�
     const oldPlayer = await player.elementHandle();
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openPersonalWorkbench());
     expect(await oldPlayer.evaluate(element => element.paused && !element.hasAttribute('src'))).toBe(true);
-    await page.locator('#personal-workbench-modal [data-personal-action="open-search"]').click();
+    await page.locator('#personal-workbench-modal .personal-top-search[data-personal-action="open-search"]').click();
     const search = page.locator('#session-search-modal');
     await search.getByRole('tab', { name: '任务' }).click();
     await search.getByRole('searchbox').fill('新录音.wav');

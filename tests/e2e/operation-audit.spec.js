@@ -13,7 +13,7 @@ test('应用中心的各个入口逐项记录，后台刷新目录不会重复�
         if (req.url().endsWith('/visits') && req.url().includes('/api/apps/')) history.push(new URL(req.url()).pathname.split('/')[3]);
     });
     const apps = (await (await page.request.get('/api/apps/catalog')).json()).apps;
-    expect(apps).toHaveLength(10);
+    expect(apps).toHaveLength(11);
     expect(apps.some(app => app.id === 'modeling-3d')).toBe(true);
     for (const app of apps) {
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ home:true }));

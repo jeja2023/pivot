@@ -182,7 +182,7 @@ body.dark-mode .agent-streaming-tool-args,
 .agent-dag-inputs-panel {
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     padding: 10px 12px;
     margin-top: 8px;
 }
@@ -246,7 +246,7 @@ body.dark-mode .agent-streaming-tool-args,
 .agent-dag-run-graph svg {
     display: block;
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--bg-side);
     border: 1px solid var(--border);
 }
 

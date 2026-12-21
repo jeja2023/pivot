@@ -208,7 +208,7 @@
     padding: 8px 10px;
     border: 1px solid rgba(148, 163, 184, 0.25);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     cursor: pointer;
     font-family: inherit;
     text-align: left;
@@ -230,7 +230,7 @@
 
 .pivot-node-library-card:disabled:hover {
     border-color: rgba(148, 163, 184, 0.3);
-    background: #fff;
+    background: var(--surface);
     box-shadow: none;
 }
 
@@ -503,7 +503,7 @@ body.dark-mode .pivot-dag-empty-hint small,
     padding: 0;
     border: 1px solid rgba(148, 163, 184, 0.4);
     border-radius: 6px;
-    background: #fff;
+    background: var(--surface);
     cursor: pointer;
     font-size: 13px;
     line-height: 1;

@@ -38,6 +38,7 @@
         ],
         view: [
             { zoomControls: true },
+            { themeControls: true },
             { label: '切换全屏', action: 'window:toggle-fullscreen', shortcut: 'F11' },
             { separator: true },
             { label: '刷新页面', action: 'reload', shortcut: 'Ctrl+R' },
@@ -186,6 +187,39 @@
                 hasRenderedItem = true;
                 return;
             }
+            if (item.themeControls) {
+                const themeApi = window.Pivot?.moduleApi?.('chat.theme');
+                const currentTheme = themeApi?.getMode?.() || 'light';
+                const row = document.createElement('div');
+                row.className = 'desktop-app-menu-zoom-row';
+                row.setAttribute('role', 'group');
+                row.setAttribute('aria-label', '外观主题');
+                const themeLabel = document.createElement('span');
+                themeLabel.className = 'desktop-app-menu-zoom-label';
+                themeLabel.textContent = '主题';
+                row.appendChild(themeLabel);
+                const actions = document.createElement('div');
+                actions.className = 'desktop-app-menu-zoom-actions';
+                [
+                    { text: '浅', mode: 'light', title: '浅色主题' },
+                    { text: '深', mode: 'dark', title: '深色主题' }
+                ].forEach(control => {
+                    const btn = document.createElement('button');
+                    btn.type = 'button';
+                    btn.className = 'desktop-app-menu-zoom-btn' + (currentTheme === control.mode ? ' is-active' : '');
+                    btn.dataset.desktopAction = 'theme:' + control.mode;
+                    btn.title = control.title;
+                    btn.setAttribute('role', 'menuitem');
+                    btn.setAttribute('aria-label', control.title);
+                    btn.setAttribute('aria-pressed', String(currentTheme === control.mode));
+                    btn.textContent = control.text;
+                    actions.appendChild(btn);
+                });
+                row.appendChild(actions);
+                popover.appendChild(row);
+                hasRenderedItem = true;
+                return;
+            }
             const option = document.createElement('button');
             option.type = 'button';
             option.className = 'desktop-app-menu-item' + (item.danger ? ' is-danger' : '');
@@ -319,7 +353,10 @@
                 runEditCommand(action.slice('edit:'.length));
                 break;
             default:
-                if (action.startsWith('window:')) await runWindowAction(action.slice('window:'.length));
+                if (action.startsWith('theme:')) {
+                    const themeApi = window.Pivot?.moduleApi?.('chat.theme');
+                    themeApi?.setMode?.(action.slice('theme:'.length));
+                } else if (action.startsWith('window:')) await runWindowAction(action.slice('window:'.length));
                 break;
         }
     }

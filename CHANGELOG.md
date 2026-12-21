@@ -1,3 +1,31 @@
+## [v0.9.16] - 2026-12-21
+
+### 深色主题细节打磨、关闭按钮统一与对话工具栏优化
+
+- **主题切换简化与图标修复**　移除自动（跟随系统）模式，主题切换改为「浅色 / 深色」直接互切（同步移除桌面端「视图」菜单的「自」按钮）；修复 SVG 元素上直接赋值 `.hidden = false` 未移除 HTML `hidden` 属性导致深色模式下切换按钮图标消失的问题。
+- **登录页深色主题修复**　覆盖 `#auth-container .form-input:-webkit-autofill` 硬编码浅蓝白底（`#eef2ff !important`），并在全局 `theme.css` 补充 `body.dark-mode` 自动填充样式，解决深色模式下自动填充文字不可见的问题；为登录页公告卡片（`.auth-announcements`、`.auth-announcement-item`）补齐深色主题变量覆盖。
+- **公告相关关闭按钮统一**　统一公告中心（`#announcement-center-close`）、登录后公告详情弹窗（`data-announcement-action="close-modal"`）、后台公告管理与详情弹窗（`#announcement-modal-close`、`#announcement-detail-close`）以及登录页公告卡片（`.auth-announcements-close`）为紧凑红字红框「关闭」文字按钮，并将主壳层样式定义在 `announcements-shell.css` 避免懒加载缺失。
+- **运行记录与数据连接深色修复**　在 `theme.css` 补齐 `--bg-subtle` 与 `--surface-muted` 变量并替换 `agent-runs-list-table.css` 中的硬编码 `#fafbfc`，修复运行记录筛选栏与表头白底；清理 `mcp-system-cards.css`、`mcp-governance.css`、`mcp-local-auth.css`、`mcp-call-logs.css`、`mcp-forms.css` 中共 18 处浅色渐变/`rgba(255,255,255,...)`/浅薄荷背景，修复数据连接页及「编辑工具服务 / 配置服务器可访问报表目录」弹窗中的配置助手卡片白底。
+- **对话顶部按钮与目录抽屉**　将对话右上角「页内查找」「目录」「宽屏」按钮统一调整为全视口纯图标显示（保留 `title` 与 `aria-label`）；将 `.chat-outline-drawer` 的 `top: 58px;` 改为 `top: 0;`，消除打开对话目录时上方的空白区域。
+
+**升级与回退**　从 v0.9.15 升级无需新增数据库迁移、依赖或必填配置；同步更新前端静态资源（含合并样式 `client/chat/chat.*.css`）与脚本并重启服务即可。
+
+**验证范围**　`npm run build:chat-css`（6 个合并样式包）与 `node scripts/check_chat_assets.js`（35 个模板片段，99 个样式导入）通过。未重新运行全仓回归或打包桌面安装包。
+
+## [v0.9.15] - 2026-12-21
+
+### 深色主题全面适配与外观体验优化
+
+- **深色主题核心令牌与切换入口**　在 `client/common/styles/theme.css` 的 `body.dark-mode` 与系统深色媒体查询中补齐 `--bg-main`、`--bg-primary`、`--bg-side`、`--text-main`、`--text-muted`、`--border`、`--surface`、`--surface-subtle`、`--msg-user`、`--msg-ai` 等核心变量及 `color-scheme`。新增 `client/chat/theme-mode.js`（支持浅色 / 深色 / 跟随系统，`localStorage` 持久化键 `pivot-theme-mode`），并在个人工作台右上角及桌面端「视图」菜单提供切换入口。
+- **右上角工具栏图标化**　个人工作台右上角「主题切换」与「公告」按钮改为纯图标样式（保留 `aria-label`、`title` 与未读红点），修复双图标重叠显示问题。
+- **对话侧边栏与全局表格基础修复**　修复 `layout-refresh.css` 中 `.sidebar-tool-btn` 硬编码深灰文字色（`#334155`）导致深色模式下「返回工作台 / 新对话 / 搜索会话 / 收到的分享」看不清的问题；修复 `table-foundation.css` 中 `.table-container` 与 `.data-table th` 的硬编码浅底。
+- **应用中心子应用、系统设置、自动化、工具库全量深色排查**　完成全项目 `client/chat/styles` 与 `client/common/styles` 硬编码浅色单色背景扫描与变量化替换（`white` / `#fff` / `#ffffff` → `var(--surface)`，`#f8fafc` / `#f1f5f9` / `#f9fafb` / `#f3f4f6` → `var(--bg-side)`），覆盖数据分析、数据建模、文字识别（OCR）、PPT 制作、公文写作、法规查询、思维导图、工具库/数据连接（含弹窗与调用日志）、自动化全部页面（工作流/运行记录/DAG 编辑器/Harness）及系统设置全部 14 个标签页与顶部「关闭」按钮。
+- **应用中心重命名**　将应用中心展示名称「代码工作区」调整为「代码开发」（内部标识 `code-workspace` 保持不变，不影响历史数据与权限配置）。
+
+**升级与回退**　从 v0.9.14 升级无需新增数据库迁移、依赖或必填配置；同步更新前端静态资源（含合并样式 `client/chat/chat.*.css`）与模板并重启服务即可。
+
+**验证范围**　`npm run build:chat-css`（6 个合并样式包）与 `node scripts/check_chat_assets.js`（35 个模板片段，99 个样式导入）通过；全项目单色浅色背景复扫为 0 处。Playwright Headless Chromium（`1440×900`）已实测验证 8 个主页面、应用中心 9 个子应用入口与系统设置 13/14 个标签页。子应用内子弹窗、设置页内子弹窗及 `linear-gradient` / `rgba(255,255,255,...)` 等边缘样式尚未逐一展开截图复核。
+
 ## [v0.9.14] - 2026-12-21
 
 ### 本机操作与桌面协作

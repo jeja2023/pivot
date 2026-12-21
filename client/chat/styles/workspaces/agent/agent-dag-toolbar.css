@@ -184,7 +184,7 @@
 .pivot-dag-toolbar-menu .pivot-dag-toolbar-btn.is-publish,
 .pivot-dag-toolbar-menu .pivot-dag-toolbar-btn.is-llm {
     border-color: rgba(148, 163, 184, 0.34);
-    background: #fff;
+    background: var(--surface);
     color: var(--text-main);
     font-weight: 700;
 }
@@ -192,7 +192,7 @@
 .pivot-dag-toolbar-menu .pivot-dag-toolbar-btn:hover,
 .pivot-dag-toolbar-menu .pivot-dag-toolbar-btn:focus-visible {
     border-color: rgba(16, 163, 127, 0.32);
-    background: #f8fafc;
+    background: var(--bg-side);
     color: var(--text-main);
 }
 

@@ -24,7 +24,7 @@
     min-width: 0;
     border: 1px solid rgba(148, 163, 184, 0.18);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     box-shadow: none;
 }
 
@@ -322,7 +322,7 @@
     min-height: 54px;
     padding: 10px 12px;
     border-bottom: 1px solid rgba(148, 163, 184, 0.14);
-    background: #fff;
+    background: var(--surface);
 }
 
 .doc-tool-main-head h4 {
@@ -349,7 +349,7 @@
     max-height: 220px;
     border: 1px solid rgba(148, 163, 184, 0.14);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     overflow: auto;
 }
 
@@ -369,7 +369,7 @@
 }
 
 .doc-tool-table th {
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 .doc-tool-row {
@@ -473,7 +473,7 @@
     place-items: center;
     border: 0;
     border-radius: 0;
-    background: #fff;
+    background: var(--surface);
 }
 
 .doc-tool-empty-small {
@@ -751,7 +751,7 @@
     overflow: auto;
     border: 1px solid rgba(148, 163, 184, 0.16);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
 }
 
 .ocr-page-list {
@@ -769,7 +769,7 @@
     gap: 8px;
     border: 1px solid rgba(148, 163, 184, 0.22);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     color: var(--text-main);
     cursor: pointer;
     padding: 0 9px;
@@ -790,7 +790,7 @@
 .ocr-preview-pane {
     display: grid;
     place-items: center;
-    background: #f8fafc;
+    background: var(--bg-side);
     padding: 10px;
 }
 
@@ -1410,7 +1410,7 @@
     overflow: hidden;
     border: 1px solid var(--border);
     border-radius: 12px;
-    background: #fff;
+    background: var(--surface);
     box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22);
 }
 
@@ -1424,7 +1424,7 @@
     min-height: 0;
     padding: 12px 14px 14px;
     overflow: hidden;
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 .pdf-output-list .doc-tool-output-btn,

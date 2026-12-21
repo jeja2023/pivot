@@ -13,7 +13,7 @@ const APPS = Object.freeze({
     ocr: { name: '文字识别', hint: '提取图片与扫描件文字', pinnable: true, defaultPin: 4 },
     'pdf-tools': { name: 'PDF 工具', hint: '拆合、重排与提取', pinnable: true, defaultPin: 5 },
     transcription: { name: '音视频转写', hint: '转写录音和视频中的语音', pinnable: true },
-    'code-workspace': { name: '代码工作区', hint: '登记 Git 项目、管理隔离工作树和编程任务', pinnable: true }
+    'code-workspace': { name: '代码开发', hint: '登记 Git 项目、管理隔离工作树和编程任务', pinnable: true }
 });
 const settingKey = id => `app_enabled:${id}`;
 const defaultAppPins = Object.entries(APPS).filter(([, app]) => app.defaultPin).sort((a, b) => a[1].defaultPin - b[1].defaultPin).map(([id]) => id);

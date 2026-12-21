@@ -1307,7 +1307,7 @@ details.agent-workflow-management-menu:not([open]) > .agent-workflow-management-
     font-size: 0.82rem;
     font-weight: 700;
     border: 1px solid rgba(239, 68, 68, 0.4);
-    background: #fff;
+    background: var(--surface);
     color: var(--danger, #ef4444);
     box-shadow: none;
     border-radius: var(--radius-sm, 6px);

@@ -8,7 +8,7 @@
     padding: 0 20px;
     overflow-x: auto;
     border-bottom: 1px solid var(--border, #e2e8f0);
-    background: #fff;
+    background: var(--surface);
     scrollbar-width: none;
 }
 
@@ -78,7 +78,7 @@
     margin: 0 0 12px;
     padding: 10px 16px;
     min-height: 52px;
-    background: linear-gradient(180deg, #ffffff 0%, #f9fcfb 100%);
+    background: var(--surface);
     border: 1px solid rgba(16, 163, 127, 0.15);
     box-shadow: 0 4px 12px -2px rgba(15, 23, 42, 0.03), 0 1px 3px rgba(15, 23, 42, 0.01);
     border-radius: 10px;
@@ -116,7 +116,7 @@
     font-weight: 600;
     text-overflow: ellipsis;
     white-space: nowrap;
-    background: #f1f5f9;
+    background: var(--bg-tertiary);
     padding: 3px 8px;
     border-radius: 6px;
     border: 1px solid rgba(148, 163, 184, 0.12);
@@ -131,13 +131,13 @@
     font-weight: 700;
     border-color: rgba(16, 163, 127, 0.25);
     color: var(--primary);
-    background: #ffffff;
+    background: var(--surface);
     box-shadow: 0 1px 2px rgba(16, 163, 127, 0.05);
     transition: all 0.2s ease;
 }
 
 .mcp-governance-title .btn-secondary:hover {
-    background: #ecfdf5;
+    background: color-mix(in srgb, var(--success) 12%, var(--surface));
     border-color: var(--primary);
 }
 
@@ -178,7 +178,7 @@
 }
 
 .mcp-governance-panel .governance-metrics span {
-    background-color: #f8fafc;
+    background-color: var(--bg-side);
     border: 1px solid rgba(148, 163, 184, 0.18);
     color: #475569;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
@@ -207,7 +207,7 @@
     font-weight: 700;
     border: 1px solid rgba(148, 163, 184, 0.24);
     color: #475569;
-    background: #ffffff;
+    background: var(--surface);
     cursor: pointer;
     box-shadow: 0 1px 2px rgba(15, 23, 42, 0.02);
     transition: all 0.2s ease;
@@ -223,14 +223,14 @@
 .mcp-governance-panel .governance-metrics #mcp-refresh-btn:hover,
 .mcp-governance-panel .governance-metrics #mcp-health-check-btn:hover {
     border-color: var(--primary);
-    background: #ecfdf5;
+    background: color-mix(in srgb, var(--success) 12%, var(--surface));
     color: var(--primary);
     box-shadow: 0 3px 6px rgba(16, 163, 127, 0.06);
 }
 
 .mcp-governance-panel .governance-list span {
     max-width: none;
-    background-color: #fffbeb;
+    background-color: color-mix(in srgb, var(--warning) 12%, var(--surface));
     border: 1px solid rgba(245, 158, 11, 0.18);
     color: #b45309;
     font-size: 0.66rem;
@@ -294,7 +294,7 @@
 .mcp-workbench-state.is-partial,
 .mcp-workbench-state[data-state="partial"] {
     border-color: rgba(245, 158, 11, 0.24);
-    background: rgba(255, 251, 235, 0.9);
+    background: color-mix(in srgb, var(--warning) 12%, var(--surface));
     color: #92400e;
 }
 
@@ -307,7 +307,7 @@
     padding: 12px;
     border: 1px solid rgba(148, 163, 184, 0.18);
     border-radius: 12px;
-    background: linear-gradient(180deg, #ffffff 0%, #fbfefd 100%);
+    background: var(--surface);
 }
 
 .mcp-product-section-head {
@@ -376,7 +376,7 @@
     padding: 10px;
     border: 1px solid rgba(148, 163, 184, 0.18);
     border-radius: 9px;
-    background: #fff;
+    background: var(--surface);
 }
 
 .mcp-product-card-head,
@@ -411,13 +411,13 @@
     font-weight: 700;
 }
 
-.mcp-product-card-head .risk-low { background: #ecfdf5; color: #047857; }
-.mcp-product-card-head .risk-medium { background: #fffbeb; color: #b45309; }
+.mcp-product-card-head .risk-low { background: color-mix(in srgb, var(--success) 12%, var(--surface)); color: #047857; }
+.mcp-product-card-head .risk-medium { background: color-mix(in srgb, var(--warning) 12%, var(--surface)); color: #b45309; }
 .mcp-product-card-head .risk-high,
 .mcp-product-card-head .risk-critical { background: #fef2f2; color: #b91c1c; }
-.mcp-product-card-head .connection-active { background: #ecfdf5; color: #047857; }
+.mcp-product-card-head .connection-active { background: color-mix(in srgb, var(--success) 12%, var(--surface)); color: #047857; }
 .mcp-product-card-head .connection-expiring,
-.mcp-product-card-head .connection-refresh_failed { background: #fffbeb; color: #b45309; }
+.mcp-product-card-head .connection-refresh_failed { background: color-mix(in srgb, var(--warning) 12%, var(--surface)); color: #b45309; }
 .mcp-product-card-head .connection-revoked,
 .mcp-product-card-head .connection-disabled { background: #fef2f2; color: #b91c1c; }
 .mcp-product-card-head .connection-unconnected,
@@ -713,12 +713,12 @@
     padding: 8px 9px;
     border: 1px solid rgba(148, 163, 184, 0.24);
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 .mcp-tool-card.is-disabled {
     opacity: 0.72;
-    background: #f1f5f9;
+    background: var(--bg-tertiary);
 }
 
 .mcp-tool-card-head {
@@ -745,7 +745,7 @@
     border: 1px solid rgba(16, 163, 127, 0.22);
     border-radius: 6px;
     color: var(--primary);
-    background: #ffffff;
+    background: var(--surface);
     font-size: 0.64rem;
     font-weight: 800;
 }
@@ -810,7 +810,7 @@
     padding: 2px 7px;
     border: 1px solid rgba(16, 163, 127, 0.18);
     border-radius: 6px;
-    background: rgba(255, 255, 255, 0.7);
+    background: var(--surface);
     color: var(--primary);
     font-size: 0.66rem;
     font-family: Consolas, 'SFMono-Regular', monospace;
@@ -824,7 +824,7 @@
 .mcp-tool-meta .mcp-tool-owner {
     border-color: rgba(100, 116, 139, 0.18);
     color: #475569;
-    background: #ffffff;
+    background: var(--surface);
     font-family: inherit;
 }
 
@@ -944,7 +944,7 @@
     gap: 8px;
     padding: 12px 18px;
     border-top: 1px solid rgba(148, 163, 184, 0.2);
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 /* 连接与凭据页面增强样式：连接与凭据治理中心、3列并排控制卡片与专属弹窗 */

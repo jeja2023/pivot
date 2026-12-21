@@ -44,7 +44,7 @@
 }
 
 .agent-dag-workspace-view {
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 .agent-dag-modal {
@@ -62,7 +62,7 @@
     gap: 12px;
     padding: 14px 18px 12px;
     border-bottom: 1px solid var(--border);
-    background: #fff;
+    background: var(--surface);
 }
 
 .agent-dag-modal-header p {
@@ -95,7 +95,7 @@
     gap: 12px;
     padding: 14px;
     overflow: hidden;
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 .automation-summary-grid {
@@ -115,7 +115,7 @@
     padding: 12px 14px;
     border: 1px solid rgba(148, 163, 184, 0.2);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
 }
 
 .automation-summary-item span {
@@ -184,7 +184,7 @@
     padding: 3px;
     border: 1px solid rgba(148, 163, 184, 0.2);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
 }
 
 .automation-assets-tab {
@@ -201,7 +201,7 @@
 }
 
 .automation-assets-tab.active {
-    background: #f1f5f9;
+    background: var(--bg-side);
     color: var(--primary);
 }
 
@@ -245,7 +245,7 @@
     overflow: auto;
     border: 1px solid rgba(148, 163, 184, 0.2);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
 }
 
 .automation-table-wrap {
@@ -633,7 +633,7 @@
     min-height: 22px;
     padding: 0 8px;
     border-radius: 999px;
-    background: #f1f5f9;
+    background: var(--bg-side);
     color: #64748b;
     font-size: 0.68rem;
     font-weight: 750;
@@ -1256,7 +1256,7 @@
     padding: 14px 10px;
     border: 1px dashed rgba(148, 163, 184, 0.28);
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--bg-side);
     color: var(--text-muted);
     font-size: 0.72rem;
     font-weight: 700;

@@ -172,9 +172,7 @@
                     </div>
                     <div class="announcement-center-head-actions">
                         <button id="announcement-mark-all-read" class="btn-secondary announcement-head-btn" type="button" title="全部标为已读">全部已读</button>
-                        <button id="announcement-center-close" class="btn-secondary announcement-head-close" type="button" aria-label="关闭公告中心">
-                            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                        </button>
+                        <button id="announcement-center-close" class="btn-secondary announcement-head-close" type="button" aria-label="关闭公告中心">关闭</button>
                     </div>
                 </div>
                 <nav class="announcement-center-tabs" aria-label="公告分类">
@@ -354,7 +352,7 @@
                                     ? `<button class="btn-primary" type="button" data-announcement-action="ack" data-announcement-id="${displayItem.id}">我已知晓并确认</button>`
                                     : ''
                                 }
-                                <button class="btn-secondary" type="button" data-announcement-action="close-modal" data-announcement-id="${displayItem.id}">关闭</button>
+                                <button class="btn-secondary announcement-head-close" type="button" data-announcement-action="close-modal" data-announcement-id="${displayItem.id}">关闭</button>
                             ` : `
                                 ${canDismissAnnouncement(displayItem) ? `<button class="btn-secondary" type="button" data-announcement-action="dismiss" data-announcement-id="${displayItem.id}">不再提示</button>` : ''}
                                 ${displayItem.requireAck && !displayItem.acknowledgedAt
@@ -535,9 +533,7 @@
                     <span>公告</span>
                     <small>${items.length} 条</small>
                 </div>
-                <button type="button" class="auth-announcements-close" title="关闭公告" aria-label="关闭公告">
-                    <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><line x1="18" y1="6" x2="6" y2="18"></line><line x1="6" y1="6" x2="18" y2="18"></line></svg>
-                </button>
+                <button type="button" class="btn-secondary auth-announcements-close" title="关闭公告" aria-label="关闭公告">关闭</button>
             </div>
             <div class="auth-announcements-list">
                 ${items.map(item => `

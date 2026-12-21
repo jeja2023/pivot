@@ -596,7 +596,7 @@ body.auth-active {
     color: #728098;
 }
 #auth-container .form-input:focus {
-    background: #fff;
+    background: var(--surface);
     border-color: rgba(8, 164, 91, 0.78);
     box-shadow: 0 0 0 4px rgba(8, 164, 91, 0.11), inset 0 1px 0 rgba(255, 255, 255, 0.9);
     transform: translateY(-1px);
@@ -819,20 +819,22 @@ body.auth-active {
     display: inline-flex;
     align-items: center;
     justify-content: center;
-    width: 20px;
-    height: 20px;
-    padding: 0;
-    border: none;
-    background: transparent;
-    color: var(--auth-muted);
+    height: 24px;
+    padding: 0 8px;
+    border: 1px solid color-mix(in srgb, var(--danger) 40%, transparent);
+    background: var(--surface);
+    color: var(--danger);
+    font-size: 0.72rem;
+    font-weight: 700;
+    line-height: 1;
     cursor: pointer;
-    border-radius: 4px;
+    border-radius: 6px;
     transition: all 0.2s ease;
 }
 .auth-announcements-close:hover {
-    background: rgba(0, 0, 0, 0.06);
-    color: #ef4444;
-    transform: scale(1.1);
+    border-color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+    color: var(--danger);
 }
 .auth-announcements-close svg {
     width: 12px;
@@ -878,6 +880,38 @@ body.auth-active {
     color: #008a61;
     font-size: 0.7rem;
     font-weight: 750;
+}
+body.dark-mode .auth-announcements {
+    border-color: var(--border);
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
+    box-shadow: var(--shadow-md);
+}
+body.dark-mode .auth-announcements-head {
+    color: var(--text-main);
+}
+body.dark-mode .auth-announcements-head small {
+    color: var(--text-muted);
+}
+body.dark-mode .auth-announcements-close {
+    border-color: color-mix(in srgb, var(--danger) 45%, transparent);
+    background: var(--surface);
+    color: var(--danger);
+}
+body.dark-mode .auth-announcements-close:hover {
+    border-color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+    color: var(--danger);
+}
+body.dark-mode .auth-announcement-item {
+    border-color: var(--border);
+    border-left-color: var(--primary);
+    background: var(--bg-side);
+}
+body.dark-mode .auth-announcement-item strong {
+    color: var(--text-main);
+}
+body.dark-mode .auth-announcement-item span {
+    color: var(--text-muted);
 }
 @keyframes auth-announcement-drift {
     0%, 100% { transform: translate3d(0, 0, 0); }
@@ -1297,7 +1331,7 @@ body.auth-active {
 }
 .form-input:focus { 
     outline: none; border-color: var(--primary); 
-    background: white;
+    background: var(--surface);
     box-shadow: none; 
 }
 .form-group { margin-bottom: 1.5rem; text-align: left; }
@@ -1437,6 +1471,42 @@ body.pivot-desktop-runtime.auth-active #app {
 }
 .desktop-window-drag-region {
     display: none;
+}
+body.dark-mode #auth-container {
+    --auth-ink: var(--text-main);
+    --auth-green: var(--success);
+    --auth-green-soft: var(--primary);
+    --auth-cyan: var(--chart-blue);
+    --auth-muted: var(--text-muted);
+    background:
+        radial-gradient(circle at 18% 20%, color-mix(in srgb, var(--primary) 16%, transparent), transparent 44%),
+        radial-gradient(circle at 82% 76%, color-mix(in srgb, var(--chart-blue) 12%, transparent), transparent 42%),
+        var(--bg-main);
+}
+body.dark-mode #auth-container .modal.auth-panel {
+    background: color-mix(in srgb, var(--surface) 90%, transparent);
+    border-color: color-mix(in srgb, var(--border) 72%, transparent);
+    box-shadow: var(--shadow-md);
+}
+body.dark-mode #auth-container .form-input {
+    background-color: color-mix(in srgb, var(--bg-side) 84%, transparent);
+    border-color: var(--border);
+    color: var(--text-main);
+}
+body.dark-mode #auth-container .auth-showcase-copy p {
+    color: var(--text-muted);
+}
+body.dark-mode #auth-container .auth-feature-node {
+    background: color-mix(in srgb, var(--surface) 82%, transparent);
+    border-color: color-mix(in srgb, var(--border) 72%, transparent);
+}
+body.dark-mode #auth-container .auth-orbit-platform-back,
+body.dark-mode #auth-container .auth-orbit-platform-front {
+    background: linear-gradient(180deg, var(--surface) 0%, color-mix(in srgb, var(--primary) 16%, var(--bg-side)) 100%);
+    border-color: color-mix(in srgb, var(--border) 75%, transparent);
+}
+body.dark-mode #auth-container .auth-copyright {
+    color: var(--text-muted) !important;
 }
 body.pivot-desktop-runtime .desktop-window-drag-region {
     position: fixed;
@@ -1872,8 +1942,14 @@ body.pivot-desktop-runtime a {
 /* 解决自动填充下的背景颜色优化 */
 #auth-container .form-input:-webkit-autofill,
 #auth-container .form-input:autofill {
-    -webkit-box-shadow: 0 0 0px 1000px #eef2ff inset !important;
-    -webkit-text-fill-color: var(--auth-ink) !important;
+    -webkit-box-shadow: 0 0 0px 1000px var(--surface) inset !important;
+    -webkit-text-fill-color: var(--text-main) !important;
+}
+body.dark-mode #auth-container .form-input:-webkit-autofill,
+body.dark-mode #auth-container .form-input:autofill {
+    -webkit-box-shadow: 0 0 0px 1000px var(--bg-main) inset !important;
+    -webkit-text-fill-color: var(--text-main) !important;
+    caret-color: var(--text-main);
 }
 #auth-container .auth-password-field .form-input {
     padding-right: 54px !important;

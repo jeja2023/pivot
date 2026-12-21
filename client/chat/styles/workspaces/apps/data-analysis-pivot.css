@@ -44,7 +44,7 @@
     padding: 8px 12px;
     border: 1px solid rgba(148, 163, 184, 0.18);
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--bg-side);
     box-shadow: 0 1px 2px rgba(0, 0, 0, 0.02);
 }
 
@@ -84,7 +84,7 @@
     padding: 0 8px;
     border: 1px solid rgba(203, 213, 225, 0.9);
     border-radius: 6px;
-    background: #ffffff;
+    background: var(--surface);
     color: #1e293b;
     font-size: 0.78rem;
     box-sizing: border-box;
@@ -227,7 +227,7 @@
     padding: 0 8px;
     border: 1px solid rgba(148, 163, 184, 0.16);
     border-radius: 5px;
-    background: #ffffff;
+    background: var(--surface);
 }
 
 .data-analysis-pivot-stat span {
@@ -274,7 +274,7 @@
     margin-bottom: 4px;
     border: 1px solid rgba(148, 163, 184, 0.14);
     border-radius: 6px;
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 .data-analysis-pivot-insights-summary {
@@ -316,7 +316,7 @@
     padding: 0 6px;
     border: 1px solid rgba(148, 163, 184, 0.14);
     border-radius: 5px;
-    background: #ffffff;
+    background: var(--surface);
 }
 
 .data-analysis-pivot-insights > div > span {
@@ -348,7 +348,7 @@
     padding: 0 5px;
     border: 1px solid rgba(148, 163, 184, 0.16);
     border-radius: 3px;
-    background: #f8fafc;
+    background: var(--bg-side);
     color: #334155;
     font-size: 0.67rem;
     line-height: 1;
@@ -390,7 +390,7 @@
     scrollbar-gutter: stable both-edges;
     border: 1px solid rgba(148, 163, 184, 0.18);
     border-radius: 8px;
-    background: #ffffff;
+    background: var(--surface);
     box-shadow: inset 0 0 4px rgba(0, 0, 0, 0.015);
 }
 
@@ -418,7 +418,7 @@
     white-space: nowrap !important;
     text-overflow: clip !important;
     text-align: left !important;
-    background: #f1f5f9 !important;
+    background: var(--bg-side) !important;
     color: #334155;
     font-weight: 700;
     padding: 6px 10px !important;
@@ -477,7 +477,7 @@
     font-size: 0.85rem;
     border: 1px dashed rgba(148, 163, 184, 0.3);
     border-radius: 8px;
-    background: #f8fafc;
+    background: var(--bg-side);
     margin: 8px 0;
     padding: 24px;
     text-align: center;

@@ -5,7 +5,7 @@
     display: grid; grid-template-columns: repeat(auto-fit, minmax(120px, 1fr)); gap: 8px;
 }
 .monitor-card {
-    background: #ffffff; border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 10px;
+    background: var(--surface); border: 1px solid rgba(148, 163, 184, 0.18); border-radius: 10px;
     padding: 8px 6px; display: flex; flex-direction: column; gap: 2px; min-width: 0;
     transition: all 0.2s ease;
 }

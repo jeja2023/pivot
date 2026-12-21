@@ -10,7 +10,7 @@
     border: 1px solid var(--border);
     border-radius: 8px;
     padding: 9px 10px;
-    background: #fff;
+    background: var(--surface);
     overflow: hidden;
 }
 
@@ -46,7 +46,7 @@
     font-size: 0.76rem;
     line-height: 1.65;
     color: var(--text-secondary);
-    background: #f8fafc;
+    background: var(--bg-side);
     border: 1px solid rgba(148, 163, 184, 0.18);
     border-radius: 6px;
     padding: 9px 10px;
@@ -365,7 +365,7 @@
     padding: 3px 8px;
     border: 1px solid rgba(148, 163, 184, 0.22);
     border-radius: 6px;
-    background: #fff;
+    background: var(--surface);
 }
 
 .agent-step-kpis em {
@@ -1028,5 +1028,5 @@ body.dark-mode .agent-step-llm-output code,
     padding: 9px 10px;
     line-height: 1.5;
     color: #0f172a;
-    background: #fff;
+    background: var(--surface);
 }

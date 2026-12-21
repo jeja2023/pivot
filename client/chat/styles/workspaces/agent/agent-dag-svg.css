@@ -335,7 +335,7 @@ body.dark-mode .pivot-dag-node-icon {
 .pivot-dag-run-badge.is-completed       { background: #dcfce7; color: #15803d; border: 1.5px solid #86efac; }
 .pivot-dag-run-badge.is-error           { background: #fee2e2; color: #dc2626; border: 1.5px solid #fca5a5; }
 .pivot-dag-run-badge.is-continued_error { background: #ffedd5; color: #c2410c; border: 1.5px solid #fdba74; }
-.pivot-dag-run-badge.is-skipped         { background: #f1f5f9; color: #64748b; border: 1.5px solid #cbd5e1; }
+.pivot-dag-run-badge.is-skipped         { background: var(--bg-side); color: #64748b; border: 1.5px solid #cbd5e1; }
 
 /* 节点边框光晕动画（运行中）*/
 .pivot-dag-node-pulse {

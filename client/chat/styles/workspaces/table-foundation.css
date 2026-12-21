@@ -6,9 +6,9 @@
 .table-container {
     flex: 1;
     overflow: auto;
-    border: 1px solid rgba(148, 163, 184, 0.14);
+    border: 1px solid var(--border);
     border-radius: 8px;
-    background: white;
+    background: var(--surface);
 }
 
 .data-table {
@@ -31,8 +31,8 @@
 }
 
 .data-table th {
-    color: #64748b;
-    background: #f8fafc;
+    color: var(--text-muted);
+    background: var(--bg-side);
     font-size: 0.68rem;
     font-weight: 800;
     letter-spacing: 0;

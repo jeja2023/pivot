@@ -137,7 +137,7 @@
     border: 1px solid rgba(148, 163, 184, 0.2);
     border-radius: 7px;
     padding: 7px 8px;
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 .official-writing-kb-result-head {
@@ -170,7 +170,7 @@
 .official-writing-kb-result-actions button {
     border: 1px solid rgba(148, 163, 184, 0.3);
     border-radius: 6px;
-    background: #fff;
+    background: var(--surface);
     color: #475569;
     font-size: 0.7rem;
     padding: 3px 8px;
@@ -486,7 +486,7 @@
     padding: 8px 12px;
     border: 1px solid rgba(148, 163, 184, 0.22);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     box-shadow: 0 6px 16px rgba(15, 23, 42, 0.035);
 }
 
@@ -634,7 +634,7 @@
     padding: 0;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     box-shadow: 0 24px 60px rgba(15, 23, 42, 0.22);
     text-align: left;
     overflow: hidden;
@@ -661,7 +661,7 @@
     min-height: 64px;
     padding: 14px 18px 12px;
     border-bottom: 1px solid var(--border);
-    background: #fff;
+    background: var(--surface);
 }
 
 .official-writing-draft-dialog-head h3,
@@ -689,7 +689,7 @@
     padding: 0 14px;
     border-color: rgba(239, 68, 68, 0.35);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     color: var(--danger);
     font-size: 0.82rem;
     font-weight: 700;
@@ -705,7 +705,7 @@
 .official-writing-draft-form,
 .official-writing-left-rail .official-writing-rail-body,
 .official-writing-drawer-section {
-    background: #f8fafc;
+    background: var(--bg-side);
 }
 
 .official-writing-draft-form {
@@ -719,7 +719,7 @@
 .official-writing-drawer-tabs,
 .official-writing-material-tabs {
     padding: 10px 14px;
-    background: #fff;
+    background: var(--surface);
 }
 
 .official-writing-drawer-section,
@@ -731,7 +731,7 @@
     min-height: 0;
     border: 0;
     border-radius: 0;
-    background: #fff;
+    background: var(--surface);
 }
 
 .official-writing-suggestion-list,
@@ -815,7 +815,7 @@
     padding: 10px 12px;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
 }
 
 .official-writing-review-toolbar h4 {
@@ -854,7 +854,7 @@
     min-height: 0;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     overflow: hidden;
 }
 

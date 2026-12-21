@@ -49,7 +49,7 @@ test('仅 admin 可在椭圆按钮开关全局应用，覆盖其他管理员、�
         await expect(page.locator('[data-app-toggle]')).toHaveCount(11);
         const modelingCard = page.getByRole('button', { name: '打开三维建模', exact: true });
         await expect(modelingCard).toBeVisible();
-        await expect(page.getByRole('button', { name: '打开代码工作区', exact: true })).toBeVisible();
+        await expect(page.getByRole('button', { name: '打开代码开发', exact: true })).toBeVisible();
         await modelingCard.click();
         await expect(page.locator('#apps-workspace-title')).toHaveText('三维建模');
         await expect(page.locator('#modeling-3d-view iframe')).toBeVisible();

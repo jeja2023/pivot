@@ -62,7 +62,7 @@
     font-size: 0.78rem;
     line-height: 1.45;
     color: #475569;
-    background: #f8fafc;
+    background: var(--bg-side);
     border: 1px solid rgba(148, 163, 184, 0.24);
 }
 .chat-answer-evidence .chat-answer-trace-item {
@@ -697,7 +697,7 @@
     padding: 0;
     border: 1px solid var(--border);
     border-radius: 8px;
-    background: #fff;
+    background: var(--surface);
     box-shadow: 0 6px 18px rgba(15, 23, 42, 0.05);
     overflow: hidden;
 }
@@ -1202,4 +1202,84 @@
     height: 480px;
     border: 0;
     background: var(--surface);
+}
+body.dark-mode .queue-detail {
+    color: var(--success);
+    background: color-mix(in srgb, var(--success) 12%, var(--surface));
+    border-color: color-mix(in srgb, var(--success) 32%, transparent);
+}
+body.dark-mode .error-detail {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 12%, var(--surface));
+    border-color: color-mix(in srgb, var(--danger) 30%, transparent);
+}
+body.dark-mode .chat-answer-trace-item {
+    color: var(--text-muted);
+    background: color-mix(in srgb, var(--surface) 88%, var(--bg-side));
+    border-color: var(--border);
+}
+body.dark-mode .chat-answer-trace-item strong {
+    color: var(--text-main);
+}
+body.dark-mode .chat-answer-trace-item.is-ready {
+    color: var(--success);
+    background: color-mix(in srgb, var(--success) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--success) 32%, transparent);
+}
+body.dark-mode .chat-answer-trace-item.is-ready strong {
+    color: var(--text-main);
+}
+body.dark-mode .chat-answer-trace-item.is-info {
+    color: var(--chart-blue);
+    background: color-mix(in srgb, var(--chart-blue) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--chart-blue) 32%, transparent);
+}
+body.dark-mode .chat-answer-trace-item.is-info strong {
+    color: var(--text-main);
+}
+body.dark-mode .chat-answer-trace-item.is-warning {
+    color: var(--warning);
+    background: color-mix(in srgb, var(--warning) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--warning) 32%, transparent);
+}
+body.dark-mode .chat-answer-trace-item.is-warning strong {
+    color: var(--text-main);
+}
+body.dark-mode .chat-answer-trace-item.is-error {
+    color: var(--danger);
+    background: color-mix(in srgb, var(--danger) 14%, var(--surface));
+    border-color: color-mix(in srgb, var(--danger) 32%, transparent);
+}
+body.dark-mode .chat-answer-trace-item.is-error strong {
+    color: var(--text-main);
+}
+body.dark-mode .chat-answer-trace-item.is-quiet {
+    color: var(--text-muted);
+    background: color-mix(in srgb, var(--bg-side) 75%, transparent);
+}
+body.dark-mode .chat-answer-trace-action {
+    background: color-mix(in srgb, var(--text-main) 12%, transparent);
+    color: var(--text-main);
+}
+body.dark-mode .chat-answer-trace-action:hover {
+    background: color-mix(in srgb, var(--text-main) 18%, transparent);
+}
+body.dark-mode .chat-answer-trace-citation {
+    border-color: color-mix(in srgb, var(--chart-blue) 42%, transparent);
+    background: color-mix(in srgb, var(--chart-blue) 16%, var(--surface));
+    color: var(--chart-blue);
+}
+body.dark-mode .chat-answer-trace-citation:hover {
+    border-color: var(--chart-blue);
+    background: color-mix(in srgb, var(--chart-blue) 24%, var(--surface));
+}
+body.dark-mode .pivot-echart-block {
+    background: var(--surface);
+    border-color: var(--border);
+    box-shadow: var(--shadow-md);
+}
+body.dark-mode .pivot-echart-title {
+    color: var(--text-main);
+    border-bottom-color: var(--border);
+    background: linear-gradient(180deg, color-mix(in srgb, var(--bg-side) 80%, transparent), transparent);
 }

@@ -1975,7 +1975,7 @@
 /* 右侧对话目录抽屉 */
 .chat-outline-drawer {
     position: absolute;
-    top: 58px;
+    top: 0;
     right: 0;
     bottom: 0;
     z-index: 42;
@@ -3206,11 +3206,13 @@
     }
 }
 
+/* 对话右上角工具按钮统一为纯图标显示（保留 title 与 aria-label） */
+.chat-header-action-label {
+    display: none;
+}
+
 /* 响应式窄屏适配 */
 @media (max-width: 900px) {
-    .chat-header-action-label {
-        display: none;
-    }
     .chat-empty-prompts {
         grid-template-columns: 1fr;
     }

@@ -103,7 +103,7 @@
     .rag-graph-modal .rag-detail-header {
         flex: 0 0 auto;
         padding: 14px 18px 12px;
-        background: #fff;
+        background: var(--surface);
         border-bottom: 1px solid var(--border);
     }
     .rag-graph-modal .rag-detail-header h3 {
@@ -136,7 +136,7 @@
         flex: 0 0 auto;
         min-width: 0;
         padding: 10px 18px 12px;
-        background: #f8fafc;
+        background: var(--bg-side);
     }
     .rag-graph-summary {
         display: flex;
@@ -180,7 +180,7 @@
         padding: 0 12px;
         font-size: 0.82rem;
         border-radius: 8px;
-        background: #fff;
+        background: var(--surface);
     }
     .rag-graph-toolbar button {
         height: 36px;
@@ -555,12 +555,12 @@
         min-height: 0;
         overflow: hidden;
         padding: 0 18px 18px;
-        background: #f8fafc;
+        background: var(--bg-side);
     }
     .rag-graph-panel {
         border: 1px solid var(--border);
         border-radius: 8px;
-        background: #fff;
+        background: var(--surface);
         box-shadow: 0 8px 18px rgba(15, 23, 42, 0.035);
         display: flex;
         min-width: 0;
@@ -597,7 +597,7 @@
         padding: 0 8px;
         font-size: 0.72rem;
         border-radius: 7px;
-        background: #fff;
+        background: var(--surface);
     }
     .rag-graph-panel-actions {
         display: flex;
@@ -802,7 +802,7 @@
         border: 1px solid var(--border);
         border-radius: 8px;
         padding: 10px 12px;
-        background: #fff;
+        background: var(--surface);
         box-shadow: 0 8px 18px rgba(15, 23, 42, 0.035);
         flex: 0 0 auto;
         margin: 0 18px 18px;
@@ -825,7 +825,7 @@
         padding: 0 10px;
         font-size: 0.78rem;
         border-radius: 8px;
-        background: #fff;
+        background: var(--surface);
     }
     .rag-graph-editor-actions button {
         height: 28px;
@@ -852,3 +852,21 @@
             #fbfdff;
         background-size: 32px 32px;
     }
+body.dark-mode .rag-graph-modal .rag-detail-header {
+    background: var(--surface);
+    border-bottom-color: var(--border);
+}
+body.dark-mode .rag-graph-topbar {
+    background: var(--bg-side);
+}
+body.dark-mode .rag-graph-canvas {
+    background:
+        linear-gradient(90deg, color-mix(in srgb, var(--border) 30%, transparent) 1px, transparent 1px),
+        linear-gradient(180deg, color-mix(in srgb, var(--border) 30%, transparent) 1px, transparent 1px),
+        var(--bg-main);
+    background-size: 32px 32px;
+}
+body.dark-mode .rag-feedback-actions button.is-selected {
+    border-color: color-mix(in srgb, var(--success) 55%, transparent);
+    color: var(--success);
+}

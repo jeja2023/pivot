@@ -128,14 +128,14 @@
     height: 100%;
     position: relative;
     display: flex;
-    background: #ffffff;
+    background: var(--surface);
 }
 
 .pivot-artifact-iframe {
     width: 100%;
     height: 100%;
     border: none;
-    background: #ffffff;
+    background: var(--surface);
 }
 
 .pivot-artifact-iframe-loading {

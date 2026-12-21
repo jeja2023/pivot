@@ -52,7 +52,7 @@
     padding: 20px;
     border-radius: 10px;
     border: 1px solid rgba(226, 232, 240, 0.9);
-    background: #ffffff;
+    background: var(--surface);
     box-shadow: 0 4px 18px rgba(15, 23, 42, 0.03);
     overflow: hidden;
     box-sizing: border-box;
@@ -128,7 +128,7 @@
     min-height: 36px;
     gap: 1px;
     padding: 3px 6px;
-    background: #f8fafc;
+    background: var(--bg-side);
     border: 1px solid rgba(226, 232, 240, 0.9);
     border-radius: 5px;
     text-align: left;

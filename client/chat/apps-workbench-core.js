@@ -37,7 +37,7 @@ const PIVOT_APP_REGISTRY = [
     },
     {
         id: 'code-workspace',
-        name: '代码工作区',
+        name: '代码开发',
         category: '开发工具',
         description: '登记 Git 项目，管理隔离工作树、测试、差异审查和外部编辑器协作。',
         icon: 'code-workspace',

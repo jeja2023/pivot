@@ -44,7 +44,7 @@ test('PDF 工具从页面合并文件，刷新后仍可下载完整结果', asyn
 
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openPersonalWorkbench());
     await page.setViewportSize({ width: 390, height: 844 });
-    await home.locator('[data-personal-action="open-search"]').click();
+    await home.locator('.personal-top-search[data-personal-action="open-search"]').click();
     const search = page.locator('#session-search-modal');
     await search.getByRole('tab', { name: '任务' }).click();
     await search.getByRole('searchbox').fill('phase2-first.pdf');

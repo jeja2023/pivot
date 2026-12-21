@@ -5,11 +5,15 @@
     --primary: #10a37f;
     --primary-hover: #0e8c6d;
     --bg-main: #ffffff;
+    --bg-primary: var(--bg-main);
     --bg-side: #f9f9f9;
     --text-main: #374151;
     --text-muted: #6b7280;
     --border: #e5e7eb;
     --surface: #ffffff;
+    --surface-subtle: #f8fafc;
+    --surface-muted: #f1f5f9;
+    --bg-subtle: #f8fafc;
     --bg-secondary: var(--bg-side);
     --bg-tertiary: color-mix(in srgb, var(--border) 45%, var(--surface));
     --bg-card: var(--surface);
@@ -55,18 +59,38 @@
 /* 全局隐藏类 (符合规范第39条) */
 .hidden { display: none !important; }
 
-/* 暗黑主题自动适配（显式启用 .light-mode 的页面不强制切为浅色文字，除非同时启用 .dark-mode） */
+/* 深色模式下抑制浏览器自动填充导致的白底浅字 */
+body.dark-mode input:-webkit-autofill,
+body.dark-mode input:-webkit-autofill:hover,
+body.dark-mode input:-webkit-autofill:focus,
+body.dark-mode textarea:-webkit-autofill,
+body.dark-mode select:-webkit-autofill {
+    -webkit-box-shadow: 0 0 0 1000px var(--bg-main) inset !important;
+    -webkit-text-fill-color: var(--text-main) !important;
+    caret-color: var(--text-main);
+    transition: background-color 9999s ease-out 0s;
+}
+
+/* 暗黑主题变量（显式启用 .light-mode 的页面不强制切为深色，除非同时启用 .dark-mode） */
+body.light-mode {
+    color-scheme: light;
+}
+
 @media (prefers-color-scheme: dark) {
-    body:not(.light-mode),
-    body.dark-mode {
-        --bg-main: #1a1a1b;
-        --bg-side: #202123;
+    body:not(.light-mode) {
+        color-scheme: dark;
+        --bg-main: #181a1f;
+        --bg-primary: var(--bg-main);
+        --bg-side: #1e2128;
         --text-main: #ececf1;
-        --text-muted: #c5c5d2;
-        --border: #4d4d4f;
-        --surface: #2d2d2e;
-        --msg-user: #343541;
-        --msg-ai: #444654;
+        --text-muted: #b0b6c3;
+        --border: #3a3f4b;
+        --surface: #252932;
+        --surface-subtle: #1e2128;
+        --surface-muted: #2d333f;
+        --bg-subtle: #1e2128;
+        --msg-user: #2d333f;
+        --msg-ai: #232730;
         --bg-secondary: var(--bg-side);
         --bg-tertiary: color-mix(in srgb, var(--border) 42%, var(--surface));
         --bg-card: var(--surface);
@@ -75,10 +99,12 @@
         --text-primary: var(--text-main);
         --text-secondary: var(--text-muted);
         --border-subtle: color-mix(in srgb, var(--border) 65%, transparent);
-        --pwa-update-bg: var(--surface, #2d2d2e);
+        --shadow-sm: 0 1px 2px color-mix(in srgb, CanvasText 28%, transparent);
+        --shadow-md: 0 6px 16px -2px color-mix(in srgb, CanvasText 38%, transparent);
+        --pwa-update-bg: var(--surface, #252932);
         --pwa-update-text: var(--text-main, #ececf1);
-        --pwa-update-border: var(--border, #4d4d4f);
-        --pwa-update-shadow: 0 16px 36px rgba(0,0,0,.36);
+        --pwa-update-border: var(--border, #3a3f4b);
+        --pwa-update-shadow: 0 16px 36px color-mix(in srgb, CanvasText 42%, transparent);
         --scrollbar-track: var(--ui-scrollbar-track, transparent);
         --scrollbar-thumb: var(--ui-scrollbar-thumb, rgba(148, 163, 184, 0.35));
         --scrollbar-thumb-hover: var(--ui-scrollbar-thumb-hover, rgba(203, 213, 225, 0.65));
@@ -87,6 +113,19 @@
 }
 
 body.dark-mode {
+    color-scheme: dark;
+    --bg-main: #181a1f;
+    --bg-primary: var(--bg-main);
+    --bg-side: #1e2128;
+    --text-main: #ececf1;
+    --text-muted: #b0b6c3;
+    --border: #3a3f4b;
+    --surface: #252932;
+    --surface-subtle: #1e2128;
+    --surface-muted: #2d333f;
+    --bg-subtle: #1e2128;
+    --msg-user: #2d333f;
+    --msg-ai: #232730;
     --bg-secondary: var(--bg-side);
     --bg-tertiary: color-mix(in srgb, var(--border) 42%, var(--surface));
     --bg-card: var(--surface);
@@ -95,6 +134,12 @@ body.dark-mode {
     --text-primary: var(--text-main);
     --text-secondary: var(--text-muted);
     --border-subtle: color-mix(in srgb, var(--border) 65%, transparent);
+    --shadow-sm: 0 1px 2px color-mix(in srgb, CanvasText 28%, transparent);
+    --shadow-md: 0 6px 16px -2px color-mix(in srgb, CanvasText 38%, transparent);
+    --pwa-update-bg: var(--surface, #252932);
+    --pwa-update-text: var(--text-main, #ececf1);
+    --pwa-update-border: var(--border, #3a3f4b);
+    --pwa-update-shadow: 0 16px 36px color-mix(in srgb, CanvasText 42%, transparent);
     --scrollbar-track: var(--ui-scrollbar-track, transparent);
     --scrollbar-thumb: var(--ui-scrollbar-thumb, rgba(148, 163, 184, 0.35));
     --scrollbar-thumb-hover: var(--ui-scrollbar-thumb-hover, rgba(203, 213, 225, 0.65));

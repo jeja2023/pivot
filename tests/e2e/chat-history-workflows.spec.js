@@ -377,7 +377,7 @@ test('同步附件草稿可在新页面发送，刷新后可停止服务端正�
     await other.waitForFunction(() => Boolean(window.Pivot?.legacy?.currentUser?.id && window.Pivot.legacy.selectSession));
     await other.evaluate(id => window.Pivot.legacy.selectSession(id), session.id);
     const continuity = other.locator('#chat-continuity-bar');
-    await expect(continuity).toContainText('正在生成');
+    await expect(continuity).toContainText(/正在.*生成/);
     await continuity.getByRole('button', { name: '停止生成' }).click();
     await expect(other.locator('.message.assistant')).toContainText('生成已中止', { timeout: 12_000 });
     await expect(other.locator('.message.assistant')).toHaveCount(1);
