@@ -11,6 +11,14 @@ const { pageAction } = require('./browser-session-actions');
 
 const id = () => crypto.randomBytes(16).toString('hex');
 const expired = () => localBrowserError('会话已失效或授权已变化，请重新开启单站点会话。', 'LOCAL_BROWSER_SESSION_INVALID', 409);
+// 这些错误均发生在浏览器实际动作发出前，不应误触发「可能已生效」的人工订单复核弹窗。
+const PRE_EXECUTION_NO_UNCERTAIN = new Set([
+    'LOCAL_BROWSER_USER_CANCELLED',
+    'LOCAL_BROWSER_TAKEOVER_REQUIRED',
+    'LOCAL_BROWSER_EXPECTATION_PRESENT',
+    'LOCAL_BROWSER_TAB_INVALID'
+]);
+const PRE_EXECUTION_NO_REVIEW = new Set([...PRE_EXECUTION_NO_UNCERTAIN, 'LOCAL_BROWSER_TARGET_CHANGED']);
 
 function sameOrigin(page, origin) {
     try {
@@ -116,6 +124,13 @@ function createBrowserSessions({ createContext = createManagedBrowserContext, id
                     candidate.on('framenavigated', frame => {
                         if (frame === candidate.mainFrame()) session.revisions.set(candidate, session.revisions.get(candidate) + 1);
                     });
+                    candidate.on('dialog', dialog => {
+                        session.lastDialog = {
+                            type: String(dialog.type?.() || 'dialog').slice(0, 24),
+                            message: String(dialog.message?.() || '').replace(/[\u0000-\u001f]+/g, ' ').slice(0, 200)
+                        };
+                        void dialog.dismiss().catch(() => {});
+                    });
                 };
                 session.context.pages().forEach(observe);
                 session.context.on('page', opened => {
@@ -124,10 +139,21 @@ function createBrowserSessions({ createContext = createManagedBrowserContext, id
                 });
                 await current();
                 page = session.context.pages()[0] || await session.context.newPage();
-                await page.goto(task.url, { waitUntil: 'domcontentloaded', timeout: task.timeoutMs });
+                let startWarning = '';
+                try {
+                    await page.goto(task.url, { waitUntil: 'domcontentloaded', timeout: task.timeoutMs });
+                } catch (navError) {
+                    const isTimeout = /timeout/i.test(navError?.message || '') || navError?.name === 'TimeoutError';
+                    if (isTimeout && sameOrigin(page, origin)) {
+                        startWarning = '页面加载耗时较长，会话已开启，请先检查页面内容。';
+                    } else {
+                        throw navError;
+                    }
+                }
                 if (!sameOrigin(page, origin)) throw expired();
                 tabs(session);
                 session.active = session.tabs.get(page);
+                if (startWarning) session.startWarning = startWarning;
             }
             if (action === 'close') {
                 await confirm('关闭此会话全部标签并清理临时配置，未保存的内容将丢失。');
@@ -144,6 +170,7 @@ function createBrowserSessions({ createContext = createManagedBrowserContext, id
                 throw localBrowserError('上次操作结果待核对，请先检查当前页面，不要重复提交。', 'LOCAL_BROWSER_RECHECK_REQUIRED', 409);
             }
             let result;
+            session.lastDialog = null;
             if (action === 'switch_tab') {
                 await page.bringToFront();
                 session.active = tabId;
@@ -173,14 +200,22 @@ function createBrowserSessions({ createContext = createManagedBrowserContext, id
                 if (action === 'takeover') session.uncertain ||= tabId;
             }
             await current();
-            return { action, sessionId: session.id, origin, activeTabId: session.active, tabs: tabs(session), ...result };
+            const dialogDismissed = session.lastDialog || undefined;
+            session.lastDialog = null;
+            const warning = start && session.startWarning ? session.startWarning : undefined;
+            if (start) delete session.startWarning;
+            return {
+                action, sessionId: session.id, origin, activeTabId: session.active, tabs: tabs(session), ...result,
+                ...(dialogDismissed ? { dialogDismissed } : {}),
+                ...(warning ? { warning } : {})
+            };
         } catch (error) {
             if (start) {
                 if (!session.context && session.directory) await clearTemporaryDirectory(session.directory).catch(() => {});
                 await release(session);
-            } else if (error.code !== 'LOCAL_BROWSER_USER_CANCELLED') {
+            } else if (!PRE_EXECUTION_NO_UNCERTAIN.has(error.code)) {
                 session.uncertain ||= session.tabs.get(page) || session.active;
-                if (requiresInteractiveGrant(toolName)) session.reviewRequired = true;
+                if (requiresInteractiveGrant(toolName) && !PRE_EXECUTION_NO_REVIEW.has(error.code)) session.reviewRequired = true;
             }
             if (/^LOCAL_BROWSER_|^AGENT_BROWSER_/.test(error.code || '')) throw error;
             throw localBrowserError(start ? '无法开启会话，请检查站点与浏览器授权。' : '本机操作未能确认，请用 inspect 重新核对页面和结果，勿重复提交。', 'LOCAL_BROWSER_RECHECK_REQUIRED', 409);

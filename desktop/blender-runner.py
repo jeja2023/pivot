@@ -3,8 +3,10 @@ import json
 import math
 from pathlib import Path
 
+# pyrefly: ignore[missing-import]
 import bpy
-from mathutils import Vector
+# pyrefly: ignore[missing-import]
+from mathutils import Matrix, Vector
 
 base = Path(__file__).resolve().parent
 request = json.loads((base / "request.json").read_text(encoding="utf-8"))
@@ -17,6 +19,18 @@ def open_copy():
     return bpy.context.scene
 
 
+def object_rotation_degrees(item):
+    if item.rotation_mode == "QUATERNION":
+        euler = item.rotation_quaternion.to_euler("XYZ")
+    elif item.rotation_mode == "AXIS_ANGLE":
+        angle = item.rotation_axis_angle[0]
+        axis = Vector(item.rotation_axis_angle[1:])
+        euler = Matrix.Rotation(angle, 3, axis).to_euler("XYZ") if axis.length > 0 else item.rotation_euler
+    else:
+        euler = item.rotation_euler.to_matrix().to_euler("XYZ")
+    return [math.degrees(x) for x in euler]
+
+
 def inspect_scene():
     scene = open_copy()
     objects = list(scene.objects)[:100]
@@ -24,13 +38,27 @@ def inspect_scene():
         "objectCount": len(scene.objects),
         "objects": [
             {"name": item.name[:100], "type": item.type, "dimensions": list(item.dimensions),
-             "location": list(item.location), "rotation": [math.degrees(x) for x in item.rotation_euler]}
+             "location": list(item.location), "rotation": object_rotation_degrees(item)}
             for item in objects
         ],
         "materials": [item.name[:100] for item in list(bpy.data.materials)[:100]],
         "camera": scene.camera.name if scene.camera else None,
         "truncated": len(scene.objects) > 100 or len(bpy.data.materials) > 100,
     }
+
+
+def make_material(spec):
+    material = bpy.data.materials.new("Pivot")
+    material.diffuse_color = (*spec.get("color", [0.12, 0.42, 0.76]), 1)
+    material.metallic = spec.get("metallic", 0)
+    material.roughness = spec.get("roughness", 0.45)
+    material.use_nodes = True
+    shader = next((n for n in material.node_tree.nodes if n.type == "BSDF_PRINCIPLED"), None) if material.node_tree else None
+    if shader is not None:
+        shader.inputs["Base Color"].default_value = material.diffuse_color
+        shader.inputs["Roughness"].default_value = material.roughness
+        shader.inputs["Metallic"].default_value = material.metallic
+    return material
 
 
 def create_model(spec):
@@ -45,16 +73,7 @@ def create_model(spec):
     bpy.context.view_layer.update()
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
     model.rotation_euler = [math.radians(value) for value in spec.get("rotation", [0, 0, 0])]
-    material = bpy.data.materials.new("Pivot")
-    material.diffuse_color = (*spec.get("color", [0.12, 0.42, 0.76]), 1)
-    material.metallic = spec.get("metallic", 0)
-    material.roughness = spec.get("roughness", 0.45)
-    material.use_nodes = True
-    shader = material.node_tree.nodes.get("Principled BSDF")
-    shader.inputs["Base Color"].default_value = material.diffuse_color
-    shader.inputs["Roughness"].default_value = material.roughness
-    shader.inputs["Metallic"].default_value = material.metallic
-    model.data.materials.append(material)
+    model.data.materials.append(make_material(spec))
     bpy.context.view_layer.update()
     return model
 
@@ -71,14 +90,18 @@ def revise_copy():
         if min(model.dimensions) <= 0:
             raise ValueError("无法调整零尺寸网格。")
         model.dimensions = request["dimensions"]
+        bpy.context.view_layer.update()
+        # 直接变换独立网格顶点并重置缩放，兼容隐藏或不在活动视图层中的物体。
+        model.data.transform(Matrix.Diagonal((model.scale.x, model.scale.y, model.scale.z, 1.0)))
+        model.scale = (1.0, 1.0, 1.0)
+        model.data.update()
     if "location" in request:
         model.location = request["location"]
     if "rotation" in request:
         model.rotation_mode = "XYZ"
         model.rotation_euler = [math.radians(x) for x in request["rotation"]]
     if "color" in request:
-        material = bpy.data.materials.new("Pivot")
-        material.diffuse_color = (*request["color"], 1)
+        material = make_material(request)
         model.data.materials.clear()
         model.data.materials.append(material)
     bpy.context.view_layer.update()

@@ -47,8 +47,8 @@ function localConnectorInputSchema(tool, device = null, options = {}) {
             ...(browserIds.length && isBrowser ? { browserId: { ...properties.browserId, type: 'string', enum: browserIds, ...(browserIds.length === 1 ? { default: browserIds[0] } : {}), description: '在授权设备中选择浏览器，多步会话必须使用同一标识。' } } : {})
         },
         localBrowserDevices: browserCatalog,
-        ...(/^(browser|blender)\./.test(tool.name) ? { localActivations: devices.map(item => [
-            item.deviceId, item.grants['local_' + tool.name.split('.')[0]]?.activationId || ''
+        ...(/^(browser|blender|desktop)\./.test(tool.name) ? { localActivations: devices.map(item => [
+            item.deviceId, item.grants[tool.name.startsWith('desktop.') ? 'local_desktop_control' : 'local_' + tool.name.split('.')[0]]?.activationId || ''
         ]).sort() } : {})
     };
 }

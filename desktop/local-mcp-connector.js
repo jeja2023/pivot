@@ -163,8 +163,8 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
                 });
                 assertCurrent(expected);
             };
-            // 等待人工确认和后台渲染期间也复核执行权，失败即停止本次本机操作。
-            if (claimed.task.input?.runId && /^(browser|blender|workspace)\./.test(claimed.task.toolName)) {
+            // 等待人工确认和后台渲染/前台切回期间也复核执行权，失败即停止本次本机操作。
+            if (claimed.task.input?.runId && /^(browser|blender|workspace|desktop)\./.test(claimed.task.toolName)) {
                 leaseTimer = setInterval(async () => {
                     if (checking || !leaseTimer || controller.signal.aborted) return;
                     checking = true;
@@ -182,8 +182,21 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
             try {
                 await complete(claimed.task, claimed.claimToken, { success: true, result });
             } catch (error) {
-                // 本机动作可能已生效，回执丢失后阻止同一会话继续写入，直到重新核对页面。
+                // 本机动作可能已生效，回执丢失后阻止同一会话继续写入，并显式标记为结果不确定。
                 if (claimed.task.toolName.startsWith('browser.')) requireInspection?.(claimed.task.input || {}, result);
+                if (/^(browser|blender|desktop)\./.test(claimed.task.toolName)) {
+                    assertCurrent(expected);
+                    const uncertain = Object.assign(
+                        new Error('本机操作已执行，但回执未能确认。请先核对实际页面、文件或应用状态，勿重复提交。'),
+                        { code: 'LOCAL_CONNECTOR_EXECUTION_UNCERTAIN', status: 409 }
+                    );
+                    await complete(claimed.task, claimed.claimToken, {
+                        success: false,
+                        error: { message: uncertain.message, code: uncertain.code, status: uncertain.status }
+                    }).catch(() => {});
+                    assertCurrent(expected);
+                    return { status: 'failed', taskId: claimed.task.id, active: true };
+                }
                 throw error;
             }
             assertCurrent(expected);

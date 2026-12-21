@@ -8,11 +8,21 @@ const { blenderGrant, normalizeBlenderTask } = require('../server/services/local
 const { createTemporaryDirectory, clearTemporaryDirectory } = require('./local-interactive-storage');
 const { deliverLocalOutput } = require('./local-output');
 
+const MAX_BLENDER_STDERR_BYTES = 8 * 1024;
+
 function executable(file) {
-    if (!file || !path.isAbsolute(file) || !/^blender(?:\.exe)?$/i.test(path.basename(file))) throw new Error('请在本机选择 Blender 可执行文件。');
+    if (!file || !path.isAbsolute(file) || !/^blender(?:-\d+(?:\.\d+)*)?(?:\.exe)?$/i.test(path.basename(file))) throw new Error('请在本机选择 Blender 可执行文件。');
     const info = fs.lstatSync(file);
     if (!info.isFile() || info.isSymbolicLink()) throw new Error('请选择本机安装的 Blender 程序。');
     return [info.dev, info.ino, info.size, info.mtimeMs].join('-');
+}
+
+function sanitizeBlenderError(raw, directory) {
+    const text = String(raw || '').replaceAll(directory, '<tmp>').replace(/[A-Za-z]:\\[^\s'"]+/g, '<path>')
+        .replace(/\/(?:Users|home|tmp|var|opt)\/[^\s'"]+/g, '<path>').replace(/[\u0000-\u001f\u007f]+/g, ' ').trim();
+    const lines = text.split(/\s{2,}/).filter(Boolean);
+    const tail = lines.slice(-2).join(' ').slice(0, 240);
+    return tail || '';
 }
 
 async function chooseBlender(choose, confirm) {
@@ -35,9 +45,22 @@ function runBackground(file, directory, signal) {
     const args = ['--background', '--factory-startup', '--disable-autoexec', '--offline-mode', '--python-exit-code', '1',
         '--python', path.join(directory, 'runner.py')];
     return new Promise((resolve, reject) => {
-        const child = spawn(file, args, { cwd: directory, env, shell: false, windowsHide: true, stdio: 'ignore', signal, timeout: 120000 });
+        const stderrChunks = [];
+        let stderrBytes = 0;
+        const child = spawn(file, args, { cwd: directory, env, shell: false, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], signal, timeout: 120000 });
+        child.stderr?.on('data', chunk => {
+            if (stderrBytes >= MAX_BLENDER_STDERR_BYTES) return;
+            const buf = Buffer.from(chunk);
+            const slice = buf.subarray(0, MAX_BLENDER_STDERR_BYTES - stderrBytes);
+            stderrChunks.push(slice);
+            stderrBytes += slice.length;
+        });
         child.once('error', reject);
-        child.once('close', code => code === 0 ? resolve() : reject(new Error('Blender 未完成操作，请检查版本、文件和参数。')));
+        child.once('close', code => {
+            if (code === 0) return resolve();
+            const detail = sanitizeBlenderError(Buffer.concat(stderrChunks).toString('utf8'), directory);
+            reject(new Error(detail ? `Blender 未完成操作：${detail}` : 'Blender 未完成操作，请检查版本、文件和参数。'));
+        });
     });
 }
 
@@ -115,4 +138,4 @@ async function runBlender({ toolName, input, grant, choose, confirm, check, sign
     }
 }
 
-module.exports = { chooseBlender, runBlender };
+module.exports = { chooseBlender, executable, runBlender, sanitizeBlenderError };

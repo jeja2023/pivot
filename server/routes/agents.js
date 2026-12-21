@@ -37,35 +37,9 @@ const {
     listAgentContextWindowsForUser,
     listAgentWorldStateSnapshotsForUser
 } = require('../services/agent-world-state-store');
-const {
-    acknowledgeAgentControlMessage,
-    listAgentControlMessages,
-    sendAgentControlMessage
-} = require('../services/agent-control');
+const { registerAgentRunControlMessageRoutes } = require('./agent-run-control-messages');
+const { sanitizeExternalRunMetadata } = require('./agent-run-metadata-sanitize');
 const { getAgentRunResources } = require('../services/agent-run-resources');
-
-const INTERNAL_RUN_METADATA_KEYS = [
-    'workspaceTarget',
-    'taskDraft',
-    'resumedFromRunId',
-    'goalKind',
-    'goalId',
-    'goalVersion',
-    'goalContinuation',
-    'goalDelivery'
-];
-
-function sanitizeExternalRunMetadata(metadata) {
-    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return metadata;
-    const sanitized = { ...metadata };
-    for (const key of INTERNAL_RUN_METADATA_KEYS) delete sanitized[key];
-    if (sanitized.resumeContext && typeof sanitized.resumeContext === 'object' && !Array.isArray(sanitized.resumeContext)) {
-        const resumeContext = { ...sanitized.resumeContext };
-        delete resumeContext.sourceRunId;
-        sanitized.resumeContext = resumeContext;
-    }
-    return sanitized;
-}
 const { listAgentToolCalls } = require('../services/agent-tool-audit');
 const { listChatAgentRunsForSession } = require('../services/chat-agent-bridge');
 const { registerAgentTaskDraftRoutes } = require('./agent-task-drafts-routes');
@@ -902,35 +876,7 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
         res.json({ data: await getAgentRunResources(req.params.id, req.user.id) });
     }));
 
-    router.get('/agents/runs/:id/control-messages', authMiddleware, asyncHandler(async (req, res) => {
-        const messages = await listAgentControlMessages(req.params.id, req.user, {
-            after: req.query.after || 0,
-            limit: req.query.limit,
-            status: req.query.status
-        });
-        if (!messages) return res.status(404).json({ error: '智能体任务不存在。' });
-        res.json({ data: messages });
-    }));
-
-    router.post('/agents/runs/:id/control-messages', authMiddleware, asyncHandler(async (req, res) => {
-        const message = await sendAgentControlMessage({
-            user: req.user,
-            fromRunId: req.body?.fromRunId || req.body?.from_run_id || '',
-            toRunId: req.params.id,
-            type: req.body?.type || req.body?.messageType || req.body?.message_type,
-            payload: req.body?.payload ?? req.body?.message ?? {},
-            expiresAt: req.body?.expiresAt || req.body?.expires_at || null,
-            idempotencyKey: req.get('Idempotency-Key') || req.body?.idempotencyKey || req.body?.idempotency_key || ''
-        });
-        logAction(req, '发送 AgentControl 消息', `目标任务ID: ${req.params.id}，消息类型: ${message.message_type}`);
-        res.status(202).json({ success: true, data: message });
-    }));
-
-    router.post('/agents/runs/:id/control-messages/:messageId/ack', authMiddleware, asyncHandler(async (req, res) => {
-        const message = await acknowledgeAgentControlMessage(req.params.messageId, req.user, req.params.id);
-        if (!message) return res.status(404).json({ error: '消息不存在、已确认或无权访问。' });
-        res.json({ success: true, data: message });
-    }));
+    registerAgentRunControlMessageRoutes(router, { authMiddleware, logAction });
 
     router.get('/agents/runs/:id/tool-calls', authMiddleware, asyncHandler(async (req, res) => {
         const detail = await getRunDetailForUser(req.params.id, req.user);

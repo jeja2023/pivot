@@ -13,10 +13,16 @@ function desktopControlError(message, code = 'LOCAL_DESKTOP_CONTROL_INVALID', st
 
 function normalizeDesktopControlGrant(value = {}) {
     const source = value && typeof value === 'object' ? value : {};
-    const windowTitle = String(source.windowTitle || source.window_title || '').trim().replace(/[\r\n]/g, ' ').slice(0, 240);
-    const processName = String(source.processName || source.process_name || '').trim().replace(/[\r\n]/g, ' ').slice(0, 160);
-    if (!windowTitle || !processName) return { windowTitle: '', processName: '' };
-    return { windowTitle, processName, label: String(source.label || processName).slice(0, 160) };
+    const windowTitle = String(source.windowTitle || source.window_title || '').trim().replace(/[\r\n\u0000-\u001f]/g, ' ').slice(0, 240);
+    const processName = String(source.processName || source.process_name || '').trim().replace(/[\r\n\u0000-\u001f]/g, ' ').slice(0, 160);
+    if (!windowTitle || !processName || /[\\/]/.test(processName)) return { windowTitle: '', processName: '' };
+    const activationId = typeof source.activationId === 'string' && /^[a-f0-9]{32}$/.test(source.activationId) ? source.activationId : '';
+    return {
+        windowTitle,
+        processName,
+        label: String(source.label || processName).slice(0, 160),
+        ...(activationId ? { activationId } : {})
+    };
 }
 
 function normalizeDesktopTarget(value = {}) {

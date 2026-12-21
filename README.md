@@ -1,6 +1,6 @@
 # Pivot（智枢）
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.9.14-%2310b981)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.9.20-%2310b981)
 ![授权](https://img.shields.io/badge/%E6%8E%88%E6%9D%83-%E5%85%A8%E6%A0%88%E7%89%88-blue)
 ![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169e1)
@@ -377,5 +377,3 @@ pivot/
 ├── data/            # 运行时状态、一次性初始化凭据与默认备份目录
 └── uploads/         # 用户附件隔离存储目录
 ```
-
-**当前版本** v0.9.14（源码） · [本版更新说明](CHANGELOG.md#本机操作与桌面协作) · [升级与回退](docs/生产环境离线部署.md#v0914-升级与回退) · [完整更新日志](CHANGELOG.md)

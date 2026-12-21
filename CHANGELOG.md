@@ -1,3 +1,30 @@
+## [v0.9.20] - 2026-12-21
+
+### 独立浏览器、Blender、外部编辑器与原生桌面控制可靠性及安全加固
+
+全面排查并修复独立浏览器操作、Blender 专用适配器、VS Code / Cursor 扩展及原生桌面控制（`local_desktop_control`）在真实交互、异常恢复、安全契约与跨内核兼容性上的问题：
+
+- **Blender 专用适配器修复**
+  - 修复 `desktop/blender-runner.py` 中 `revise_copy()` 修改颜色仅设置 `diffuse_color`（未启用节点与 `Principled BSDF`）导致 Cycles/Eevee 渲染及 GLB 导出颜色不生效的问题；抽离共用 `make_material()` 按节点类型 `BSDF_PRINCIPLED` 绑定材质（避免依赖节点名称），调整 `dimensions` 后直接通过 `model.data.transform(Matrix.Diagonal(...))` 烘焙缩放并重置为 `(1, 1, 1)`（兼容隐藏或不在活动视图层中的物体）；新增 `object_rotation_degrees()` 兼容 `QUATERNION` / `AXIS_ANGLE` / 非 `XYZ` 欧拉旋转模式的场景检查读取。
+  - 改进 `desktop/local-blender.js`：`runBackground()` 有界捕获 `stderr`（上限 8 KiB）并经路径脱敏后带入错误提示，避免失败原因被静默丢弃；放宽可执行文件名校验以兼容 `blender-4.5` / `blender-4.5.exe` 等版本化命名，继续保留常规文件与符号链接检查。
+- **独立浏览器可靠性与交互修复**
+  - 修复 `desktop/browser-session-actions.js` 中敏感控件正则 `cc-` 缺乏词边界导致误拦截 `acc-code`、`bcc-email`、`succ-msg` 等普通业务表单的问题（调整为 `(?:^|[^a-z])(?:cc-[a-z]|...)`）；对超长填写内容（最长 16,000 字符）在桌面确认弹窗中截断预览为前 400 字符并附总长度；CSV 下载开启 `allowUtf16Csv` 以兼容带 BOM 的 UTF-16 CSV。
+  - 修复 `desktop/local-browser-sessions.js` 将执行前校验失败（`LOCAL_BROWSER_TAKEOVER_REQUIRED`、`LOCAL_BROWSER_EXPECTATION_PRESENT`、`LOCAL_BROWSER_TAB_INVALID`）误置为 `uncertain` / `reviewRequired` 导致虚假「订单可能已生效」复核弹窗的问题（`LOCAL_BROWSER_TARGET_CHANGED` 仅保留重新 `inspect` 而不触发 `reviewRequired`）。
+  - 为受管浏览器页面注册 `dialog` 自动关闭监听并随当次结果返回脱敏摘要 `dialogDismissed`；兼容 `browser.start` 慢页面 `TimeoutError`（已跳转至同 Origin 时保留会话并返回 `warning`）。
+  - 修复 `desktop/local-browser-authorization.js` 达到 12 个浏览器上限时静默丢弃本次新选浏览器的问题（优先保留新选中项）。
+  - 完善 `server/services/local-browser-connector-tools.js` 中 `browser.click` 会话模式工具说明，明确省略 `sessionId` 仅兼容旧版单次打开并点击。
+  - 修复 `server/services/agent-browser.js` 在设置 `PIVOT_CHROMIUM_PATH` 时向 Firefox 误传 Chromium 专属参数 `--disable-dev-shm-usage` 的问题；在 `server/services/agent-browser-network-proxy.js` 为 HTTP 代理响应补充流式字节上限与 `Content-Length` 拦截，补齐非 CDP 内核（Firefox）缺少流式响应上限的缺口。
+- **连接器回执语义与 `local_desktop_control` 安全契约对齐**
+  - 修复 `desktop/local-mcp-connector.js` 在 `browser.*` / `blender.*` / `desktop.*` 已执行后成功回执发送失败时被外层 `catch` 覆盖为空错误码失败的问题：显式上报 `LOCAL_CONNECTOR_EXECUTION_UNCERTAIN`（409），并容忍服务端已提交后的重复回执 403；将 `desktop.` 纳入 5 秒租约心跳检查。
+  - 对齐 `local_desktop_control` 安全与租约契约（兼容未带 `activationId` 的 Windows 独立助手）：`desktop/local-authorizations.js` 生成并校验 `activationId`、拒绝含控制字符或路径分隔符的 `processName`、为原生确认弹窗透传 `signal` 与 `payload.check()`、增加 `desktopController` 并发互斥（`LOCAL_DESKTOP_CONTROL_BUSY`）并在撤权/重授/关闭会话时中止在途任务；`server/services/local-connector-catalog.js` 纳入 `desktop.` 的 `localActivations`；`server/services/agent-local-connector.js` 将 `local_desktop_control` 纳入 10 分钟租约/TTL、`checkConnectorTask` 及 `assertInteractiveCurrent`（`activationId` 存在时强制校验）。
+- **外部编辑器扩展文案与版本更新**
+  - 修复 `desktop/vscode/extension.js` 交回定位后的过期菜单指引（「客户端 → 外部编辑器」→「文件 → 外部编辑器」），扩展版本升至 `0.2.1`。
+- **测试补充**　新增 `tests/local-interactive-hardening.test.js`（11 项回归用例），覆盖 Blender 脱敏/版本化命名/材质节点、敏感控件正则边界、UTF-16 CSV、确认弹窗长文本截断、12 浏览器上限保留新项、预检错误语义、`dialog` 自动关闭、慢启动保持、Firefox 参数隔离、HTTP 代理流式拦截、回执丢失不确定状态、`desktop_control` 并发与 `activationId` 校验及扩展菜单文案。
+
+**升级与回退**　从 v0.9.19 升级无新增数据库迁移、依赖或必填配置；需同步更新主服务、网页静态资源与完整桌面客户端并重启；使用外部编辑器协作时按需重新打包并升级 `pivot-worktree` 扩展至 `0.2.1`。详见[升级与回退步骤](docs/生产环境离线部署.md#v0920-升级与回退)。
+
+**验证范围**　专项测试套件 12 个测试文件（含 `tests/local-interactive-hardening.test.js` 及真实 Chromium `local-browser-sessions` / `desktop-local-browser-automation` / `agent-browser` / `workspace-editor`）共 63 项：62 项通过、1 项环境依赖跳过（未指定 `PIVOT_TEST_BLENDER`）、0 失败；14 个改动 JS 文件及新增测试 ESLint 0 error / 0 warning；`python -m py_compile desktop/blender-runner.py` 通过。未运行需真实 Blender 可执行文件、独立 PostgreSQL 实例的集成测试、全仓回归或打包签名桌面安装包。Office / WPS / CAD / Adobe / Figma 等专用本机受控适配器仍属规划范围，未在本版新增。
+
 ## [v0.9.19] - 2026-12-21
 
 ### 代码开发（本机编程工作区）全链路缺陷修复、安全加固与性能优化

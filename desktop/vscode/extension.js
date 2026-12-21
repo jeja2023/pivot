@@ -53,7 +53,7 @@ function activate(context, vscode = require('vscode'), home) {
             return window.showWarningMessage('文件已变化，请保存并重新交回位置。');
         }
         writeMessage(files.reply, { id: request.id, editor: request.editor || 'vscode', path: relative, start, end, hash });
-        await window.showInformationMessage('已交回位置。在 Pivot 的「客户端 → 外部编辑器」中选择当前编辑器的接收定位命令。');
+        await window.showInformationMessage('已交回位置。在 Pivot 的「文件 → 外部编辑器」中选择当前编辑器的接收定位命令。');
     });
 }
 

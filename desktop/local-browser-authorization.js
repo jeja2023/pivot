@@ -99,7 +99,8 @@ async function chooseLocalBrowserAuthorization(options = {}, deps = {}) {
     }
     const existing = deps.readStore().grants?.local_browser;
     const known = Array.isArray(existing?.browsers) ? existing.browsers : [];
-    const browsers = [...known, ...selected]
+    // 新选中的浏览器放在前面，避免已达 12 个上限时静默丢弃用户本次选择。
+    const browsers = [...selected, ...known]
         .filter((browser, index, list) => browser?.id && list.findIndex(item => item?.id === browser.id) === index)
         .slice(0, 12);
     const now = new Date().toISOString();

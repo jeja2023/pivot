@@ -182,7 +182,9 @@ function localBrowserToolDefinitions({ sessions = false, resultCheck = false } =
     ];
     if (!sessions) return legacy;
     for (const tool of legacy.slice(1)) {
-        tool.description += ' 传入本任务 sessionId 可操作当前页，url 沿用起始网址，不重新导航。';
+        tool.description += tool.name === 'browser.click'
+            ? ' 多步任务必须传入本任务 sessionId 并沿用起始网址；省略 sessionId 仅兼容旧版单次打开并点击。'
+            : ' 传入本任务 sessionId 可操作当前页，url 沿用起始网址，不重新导航。';
         tool.inputSchema = { ...tool.inputSchema,
             ...(tool.name === 'browser.click' ? { required: ['deviceId', 'browserId', 'url', 'target'] } : {}), properties: { ...tool.inputSchema.properties, ...sessionFields,
             ...(tool.name === 'browser.click' ? { target: targetSchema } : {}) } };

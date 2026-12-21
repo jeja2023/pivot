@@ -60,8 +60,11 @@ function sanitizeLocalGrant(type, grant) {
         };
     }
     if (type === 'local_desktop_control') {
+        const activationId = typeof grant.activationId === 'string' && /^[a-f0-9]{32}$/.test(grant.activationId)
+            ? grant.activationId
+            : crypto.createHash('sha256').update(JSON.stringify(grant)).digest('hex').slice(0, 32);
         return {
-            type, authorized: true, resourceKind: 'desktop_application', label: grant.label || '已授权桌面应用',
+            type, authorized: true, resourceKind: 'desktop_application', activationId, label: grant.label || '已授权桌面应用',
             windowTitle: String(grant.windowTitle || '').slice(0, 240), processName: String(grant.processName || '').slice(0, 160),
             provider: grant.provider || 'desktop', deviceName: grant.deviceName || os.hostname(),
             grantedAt: grant.grantedAt || '', updatedAt: grant.updatedAt || grant.grantedAt || ''
@@ -93,6 +96,7 @@ function createLocalAuthorizationManager(options = {}) {
     let ocrWatchStop = null;
     let browserSessions;
     let blenderController;
+    let desktopController;
     let browserController = new AbortController();
     function endBrowsing() {
         browserController.abort();
@@ -101,6 +105,7 @@ function createLocalAuthorizationManager(options = {}) {
     }
     function closeSessions() {
         blenderController?.abort();
+        desktopController?.abort();
         return endBrowsing();
     }
     async function confirmLocal(message, detail, signal) {
@@ -250,8 +255,14 @@ function createLocalAuthorizationManager(options = {}) {
         if (type === 'local_desktop_control') {
             const windowTitle = String(chooseOptions.windowTitle || '').trim().slice(0, 240);
             const processName = String(chooseOptions.processName || '').trim().slice(0, 160);
-            if (!windowTitle || !processName) throw new Error('桌面控制授权需要指定当前应用窗口标题和进程名。');
-            return { resourceKind: 'desktop_application', label: String(chooseOptions.label || processName).slice(0, 160), windowTitle, processName, provider: 'desktop', deviceName: os.hostname(), grantedAt: now, updatedAt: now };
+            if (!windowTitle || !processName || /[\u0000-\u001f]/.test(windowTitle) || /[\u0000-\u001f\\/]/.test(processName)) {
+                throw new Error('桌面控制授权需要指定有效的当前应用窗口标题和进程名（不能包含路径分隔符或控制字符）。');
+            }
+            return {
+                resourceKind: 'desktop_application', activationId: crypto.randomBytes(16).toString('hex'),
+                label: String(chooseOptions.label || processName).slice(0, 160), windowTitle, processName,
+                provider: 'desktop', deviceName: os.hostname(), grantedAt: now, updatedAt: now
+            };
         }
         if (type === 'local_ocr_watch_dir') {
             const result = await showLocalAuthorizationDialog({ title: '选择文字识别监控目录', properties: ['openDirectory'] });
@@ -307,6 +318,7 @@ function createLocalAuthorizationManager(options = {}) {
         writeLocalAuthorizations(store);
         if (type === 'local_browser') void endBrowsing();
         if (type === 'local_blender') blenderController?.abort();
+        if (type === 'local_desktop_control') desktopController?.abort();
         if (type === 'local_ocr_watch_dir') ensureOcrWatchDirectory();
         return { canceled: false, status: buildLocalAuthorizationStatus() };
     }
@@ -319,6 +331,7 @@ function createLocalAuthorizationManager(options = {}) {
         writeLocalAuthorizations(store);
         if (type === 'local_browser') void endBrowsing();
         if (type === 'local_blender') blenderController?.abort();
+        if (type === 'local_desktop_control') desktopController?.abort();
         if (type === 'local_ocr_watch_dir' && ocrWatchStop) {
             ocrWatchStop();
             ocrWatchStop = null;
@@ -499,28 +512,45 @@ function createLocalAuthorizationManager(options = {}) {
             const runLocalDesktopControlTask = options.runLocalDesktopControlTask || control.runLocalDesktopControlTask;
             const grant = readLocalAuthorizations().grants.local_desktop_control;
             const grantSnapshot = JSON.stringify(grant || null);
+            const expectedActivation = sanitizeLocalGrant('local_desktop_control', grant).activationId;
+            const input = payload.input && typeof payload.input === 'object' ? payload.input : {};
             const mainWindow = getMainWindow();
-            return await runLocalDesktopControlTask({
-                toolName,
-                input: payload.input && typeof payload.input === 'object' ? payload.input : {},
-                grant,
-                signal: payload.signal instanceof AbortSignal ? payload.signal : undefined,
-                assertAuthorization: () => {
-                    if (JSON.stringify(readLocalAuthorizations().grants.local_desktop_control || null) !== grantSnapshot) {
-                        throw Object.assign(new Error('本机桌面应用授权已变化，请重新授权后操作。'), { code: 'LOCAL_DESKTOP_CONTROL_GRANT_CHANGED', status: 403 });
-                    }
-                },
-                confirmAction: async details => {
-                    const response = await dialog.showMessageBox(mainWindow || undefined, {
-                        type: 'warning', title: String(details.title || '确认原生桌面应用操作'),
-                        message: String(details.message || '确认继续？'),
-                        detail: `${details.windowTitle || details.application || ''}\n${details.target?.name || details.target?.automationId || ''}${details.text ? '\n填写内容：'+details.text : ''}`.slice(0, 4600) +
-                            `\n继续后请切回授权窗口并保持在前台，最多等待 ${control.DESKTOP_FOREGROUND_WAIT_MS / 1000} 秒。`,
-                        buttons: ['继续', '取消'], defaultId: 1, cancelId: 1, noLink: true
-                    });
-                    return response.response === 0;
+            if (desktopController) {
+                throw Object.assign(new Error('本机正在处理另一个桌面应用操作，请稍后重试。'), { code: 'LOCAL_DESKTOP_CONTROL_BUSY', status: 409 });
+            }
+            desktopController = new AbortController();
+            const signal = payload.signal instanceof AbortSignal ? AbortSignal.any([payload.signal, desktopController.signal]) : desktopController.signal;
+            const assertAuthorization = async () => {
+                const current = readLocalAuthorizations().grants.local_desktop_control;
+                if (JSON.stringify(current || null) !== grantSnapshot
+                    || (input.activationId && expectedActivation !== input.activationId)) {
+                    throw Object.assign(new Error('本机桌面应用授权已变化，请重新授权后操作。'), { code: 'LOCAL_DESKTOP_CONTROL_GRANT_CHANGED', status: 403 });
                 }
-            });
+                if (connectorTask && payload.check) await payload.check();
+                if (JSON.stringify(readLocalAuthorizations().grants.local_desktop_control || null) !== grantSnapshot) {
+                    throw Object.assign(new Error('本机桌面应用授权已变化，请重新授权后操作。'), { code: 'LOCAL_DESKTOP_CONTROL_GRANT_CHANGED', status: 403 });
+                }
+            };
+            try {
+                return await runLocalDesktopControlTask({
+                    toolName,
+                    input,
+                    grant,
+                    signal,
+                    assertAuthorization,
+                    confirmAction: async details => {
+                        const response = await dialog.showMessageBox(mainWindow || undefined, {
+                            type: 'warning', title: String(details.title || '确认原生桌面应用操作'),
+                            message: String(details.message || '确认继续？'),
+                            detail: `${details.windowTitle || details.application || ''}\n${details.target?.name || details.target?.automationId || ''}${details.text ? '\n填写内容：' + details.text : ''}`.slice(0, 4600) +
+                                `\n继续后请切回授权窗口并保持在前台，最多等待 ${control.DESKTOP_FOREGROUND_WAIT_MS / 1000} 秒。`,
+                            buttons: ['继续', '取消'], defaultId: 1, cancelId: 1, noLink: true,
+                            signal
+                        });
+                        return response.response === 0;
+                    }
+                });
+            } finally { desktopController = null; }
         }
         if (!/^(db|reports)\./.test(toolName)) {
             const err = new Error('不支持的本机 MCP 工具。');

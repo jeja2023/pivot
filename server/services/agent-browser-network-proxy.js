@@ -53,7 +53,24 @@ async function startBrowserNetworkProxy(rawPolicy) {
         const headers = { ...request.headers };
         delete headers['proxy-authorization']; delete headers['proxy-connection'];
         const upstream = http.request({ hostname: hostname(url), port: url.port || 80, method: request.method, path: `${url.pathname}${url.search}`, headers, lookup: lookupFor(url), agent: false }, result => {
+            let receivedBytes = 0;
+            const maxBytes = Number(policy.max_download_size_bytes) || 0;
+            const contentLength = Number(result.headers['content-length'] || 0);
+            if (maxBytes > 0 && contentLength > maxBytes) {
+                result.destroy();
+                response.writeHead(413);
+                response.end();
+                return;
+            }
             result.on('error', () => response.destroy());
+            result.on('data', chunk => {
+                receivedBytes += chunk.length;
+                if (maxBytes > 0 && receivedBytes > maxBytes) {
+                    result.destroy();
+                    upstream.destroy();
+                    response.destroy();
+                }
+            });
             response.writeHead(result.statusCode || 502, result.headers); result.pipe(response);
         });
         upstream.on('error', () => { if (!response.headersSent) response.writeHead(502); response.end(); });

@@ -14,7 +14,7 @@ async function requireOrdinaryPage(page) {
             .evaluateAll(elements => elements.some(el => {
                 const hint = [el.id, el.getAttribute('name'), el.getAttribute('placeholder'), el.getAttribute('aria-label'),
                     el.getAttribute('title'), el.labels?.[0]?.innerText, el.getAttribute('autocomplete')].join(' ');
-                return el.type === 'password' || /password|passwd|passcode|captcha|one-time-code|verification.?code|auth.?code|security.?code|cc-|验证码|口令|密码|一次性|动态码|安全码|短信码|校验码|密钥|(?:^|[^a-z])(?:otp|totp|mfa|2fa|cvv|cvc)(?:$|[^a-z])|^otp/i.test(hint);
+                return el.type === 'password' || /password|passwd|passcode|captcha|one-time-code|verification.?code|auth.?code|security.?code|验证码|口令|密码|一次性|动态码|安全码|短信码|校验码|密钥|(?:^|[^a-z])(?:cc-[a-z]|(?:otp|totp|mfa|2fa|cvv|cvc)(?:$|[^a-z]))|^otp/i.test(hint);
             }));
         if (sensitive) {
             throw Object.assign(new Error('请在本机接管登录或验证码，离开验证页面后再继续。'), { code: 'LOCAL_BROWSER_TAKEOVER_REQUIRED' });
@@ -73,7 +73,7 @@ async function readDownload(stream, ext, maxBytes) {
         chunks.push(chunk);
     }
     const data = Buffer.concat(chunks);
-    if (!data.length || !matchesUploadedMagic(data, ext)) throw new Error('下载内容与文件类型不符。');
+    if (!data.length || !matchesUploadedMagic(data, ext, { allowUtf16Csv: ext === '.csv' })) throw new Error('下载内容与文件类型不符。');
     if (ext === '.json') JSON.parse(data.toString('utf8'));
     return data;
 }
@@ -148,7 +148,8 @@ async function pageAction({ session, page, action, task, confirm, check, choose,
         if (expected) detail += '\n操作后核对新提示「' + task.expectedText + '」';
         const operation = { click: '点击', fill: '填写', select: '选择', press: '按键', download: '点击并下载' }[action];
         if (!operation) throw new Error('不支持该浏览器动作。');
-        const value = task.key || (task.value !== undefined ? JSON.stringify(task.value) : '');
+        const rawValue = task.key || (task.value !== undefined ? JSON.stringify(task.value) : '');
+        const value = rawValue.length > 400 ? `${rawValue.slice(0, 400)}…（共 ${rawValue.length} 字符）` : rawValue;
         await confirm(operation + '「' + label + '」' + detail + (value ? '\n' + value : '') + '\n可能提交数据或自动保存，请核对当前页面和目标。');
         await requireOrdinaryPage(page);
         await verifyTarget(page, handle, action, task, before);
@@ -173,4 +174,4 @@ async function pageAction({ session, page, action, task, confirm, check, choose,
     } finally { await handle.dispose().catch(() => {}); }
 }
 
-module.exports = { pageAction, MAX_SCREENSHOT_BYTES };
+module.exports = { pageAction, readDownload, requireOrdinaryPage, MAX_SCREENSHOT_BYTES };
