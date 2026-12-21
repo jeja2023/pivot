@@ -23,4 +23,4 @@ function sanitizeExternalRunMetadata(metadata) {
     return sanitized;
 }
 
-module.exports = { INTERNAL_RUN_METADATA_KEYS, sanitizeExternalRunMetadata };
+module.exports = { sanitizeExternalRunMetadata };

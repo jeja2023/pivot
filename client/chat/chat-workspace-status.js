@@ -3,10 +3,8 @@
 (function () {
     const api = name => window.Pivot.moduleApi(name);
     const bar = document.getElementById('chat-project-status');
-    const sidebar = document.getElementById('chat-project-sidebar');
-    if (!bar || !sidebar) return;
+    if (!bar) return;
     const picker = bar.querySelector('[data-chat-tree]');
-    const links = document.getElementById('chat-project-links');
     const account = () => window.Pivot.legacy.currentUser?.id;
     const sessionId = () => String(window.Pivot.legacy.currentSessionId || '');
     let active, sequence = 0, options = [], timer, current;
@@ -24,9 +22,6 @@
         clear();
         current = null;
         active = null;
-        links.replaceChildren();
-        sidebar.hidden = true;
-        document.getElementById('chat-project-sidebar-name').textContent = '';
     }
     async function catalog() {
         const response = await apiFetch(API_BASE + '/apps/catalog');
@@ -36,6 +31,7 @@
         const chosen = options[picker.selectedIndex];
         for (const button of bar.querySelectorAll('[data-chat-project-action]:not([data-chat-project-action="manage"])')) {
             button.disabled = !chosen;
+            button.hidden = !chosen;
         }
         if (chosen) bar.querySelector('[data-chat-project-detail]').textContent = chosen.tree.branch + ' · ' +
             (api('chat.taskState')?.labels[chosen.task.status] || '查看任务');
@@ -56,19 +52,7 @@
             if (!valid()) return;
             if (!projects.length || !await catalog()) { if (valid()) reset(); return; }
             if (!valid()) return;
-            const project = projects.find(item => item.active);
             active = status.grants.local_workspace;
-            sidebar.hidden = false;
-            document.getElementById('chat-project-sidebar-name').textContent = project?.label || '选择已登记项目';
-            links.replaceChildren();
-            if (project) {
-                const button = document.createElement('button');
-                button.type = 'button';
-                button.className = 'btn-secondary';
-                button.textContent = '项目对话';
-                button.onclick = () => open({ sessions: true });
-                links.append(button);
-            }
             if (!binding) return;
             const recorded = projects.find(item => binding.endsWith(':' + item.id));
             bar.hidden = false;
@@ -149,5 +133,6 @@
             if (document.body.dataset.activeWorkspace === 'chat' && current?.binding) void refresh();
         }).observe(document.body, { attributes: true, attributeFilter: ['data-active-workspace'] });
     }
-    window.Pivot.exposeModule('chat.workspaceStatus', { update, reset, refresh, bound });
+    const hasBinding = () => Boolean(current?.binding && current?.id === sessionId());
+    window.Pivot.exposeModule('chat.workspaceStatus', { update, reset, refresh, bound, hasBinding });
 }());
