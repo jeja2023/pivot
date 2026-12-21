@@ -17,30 +17,51 @@
             return option(name, name + suffix, name === current.requiredTest, disabled);
         };
         return `<div class="mcp-local-browser-grant mcp-code-projects">
-            <footer class="cw-project-actions">${action('register', '登记已有仓库', !projects.length)}<button type="button" class="btn-secondary" data-project-dialog-open>新建工程</button><span class="cw-inline-hint">通过「新建项目对话」输入任务指令和开发要求，审批在原对话处理。</span></footer>
-            ${projects.length ? `<label><span>已登记项目（${projects.length}）</span>
-                <select class="form-input" data-code-project>${projects.map(item => option(item.id,
-                    (item.active ? '当前 · ' : '') + item.label + ' · ' + item.id.slice(0, 8) + ' · ' + item.treeCount + ' 个工作树', item.active)).join('')}</select></label>
-                <footer>${action('switch', '切换到所选项目')}${action('forget', '移除登记')}</footer>
-                <small>一次启用一个项目。切换后请新建对话，回到原项目可在原会话续跑。</small>` : ''}
-            ${current ? `<footer>${action('sessions', '项目对话')}${action('new', '新建项目对话')}</footer>
-                <div hidden data-project-history aria-live="polite"></div>
-                <details><summary>当前项目设置 · ${escape(current.label)}</summary>
-                <small>${escape(summary || '未识别根目录清单，可通过工作区检查查看详情。')}</small>
-                <small>${escape([dependencies, readiness].filter(Boolean).join(' · ') || '项目清单尚未提供测试建议。')}</small>
-                ${profile?.checks ? `<small role="status">${escape(profile.environment + ' · ' + profile.checks.message)}</small>` : ''}
-                <label><span>断网开发镜像</span><input class="form-input" data-code-image maxlength="71" placeholder="留空使用设备默认镜像" value="${escape(current.image)}"></label>
-                <small>专用镜像需填写完整 sha256 ID，并列入本机已签名清单。</small>
-                <label><span>交付前必须通过的测试</span><select class="form-input" data-code-test>
-                    ${option('', '按任务选择相关测试', !current.requiredTest)}${requiredTests.map(testOption).join('')}
-                </select></label>
-                <label><span>远程交付授权</span><select class="form-input" data-mcp-local-workspace-provider>
-                    ${option('none', '不授权', !current.gitProvider || current.gitProvider === 'none')}
-                    ${option('github_cli', 'GitHub CLI', current.gitProvider === 'github_cli')}
-                    ${option('gitlab_cli', 'GitLab CLI', current.gitProvider === 'gitlab_cli')}
-                </select></label>
-                <small>远程查询、推送和合并请求需另行确认。切换项目后重新核对授权。</small>
-                <footer>${action('configure', '保存当前项目设置')}</footer></details>` : ''}
+            <footer class="cw-project-actions">
+                ${action('register', '添加仓库', !projects.length)}
+                <button type="button" class="btn-secondary" data-project-dialog-open>新建工程</button>
+                ${current ? action('sessions', '项目对话') : ''}
+                ${current ? action('new', '新建项目对话', true) : ''}
+                <span class="cw-inline-hint">通过「新建项目对话」输入任务指令和开发要求，审批在原对话处理。</span>
+            </footer>
+            <div hidden data-project-history aria-live="polite"></div>
+            ${projects.length ? `<div class="cw-modal-backdrop hidden" data-project-manage-dialog role="dialog" aria-modal="true" aria-label="项目设置">
+                <div class="cw-modal-card cw-modal-card-wide">
+                    <div class="cw-modal-head">
+                        <h4>项目设置${current ? ` · ${escape(current.label)}` : ''}</h4>
+                    </div>
+                    <div class="cw-modal-body cw-settings-body">
+                        ${current ? `<div class="cw-env-summary">
+                            <strong>${escape(summary || '未识别根目录清单，可通过工作区检查查看详情。')}</strong>
+                            <small>${escape([dependencies, readiness].filter(Boolean).join(' · ') || '项目清单尚未提供测试建议。')}</small>
+                            ${profile?.checks ? `<small role="status">${escape(profile.environment + ' · ' + profile.checks.message)}</small>` : ''}
+                        </div>
+                        <label><span>断网开发镜像</span><input class="form-input" data-code-image maxlength="71" placeholder="留空使用设备默认镜像" value="${escape(current.image)}"></label>
+                        <small class="cw-field-help">专用镜像需填写完整 sha256 ID，并列入本机已签名清单。</small>
+                        <div class="cw-field-grid">
+                            <label><span>交付前必须通过的测试</span><select class="form-input" data-code-test>
+                                ${option('', '按任务选择相关测试', !current.requiredTest)}${requiredTests.map(testOption).join('')}
+                            </select></label>
+                            <label><span>远程交付授权</span><select class="form-input" data-mcp-local-workspace-provider>
+                                ${option('none', '不授权', !current.gitProvider || current.gitProvider === 'none')}
+                                ${option('github_cli', 'GitHub CLI', current.gitProvider === 'github_cli')}
+                                ${option('gitlab_cli', 'GitLab CLI', current.gitProvider === 'gitlab_cli')}
+                            </select></label>
+                        </div>
+                        <small class="cw-field-help">远程查询、推送和合并请求需另行确认。切换项目后重新核对授权。</small>` : ''}
+                        ${projects.length > 1 ? `<details class="cw-advanced-switch"><summary>快速切换项目</summary>
+                            <label><span>已登记项目（${projects.length}）</span>
+                                <select class="form-input" data-code-project>${projects.map(item => option(item.id,
+                                    (item.active ? '当前 · ' : '') + item.label + ' · ' + item.id.slice(0, 8) + ' · ' + item.treeCount + ' 个工作树', item.active)).join('')}</select></label>
+                            <footer>${action('switch', '切换到所选项目')}</footer>
+                        </details>` : ''}
+                    </div>
+                    ${current ? `<footer class="cw-modal-foot">
+                        <button type="button" class="btn-secondary" data-project-manage-close>取消</button>
+                        ${action('configure', '保存设置', true)}
+                    </footer>` : ''}
+                </div>
+            </div>` : ''}
             <div class="cw-modal-backdrop hidden" data-project-dialog role="dialog" aria-modal="true" aria-label="从空目录新建工程">
                 <div class="cw-modal-card">
                     <div class="cw-modal-head">
@@ -130,6 +151,12 @@
         body.querySelectorAll('[data-project-dialog-close]').forEach(btn => btn.addEventListener('click', closeDialog));
         dialog?.addEventListener('click', event => { if (event.target === dialog) closeDialog(); });
         dialog?.addEventListener('keydown', event => { if (event.key === 'Escape') closeDialog(); });
+        const manageDialog = body.querySelector('[data-project-manage-dialog]');
+        const closeManage = () => manageDialog?.classList.add('hidden');
+        body.querySelector('[data-project-manage-open]')?.addEventListener('click', () => manageDialog?.classList.remove('hidden'));
+        body.querySelectorAll('[data-project-manage-close]').forEach(btn => btn.addEventListener('click', closeManage));
+        manageDialog?.addEventListener('click', event => { if (event.target === manageDialog) closeManage(); });
+        manageDialog?.addEventListener('keydown', event => { if (event.key === 'Escape') closeManage(); });
         body.querySelectorAll('[data-project-action]').forEach(button => {
             button.addEventListener('click', async () => {
                 const action = button.dataset.projectAction;

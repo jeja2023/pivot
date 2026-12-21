@@ -56,8 +56,8 @@ test('从授权中心进入代码工作区，在桌面和窄屏选择项目、�
     });
     await page.locator('[data-mcp-local-auth-tab="local_workspace"]').click();
     await page.locator('[data-workspace-manage]').click();
-    await page.locator('summary').filter({ hasText: '当前项目设置' }).click();
-    await page.locator('summary').filter({ hasText: '新建工程' }).click();
+    await page.locator('[data-cw="open-settings"]').click();
+    await page.locator('summary').filter({ hasText: '快速切换项目' }).click();
     const unmatched = page.locator('[data-code-test] option[value="maven_test"]');
     assert.ok(await unmatched.evaluate(option => option.disabled && option.matches(':disabled')), await unmatched.evaluate(option => option.outerHTML));
     assert.ok(await page.getByText('设备默认镜像 · 请配置离线镜像').isVisible());
@@ -71,17 +71,21 @@ test('从授权中心进入代码工作区，在桌面和窄屏选择项目、�
         await page.locator('[data-project-action="switch"]').click();
         await page.locator('[data-code-test]').selectOption('cargo_test');
         await page.locator('[data-project-action="configure"]').click();
+        await page.locator('[data-project-manage-close]').first().click();
+        await page.locator('[data-project-dialog-open]').click();
         await page.locator('[data-code-template]').selectOption('rust');
         await page.locator('[data-project-action="create"]').click();
+        await page.locator('[data-cw="open-settings"]').click();
         await page.locator('[data-code-project]').selectOption('a'.repeat(32));
     }
+    await page.locator('[data-project-manage-close]').first().click();
     await page.locator('[data-project-action="sessions"]').click();
     await page.waitForFunction(() => window.lastError || document.querySelector('[data-project-history] button'));
     assert.equal(await page.evaluate(() => window.lastError), undefined);
     await page.getByRole('button', { name: '已有项目对话' }).click();
     assert.equal(await page.evaluate(() => window.selected), 'prior');
     assert.ok((await page.evaluate(() => window.lastRequest.url)).includes('workspaceProjectId=' + 'a'.repeat(32)));
-    await page.locator('[data-project-action="new"]').click();
+    await page.locator('.cw-project-actions [data-project-action="new"]').click();
     assert.equal(await page.evaluate(() => window.selected), 'new');
     assert.equal(await page.evaluate(() => JSON.parse(window.lastRequest.options.body).workspaceProjectId), 'a'.repeat(32));
     const actions = await page.evaluate(() => window.actions);

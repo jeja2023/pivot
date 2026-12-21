@@ -63,7 +63,7 @@
             <td>${esc(task.tests.map(check => check.exitCode ?? '未知').join('、') || '—')}</td>
             <td>${task.reviews.length ? task.reviews.every(r => r.passed) ? '通过' : '待处理' : '未审查'}</td>
             <td>${esc(outcome[task.verificationStatus] || '未验收')}</td><td>${time(task.updatedAt)}</td></tr>`;
-        const pageSize = Number(data.pageSize) || 20;
+        const pageSize = Number(data.pageSize) || 15;
         const total = Number.isFinite(Number(data.total)) ? Number(data.total) : data.tasks.length;
         const totalPages = Math.max(1, Number.isFinite(Number(data.totalPages)) ? Number(data.totalPages) : Math.ceil(total / pageSize));
         const atFirst = data.page <= 1;
@@ -73,9 +73,44 @@
             <tbody>${data.tasks.map(title).join('') || `<tr><td colspan="7">${offline ? '任务记录暂不可用，请重试同步。' : '本页暂无可查看的项目任务。'}</td></tr>`}</tbody></table></div>
             <div class="workspace-pagination">${button('first', '首页', atFirst)}${button('prev', '上一页', atFirst)}<span class="workspace-pagination-info">第 ${data.page} / ${totalPages} 页（共 ${total} 条，每页 ${pageSize} 条）</span>${button('next', '下一页', atLast)}${button('last', '末页', atLast)}</div>`;
     }
+    function projectsTable(registry, state) {
+        const list = registry.projects || [];
+        const pageSize = 15;
+        const total = list.length;
+        const totalPages = Math.max(1, Math.ceil(total / pageSize));
+        const page = Math.min(Math.max(1, state.projectPage || 1), totalPages);
+        state.projectPage = page;
+        const start = (page - 1) * pageSize;
+        const rows = list.slice(start, start + pageSize);
+        const providerLabel = p => p === 'github_cli' ? 'GitHub CLI' : p === 'gitlab_cli' ? 'GitLab CLI' : '未授权';
+        const body = rows.map((item, idx) => `<tr>
+            <td>${start + idx + 1}</td>
+            <td class="cw-nowrap"><strong>${esc(item.label)}</strong></td>
+            <td class="cw-nowrap"><span class="cw-cell-sub">${esc(item.id.slice(0, 8))}</span></td>
+            <td>${item.active ? '<span class="cw-status-badge is-active">当前启用</span>' : '<span class="cw-status-badge">已登记</span>'}</td>
+            <td>${item.treeCount || 0} 棵</td>
+            <td>${esc(item.requiredTest || '按任务选择')}</td>
+            <td>${esc(providerLabel(item.gitProvider))}</td>
+            <td class="cw-row-actions">
+                <button type="button" class="btn-secondary btn-sm" data-cw="enter-project" data-project-id="${esc(item.id)}">编程任务</button>
+                ${item.active ? `<button type="button" class="btn-secondary btn-sm" data-cw="open-settings" data-project-id="${esc(item.id)}">设置</button>` : ''}
+                <button type="button" class="btn-secondary btn-sm" data-cw="forget-project" data-project-id="${esc(item.id)}">移除</button>
+            </td>
+        </tr>`).join('') || '<tr><td colspan="8">暂未登记任何代码项目，请点击上方「添加仓库」或「新建工程」。</td></tr>';
+        const atFirst = page <= 1;
+        const atLast = page >= totalPages;
+        return `<h3>项目管理</h3><div class="table-container"><table class="data-table compact-table">
+            <thead><tr><th>序号</th><th>项目名称</th><th>项目标识</th><th>状态</th><th>工作树</th><th>必跑测试</th><th>远程授权</th><th>操作</th></tr></thead>
+            <tbody>${body}</tbody></table></div>
+            <div class="workspace-pagination">${button('proj-first', '首页', atFirst)}${button('proj-prev', '上一页', atFirst)}<span class="workspace-pagination-info">第 ${page} / ${totalPages} 页（共 ${total} 条，每页 ${pageSize} 条）</span>${button('proj-next', '下一页', atLast)}${button('proj-last', '末页', atLast)}</div>`;
+    }
     function renderTasks(state, focus = true) {
         const container = state.view.querySelector('[data-task-view]');
-        const { data, task, offline } = state;
+        const { data, task, offline, registry } = state;
+        if (state.viewMode !== 'tasks' && !task) {
+            PivotSafeHtml.setHtml(container, projectsTable(registry || { projects: [] }, state));
+            return;
+        }
         PivotSafeHtml.setHtml(container, task ? detail(data, task) : table(data, offline));
         if (task) {
             if (focus) container.querySelector('[data-cw="list"]').focus();
@@ -167,9 +202,47 @@
             if (key === 'vscode' || key === 'cursor') return await bridge().workspaceProjectAction({ ...scope(state, name), action: 'editor', mode: 'tree', editor: key });
             if (['pause', 'resume', 'cancel', 'steer'].includes(key)) return await control(state, key);
             if (key === 'sync') await bridge().syncLocalMcpConnector();
+            if (key === 'back-projects') {
+                state.viewMode = 'projects';
+                state.task = null;
+                state.single = false;
+                return await refresh(state);
+            }
+            if (key === 'proj-first') { state.projectPage = 1; return renderTasks(state, false); }
+            if (key === 'proj-prev') { state.projectPage = Math.max(1, (state.projectPage || 1) - 1); return renderTasks(state, false); }
+            if (key === 'proj-next') { state.projectPage = (state.projectPage || 1) + 1; return renderTasks(state, false); }
+            if (key === 'proj-last') {
+                const total = state.registry?.projects?.length || 0;
+                state.projectPage = Math.max(1, Math.ceil(total / 15));
+                return renderTasks(state, false);
+            }
+            if (key === 'enter-project') {
+                const targetId = node.dataset.projectId;
+                if (state.project?.id !== targetId) {
+                    const result = await bridge().requestLocalAuthorization('local_workspace', { action: 'switch', projectId: targetId });
+                    if (!valid(state) || result?.canceled) return;
+                    try { await bridge().syncLocalMcpConnector(); } catch (_) {}
+                    document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
+                }
+                state.viewMode = 'tasks';
+                state.page = 1;
+                return await refresh(state);
+            }
+            if (key === 'open-settings') {
+                state.view.querySelector('[data-project-manage-dialog]')?.classList.remove('hidden');
+                return;
+            }
+            if (key === 'forget-project') {
+                const targetId = node.dataset.projectId;
+                const result = await bridge().requestLocalAuthorization('local_workspace', { action: 'forget', projectId: targetId });
+                if (!valid(state) || result?.canceled) return;
+                try { await bridge().syncLocalMcpConnector(); } catch (_) {}
+                document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
+                return await refresh(state);
+            }
             if (key === 'first') state.page = 1;
             if (key === 'last') {
-                const pageSize = Number(state.data?.pageSize) || 20;
+                const pageSize = Number(state.data?.pageSize) || 15;
                 const total = Number.isFinite(Number(state.data?.total)) ? Number(state.data.total) : state.data?.tasks?.length || 0;
                 state.page = Math.max(1, Number.isFinite(Number(state.data?.totalPages)) ? Number(state.data.totalPages) : Math.ceil(total / pageSize));
             }
@@ -207,14 +280,24 @@
             const latest = await bridge().getLocalAuthorizationStatus({ includeProjects: false });
             if (!ok()) return;
             if (latest.grants.local_workspace?.activationId !== activationId) return fail('项目已切换，请刷新。');
-            Object.assign(state, { data, offline, project, activationId, task: runId && data.tasks.find(t => t.id === runId), single: !!runId });
+            if (options.review || options.runId) state.viewMode = 'tasks';
+            else if (!state.viewMode) state.viewMode = 'projects';
+            Object.assign(state, { data, offline, project, registry, activationId, task: runId && data.tasks.find(t => t.id === runId), single: !!runId });
+            const inTasks = state.viewMode === 'tasks' || !!state.task;
+            const sectionLabel = inTasks ? '项目任务' : '项目管理';
             PivotSafeHtml.setHtml(view, `<div class="code-workspace-page">
-                <div class="cw-toolbar"><strong class="cw-toolbar-title">${esc(project?.label || '未选择项目')}</strong><span>本机已登记 ${registry.projects.length} / 64</span>
-                <span>${project ? project.treeCount + ' 棵工作树' : '可登记已有仓库或新建工程'}</span>
-                ${button('sync', '同步设备')}${button('reload', '刷新状态')}</div>
-                <section class="code-workspace-manager" aria-label="项目管理">${api('mcp.projects').render(registry, esc)}</section>
-                ${offline ? '<p role="status" class="cw-notice">设备未同步、任务无权访问或服务不可用。请先同步设备再刷新。</p>' : ''}
-                <section data-task-view aria-label="项目任务"></section></div>`);
+                <div class="cw-top-bar">
+                    <div class="cw-toolbar">
+                        ${inTasks ? button('back-projects', '返回项目列表') : ''}
+                        <strong class="cw-toolbar-title">${esc(inTasks ? (project?.label || '未选择项目') : '代码开发项目')}</strong>
+                        <span>本机已登记 ${registry.projects.length} / 64</span>
+                        ${inTasks && project ? `<span>${project.treeCount} 棵工作树</span>` : ''}
+                        ${button('sync', '同步设备')}${button('reload', '刷新状态')}
+                    </div>
+                    <section class="code-workspace-manager" aria-label="项目管理">${api('mcp.projects').render(registry, esc)}</section>
+                </div>
+                ${offline && inTasks ? '<p role="status" class="cw-notice">设备未同步、任务无权访问或服务不可用。请先同步设备再刷新。</p>' : ''}
+                <section data-task-view aria-label="${sectionLabel}"></section></div>`);
             const manager = view.querySelector('.code-workspace-manager');
             api('mcp.projects').bind(manager, registry, async (type, input) => {
                 if (!ok()) return;

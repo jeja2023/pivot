@@ -6,6 +6,7 @@
     background: var(--bg-side);
     color: var(--text-main);
 }
+/* 顶部项目状态与操作区（宽屏合并为一行卡片） */
 .code-workspace-page {
     max-width: none;
     margin: 0 auto;
@@ -13,6 +14,51 @@
     flex-direction: column;
     gap: 14px;
     overflow-wrap: anywhere;
+}
+.cw-top-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    padding: 12px 18px;
+    box-shadow: var(--shadow-sm);
+}
+.cw-top-bar .cw-toolbar {
+    display: flex;
+    flex: 1 1 auto;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    padding: 0;
+    box-shadow: none;
+}
+.cw-top-bar .code-workspace-manager {
+    order: -1;
+    flex: 0 0 auto;
+    min-width: 0;
+    background: transparent;
+    border: 0;
+    border-radius: 0;
+    margin: 0;
+    padding: 0;
+    box-shadow: none;
+}
+.cw-top-bar .cw-project-actions {
+    width: auto;
+    margin-left: 0;
+    justify-content: flex-start;
+    align-items: center;
+}
+.cw-top-bar .cw-inline-hint {
+    margin-left: 4px;
+    font-size: 0.78rem;
+    color: var(--text-muted);
 }
 .code-workspace-page :is(h3, h4, p, ul, ol) { margin: 8px 0; }
 .code-workspace-page h3 {
@@ -76,13 +122,13 @@
 }
 .code-workspace-page :is(button, code, td) { max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 
-/* 顶部项目状态栏卡片 */
+/* 顶部项目状态栏卡片（与下方项目管理卡合并为一个整体） */
 .cw-toolbar {
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 14px 18px;
-    box-shadow: var(--shadow-sm);
+    border-radius: 12px 12px 0 0;
+    padding: 12px 18px;
+    box-shadow: none;
 }
 .cw-toolbar strong,
 .cw-toolbar-title {
@@ -127,12 +173,14 @@
 }
 .cw-toolbar .form-input { width: auto; flex: 1 1 200px; }
 
-/* 项目管理卡片 */
+/* 项目管理卡片（紧接状态栏，视觉合并为单张卡片） */
 .code-workspace-manager {
     background: var(--surface);
     border: 1px solid var(--border);
-    border-radius: 12px;
-    padding: 16px 20px;
+    border-top: 0;
+    border-radius: 0 0 12px 12px;
+    margin-top: -14px;
+    padding: 12px 18px 14px;
     box-shadow: var(--shadow-sm);
 }
 .code-workspace-page .mcp-code-projects {
@@ -163,6 +211,7 @@
 
 /* 编程任务卡片与表格 */
 .code-workspace-page > [data-task-view] {
+    min-width: 0;
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 12px;
@@ -241,6 +290,76 @@
     box-shadow: var(--shadow-md);
     overflow: hidden;
 }
+.cw-modal-card-wide {
+    width: min(560px, 100%);
+    max-height: 86vh;
+    overflow-y: auto;
+}
+.cw-settings-body {
+    gap: 10px;
+}
+.cw-env-summary {
+    display: grid;
+    gap: 4px;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+}
+.cw-env-summary strong {
+    font-size: 0.86rem;
+    font-weight: 600;
+    color: var(--text-main);
+}
+.cw-env-summary small,
+.cw-field-help {
+    margin: 0 !important;
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    line-height: 1.45;
+}
+.cw-field-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+.cw-advanced-switch {
+    margin-top: 6px;
+}
+.cw-advanced-switch summary {
+    font-size: 0.8rem;
+    color: var(--text-muted);
+}
+.cw-cell-sub {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    font-family: var(--font-mono, monospace);
+}
+.cw-nowrap {
+    white-space: nowrap !important;
+}
+.cw-status-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+}
+.cw-status-badge.is-active {
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+}
+.cw-row-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
 .cw-modal-head {
     display: flex;
     align-items: center;
@@ -284,7 +403,10 @@
 }
 
 @media (max-width: 760px) {
-    .code-workspace-view { padding: 12px; }
+    .code-workspace-view { padding: 12px; overflow-x: hidden; }
+    .cw-top-bar { padding: 10px 12px; min-width: 0; }
+    .cw-top-bar .code-workspace-manager { order: 0; width: 100%; }
+    .cw-inline-hint { margin-left: 0; }
     .cw-toolbar,
     .code-workspace-manager,
     .code-workspace-page > [data-task-view] {
