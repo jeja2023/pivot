@@ -413,6 +413,8 @@
         if (status !== 'approval_required') entry.state.approval = null;
         entry.state.actionFeedback = feedback;
         render(entry);
+        window.Pivot.moduleApi('chat.taskRender')?.syncControlDock?.();
+        window.Pivot.moduleApi('chat.generations')?.syncControls?.();
         syncSource();
         return true;
     }
@@ -507,7 +509,6 @@
         entry.state.expanded = previous.expanded;
         entry.renderedHtml = null;
         entry.renderedArtifactsHtml = '';
-        entry.renderedAnswer = undefined;
         entry.finishedStatus = null;
         entry.terminalReadCount = 0;
         entry.element.dataset.chatAgentRunId = entry.runId;

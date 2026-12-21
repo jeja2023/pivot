@@ -418,6 +418,22 @@ async function startTaskDraft(user, draftId, input = {}, { createAgentRun, ...ov
                 || active.activationId !== plan.workspaceTarget.activationId) throw projects.changed();
         }
         const history = await readChatHistory(user, starting.session_id, db);
+        const userMessageText = String(starting.goal || starting.title || '').replace(/^\s*@workspace\b[:：\s]*/i, '').trim();
+        if (starting.session_id && userMessageText) {
+            try {
+                await (overrides.insertMessage || require('../repositories/sessions').insertMessage)({
+                    sessionId: starting.session_id,
+                    userId: user.id,
+                    role: 'user',
+                    content: userMessageText,
+                    tokenCount: 0,
+                    modelId: plan?.budget?.modelId || null,
+                    createdAt: new Date().toISOString()
+                });
+            } catch (_) {
+                // 兼容未创建 messages 表的精简测试替身，避免阻塞任务启动。
+            }
+        }
         const run = await createAgentRun({
             user,
             chatAgent: true,

@@ -78,4 +78,4 @@ function prepareProgressiveToolDiscovery(toolList = [], options = {}) {
     };
 }
 
-module.exports = { DIRECT_WORKSPACE_TOOL_NAMES, isDirectWorkspaceTool, prepareProgressiveToolDiscovery };
+module.exports = { prepareProgressiveToolDiscovery };

@@ -384,6 +384,17 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
     }
     const messageContent = div.querySelector('.message-content');
     if (messageContent) messageContent._rawMessageContent = displayContent;
+    if (role === 'assistant' && stats?.agentRunId && messageContent) {
+        const tasks = window.Pivot.moduleApi?.('chat.tasks');
+        if (typeof tasks?.attach === 'function') {
+            tasks.attach(messageContent, stats.agentRunId, {
+                sessionId: window.Pivot.legacy.currentSessionId || '',
+                historical: true
+            });
+        } else {
+            messageContent.dataset.chatAgentRunId = String(stats.agentRunId);
+        }
+    }
     return messageContent;
 }
 
