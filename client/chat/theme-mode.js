@@ -84,7 +84,7 @@
             window.localStorage.setItem(STORAGE_KEY, next);
         } catch (_) {}
         const effective = applyTheme(next);
-        window.dispatchEvent?.(new CustomEvent('pivot:theme-changed', { detail: { mode: next, effective } }));
+        document.dispatchEvent?.(new CustomEvent('pivot:theme-changed', { detail: { mode: next, effective } }));
         return next;
     }
 

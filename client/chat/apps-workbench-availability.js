@@ -65,9 +65,16 @@
         }
     }
 
+    function isDesktopRuntime() {
+        return Boolean(document.body?.classList?.contains('pivot-desktop-runtime') || window.pivotDesktop || window.electronAPI);
+    }
+
     function visibleApps(apps) {
         syncOwner();
-        return apps.filter(app => catalog?.apps.some(item => item.id === app.id));
+        return apps.filter(app => {
+            if (app.id === 'code-workspace' && !isDesktopRuntime()) return false;
+            return catalog?.apps.some(item => item.id === app.id);
+        });
     }
 
     function matchesQuery(text, query) {

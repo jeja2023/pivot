@@ -68,6 +68,19 @@ function resolveMainWindowLayout(workArea) {
     };
 }
 
+function resolveViewportZoomFactor(contentWidth, contentHeight) {
+    const width = toPositiveInteger(contentWidth, MAIN_WINDOW_DESIGN_WIDTH);
+    const height = toPositiveInteger(contentHeight, MAIN_WINDOW_DESIGN_HEIGHT);
+    const widthScale = width / MAIN_WINDOW_DESIGN_WIDTH;
+    const heightScale = Math.max(
+        0.1,
+        (height - MAIN_WINDOW_TITLEBAR_HEIGHT) / MAIN_WINDOW_DESIGN_CONTENT_HEIGHT
+    );
+    const rawScale = Math.min(MAIN_WINDOW_MAX_ZOOM, widthScale, heightScale);
+    if (rawScale >= MAIN_WINDOW_MAX_ZOOM) return MAIN_WINDOW_MAX_ZOOM;
+    return Math.max(MAIN_WINDOW_MIN_ZOOM, Math.min(MAIN_WINDOW_MAX_ZOOM, Math.floor(rawScale * 1000) / 1000));
+}
+
 module.exports = {
     MAIN_WINDOW_TITLEBAR_HEIGHT,
     MAIN_WINDOW_DESIGN_WIDTH,
@@ -77,5 +90,6 @@ module.exports = {
     MAIN_WINDOW_MIN_HEIGHT,
     MAIN_WINDOW_MIN_ZOOM,
     MAIN_WINDOW_MAX_ZOOM,
-    resolveMainWindowLayout
+    resolveMainWindowLayout,
+    resolveViewportZoomFactor
 };

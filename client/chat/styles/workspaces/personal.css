@@ -91,6 +91,9 @@ body.dark-mode .personal-rail,
 body.pivot-desktop-runtime .personal-rail-brand {
     display: none;
 }
+body.pivot-desktop-runtime .personal-workbench-scroll {
+    overflow: hidden;
+}
 
 body.pivot-desktop-runtime .personal-rail-nav {
     margin-top: 0;
