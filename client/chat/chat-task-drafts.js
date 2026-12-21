@@ -351,7 +351,7 @@
             const input = document.getElementById('user-input');
             if (input) {
                 input.value = '';
-                input.dispatchEvent(new window.Event('input', { bubbles: true }));
+                input.dispatchEvent(new Event('input', { bubbles: true }));
             }
             window.Pivot.legacy?.resizeUserInput?.();
         }
