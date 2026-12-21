@@ -79,13 +79,13 @@ test('从授权中心进入代码工作区，在桌面和窄屏选择项目、�
         await page.locator('[data-code-project]').selectOption('a'.repeat(32));
     }
     await page.locator('[data-project-manage-close]').first().click();
-    await page.locator('[data-project-action="sessions"]').click();
+    await page.locator('[data-cw="open-sessions"]').click();
     await page.waitForFunction(() => window.lastError || document.querySelector('[data-project-history] button'));
     assert.equal(await page.evaluate(() => window.lastError), undefined);
     await page.getByRole('button', { name: '已有项目对话' }).click();
     assert.equal(await page.evaluate(() => window.selected), 'prior');
     assert.ok((await page.evaluate(() => window.lastRequest.url)).includes('workspaceProjectId=' + 'a'.repeat(32)));
-    await page.locator('.cw-project-actions [data-project-action="new"]').click();
+    await page.locator('[data-project-sessions-dialog] [data-project-action="new"]').click();
     assert.equal(await page.evaluate(() => window.selected), 'new');
     assert.equal(await page.evaluate(() => JSON.parse(window.lastRequest.options.body).workspaceProjectId), 'a'.repeat(32));
     const actions = await page.evaluate(() => window.actions);

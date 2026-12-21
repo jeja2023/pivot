@@ -57,20 +57,25 @@
             ${task.worktrees.map(w => `<p>${esc(w.gaps.join(' · '))}</p>`).join('')}</details></section>`;
     }
     function table(data, offline) {
-        const title = (task, num) => `<tr><td><button type="button" class="btn-secondary" data-cw="detail" data-task="${num}">${esc(task.title)}</button></td>
+        const pageSize = Number(data.pageSize) || 15;
+        const start = (Math.max(1, Number(data.page) || 1) - 1) * pageSize;
+        const title = (task, num) => `<tr>
+            <td>${start + num + 1}</td>
+            <td><strong>${esc(task.title)}</strong></td>
             <td>${esc(labels()[task.status] || '状态待确认')}</td>
             <td>${esc(worktrees(data, task).map(tree => tree.name).join('、') || task.worktrees.map(tree => tree.name).join('、') || '—')}</td>
             <td>${esc(task.tests.map(check => check.exitCode ?? '未知').join('、') || '—')}</td>
             <td>${task.reviews.length ? task.reviews.every(r => r.passed) ? '通过' : '待处理' : '未审查'}</td>
-            <td>${esc(outcome[task.verificationStatus] || '未验收')}</td><td>${time(task.updatedAt)}</td></tr>`;
-        const pageSize = Number(data.pageSize) || 15;
+            <td>${esc(outcome[task.verificationStatus] || '未验收')}</td>
+            <td>${time(task.updatedAt)}</td>
+            <td><button type="button" class="btn-secondary btn-sm" data-cw="detail" data-task="${num}">详情</button></td></tr>`;
         const total = Number.isFinite(Number(data.total)) ? Number(data.total) : data.tasks.length;
         const totalPages = Math.max(1, Number.isFinite(Number(data.totalPages)) ? Number(data.totalPages) : Math.ceil(total / pageSize));
         const atFirst = data.page <= 1;
         const atLast = !data.hasMore && data.page >= totalPages;
         return `<h3>编程任务</h3><div class="table-container"><table class="data-table compact-table">
-            <thead><tr><th>任务与详情</th><th>状态</th><th>工作树</th><th>测试退出码</th><th>独立审查</th><th>任务验收</th><th>更新时间</th></tr></thead>
-            <tbody>${data.tasks.map(title).join('') || `<tr><td colspan="7">${offline ? '任务记录暂不可用，请重试同步。' : '本页暂无可查看的项目任务。'}</td></tr>`}</tbody></table></div>
+            <thead><tr><th class="cw-col-idx">序号</th><th>任务</th><th class="cw-col-sm">状态</th><th>工作树</th><th class="cw-col-sm">测试退出码</th><th class="cw-col-sm">独立审查</th><th class="cw-col-sm">任务验收</th><th>更新时间</th><th class="cw-col-sm">详情</th></tr></thead>
+            <tbody>${data.tasks.map(title).join('') || `<tr><td colspan="9">${offline ? '任务记录暂不可用，请重试同步。' : '本页暂无可查看的项目任务。'}</td></tr>`}</tbody></table></div>
             <div class="workspace-pagination">${button('first', '首页', atFirst)}${button('prev', '上一页', atFirst)}<span class="workspace-pagination-info">第 ${data.page} / ${totalPages} 页（共 ${total} 条，每页 ${pageSize} 条）</span>${button('next', '下一页', atLast)}${button('last', '末页', atLast)}</div>`;
     }
     function projectsTable(registry, state) {
@@ -93,14 +98,14 @@
             <td>${esc(providerLabel(item.gitProvider))}</td>
             <td class="cw-row-actions">
                 <button type="button" class="btn-secondary btn-sm" data-cw="enter-project" data-project-id="${esc(item.id)}">编程任务</button>
-                ${item.active ? `<button type="button" class="btn-secondary btn-sm" data-cw="open-settings" data-project-id="${esc(item.id)}">设置</button>` : ''}
-                <button type="button" class="btn-secondary btn-sm" data-cw="forget-project" data-project-id="${esc(item.id)}">移除</button>
+                ${item.active ? `<button type="button" class="btn-secondary btn-sm" data-cw="open-sessions" data-project-id="${esc(item.id)}">对话</button><button type="button" class="btn-secondary btn-sm" data-cw="open-settings" data-project-id="${esc(item.id)}">设置</button>` : ''}
+                <button type="button" class="btn-secondary btn-sm cw-modal-close" data-cw="forget-project" data-project-id="${esc(item.id)}">删除</button>
             </td>
         </tr>`).join('') || '<tr><td colspan="8">暂未登记任何代码项目，请点击上方「添加仓库」或「新建工程」。</td></tr>';
         const atFirst = page <= 1;
         const atLast = page >= totalPages;
         return `<h3>项目管理</h3><div class="table-container"><table class="data-table compact-table">
-            <thead><tr><th>序号</th><th>项目名称</th><th>项目标识</th><th>状态</th><th>工作树</th><th>必跑测试</th><th>远程授权</th><th>操作</th></tr></thead>
+            <thead><tr><th class="cw-col-idx">序号</th><th>项目名称</th><th class="cw-col-id">项目标识</th><th class="cw-col-sm">状态</th><th class="cw-col-sm">工作树</th><th>必跑测试</th><th>远程授权</th><th class="cw-col-actions">操作</th></tr></thead>
             <tbody>${body}</tbody></table></div>
             <div class="workspace-pagination">${button('proj-first', '首页', atFirst)}${button('proj-prev', '上一页', atFirst)}<span class="workspace-pagination-info">第 ${page} / ${totalPages} 页（共 ${total} 条，每页 ${pageSize} 条）</span>${button('proj-next', '下一页', atLast)}${button('proj-last', '末页', atLast)}</div>`;
     }
@@ -230,6 +235,16 @@
             }
             if (key === 'open-settings') {
                 state.view.querySelector('[data-project-manage-dialog]')?.classList.remove('hidden');
+                return;
+            }
+            if (key === 'open-sessions') {
+                const dialog = state.view.querySelector('[data-project-sessions-dialog]');
+                if (dialog && state.project) {
+                    dialog.classList.remove('hidden');
+                    const manager = state.view.querySelector('.code-workspace-manager');
+                    try { await api('mcp.projects').projectSessions(manager, state.project, false); }
+                    catch (error) { showToast(error.message || '无法读取项目对话，请检查设备同步状态。', 'error'); }
+                }
                 return;
             }
             if (key === 'forget-project') {

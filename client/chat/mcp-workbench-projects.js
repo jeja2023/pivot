@@ -20,11 +20,22 @@
             <footer class="cw-project-actions">
                 ${action('register', '添加仓库', !projects.length)}
                 <button type="button" class="btn-secondary" data-project-dialog-open>新建工程</button>
-                ${current ? action('sessions', '项目对话') : ''}
-                ${current ? action('new', '新建项目对话', true) : ''}
-                <span class="cw-inline-hint">通过「新建项目对话」输入任务指令和开发要求，审批在原对话处理。</span>
+                <span class="cw-inline-hint">通过「项目对话」输入任务指令和开发要求，审批在原对话处理。</span>
             </footer>
-            <div hidden data-project-history aria-live="polite"></div>
+            ${current ? `<div class="cw-modal-backdrop hidden" data-project-sessions-dialog role="dialog" aria-modal="true" aria-label="项目对话">
+                <div class="cw-modal-card cw-modal-card-wide">
+                    <div class="cw-modal-head">
+                        <h4>项目对话 · ${escape(current.label)}</h4>
+                        <button type="button" class="btn-secondary cw-modal-close" data-project-sessions-close aria-label="关闭弹窗">关闭</button>
+                    </div>
+                    <div class="cw-modal-body cw-settings-body">
+                        <div class="cw-sessions-list" data-project-history aria-live="polite">暂无项目对话。</div>
+                    </div>
+                    <footer class="cw-modal-foot">
+                        ${action('new', '新建项目对话', true)}
+                    </footer>
+                </div>
+            </div>` : ''}
             ${projects.length ? `<div class="cw-modal-backdrop hidden" data-project-manage-dialog role="dialog" aria-modal="true" aria-label="项目设置">
                 <div class="cw-modal-card cw-modal-card-wide">
                     <div class="cw-modal-head">
@@ -157,6 +168,11 @@
         body.querySelectorAll('[data-project-manage-close]').forEach(btn => btn.addEventListener('click', closeManage));
         manageDialog?.addEventListener('click', event => { if (event.target === manageDialog) closeManage(); });
         manageDialog?.addEventListener('keydown', event => { if (event.key === 'Escape') closeManage(); });
+        const sessionsDialog = body.querySelector('[data-project-sessions-dialog]');
+        const closeSessions = () => sessionsDialog?.classList.add('hidden');
+        body.querySelectorAll('[data-project-sessions-close]').forEach(btn => btn.addEventListener('click', closeSessions));
+        sessionsDialog?.addEventListener('click', event => { if (event.target === sessionsDialog) closeSessions(); });
+        sessionsDialog?.addEventListener('keydown', event => { if (event.key === 'Escape') closeSessions(); });
         body.querySelectorAll('[data-project-action]').forEach(button => {
             button.addEventListener('click', async () => {
                 const action = button.dataset.projectAction;
@@ -174,5 +190,5 @@
             });
         });
     }
-    window.Pivot.exposeModule('mcp.projects', { render, bind });
+    window.Pivot.exposeModule('mcp.projects', { render, bind, projectSessions });
 }());
