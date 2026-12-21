@@ -1,3 +1,25 @@
+## [v0.9.22] - 2026-12-21
+
+### 编程对话输入框融合、工具直连优化与 Web 端会话过滤
+
+- **输入框与任务控制全面融合（Codex / Claude / Antigravity 风格）**
+  - 在 `#chat-task-approval-dock` 下方新增 `#chat-task-control-dock`（`client/chat/partials/workspaces/chat-shell.html`、`client/chat/chat-task-render.js`、`client/chat/styles/base/chat-task-execution.css`），将 `继续 / 续跑任务 / 改用普通问答重试 / 查看提交决定 / 重新连接` 收敛为输入框上方的紧凑停靠条，并移除执行记录卡片头部重复按钮（无 dock 宿主 DOM 时保留回退）。
+  - 在 `client/chat/chat-task-controller.js` 新增 `activeControlTarget()`、`activeStoppableEntry()`、`stopActive()`；联动 `client/chat/chat-generations.js` 在后台任务运行期间隐藏 `#send-btn` 并显示统一的 `#stop-btn`（`停止任务`）；`client/chat/engine.js` 的 `cancelCurrentChatAgent()` 在无普通流时直接停止当前活跃任务。
+  - 修复点击「继续」后 `renderAnswer()` 在 `running / queued` 态清空正文导致此前结果文字消失的问题：保留 `entry.renderedAnswer` 直至产生新结果。
+- **编程智能体工具调用链路优化**
+  - 在 `server/services/agent-runtime/progressive-tool-discovery.js` 与 `server/services/agent-runtime/run-preparation.js` 中，仅对显式绑定 `workspaceTarget` 的编程任务直接向规划器暴露已授权核心工作区工具（`workspace.inspect / read / search / symbols / definition / references / git_status / git_diff / analyze / git_conflicts / patch / test / git_worktree`），并预填真实 `catalogVersion` 与 `toolRef` 到 `toolDiscoveryState`，消除反复 `search → describe → batch_read` 空转；高风险工具（`git_push / git_merge / git_worktree_remove / restore_snapshot / git_pr`）与非工作区 MCP 工具仍严格隔离，全部审批、授权与沙箱校验保持不变。
+  - 修复 `server/services/agent-tools-discovery.js` 与 `server/services/tool-chain-status.js` 中 `TOOL_BATCH_READ_FORBIDDEN` / `TOOL_BATCH_READ_INVALID` 的失败提示，明确引导需单独确认授权的工具改用逐个调用。
+  - 修复 `server/services/agent-runtime/run-lifecycle.js` 多次断点续跑时重复叠加 `断点续跑：` 前缀的问题（并在前端 `displayTitle()` 同步去重）。
+- **Web 端隐藏代码开发相关对话记录**
+  - `server/routes/sessions.js` 的 `GET /api/sessions` 新增 `excludeWorkspace=true` 过滤参数（同步应用于列表与 `countQuery` 计数）；`client/chat/sidebar.js` 与 `client/chat/sidebar-search.js` 在 Web 端（无 `window.pivotDesktop`）自动传参隐藏已绑定 `workspace_project_binding` 的会话，桌面客户端不受影响。
+- **测试补充与修复**
+  - 新增 `tests/workspace-tool-discovery.test.js`（3 项用例），覆盖默认元工具隔离、代码项目直连核心工具与高风险隔离、预填发现状态及 `TOOL_BATCH_READ_FORBIDDEN` 提示文案。
+  - 修复 `tests/chat-ux-enhancements.test.js` 中 `P0 布局` 用例对 `#chat-header-actions button` 的断言，过滤掉位于 `[hidden]` 容器内的隐藏按钮。
+
+**升级与回退**　从 v0.9.21 升级无新增数据库迁移、依赖或必填配置；同步更新主服务与前端静态资源（含重新编译的 `client/chat/chat.*.css`）并重启即可。
+
+**验证范围**　`npm run build:chat-css`、`node scripts/check_chat_assets.js`、改动 JS 文件 ESLint、`tests/chat-task-and-apps-hardening.test.js`（3/3）、`tests/workspace-tool-discovery.test.js` 与渐进式发现回归套件（33/33）、`tests/chat-ux-enhancements.test.js` 的 `P0 布局`（1/1）均通过。未运行依赖独立 PostgreSQL 的测试（当前环境未配置 `DATABASE_URL`）。
+
 ## [v0.9.21] - 2026-12-21
 
 ### 编程对话交互体验、执行记录与任务详情页深度优化

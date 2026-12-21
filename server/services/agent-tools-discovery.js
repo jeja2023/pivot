@@ -62,7 +62,11 @@ async function executeReadOnlyDiscoveredBatch(user, calls, context = {}, deps = 
             return { type: 'tool_contract_required', executed: false, contracts, message: '已读取本批工具的当前契约，本批尚未执行。请核对参数与只读要求后重新提交调用。' };
         }
         if (!isReadOnlyDescription(description)) {
-            throw batchReadError(`工具 ${description.name || reference.toolName || '-'} 不是可批处理的只读幂等工具。`, 'TOOL_BATCH_READ_FORBIDDEN', 409);
+            const name = description.name || reference.toolName || '-';
+            if (description.requiresApproval === true && description.sideEffect !== true) {
+                throw batchReadError(`工具 ${name} 需要单独确认授权，暂不支持批量读取；请改用 tools.execute 单独调用并附带已读取的 toolRef。`, 'TOOL_BATCH_READ_FORBIDDEN', 409);
+            }
+            throw batchReadError(`工具 ${name} 不是可批处理的只读幂等工具。`, 'TOOL_BATCH_READ_FORBIDDEN', 409);
         }
         descriptions.push(description);
     }

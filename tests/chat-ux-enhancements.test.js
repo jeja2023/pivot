@@ -113,7 +113,7 @@ test('P0 布局：空对话迎宾态、居中阅读轨道、宽屏切换、取�
                 viewportHeight,
                 searchHidden: getComputedStyle(document.getElementById('chat-in-session-search-btn')).display === 'none',
                 outlineHidden: getComputedStyle(document.getElementById('chat-outline-toggle-btn')).display === 'none',
-                headerActions: [...document.querySelectorAll('#chat-header-actions button')].map(button => button.textContent.trim()),
+                headerActions: [...document.querySelectorAll('#chat-header-actions button')].filter(button => !button.closest('[hidden]')).map(button => button.textContent.trim()),
                 hasDuplicateMoreMenu: Boolean(document.getElementById('chat-header-more-menu'))
             };
         });

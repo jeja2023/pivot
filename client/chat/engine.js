@@ -201,10 +201,15 @@ function handleChatAgentStreamingEvent(payload = {}) {
 
 async function cancelCurrentChatAgent() {
     const controller = window.Pivot.moduleApi('chat.generations').controller?.() || currentAbortController;
-    // 输入区按钮只停止文字流；持久任务使用消息旁的“停止任务”明确取消。
+    const hasBusyGeneration = Boolean(window.Pivot.moduleApi('chat.generations')?.busy?.());
+    if (!hasBusyGeneration) {
+        const stopped = await window.Pivot.moduleApi('chat.tasks')?.stopActive?.();
+        if (stopped) return;
+    }
+    // 输入区按钮在普通文字流期间仅停止流；无流时直接停止当前会话运行中的任务。
     if (controller?.pivotAgentRunId) {
         controller.pivotSupersededBySend = true;
-        showToast('已停止当前文字生成；需要结束后台工作时，请点击对应任务的“停止任务”。', 'info');
+        showToast('已停止当前文字生成；需要结束后台工作时，请再次点击停止按钮。', 'info');
     }
     window.Pivot.moduleApi('chat.generations').stop?.();
     controller?.abort();

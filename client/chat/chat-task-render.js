@@ -2,7 +2,7 @@
 (function initializeChatTaskRender() {
     const escape = value => escapeCodeHtml(String(value ?? ''));
     const attr = value => escapeAttrValue(String(value ?? ''));
-    const displayTitle = value => String(value ?? '').replace(/^\s*@workspace\b[:：\s]*/i, '').trim() || String(value ?? '').trim();
+    const displayTitle = value => String(value ?? '').replace(/^(?:断点续跑[:：]\s*)+/, '').replace(/^\s*@workspace\b[:：\s]*/i, '').trim() || String(value ?? '').trim();
     const model = () => window.Pivot.moduleApi('chat.taskState');
     const operationLabels = Object.freeze({ preparing: '准备中', running: '执行中', completed: '完成',
         failed: '失败', denied: '已阻止', waiting: '等待确认', rejected: '已拒绝', reused: '已复用', staged: '待提交', cancelled: '已停止', uncertain: '结果待确认' });
@@ -34,6 +34,70 @@
 
     const dockedApprovals = new Map();
     let lastDockHtml = '';
+    let lastControlDockHtml = '';
+
+    function clearControlDock() {
+        lastControlDockHtml = '';
+        const dock = document.getElementById('chat-task-control-dock');
+        if (!dock) return;
+        dock.replaceChildren();
+        dock.hidden = true;
+    }
+
+    function syncControlDock() {
+        const dock = document.getElementById('chat-task-control-dock');
+        if (!dock) return false;
+        const entry = window.Pivot.moduleApi('chat.tasks')?.activeControlTarget?.() || null;
+        if (!entry || entry.disposed || entry.state?.connection === 'forbidden') {
+            clearControlDock();
+            return true;
+        }
+        const { state } = entry;
+        const status = state.run.status;
+        const terminal = model().isTerminal(status);
+        const resumable = ['partial', 'needs_input', 'error', 'failed', 'cancelled'].includes(status);
+        const canRetryDirect = Boolean(state.sessionId)
+            && ['error', 'failed', 'completed_with_errors', 'partial', 'cancelled'].includes(status);
+        const hasApproval = Boolean(state.approval) && !terminal;
+        const showBar = !hasApproval && (resumable || status === 'awaiting_commit' || state.connection === 'unavailable');
+        if (!showBar) {
+            clearControlDock();
+            return true;
+        }
+        const control = (action, label, title, className = 'btn-secondary') => button(action,
+            entry.busyAction === action ? ({ cancel: '正在停止…', pause: '正在暂停…', resume: '正在继续…', 'retry-direct': '正在转普通问答…' })[action] || '处理中…' : label,
+            title, className, '', entry.actionInFlight);
+        const actions = [
+            state.connection === 'unavailable' && button('refresh', terminal ? '刷新记录' : '重新连接', '重新获取任务最新状态'),
+            canRetryDirect && control('retry-direct', '改用普通问答重试', '保留原任务记录，使用原问题直接进行普通问答回复', 'btn-secondary'),
+            status === 'awaiting_commit' && button('details', '查看提交决定', '查看待提交操作并决定提交或回滚', 'btn-primary'),
+            resumable && control('resume', terminal ? '续跑任务' : '继续', '从上次执行位置继续任务', 'btn-primary')
+        ].filter(Boolean).join('');
+        if (!actions) {
+            clearControlDock();
+            return true;
+        }
+        const statusLabel = state.connection === 'unavailable' && !terminal
+            ? '连接异常'
+            : (state.run.statusText || model().labels[status] || '待继续');
+        const cleanTitle = displayTitle(state.run.title);
+        const tone = state.connection === 'unavailable' || ['partial', 'needs_input'].includes(status)
+            ? 'warning' : ['error', 'failed'].includes(status) ? 'error' : 'neutral';
+        const html = `<div class="chat-task-control-bar" data-tone="${tone}" data-task-control-run-id="${attr(entry.runId)}">
+            <div class="chat-task-control-info">
+                <span class="chat-task-control-badge">${escape(statusLabel)}</span>
+                ${cleanTitle ? `<span class="chat-task-control-title" title="${attr(cleanTitle)}">${escape(cleanTitle)}</span>` : ''}
+            </div>
+            <div class="chat-task-control-actions">${actions}</div>
+        </div>`;
+        if (html === lastControlDockHtml && !dock.hidden) return true;
+        PivotSafeHtml.setHtml(dock, html);
+        lastControlDockHtml = html;
+        dock.hidden = false;
+        const bar = dock.querySelector('.chat-task-control-bar');
+        if (bar) bar.onclick = event => handleAction(entry, event);
+        return true;
+    }
 
     function clearApprovalDock() {
         dockedApprovals.clear();
@@ -190,12 +254,13 @@
             return safeMarkup ? `<div class="chat-task-actions${quick ? ' chat-task-quick-actions' : ''}">${safeMarkup}</div>` : '';
         }
         const reusable = terminal && (status === 'completed' || state.run.final_answer);
+        const controlDockPresent = Boolean(document.getElementById('chat-task-control-dock'));
         const buttons = quick ? [
-            state.connection === 'unavailable' && button('refresh', terminal ? '刷新记录' : '重新连接', '重新获取任务最新状态'),
-            canRetryDirect && control('retry-direct', '改用普通问答重试', '保留原任务记录，使用原问题直接进行普通问答回复', 'btn-secondary'),
-            resumable && control('resume', terminal ? '续跑任务' : '继续', '从上次执行位置继续任务', 'btn-primary'),
-            status === 'awaiting_commit' && button('details', '查看提交决定', '查看待提交操作并决定提交或回滚', 'btn-primary'),
-            !terminal && status !== 'awaiting_commit' && control('cancel', '停止任务', '停止当前任务的后续处理', 'chat-task-btn-danger')
+            !controlDockPresent && state.connection === 'unavailable' && button('refresh', terminal ? '刷新记录' : '重新连接', '重新获取任务最新状态'),
+            !controlDockPresent && canRetryDirect && control('retry-direct', '改用普通问答重试', '保留原任务记录，使用原问题直接进行普通问答回复', 'btn-secondary'),
+            !controlDockPresent && resumable && control('resume', terminal ? '续跑任务' : '继续', '从上次执行位置继续任务', 'btn-primary'),
+            !controlDockPresent && status === 'awaiting_commit' && button('details', '查看提交决定', '查看待提交操作并决定提交或回滚', 'btn-primary'),
+            !controlDockPresent && !terminal && status !== 'awaiting_commit' && control('cancel', '停止任务', '停止当前任务的后续处理', 'chat-task-btn-danger')
         ] : [
             button('details', '任务详情', '查看完整执行记录与诊断'),
             !terminal && status !== 'awaiting_commit' && button('steer', '补充要求', '为当前任务补充要求'),
@@ -320,6 +385,8 @@
                 ${showVerificationInline || !verificationMissingMarkup ? '' : verificationMarkup}
                 ${footerMarkup}</div>` : '';
         const dockActive = syncApprovalDock(entry);
+        syncControlDock();
+        window.Pivot.moduleApi('chat.generations')?.syncControls?.();
         const showApproval = !unavailable && Boolean(state.approval) && !terminal;
         const approvalInlineHtml = !showApproval ? '' : dockActive
             ? `<div class="chat-task-approval-hint is-docked">等待确认：${escape(state.approval.title)} · 请在输入框上方处理</div>`
@@ -381,5 +448,5 @@
         else if (sameApproval && focused?.hasAttribute('data-task-approval-remember')) rememberInput?.focus({ preventScroll: true });
     }
 
-    window.Pivot.exposeModule('chat.taskRender', { render, dateText, clearApprovalDock, syncApprovalDock });
+    window.Pivot.exposeModule('chat.taskRender', { render, dateText, clearApprovalDock, syncApprovalDock, clearControlDock, syncControlDock });
 })();

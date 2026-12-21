@@ -16,7 +16,12 @@ function createRunPreparation(deps = {}) {
         } catch (reliabilityError) {
             logger.warn({ runId, err: reliabilityError.message }, '工具可靠性信号加载失败，继续固定排序');
         }
-        const { plannerToolList, toolDiscoveryState, plannerToolNames: progressivePlannerToolNames } = prepareProgressiveToolDiscovery(toolList);
+        const { plannerToolList, toolDiscoveryState, plannerToolNames: progressivePlannerToolNames } = prepareProgressiveToolDiscovery(toolList, {
+            directWorkspaceTools: Boolean(runtimeMetadata?.workspaceTarget),
+            user,
+            toolPolicy: run.tool_policy,
+            toolAllowlist: run.tool_allowlist
+        });
         return { toolList, plannerToolList, toolDiscoveryState, progressivePlannerToolNames };
     }
     function buildPlannerContext({ chatBridge, plannerChatHistory, plannerCurrentMessage, longTermMemoryContext, runtimeMetadata, taskWorkingState }) {

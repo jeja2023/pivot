@@ -128,9 +128,12 @@ function createSessionsRouter({
         `;
         let params = [req.user.id, archived];
         const binding = await sessionBinding(req.user, req.query.workspaceProjectId);
+        const excludeWorkspace = !binding && req.query.excludeWorkspace === 'true';
         if (binding) {
             queryStr += ' AND s.workspace_project_binding = ?';
             params.push(binding);
+        } else if (excludeWorkspace) {
+            queryStr += " AND (s.workspace_project_binding IS NULL OR s.workspace_project_binding = '')";
         }
 
         if (keyword) {
@@ -181,6 +184,8 @@ function createSessionsRouter({
             if (binding) {
                 countQuery += ' AND s.workspace_project_binding = ?';
                 countParams.push(binding);
+            } else if (excludeWorkspace) {
+                countQuery += " AND (s.workspace_project_binding IS NULL OR s.workspace_project_binding = '')";
             }
             if (keyword) {
                 countQuery += ` AND s.title ILIKE ?`;

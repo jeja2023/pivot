@@ -224,7 +224,8 @@
         const answer = showAnswer
             ? (suppressDuplicateError ? ''
                 : run.status === 'cancelled' || (model().isWaiting(run.status) && run.status !== 'needs_input') ? run.final_answer || ''
-                    : window.Pivot.legacy.chatAgentResultText?.(run) || run.final_answer || '') : '';
+                    : window.Pivot.legacy.chatAgentResultText?.(run) || run.final_answer || '')
+            : (entry.renderedAnswer || '');
         const diagramResultFiles = state.artifacts.some(artifact => artifact.rendition?.ready && String(artifact.rendition.format).toLowerCase() === 'svg');
         if (body && (entry.renderedAnswer !== answer || entry.renderedDiagramFiles !== diagramResultFiles)) {
             window.Pivot.legacy.teardownPivotCharts?.(body);
@@ -443,6 +444,8 @@
                 item.disposed = true;
                 entries.delete(key);
                 window.Pivot.moduleApi('chat.taskRender')?.syncApprovalDock?.();
+                window.Pivot.moduleApi('chat.taskRender')?.syncControlDock?.();
+                window.Pivot.moduleApi('chat.generations')?.syncControls?.();
                 window.Pivot.moduleApi('chat.uxComposer')?.syncComposerState?.();
             }
         }
@@ -525,6 +528,8 @@
         cachedStates.clear();
         window.Pivot.moduleApi('chat.taskActions')?.closeResultPreview?.();
         window.Pivot.moduleApi('chat.taskRender')?.clearApprovalDock?.();
+        window.Pivot.moduleApi('chat.taskRender')?.clearControlDock?.();
+        window.Pivot.moduleApi('chat.generations')?.syncControls?.();
         syncSource();
     }
 
@@ -594,6 +599,39 @@
         return null;
     }
 
+    function activeControlTarget() {
+        const api = window.Pivot.moduleApi('chat.taskState');
+        if (!api?.isTerminal) return null;
+        const list = [...entries.values()].filter(entry => current(entry) && entry.state?.connection !== 'forbidden');
+        const active = list.findLast(entry => {
+            const status = String(entry.state?.run?.status || '');
+            return status && !api.isTerminal(status) && status !== 'awaiting_commit' && status !== 'deleted';
+        });
+        if (active) return active;
+        return list.findLast(entry => {
+            const status = String(entry.state?.run?.status || '');
+            return ['partial', 'needs_input', 'error', 'failed', 'cancelled', 'awaiting_commit'].includes(status)
+                || entry.state?.connection === 'unavailable';
+        }) || null;
+    }
+
+    function activeStoppableEntry() {
+        const api = window.Pivot.moduleApi('chat.taskState');
+        if (!api?.isTerminal) return null;
+        const list = [...entries.values()].filter(entry => current(entry) && entry.state?.connection !== 'forbidden');
+        return list.findLast(entry => {
+            const status = String(entry.state?.run?.status || '');
+            return status && !api.isTerminal(status) && status !== 'awaiting_commit' && status !== 'deleted';
+        }) || null;
+    }
+
+    async function stopActive() {
+        const target = activeStoppableEntry();
+        if (!target) return false;
+        await window.Pivot.moduleApi('chat.taskActions')?.perform?.(target, 'cancel');
+        return true;
+    }
+
     window.Pivot.exposeModule('chat.tasks', { attach, refresh, loadOlder, replaceRun, applyControlResult,
-        activeSummary, renderEntry: render, detachAll, handleStreaming, subscribe });
+        activeSummary, activeControlTarget, activeStoppableEntry, stopActive, renderEntry: render, detachAll, handleStreaming, subscribe });
 })();

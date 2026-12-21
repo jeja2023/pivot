@@ -171,6 +171,7 @@ async function loadSessions(append = false) {
             archived: String(sidebarState.archived),
             includeTotal: 'false'
         });
+        if (!window.pivotDesktop) params.set('excludeWorkspace', 'true');
         if (append && sidebarState.cursor) params.set('cursor', sidebarState.cursor);
         else params.set('page', sidebarState.page);
         const res = await apiFetch(`${API_BASE}/sessions?${params.toString()}`);

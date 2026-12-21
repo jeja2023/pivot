@@ -415,7 +415,7 @@ async function resumeAgentRun(runId, user, workspaceInstruction) {
         modelId: run.model_id,
         modelRouter: run.model_router,
         sessionId: run.session_id,
-        title: `断点续跑：${getAgentRunTitle(run)}`.slice(0, 80),
+        title: `断点续跑：${String(getAgentRunTitle(run) || '').replace(/^(?:断点续跑[:：]\s*)+/, '').trim() || getAgentRunTitle(run)}`.slice(0, 80),
         maxSteps: run.max_steps,
         priority: run.priority,
         runMode: run.run_mode,

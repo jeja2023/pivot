@@ -155,6 +155,7 @@ async function loadSessionOnlySearchResults() {
             archived: String(sessionSearchArchived),
             page: '1'
         });
+        if (!window.pivotDesktop) params.set('excludeWorkspace', 'true');
         const fetchOpts = controller ? { signal: controller.signal } : {};
         const listReq = apiFetch(`${API_BASE}/sessions?${params.toString()}`, fetchOpts).then(async res => {
             const data = await res.json().catch(() => ({}));

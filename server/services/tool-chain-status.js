@@ -8,6 +8,8 @@ const FAILURES = Object.freeze({
     AGENT_BUDGET_PERSIST_FAILED: ['execution', 'blocked', '累计用量保存失败，请检查存储后重试。'],
     TOOL_DISCOVERY_NO_PROGRESS: ['discovery', 'waiting_user', '当前任务未找到所需工具，请重新选择工具或调整目标。'],
     TOOL_NOT_AVAILABLE: ['discovery', 'blocked', '所选工具当前不可用，请刷新工具目录。'],
+    TOOL_BATCH_READ_INVALID: ['input', 'failed', '批量读取参数不符合要求，请核对后重试。'],
+    TOOL_BATCH_READ_FORBIDDEN: ['authorization', 'blocked', '所选工具需单独确认授权或非只读幂等，不支持批量读取，请逐个调用。'],
     TOOL_INPUT_INVALID: ['input', 'failed', '工具参数不符合要求，本次尚未执行，请依据契约修正后重试。'],
     AGENT_POLICY_DENIED: ['authorization', 'blocked', '本次调用不符合任务授权范围，请查看权限与审批要求。'],
     TOOL_POLICY_DENIED: ['authorization', 'blocked', '本次调用不符合任务授权范围，请查看权限与审批要求。'],

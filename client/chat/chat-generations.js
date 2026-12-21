@@ -11,11 +11,16 @@
     function syncControls() {
         for (const entry of entries) if (!owned(entry)) discard(entry);
         const entry = active(session());
-        document.getElementById('send-btn')?.classList.toggle('hidden', Boolean(entry));
+        const stoppableTask = !entry ? window.Pivot.moduleApi('chat.tasks')?.activeStoppableEntry?.() : null;
+        const showStop = Boolean(entry || stoppableTask);
+        document.getElementById('send-btn')?.classList.toggle('hidden', showStop);
         const stop = document.getElementById('stop-btn');
         if (stop) {
-            stop.classList.toggle('hidden', !entry);
-            stop.title = entry && entry.phase !== 'generating' ? '取消发送' : '停止生成';
+            stop.classList.toggle('hidden', !showStop);
+            stop.title = entry
+                ? (entry.phase !== 'generating' ? '取消发送' : '停止生成')
+                : stoppableTask ? '停止任务' : '停止生成';
+            stop.setAttribute('aria-label', stop.title);
         }
         window.Pivot.moduleApi('chat.taskSuggestion').setSendBusy?.(Boolean(entry));
         window.Pivot.moduleApi('chat.execution').syncController?.();
