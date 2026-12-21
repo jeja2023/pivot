@@ -359,6 +359,7 @@
         if (document.querySelector(`[data-chat-agent-run-id="${runId}"]`)) return;
 
         const targetSessionId = String(options.sessionId || draft.sessionId || '');
+        if (targetSessionId && String(window.Pivot.legacy.currentSessionId || '') !== targetSessionId) return;
         const modelName = draft.modelId || draft.plan?.budget?.modelId || document.getElementById('selected-model-name')?.innerText || '';
         const aiMsgEl = typeof appendMessage === 'function' ? appendMessage('assistant', '', null, {
             agentRunId: runId,
@@ -414,7 +415,7 @@
         try {
             const sessionId = String(currentSessionId);
             const desktop = window.pivotDesktop;
-            const local = /^@workspace\s+\S/.test(goal) && desktop?.getLocalAuthorizationStatus ? await desktop.getLocalAuthorizationStatus() : null;
+            const local = /^@workspace\s+\S/i.test(goal) && desktop?.getLocalAuthorizationStatus ? await desktop.getLocalAuthorizationStatus() : null;
             if (local && !local.grants?.local_workspace?.projectId) throw new Error('请在代码工作区选择当前项目并同步。');
             if (String(currentSessionId) !== sessionId) return false;
             const created = await createAndOpen({

@@ -748,7 +748,7 @@ test.describe('Pivot browser smoke', () => {
                     };
                 })).toEqual({
                     tableLayout: 'fixed',
-                    headerBackground: 'rgb(248, 250, 252)',
+                    headerBackground: 'rgb(249, 249, 249)',
                     headerBorder: 'solid'
                 });
             }

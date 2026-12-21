@@ -482,7 +482,8 @@ function createLocalAuthorizationManager(options = {}) {
                         type: 'warning', title: String(details.title || '确认本机代码工作区操作'),
                         message: String(details.message || '确认继续？'),
                         detail: `${details.workspace || '代码工作区'}\n${Array.isArray(details.files) ? details.files.join('\n') : ''}`,
-                        buttons: ['继续', '取消'], defaultId: 1, cancelId: 1, noLink: true
+                        buttons: ['继续', '取消'], defaultId: 1, cancelId: 1, noLink: true,
+                        ...(payload.signal ? { signal: payload.signal } : {})
                     });
                     if (response.response === 0) { await payload.check?.(); assertAuthorization(); }
                     return response.response === 0;

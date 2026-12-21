@@ -384,11 +384,11 @@ async function resumeAgentRun(runId, user, workspaceInstruction) {
         }
         if (seen.size > 1 && workspaceInstruction) throw Object.assign(new Error('已有续跑任务，请刷新后打开最新任务。'), { status: 409 });
         if (run.status === 'needs_input') {
+            const target = getRunMetadata(run).workspaceTarget;
+            if (target) await require('../workspace-project-bindings').requireTarget(user, target);
             if (workspaceInstruction) await require('../agent-control').sendAgentControlMessage({
                 user, toRunId: run.id, type: 'steer', payload: { instruction: workspaceInstruction }
             });
-            const target = getRunMetadata(run).workspaceTarget;
-            if (target) await require('../workspace-project-bindings').requireTarget(user, target);
             await (deps.resumeWaitingConversationTask || require('../chat-task-continuation').resumeWaitingConversationTask)(run, user);
             return await getRunForUser(run.id, user);
         }

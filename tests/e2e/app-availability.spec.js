@@ -1,5 +1,5 @@
 'use strict';
-/* global window */
+/* global window, document */
 const { test, expect } = require('@playwright/test');
 const path = require('node:path');
 
@@ -46,10 +46,15 @@ test('仅 admin 可在椭圆按钮开关全局应用，覆盖其他管理员、�
             expect((await api(member, '/api/apps/ocr/availability', 'PUT', { enabled: false })).status).toBe(403);
             members.push(member);
         }
-        await expect(page.locator('[data-app-toggle]')).toHaveCount(11);
+        const isDesktop = await page.evaluate(() => Boolean(document.body?.classList?.contains('pivot-desktop-runtime') || window.pivotDesktop || window.electronAPI));
+        await expect(page.locator('[data-app-toggle]')).toHaveCount(isDesktop ? 11 : 10);
         const modelingCard = page.getByRole('button', { name: '打开三维建模', exact: true });
         await expect(modelingCard).toBeVisible();
-        await expect(page.getByRole('button', { name: '打开代码开发', exact: true })).toBeVisible();
+        if (isDesktop) {
+            await expect(page.getByRole('button', { name: '打开代码开发', exact: true })).toBeVisible();
+        } else {
+            await expect(page.getByRole('button', { name: '打开代码开发', exact: true })).toHaveCount(0);
+        }
         await modelingCard.click();
         await expect(page.locator('#apps-workspace-title')).toHaveText('三维建模');
         await expect(page.locator('#modeling-3d-view iframe')).toBeVisible();

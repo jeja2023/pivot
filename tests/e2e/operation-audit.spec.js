@@ -15,7 +15,9 @@ test('应用中心的各个入口逐项记录，后台刷新目录不会重复�
     const apps = (await (await page.request.get('/api/apps/catalog')).json()).apps;
     expect(apps).toHaveLength(11);
     expect(apps.some(app => app.id === 'modeling-3d')).toBe(true);
-    for (const app of apps) {
+    const isDesktop = await page.evaluate(() => Boolean(document.body?.classList?.contains('pivot-desktop-runtime') || window.pivotDesktop || window.electronAPI));
+    const visibleApps = isDesktop ? apps : apps.filter(app => app.id !== 'code-workspace');
+    for (const app of visibleApps) {
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ home:true }));
         const visit = page.waitForResponse('**/api/apps/' + app.id + '/visits', { timeout: 20000 });
         await page.locator('[data-app-id="' + app.id + '"]').click();
@@ -29,7 +31,7 @@ test('应用中心的各个入口逐项记录，后台刷新目录不会重复�
         }, { timeout: 10000 }).toEqual([['访问应用',app.name,app.id]]);
         await page.evaluate(() => window.Pivot.moduleApi('apps.availability').refresh());
     }
-    expect(history).toEqual(apps.map(item => item.id));
+    expect(history).toEqual(visibleApps.map(item => item.id));
 });
 
 test('系统设置首开和切换逐项记录实际菜单，同页刷新和取消切换不重复上报', async ({ page }) => {

@@ -7,11 +7,14 @@ const { collectTypeScriptSymbols, fallbackPythonSymbols } = require('./workspace
 function tableFacts(text, line, facts) {
     const sql = text.replace(/--[^\n]*|\/\*[\s\S]*?\*\//g, value => value.replace(/[^\n]/g, ' '));
     const tables = /\b(create\s+table|alter\s+table|drop\s+table|insert\s+into|delete\s+from|update|from|join|references)\s+(?:if\s+(?:not\s+)?exists\s+)?(?:["`]?\w+["`]?\.)?["`]?([a-z_]\w*)["`]?/gi;
+    let cursor = 0, currentLine = line;
     for (const match of sql.matchAll(tables)) {
         if (facts.tables.length >= 400) { facts.partial = true; break; }
+        for (let i = cursor; i < match.index; i++) if (sql.charCodeAt(i) === 10) currentLine++;
+        cursor = match.index;
         const operation = match[1].toLowerCase().replace(/\s+/g, ' ');
         const table = match[2].toLowerCase();
-        const item = { operation, table, line: line + sql.slice(0, match.index).split('\n').length - 1 };
+        const item = { operation, table, line: currentLine };
         const tail = sql.slice(match.index + match[0].length, match.index + match[0].length + 16000);
         if (operation === 'create table') {
             // 只取列名和基本类型，不能把默认值、表达式或完整 SQL 写进持久缓存。
@@ -72,10 +75,11 @@ function extractProjectFacts(root, file, text) {
     if (/\.pyi?$/i.test(file)) {
         facts.symbols = fallbackPythonSymbols({ file: absolute, text }, root, '');
         text.split('\n').forEach((row, index) => {
-            const match = /^\s*from\s+(\.*)([\w.]+)\s+import\s+(\w+)(?:\s+as\s+(\w+))?/.exec(row);
+            const bounded = row.slice(0, 1000);
+            const match = /^\s*from\s+(\.*)(\w[\w.]*)\s+import\s+(\w+)(?:\s+as\s+(\w+))?/.exec(bounded);
             if (match) facts.imports.push({ spec: (match[1] ? './' + '../'.repeat(match[1].length - 1) : '/') + match[2].replace(/\./g, '/'),
                 imported: match[3], local: match[4] || match[3], line: index + 1 });
-            for (const call of row.matchAll(/\b(\w+)\s*\(/g)) facts.calls.push({ local: call[1], line: index + 1 });
+            for (const call of bounded.matchAll(/\b(\w+)\s*\(/g)) facts.calls.push({ local: call[1], line: index + 1 });
         });
         for (const item of text.matchAll(/("""|''')([\s\S]*?)\1/g)) tableFacts(item[2], text.slice(0, item.index).split('\n').length, facts);
         return facts;

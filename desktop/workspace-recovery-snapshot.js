@@ -12,15 +12,20 @@ function snapshotError(message, code) { const error = new Error(message); error.
 function snapshotRoot(env = process.env) { return path.resolve(String(env.PIVOT_AGENT_RECOVERY_SNAPSHOT_ROOT || '').trim() || path.join(String(env.DATA_DIR || '').trim() || path.join(os.homedir(), '.pivot'), 'workspace-recovery-snapshots')); }
 function isWithin(root, target) { const relative = path.relative(root, target); return relative && !relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative); }
 function isSensitiveSnapshotFile(target) {
-    const name = path.basename(target).toLowerCase();
-    return name === '.env' || name === '.npmrc' || name === '.pypirc' || name === 'credentials.json'
+    const normalized = String(target || '').replace(/\\/g, '/');
+    const name = path.basename(normalized).toLowerCase();
+    if (normalized === '.env.example' || name === '.env.example') return false;
+    return name === '.env' || name.startsWith('.env.') || name === '.npmrc' || name === '.pypirc'
+        || name === '.netrc' || name === '.yarnrc' || name === '.yarnrc.yml'
+        || name === 'credentials.json' || name === 'config.json'
+        || /(?:^|\/)(?:\.ssh|\.aws)(?:\/|$)/i.test(normalized)
         || /(?:^|\.)pem$|(?:^|\.)key$|\.pfx$|\.p12$|\.kdbx$/.test(name);
 }
 function collectFiles(root) {
     const output = [];
     const visit = current => {
         for (const entry of fs.readdirSync(current, { withFileTypes: true })) {
-            if (entry.name === '.git' || entry.name === 'node_modules') continue;
+            if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.pivot-worktrees') continue;
             const target = path.join(current, entry.name);
             if (entry.isSymbolicLink()) continue;
             if (entry.isDirectory()) visit(target);
@@ -44,12 +49,12 @@ function createWorkspaceRecoverySnapshot({ root, worktreeName, branch = '', head
     if (paths.length > MAX_FILES) throw snapshotError('工作区修改文件超过快照上限。', 'AGENT_WORKSPACE_RECOVERY_SNAPSHOT_TOO_MANY_FILES');
     const files = paths.map(relative => {
         const file = path.resolve(workspace, relative);
-        if (!isWithin(workspace, file) || isSensitiveSnapshotFile(file) || relative.split('/').some(part => /^(?:\.git|node_modules)$/i.test(part))) {
+        if (!isWithin(workspace, file) || isSensitiveSnapshotFile(file) || relative.split('/').some(part => /^(?:\.git|\.pivot-worktrees|node_modules)$/i.test(part))) {
             throw snapshotError('修改包含受保护的文件，请移出本次操作。', 'AGENT_WORKSPACE_RECOVERY_PATH_DENIED');
         }
         const stat = fs.lstatSync(file, { throwIfNoEntry: false });
         if (!stat) return { path: relative, deleted: true };
-        if (!stat.isFile() || path.relative(fs.realpathSync(file), file)) throw snapshotError('无法为链接或特殊文件生成快照。', 'AGENT_WORKSPACE_RECOVERY_PATH_DENIED');
+        if (!stat.isFile() || stat.nlink !== 1 || path.relative(fs.realpathSync(file), file)) throw snapshotError('无法为链接或特殊文件生成快照。', 'AGENT_WORKSPACE_RECOVERY_PATH_DENIED');
         bytes += stat.size;
         if (bytes > MAX_BYTES) throw snapshotError('工作区恢复快照超过 20MB 安全上限。', 'AGENT_WORKSPACE_RECOVERY_SNAPSHOT_TOO_LARGE');
         return { path: relative, content: fs.readFileSync(file).toString('base64'), executable: Boolean(stat.mode & 0o111) };

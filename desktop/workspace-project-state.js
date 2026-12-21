@@ -108,8 +108,14 @@ async function commitWorkspace(root, task, git, confirm, summary) {
     await check();
     if (before !== await workspaceSourceDigest(root, git)) throw stale();
     await git(root, ['--literal-pathspecs', 'add', '--', ...task.paths]);
+    const authorName = (await git(root, ['config', '--local', '--get', 'user.name']).catch(() => '')).trim();
+    const authorEmail = (await git(root, ['config', '--local', '--get', 'user.email']).catch(() => '')).trim();
+    const authorArgs = [
+        ...(authorName ? [] : ['-c', 'user.name=Pivot Workspace']),
+        ...(authorEmail ? [] : ['-c', 'user.email=workspace@pivot.local'])
+    ];
     const args = merging ? [] : ['--only', '--', ...task.paths];
-    const commit = await git(root, ['--literal-pathspecs', 'commit', '--no-verify', '-m', task.message, ...args]);
+    const commit = await git(root, [...authorArgs, '--literal-pathspecs', 'commit', '--no-verify', '--no-gpg-sign', '-m', task.message, ...args]);
     return { action: task.action, paths: task.paths, commit, workspace: await summary(root), worktreeName: task.worktreeName || null,
         sourceDigest: await workspaceSourceDigest(root, git) };
 }

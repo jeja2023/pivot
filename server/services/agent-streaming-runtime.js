@@ -193,6 +193,8 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
         let budgetHint = null;
         let planningKnowledgeRevision = 0;
         for (let step = lastStep + 1; step <= sliceEndStep; step += 1) {
+            const currentMetadata = require('./agent-validators').parseJsonObject(run.metadata) || {};
+            if (currentMetadata.workspaceTarget) await require('./workspace-project-bindings').requireTarget(user, currentMetadata.workspaceTarget);
             await require('./agent-runtime/execution-budget').beginPlanningRound(taskBudget);
             roundsUsed = step;
             assertRunWithinBudget();
@@ -818,6 +820,10 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
                     durationMs: executed.durationMs, contextHash: stepContext?.contextHash || ''
                 });
                 if (taskBudget && !inputFeedback) taskBudget.recordError();
+                const currentMetadata = require('./agent-validators').parseJsonObject(run.metadata) || {};
+                if (currentMetadata.workspaceTarget && require('./workspace-project-bindings').workspaceInterrupted(toolErr)) {
+                    throw toolErr;
+                }
                 if (toolErr.code === 'TOOL_DISCOVERY_NO_PROGRESS') {
                     throw toolErr;
                 }
@@ -836,6 +842,7 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
         // 答案生成后的验收或落库失败属于收尾故障，不能误判为原生工具不兼容再规划一遍。
         if (finalizingAnswer || streamErr.code === 'MODEL_ADMIN_STOPPED') throw streamErr;
         if (streamErr.code === 'INSUFFICIENT_QUOTA' || require('./agent-execution-control').isExecutionControlError(streamErr)) throw streamErr;
+        if (require('./workspace-project-bindings').workspaceInterrupted(streamErr)) throw streamErr;
         if (['SKILL_RESOURCE_UNAVAILABLE', 'AGENT_GOAL_CONTEXT_LIMIT', 'CONTEXT_LENGTH_EXCEEDED', 'KNOWLEDGE_SOURCE_UNAVAILABLE', 'KNOWLEDGE_SCOPE_DENIED', 'AGENT_APPROVAL_REQUIRED', 'AGENT_RUN_CANCELLED', 'AGENT_RUN_PAUSED', 'AGENT_RUN_LEASE_LOST', 'AGENT_TIMEOUT', 'AGENT_BUDGET_EXCEEDED', 'AGENT_FINALIZATION_REQUIRED', 'AGENT_NO_PROGRESS', 'TOOL_DISCOVERY_NO_PROGRESS', 'AGENT_BUDGET_PERSIST_FAILED', 'AGENT_MODEL_FIRST_RESPONSE_TIMEOUT', 'AGENT_MODEL_STREAM_IDLE'].includes(streamErr.code)) throw streamErr;
         const fallback = classifyNativeToolCallError(streamErr);
         try {

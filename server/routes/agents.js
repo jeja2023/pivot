@@ -43,6 +43,29 @@ const {
     sendAgentControlMessage
 } = require('../services/agent-control');
 const { getAgentRunResources } = require('../services/agent-run-resources');
+
+const INTERNAL_RUN_METADATA_KEYS = [
+    'workspaceTarget',
+    'taskDraft',
+    'resumedFromRunId',
+    'goalKind',
+    'goalId',
+    'goalVersion',
+    'goalContinuation',
+    'goalDelivery'
+];
+
+function sanitizeExternalRunMetadata(metadata) {
+    if (!metadata || typeof metadata !== 'object' || Array.isArray(metadata)) return metadata;
+    const sanitized = { ...metadata };
+    for (const key of INTERNAL_RUN_METADATA_KEYS) delete sanitized[key];
+    if (sanitized.resumeContext && typeof sanitized.resumeContext === 'object' && !Array.isArray(sanitized.resumeContext)) {
+        const resumeContext = { ...sanitized.resumeContext };
+        delete resumeContext.sourceRunId;
+        sanitized.resumeContext = resumeContext;
+    }
+    return sanitized;
+}
 const { listAgentToolCalls } = require('../services/agent-tool-audit');
 const { listChatAgentRunsForSession } = require('../services/chat-agent-bridge');
 const { registerAgentTaskDraftRoutes } = require('./agent-task-drafts-routes');
@@ -757,7 +780,7 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
             requestDigest: idempotencyKey ? createHash('sha256').update(canonicalJson(req.body || {})).digest('hex') : null,
             contextConfig: req.body?.contextConfig,
             taskContract: req.body?.taskContract || req.body?.task_contract,
-            metadata: req.body?.metadata,
+            metadata: sanitizeExternalRunMetadata(req.body?.metadata),
             dagSpec: req.body?.dagSpec,
             dagInputs: req.body?.dagInputs || req.body?.dag_inputs,
             workflowId: req.body?.workflowId || req.body?.workflow_id,

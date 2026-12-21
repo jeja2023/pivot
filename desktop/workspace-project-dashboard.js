@@ -128,9 +128,11 @@ async function workspaceAction(input, { grant, task, current, recheck, audit, co
         if (!lastEvent || !['uncertain', 'confirmed'].includes(lastEvent.state) || input.eventAt !== lastEvent.at) throw stale();
         if (!await confirm('已在本机和远程核对上次操作的实际结果？', labels[lastEvent.action] + ' · ' + lastEvent.head)) return { canceled: true };
         await ensure();
-        if (notes.read().events.at(-1)?.at !== lastEvent.at) throw stale();
-        notes.event(lastEvent.action, 'checked', snapshot);
-        return { completed: true };
+        return withWorkspaceLock(primary, name, () => {
+            if (notes.read().events.at(-1)?.at !== lastEvent.at) throw stale();
+            notes.event(lastEvent.action, 'checked', snapshot);
+            return { completed: true };
+        });
     }
     if (['confirmed', 'uncertain'].includes(lastEvent?.state) && action !== 'remote') {
         throw new Error('上次交付结果尚未确认，请先核对记录。');
@@ -223,13 +225,17 @@ async function workspaceAction(input, { grant, task, current, recheck, audit, co
         if (result?.canceled) return result;
         if (action !== 'cleanup') await ensure();
         if (external && ((await workspaceSummary(root)).head !== head || target.url !== (await destination()).url)) throw stale();
-        notes.event(action, 'completed', { ...snapshot, committed: action === 'commit' ? result.workspace.head : undefined });
+        await withWorkspaceLock(primary, name, () => {
+            notes.event(action, 'completed', { ...snapshot, committed: action === 'commit' ? result.workspace.head : undefined });
+        });
         await audit(action, 'completed');
         return { completed: true, number: result?.number, requiresResolution: result?.requiresResolution,
             head: result?.workspace?.head, merged: result?.merged };
     } catch (error) {
         if (started) {
-            notes.event(action, 'uncertain', snapshot);
+            await withWorkspaceLock(primary, name, () => {
+                notes.event(action, 'uncertain', snapshot);
+            }).catch(() => {});
             await audit(action, 'uncertain').catch(() => {});
         }
         if (error.code === 'LOCAL_WORKSPACE_USER_CANCELLED') return { canceled: true };

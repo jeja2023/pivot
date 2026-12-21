@@ -83,7 +83,7 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
         lastHeartbeatAt = Date.now();
         return { deviceId, active: Object.values(status.grants || {}).some(grant => grant?.authorized === true) };
     }
-    async function claim() {
+    async function claim({ skipWorkspaceChecks = false } = {}) {
         const deviceId = identity.getDeviceId();
         const nonce = await challenge(deviceId);
         const sessions = sessionList?.() || [];
@@ -91,6 +91,7 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
         const suffix = runs.length ? ':' + JSON.stringify(runs) : '';
         const response = await call('POST', '/api/mcp/local-device/connector/tasks/claim', {
             deviceId, nonce, ...(runs.length ? { browserRuns: runs } : {}),
+            ...(skipWorkspaceChecks ? { skipWorkspaceChecks: true } : {}),
             signature: identity.signPayload('connector-claim:' + nonce + ':' + deviceId + suffix)
         });
         for (const session of sessions) {
@@ -130,8 +131,8 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
 
         if (!active) return { status: 'idle', active: false };
 
-        if (background && workspaceChecks >= 2) return { status: 'busy', active: true };
-        const claimed = await claim();
+        const skipWorkspaceChecks = background && workspaceChecks >= 2;
+        const claimed = await claim({ skipWorkspaceChecks });
         assertCurrent(expected);
         if (claimed.status !== 'claimed' || !claimed.task) return { status: claimed.status || 'idle', active: true };
         // 仅隔离容器检查可重叠执行，仍受工作树互斥、各自的租约与额度约束。

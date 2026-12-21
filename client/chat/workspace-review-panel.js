@@ -61,11 +61,11 @@
 
     function showRemote(pr, info) {
         if (pr.state === 'none') return '<p>当前分支没有合并请求。</p>';
-        return `<p>${esc(pr.remote)} #${pr.number} · ${esc(pr.title)} · ${esc(states[pr.state] || pr.state)}
+        return `<p>${esc(pr.remote)} #${esc(pr.number)} · ${esc(pr.title)} · ${esc(states[pr.state] || pr.state)}
             · ${esc(states[pr.reviewDecision] || '审查未知')} · ${pr.sha === info.head ? '匹配当前提交' : '与本机提交不同'}</p>
             ${pr.incomplete ? '<p>部分远程记录不可用，需到托管平台复核。</p>' : ''}
             <ul>${pr.checks.map(check => `<li>${esc(check.name)} · ${esc(states[check.result] || check.result)} ${esc(check.detail)}</li>`).join('') || '<li>暂无持续集成回执</li>'}</ul>
-            ${pr.comments.map((note, i) => `<p>${esc(note.path)} · 第 ${note.line} 行　${esc(note.body)}
+            ${pr.comments.map((note, i) => `<p>${esc(note.path)} · 第 ${esc(note.line)} 行　${esc(note.body)}
                 ${button('remoteFix', '带入修复要求', pr.sha !== info.head || note.resolved, `data-index="${i}"`)}</p>`).join('')}`;
     }
 
@@ -102,9 +102,9 @@
                 <ul>${info.changes.map(c => `<li>${esc(({ A: '新增', M: '修改', D: '删除', U: '冲突' })[c.status] || c.status)}　${esc(c.path)}</li>`).join('')}</ul></details>
                 <div data-code></div><details><summary>原始差异</summary><pre data-raw></pre></details>
                 <h4>行级讨论 · 仅保存在本机</h4>
-                ${(review?.findings || []).map((f, i) => `<p>${esc(f.path)} 第 ${f.line} 行　${esc(f.detail)}
+                ${(review?.findings || []).map((f, i) => `<p>${esc(f.path)} 第 ${esc(f.line)} 行　${esc(f.detail)}
                 ${button('locate', '定位', outdated, `data-index="${i}"`)}${button('finding', '带入修复要求', outdated, `data-index="${i}"`)}</p>`).join('')}
-                ${info.threads.map((t, i) => `<details><summary>${t.resolved ? '已解决' : '待处理'} · ${esc(t.path)} · ${t.side === 'new' ? '新' : '原'}文件第 ${t.line} 行
+                ${info.threads.map((t, i) => `<details><summary>${t.resolved ? '已解决' : '待处理'} · ${esc(t.path)} · ${t.side === 'new' ? '新' : '原'}文件第 ${esc(t.line)} 行
                 ${t.diffDigest !== info.diffDigest ? ' · 旧版' : ''}</summary>
                 ${t.entries.map(entry => `<p>${esc(new Date(entry.at).toLocaleString())}　${esc(entry.text)}</p>`).join('')}
                 <div class="cw-toolbar">${['reply', 'fix', t.resolved ? 'reopen' : 'resolveThread'].map(key =>
@@ -179,7 +179,7 @@
                 if (key === 'line') return compose({ line: Number(node.dataset.line), side: node.dataset.side, path: patchName(info.patches[state.index]) });
                 if (key === 'reply' || key === 'fix') {
                     const t = info.threads[i];
-                    return compose({ path: t.path, line: t.line, threadId: t.id }, key === 'fix' ? t.entries[0].text : '');
+                    return compose({ path: t.path, line: t.line, threadId: t.id }, key === 'fix' ? (t.entries?.[0]?.text || '') : '');
                 }
                 if (key === 'finding' || key === 'remoteFix') {
                     const f = key === 'finding' ? review.findings[i] : pr.comments[i];
@@ -200,16 +200,18 @@
                     pr = result;
                     PivotSafeHtml.setHtml(get('[data-remote]'), showRemote(pr, info));
                     const open = pr.state === 'open' && pr.sha === info.head;
+                    const uncertain = ['confirmed', 'uncertain'].includes(info.events.at(-1)?.state);
+                    const blocked = !!info.blocked || info.dirty || info.needsSync || uncertain;
                     if (open) {
                         get('[data-title]').value = pr.title;
                         get('[data-body]').value = pr.body;
                     }
                     get('[data-review="close"]').disabled = !open;
-                    get('[data-review="mergeRemote"]').disabled = !open || !!info.blocked || info.dirty || info.needsSync
+                    get('[data-review="mergeRemote"]').disabled = !open || blocked
                         || pr.incomplete || pr.base !== info.primaryBranch || pr.baseSha !== info.primaryHead || pr.reviewDecision !== 'approved'
                         || !pr.checks.length || pr.checks.some(c => c.result !== 'success');
-                    get('[data-review="update"]').disabled = !open || pr.oversized || !!info.blocked || info.dirty || info.needsSync;
-                    get('[data-review="create"]').disabled = pr.state === 'open' || !!info.blocked || info.dirty || info.needsSync;
+                    get('[data-review="update"]').disabled = !open || pr.oversized || blocked;
+                    get('[data-review="create"]').disabled = pr.state === 'open' || blocked;
                     return;
                 }
                 if (key === 'conflict') {
@@ -221,6 +223,8 @@
                     get('[data-resolution]').value = conflict.current;
                     return;
                 }
+                if (key === 'comment' && !get('[data-note]').value.trim()) throw new Error('请先填写评论内容。');
+                if (key === 'commit' && !get('[data-message]').value.trim()) throw new Error('请先填写提交说明。');
                 const fields = key === 'comment' ? { ...selection, text: get('[data-note]').value }
                     : key === 'resolve' ? { path: conflict.path, expectedDigest: conflict.digest, content: get('[data-resolution]').value }
                     : { threadId: info.threads[i]?.id, message: get('[data-message]').value.trim(), title: get('[data-title]')?.value,

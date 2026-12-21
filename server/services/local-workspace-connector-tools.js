@@ -71,7 +71,12 @@ function safeRelativePath(value, { allowRoot = false } = {}) {
         || /(?:^|\/)(?:\.\. *|\.git[. ]*|\.pivot-worktrees[. ]*)(?:\/|$)/i.test(path)) {
         throw workspaceError('工作区路径必须是当前授权仓库内的相对路径。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
     }
-    return path.split('/').filter(segment => segment && segment !== '.').join('/') || '.';
+    const normalized = path.split('/').filter(segment => segment && segment !== '.').join('/');
+    if (!normalized) {
+        if (allowRoot) return '.';
+        throw workspaceError('工作区路径必须是当前授权仓库内的相对路径。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
+    }
+    return normalized;
 }
 
 function safeBranch(value) {
@@ -248,7 +253,7 @@ function normalizeWorkspaceTask(toolName, input = {}, grant = {}) {
     if (name === 'workspace.git_commit') {
         task.message = String(input.message || '').trim().replace(/[\r\n]+/g, ' ').slice(0, 240);
         if (!task.message) throw workspaceError('提交需要明确的 commit message。', 'LOCAL_WORKSPACE_COMMIT_MESSAGE_REQUIRED');
-        const paths = input.paths?.length ? projectPaths(input.paths) : [];
+        const paths = input.paths?.length ? projectPaths(input.paths, 500) : [];
         if (!paths.length) throw workspaceError('提交必须明确列出本次要提交的工作区文件。', 'LOCAL_WORKSPACE_COMMIT_PATHS_REQUIRED');
         task.paths = [...new Set(paths)];
     }

@@ -18,6 +18,7 @@ const { withWorkspaceLock, projectPlan, projectState, conflictDetails, resolveCo
 const { changedWorkspacePaths, restoreGitFiles, workspaceDiff, supportedWorkspaceText, regularWorkspaceText, searchWorkspace } = require('./workspace-git-files');
 const { createWorkspaceRecoverySnapshot, restoreWorkspaceRecoverySnapshot, snapshotRoot } = require('./workspace-recovery-snapshot');
 const {
+    clearWorkspaceSemanticIndexCache,
     findPythonWorkspaceDefinition,
     findPythonWorkspaceReferences,
     findPythonWorkspaceSymbols,
@@ -148,7 +149,8 @@ function safeGitEnvironment(env = process.env) {
         'GIT_SSH_COMMAND', 'GIT_EXTERNAL_DIFF', 'GIT_DIR', 'GIT_WORK_TREE',
         'GIT_COMMON_DIR', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
         'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_CEILING_DIRECTORIES',
-        'GIT_DISCOVERY_ACROSS_FILESYSTEM', 'GIT_CONFIG_COUNT'
+        'GIT_DISCOVERY_ACROSS_FILESYSTEM', 'GIT_CONFIG_COUNT',
+        'GIT_CONFIG_PARAMETERS', 'GIT_EXEC_PATH', 'GIT_TEMPLATE_DIR'
     ].forEach(key => delete next[key]);
     Object.keys(next).filter(key => /^GIT_CONFIG_(?:KEY|VALUE)_\d+$/.test(key)).forEach(key => delete next[key]);
     next.GIT_CONFIG_NOSYSTEM = '1';
@@ -252,7 +254,7 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
         throw workspaceAutomationError('受控工作树已切换分支，请先在本机核对。', 'LOCAL_WORKSPACE_BRANCH_CHANGED', 409);
     }
     if (task.action === 'workspace.restore_snapshot') {
-        await confirm(confirmAction, { kind: 'workspace_restore_snapshot', title: '确认恢复工作区快照', message: '将在 Pivot 受控新目录创建恢复副本，不会覆盖原工作区。', workspace: path.basename(root) });
+        await confirmed({ kind: 'workspace_restore_snapshot', title: '确认恢复工作区快照', message: '将在 Pivot 受控新目录创建恢复副本，不会覆盖原工作区。', workspace: path.basename(root) });
         const recoveryRoot = path.join(snapshotRoot(env || process.env), 'restored', task.targetName);
         const restored = await restoreWorkspaceRecoverySnapshot({
             archiveDigest: task.archiveDigest, restoreHandle: task.restoreHandle, targetRoot: recoveryRoot, env: env || process.env, primaryRoot,
@@ -273,7 +275,9 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
     }
     if (task.action === 'workspace.git_conflicts') return conflictDetails(root, task, runGit, resolvePath, ensureTextFile);
     if (task.action === 'workspace.git_resolve') {
-        return resolveConflict({ root, task, git: runGit, resolvePath, ensureTextFile, confirm: confirmed, summary: workspaceSummary });
+        const resolved = await resolveConflict({ root, task, git: runGit, resolvePath, ensureTextFile, confirm: confirmed, summary: workspaceSummary });
+        clearWorkspaceSemanticIndexCache(root);
+        return resolved;
     }
     if (task.action === 'workspace.read') {
         const file = resolvePath(root, task.path);
@@ -331,8 +335,9 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
     }
     if (task.action === 'workspace.patch') {
         return applyWorkspaceEdits({
-            root, task, resolvePath, ensureTextFile, confirm: details => confirm(confirmAction, details),
+            root, task, resolvePath, ensureTextFile, confirm: confirmed,
             finalize: async changed => {
+                clearWorkspaceSemanticIndexCache(root);
                 const workspace = await workspaceSummary(root);
                 const result = { action: task.action, changed, workspace, worktreeName: task.worktreeName || null };
                 if (task.worktreeName) {
@@ -352,7 +357,7 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
     if (task.action === 'workspace.install' || task.action === 'workspace.test') {
         const test = task.action === 'workspace.test';
         const label = [task.command, ...(task.args || [])].join(' ');
-        await confirm(confirmAction, { kind: test ? 'workspace_test' : 'workspace_install',
+        await confirmed({ kind: test ? 'workspace_test' : 'workspace_install',
             title: test ? '确认运行隔离代码测试' : '确认预检离线依赖',
             message: `将在本机断网容器的临时副本中运行 ${label}。${task.postgres ? '将启动独立 PostgreSQL 测试库。' : ''}`,
             workspace: path.basename(root) });
@@ -379,13 +384,13 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
     }
     if (task.action === 'workspace.git_worktree') {
         if (typeof onManagedWorktreeCreated !== 'function') throw workspaceAutomationError('本机工作树登记通道不可用。', 'LOCAL_WORKSPACE_WORKTREE_REGISTRY_UNAVAILABLE', 409);
-        await confirm(confirmAction, { kind: 'git_worktree', title: '确认创建隔离 Git 工作树', message: `将创建分支 ${task.branch} 的隔离工作树。`, workspace: path.basename(root) });
+        await confirmed({ kind: 'git_worktree', title: '确认创建隔离 Git 工作树', message: `将创建分支 ${task.branch} 的隔离工作树。`, workspace: path.basename(root) });
         const managedRoot = prepareManagedWorktreeRoot(primaryRoot);
         const target = resolvePath(primaryRoot, path.posix.join('.pivot-worktrees', task.name), { forWrite: true });
         if (!isPathWithin(managedRoot, target) || target === managedRoot) throw workspaceAutomationError('Git 工作树路径越界。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
         if (fs.existsSync(target)) throw workspaceAutomationError('目标 Git 工作树目录已存在。', 'LOCAL_WORKSPACE_WORKTREE_EXISTS', 409);
-        await runGit(primaryRoot, ['worktree', 'add', '-b', task.branch, target], { timeoutMs: 300000, checkout: true });
         try {
+            await runGit(primaryRoot, ['worktree', 'add', '-b', task.branch, target], { timeoutMs: 300000, checkout: true });
             const workspace = await workspaceSummary(target);
             const instructions = workspaceInstructions(target, '.', resolvePath);
             await onManagedWorktreeCreated({ name: task.name, branch: task.branch, pathHint: path.relative(primaryRoot, target),
@@ -393,7 +398,9 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
             return { action: task.action, branch: task.branch, worktreeName: task.name, worktreeHint: path.relative(primaryRoot, target), workspace, instructions,
                 profile: workspaceProfile(target, grant), projectMemory: projectMemory(target, resolvePath), plan: projectPlan(task.steps) };
         } catch (error) {
-            try { await runGit(primaryRoot, ['worktree', 'remove', target]); } catch (_) {}
+            try { await runGit(primaryRoot, ['worktree', 'remove', '--force', target]); } catch (_) {}
+            try { await runGit(primaryRoot, ['worktree', 'prune']); } catch (_) {}
+            try { await runGit(primaryRoot, ['branch', '-D', task.branch]); } catch (_) {}
             throw error;
         }
     }
@@ -401,7 +408,7 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
         const target = resolveManagedWorktree(primaryRoot, grant, task.name);
         if (!fs.existsSync(target)) throw workspaceAutomationError('指定的受控 Git 工作树不存在。', 'LOCAL_WORKSPACE_WORKTREE_NOT_FOUND', 404);
         if (typeof onManagedWorktreeRemoved !== 'function') throw workspaceAutomationError('本机工作树登记通道不可用。', 'LOCAL_WORKSPACE_WORKTREE_REGISTRY_UNAVAILABLE', 409);
-        await confirm(confirmAction, { kind: 'git_worktree_remove', title: '确认移除隔离 Git 工作树', message: `将移除工作树 ${task.name}，主工作区不会删除。`, workspace: path.basename(primaryRoot) });
+        await confirmed({ kind: 'git_worktree_remove', title: '确认移除隔离 Git 工作树', message: `将移除工作树 ${task.name}，主工作区不会删除。`, workspace: path.basename(primaryRoot) });
         await runGit(primaryRoot, ['worktree', 'remove', target]);
         try {
             await onManagedWorktreeRemoved({ name: task.name });
@@ -417,11 +424,18 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
         await confirmed({ kind: 'git_sync', title: '确认同步主工作区', message: '将主工作区提交 ' + target + ' 合入并提交到隔离分支 ' + before.branch + '，冲突时暂停。', workspace: path.basename(root) });
         if ((await workspaceSummary(root)).revision !== before.revision) throw workspaceAutomationError('确认期间工作树已变化，请重新核对。', 'LOCAL_WORKSPACE_SYNC_STALE', 409);
         let conflicts = [];
-        try { await runGit(root, ['merge', '--no-edit', target]); }
+        const authorName = (await runGit(root, ['config', '--local', '--get', 'user.name']).catch(() => '')).trim();
+        const authorEmail = (await runGit(root, ['config', '--local', '--get', 'user.email']).catch(() => '')).trim();
+        const authorArgs = [
+            ...(authorName ? [] : ['-c', 'user.name=Pivot Workspace']),
+            ...(authorEmail ? [] : ['-c', 'user.email=workspace@pivot.local'])
+        ];
+        try { await runGit(root, [...authorArgs, 'merge', '--no-edit', '--no-gpg-sign', target]); }
         catch (error) {
             conflicts = (await conflictDetails(root, { ...task, path: '.' }, runGit, resolvePath, ensureTextFile)).conflicts;
             if (!conflicts.length) throw error;
         }
+        clearWorkspaceSemanticIndexCache(root);
         return { action: task.action, worktreeName: task.worktreeName, workspace: await workspaceSummary(root),
             sourceDigest: conflicts.length ? null : await workspaceSourceDigest(root, runGit), conflicts, requiresResolution: conflicts.length > 0 };
     }
@@ -450,7 +464,7 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
         }
     }
     if (task.action === 'workspace.git_abort_merge') {
-        await confirm(confirmAction, { kind: 'git_abort_merge', title: '确认中止 Git 合并', message: '将撤销当前尚未提交的合并状态。', workspace: path.basename(root) });
+        await confirmed({ kind: 'git_abort_merge', title: '确认中止 Git 合并', message: '将撤销当前尚未提交的合并状态。', workspace: path.basename(root) });
         try { await runGit(root, ['merge', '--abort']); }
         catch (error) { throw workspaceAutomationError('当前没有可中止的 Git 合并。', 'LOCAL_WORKSPACE_MERGE_NOT_ACTIVE', 409); }
         return { action: task.action, aborted: true, workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null };

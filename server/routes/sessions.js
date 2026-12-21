@@ -451,8 +451,8 @@ function createSessionsRouter({
             await trx.execute(`
                 INSERT INTO sessions (
                     id, user_id, title, tags, system_prompt, parent_session_id, forked_from_message_id,
-                    fork_root_session_id, fork_note, created_at, updated_at, fork_source_round
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    fork_root_session_id, fork_note, created_at, updated_at, fork_source_round, workspace_project_binding
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `, [
                 newSessionId,
                 req.user.id,
@@ -465,7 +465,8 @@ function createSessionsRouter({
                 forkNote,
                 now,
                 now,
-                history.filter(row => row.role === 'user').length
+                history.filter(row => row.role === 'user').length,
+                source.workspace_project_binding || null
             ]);
 
             const refs = await sessionsRepository.cloneSessionAttachmentsForFork(trx, {

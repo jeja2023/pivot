@@ -35,7 +35,11 @@ function verifyWorkspaceChecks(observations, runId) {
         const name = input.worktreeName || input.worktree_name || input.name || output.worktreeName;
         if (!name || (action === 'workspace.git_diff' && input.base)) continue;
         const device = output.workspaceDeviceId || input.deviceId || input.device_id || '';
-        const projectId = output.workspaceProjectId || '';
+        let projectId = output.workspaceProjectId || input.workspaceProjectId || '';
+        if (!projectId) {
+            const matched = [...trees.values()].filter(t => t.device === device && t.worktreeName === name && t.projectId);
+            if (matched.length === 1) projectId = matched[0].projectId;
+        }
         const key = JSON.stringify([device, projectId, name]);
         const tree = trees.get(key) || { device, projectId, worktreeName: name, checks: new Map(), files: new Set(), generation: 0 };
         const ok = !item.error && !item.output?.isError && (!item.status || ['completed', 'success'].includes(item.status))
@@ -71,14 +75,19 @@ function verifyWorkspaceChecks(observations, runId) {
                 tree.activationId = output.workspaceActivationId || '';
                 tree.changes = output.project?.changes;
                 tree.steps ||= output.project?.plan?.steps;
+                trees.set(key, tree);
             } else {
                 tree.diff = null;
                 tree.pendingSource = null;
+                if (trees.has(key)) trees.set(key, tree);
             }
             continue;
         }
         if (action === 'workspace.git_worktree_remove') {
-            if (output.removed === true) tree.removed = true;
+            if (output.removed === true) {
+                tree.removed = true;
+                trees.set(key, tree);
+            }
             continue;
         }
         trees.set(key, tree);

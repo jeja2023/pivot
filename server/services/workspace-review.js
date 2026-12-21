@@ -11,7 +11,11 @@ function evidenceForReview(tree, observations) {
     });
     const last = name => items.findLast(item => item.tool === 'mcp.0.workspace.' + name);
     const value = item => item?.output?.structuredContent || item?.output;
-    const diff = value(last('git_diff'))?.diff;
+    const diffItem = (tree.diff?.evidenceId && items.find(item => item.tool === 'mcp.0.workspace.git_diff' && item.evidenceId === tree.diff.evidenceId))
+        || items.findLast(item => item.tool === 'mcp.0.workspace.git_diff' && !item.input?.base
+            && typeof value(item)?.diff === 'string'
+            && createHash('sha256').update(value(item).diff).digest('hex') === tree.diff.digest);
+    const diff = value(diffItem)?.diff;
     if (!diff || createHash('sha256').update(diff).digest('hex') !== tree.diff.digest) return null;
     const analysis = value(last('analyze'));
     return { diff, steps: tree.steps, files: tree.files, checks: tree.checks.map(({ request, exitCode }) => ({ request, exitCode })),
@@ -80,7 +84,8 @@ async function reviewWorkspaceChanges(report, context, deps = {}) {
         for (const gap of tree.review.gaps) recordReviewGap(gap, tree);
     }
     for (const item of observations) {
-        if (item.tool !== 'mcp.0.workspace.git_merge' || !item.output?.staged || item.sourceRunId && item.sourceRunId !== run.id) continue;
+        if (!['mcp.0.workspace.git_merge', 'mcp.0.workspace.git_push', 'mcp.0.workspace.git_pr'].includes(item.tool)
+            || !item.output?.staged || item.sourceRunId && item.sourceRunId !== run.id) continue;
         try { reviewedMerge(report, item.input); }
         catch (error) {
             const tree = report.workspaceChecks?.find(entry => entry.diff?.branch === item.input?.branch);

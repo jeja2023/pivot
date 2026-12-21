@@ -91,19 +91,23 @@
         </div>`;
     }
 
+    let sessionRequestSeq = 0;
+
     async function projectSessions(body, current, create, cursor = '') {
         const panel = body.querySelector('[data-project-history]');
         const id = current.id;
+        const seq = ++sessionRequestSeq;
         const stillCurrent = async () => {
-            if (!panel?.isConnected) return false;
+            if (!panel?.isConnected || seq !== sessionRequestSeq) return false;
             const status = await window.pivotDesktop.getLocalAuthorizationStatus();
-            return panel.isConnected && body.contains(panel) && status?.grants?.local_workspace?.projectId === id;
+            return seq === sessionRequestSeq && panel.isConnected && body.contains(panel) && status?.grants?.local_workspace?.projectId === id;
         };
         const open = async session => {
             if (!await stillCurrent()) return;
             window.Pivot.moduleApi('mcp.localAuth')?.closeMcpLocalAuthorizationCenter?.();
             await window.Pivot.moduleApi('chat.sessions').selectSession(session.id, session.title, { refreshSidebar: true });
         };
+        if (!create && !cursor && panel) panel.textContent = '正在读取项目对话…';
         if (!await stillCurrent()) return;
         const query = new URLSearchParams({ workspaceProjectId: id, limit: '10', includeTotal: 'false' });
         if (cursor) query.set('cursor', cursor);
@@ -118,10 +122,10 @@
         if (!cursor) panel.replaceChildren();
         panel.hidden = false;
         if (!result.data?.length && !cursor) panel.textContent = '暂无项目对话。';
-        const addButton = (label, callback) => {
+        const addButton = (label, callback, extraClass = '') => {
             const button = document.createElement('button');
             button.type = 'button';
-            button.className = 'btn-secondary';
+            button.className = extraClass ? `btn-secondary ${extraClass}` : 'btn-secondary';
             button.textContent = label;
             button.onclick = async () => {
                 button.disabled = true;
@@ -131,7 +135,7 @@
             panel.appendChild(button);
             return button;
         };
-        for (const session of result.data || []) addButton(session.title || '未命名对话', () => open(session));
+        for (const session of result.data || []) addButton(session.title || '未命名对话', () => open(session), 'cw-session-item');
         if (result.nextCursor) {
             const more = addButton('加载更多', async () => {
                 await projectSessions(body, current, false, result.nextCursor);
@@ -147,15 +151,21 @@
         const toggle = () => {
             const button = body.querySelector('[data-project-action="switch"]');
             if (button) button.disabled = current?.id === selector?.value;
-            for (const item of body.querySelectorAll('[data-project-action="new"], [data-project-action="sessions"]')) {
-                item.disabled = current?.id !== selector?.value;
+            for (const item of body.querySelectorAll('[data-project-action="new"]')) {
+                item.disabled = !current;
             }
         };
         selector?.addEventListener('change', toggle);
         toggle();
+        const restoreFocus = dialogEl => {
+            const opener = dialogEl?._cwOpener;
+            if (opener && opener.isConnected && typeof opener.focus === 'function') opener.focus();
+            if (dialogEl) dialogEl._cwOpener = null;
+        };
         const dialog = body.querySelector('[data-project-dialog]');
-        const closeDialog = () => dialog?.classList.add('hidden');
-        body.querySelector('[data-project-dialog-open]')?.addEventListener('click', () => {
+        const closeDialog = () => { dialog?.classList.add('hidden'); restoreFocus(dialog); };
+        body.querySelector('[data-project-dialog-open]')?.addEventListener('click', event => {
+            if (dialog) dialog._cwOpener = event.currentTarget;
             dialog?.classList.remove('hidden');
             dialog?.querySelector('[data-code-template]')?.focus();
         });
@@ -163,13 +173,12 @@
         dialog?.addEventListener('click', event => { if (event.target === dialog) closeDialog(); });
         dialog?.addEventListener('keydown', event => { if (event.key === 'Escape') closeDialog(); });
         const manageDialog = body.querySelector('[data-project-manage-dialog]');
-        const closeManage = () => manageDialog?.classList.add('hidden');
-        body.querySelector('[data-project-manage-open]')?.addEventListener('click', () => manageDialog?.classList.remove('hidden'));
+        const closeManage = () => { manageDialog?.classList.add('hidden'); restoreFocus(manageDialog); };
         body.querySelectorAll('[data-project-manage-close]').forEach(btn => btn.addEventListener('click', closeManage));
         manageDialog?.addEventListener('click', event => { if (event.target === manageDialog) closeManage(); });
         manageDialog?.addEventListener('keydown', event => { if (event.key === 'Escape') closeManage(); });
         const sessionsDialog = body.querySelector('[data-project-sessions-dialog]');
-        const closeSessions = () => sessionsDialog?.classList.add('hidden');
+        const closeSessions = () => { sessionsDialog?.classList.add('hidden'); restoreFocus(sessionsDialog); };
         body.querySelectorAll('[data-project-sessions-close]').forEach(btn => btn.addEventListener('click', closeSessions));
         sessionsDialog?.addEventListener('click', event => { if (event.target === sessionsDialog) closeSessions(); });
         sessionsDialog?.addEventListener('keydown', event => { if (event.key === 'Escape') closeSessions(); });

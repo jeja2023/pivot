@@ -126,7 +126,7 @@ async function claimWorkspaceMemorySourceEvents({ workerId = '', limit = DEFAULT
                 WHERE id = ?
             `, [safeWorkerId, now, now, row.id]);
         }
-        return rows.map(row => ({ ...row, status: 'claimed', locked_by: safeWorkerId }));
+        return rows.map(row => ({ ...row, attempts: Number(row.attempts || 0) + 1, status: 'claimed', locked_by: safeWorkerId }));
     });
 }
 
@@ -139,16 +139,19 @@ async function completeWorkspaceMemorySourceEvent(id, workerId = '', deps = {}) 
     `, [now, now, id, normalizeWorkerId(workerId)]);
 }
 
+const MAX_EVENT_ATTEMPTS = 10;
+
 async function failWorkspaceMemorySourceEvent(id, workerId = '', error, deps = {}) {
     const now = getBeijingTimestamp();
     const attempts = Math.max(1, Number(error?.attempts || 1));
+    const exhausted = attempts >= MAX_EVENT_ATTEMPTS;
     const retryAt = getBeijingTimestamp(new Date(Date.now() + Math.min(5 * 60 * 1000, 1000 * (2 ** Math.min(attempts, 8)))));
     return await (deps.execute || execute)(`
         UPDATE workspace_memory_source_events
-        SET status = 'pending', available_at = ?, locked_by = '', locked_at = NULL,
+        SET status = ?, available_at = ?, locked_by = '', locked_at = NULL,
             last_error = ?, updated_at = ?
         WHERE id = ? AND status = 'claimed' AND locked_by = ?
-    `, [retryAt, String(error?.message || error || '工作区来源事件处理失败。').slice(0, 1000), now, id, normalizeWorkerId(workerId)]);
+    `, [exhausted ? 'failed' : 'pending', retryAt, String(error?.message || error || '工作区来源事件处理失败。').slice(0, 1000), now, id, normalizeWorkerId(workerId)]);
 }
 
 async function handleWorkspaceMemorySourceEvent(event, deps = {}) {
@@ -181,8 +184,8 @@ async function dispatchWorkspaceMemorySourceEventBatch({ workerId = '', limit = 
             await completeWorkspaceMemorySourceEvent(event.id, safeWorkerId, deps);
             completed += 1;
         } catch (error) {
-            await failWorkspaceMemorySourceEvent(event.id, safeWorkerId, { ...error, attempts: event.attempts }, deps).catch(() => {});
-            logger.warn({ err: error.message, eventId: event.id }, '工作区记忆来源事件投递失败');
+            await failWorkspaceMemorySourceEvent(event.id, safeWorkerId, { message: error?.message || String(error), attempts: Number(event.attempts || 1) }, deps).catch(() => {});
+            logger.warn({ err: error?.message || String(error), eventId: event.id }, '工作区记忆来源事件投递失败');
         }
     }
     return { claimed: events.length, completed };

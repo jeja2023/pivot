@@ -179,8 +179,14 @@ async function runCapabilityWorker(definition, input, options = {}) {
     const args = buildWorkerDockerArguments(spec, { containerName, workspaceMount, limits: effectiveLimits, workspaceCheck,
         testCommand: input?.action === 'workspace.test' ? input.command : null });
     const spawnProcess = options.spawn || spawn;
+    const workerEnv = { PATH: process.env.PATH || '' };
+    if (process.platform === 'win32') {
+        for (const key of ['SystemRoot', 'USERPROFILE', 'LOCALAPPDATA', 'APPDATA', 'DOCKER_HOST', 'DOCKER_CONTEXT', 'TEMP', 'TMP']) {
+            if (process.env[key]) workerEnv[key] = process.env[key];
+        }
+    }
     return await new Promise((resolve, reject) => {
-        const child = spawnProcess(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: { PATH: process.env.PATH || '' } });
+        const child = spawnProcess(command, args, { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, env: workerEnv });
         const worker = { child, command, containerName };
         activeCapabilityWorkers.add(worker);
         let output = '', error = '', settled = false, abortHandler = null;

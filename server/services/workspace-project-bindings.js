@@ -31,16 +31,17 @@ function workspaceInterrupted(error) {
 }
 
 async function requireTarget(user, target) {
-    const current = await activeTarget(user, target.projectId);
+    const current = await activeTarget(user, target.projectId, target.deviceId);
     if (!targetKey(target) || targetKey(current) !== targetKey(target)) throw changed();
     return current;
 }
 
-async function activeTarget(user, requestedId) {
+async function activeTarget(user, requestedId, requestedDeviceId = '') {
     await assertEnabled();
     const devices = await require('./agent-local-connector').listConnectorDevices(user);
-    const choices = devices.filter(({ grants }) => grants.local_workspace?.projectId
-        && (!requestedId || requestedId === grants.local_workspace.projectId));
+    const choices = devices.filter(({ deviceId, grants }) => grants.local_workspace?.projectId
+        && (!requestedId || requestedId === grants.local_workspace.projectId)
+        && (!requestedDeviceId || requestedDeviceId === deviceId));
     if (choices.length !== 1) throw workspaceError('请在完整桌面端选择当前项目并同步授权，多个设备在线时请从目标桌面端发起。', 'LOCAL_WORKSPACE_PROJECT_REQUIRED', 409);
     const { deviceId, grants } = choices[0];
     return { deviceId, projectId: grants.local_workspace.projectId, label: grants.local_workspace.label, activationId: grants.local_workspace.activationId };

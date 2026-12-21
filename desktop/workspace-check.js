@@ -116,7 +116,9 @@ async function runWorkspaceCheck(root, task, { git, env = process.env, signal, a
         return { ...result, sourceDigest, image: worker.image, workerTrust: { verified: result.workerTrust?.verified === true,
             ...(result.workerTrust?.development ? { development: true } : {}) } };
     } finally {
-        await fs.rm(temporary, { recursive: true, force: true, maxRetries: 3 });
+        try {
+            await fs.rm(temporary, { recursive: true, force: true, maxRetries: 5, retryDelay: 150 });
+        } catch (_) { /* 避免 Windows 容器句柄延迟释放时掩盖原始检查错误。 */ }
     }
 }
 

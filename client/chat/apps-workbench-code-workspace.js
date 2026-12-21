@@ -139,16 +139,34 @@
             if (!valid(state) || !container.isConnected || task !== state.task) return;
             const rows = [...(feed.legacySteps || []), ...(feed.events || [])].map(item =>
                 `<li><time>${time(item.at)}</time> ${esc(item.title)} ${esc(item.detail || item.description)} ${item.durationMs ? item.durationMs + ' 毫秒' : ''}</li>`).join('');
-            PivotSafeHtml.setHtml(container, `<ol>${rows || '<li>暂无执行记录</li>'}</ol>`);
+            const existingList = before ? container.querySelector('ol') : null;
+            if (existingList && rows) {
+                const temp = document.createElement('ol');
+                PivotSafeHtml.setHtml(temp, rows);
+                existingList.append(...temp.children);
+                container.querySelector('[data-cw-history-more]')?.remove();
+            } else {
+                PivotSafeHtml.setHtml(container, `<ol>${rows || '<li>暂无执行记录</li>'}</ol>`);
+            }
             if (feed.older?.hasMore && feed.older.before) {
                 const more = document.createElement('button');
                 more.type = 'button';
                 more.className = 'btn-secondary';
+                more.dataset.cwHistoryMore = '1';
                 more.textContent = '查看更早记录';
-                more.onclick = () => history(state, task, feed.older.before);
+                more.onclick = async () => {
+                    more.disabled = true;
+                    try { await history(state, task, feed.older.before); }
+                    finally { if (more.isConnected) more.disabled = false; }
+                };
                 container.append(more);
             }
-        } catch (_) { message(container, '执行记录暂不可用，请刷新重试。'); }
+        } catch (_) {
+            if (valid(state) && container.isConnected && task === state.task) {
+                if (before) showToast('更早记录暂不可用，请重试。', 'warning');
+                else message(container, '执行记录暂不可用，请刷新重试。');
+            }
+        }
     }
     const scope = (state, tree) => ({ projectId: state.project.id, activationId: state.activationId, runId: state.task.id, worktreeName: tree });
     async function review(state, name) {
@@ -159,7 +177,12 @@
             task, name, provider: state.project.gitProvider,
             active: () => valid(state) && task === state.task && root.isConnected,
             invoke: fields => bridge().workspaceProjectAction({ ...fields, ...target }),
-            feedback: instruction => control(state, 'repair', instruction),
+            feedback: async instruction => {
+                if (state.busy) throw new Error('正在处理其他操作，请稍候。');
+                state.busy = true;
+                try { return await control(state, 'repair', instruction); }
+                finally { state.busy = false; }
+            },
             refresh: () => refresh(state, { runId: task.id })
         });
     }
@@ -206,7 +229,10 @@
             if (key === 'diff') return await review(state, name);
             if (key === 'vscode' || key === 'cursor') return await bridge().workspaceProjectAction({ ...scope(state, name), action: 'editor', mode: 'tree', editor: key });
             if (['pause', 'resume', 'cancel', 'steer'].includes(key)) return await control(state, key);
-            if (key === 'sync') await bridge().syncLocalMcpConnector();
+            if (key === 'sync') {
+                await bridge().syncLocalMcpConnector();
+                document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
+            }
             if (key === 'back-projects') {
                 state.viewMode = 'projects';
                 state.task = null;
@@ -226,21 +252,36 @@
                 if (state.project?.id !== targetId) {
                     const result = await bridge().requestLocalAuthorization('local_workspace', { action: 'switch', projectId: targetId });
                     if (!valid(state) || result?.canceled) return;
-                    try { await bridge().syncLocalMcpConnector(); } catch (_) {}
+                    let syncFailed = false;
+                    try { await bridge().syncLocalMcpConnector(); } catch (_) { syncFailed = true; }
                     document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
+                    if (syncFailed) showToast('项目已切换，设备同步失败，请点击同步设备。', 'warning');
                 }
                 state.viewMode = 'tasks';
                 state.page = 1;
                 return await refresh(state);
             }
             if (key === 'open-settings') {
-                state.view.querySelector('[data-project-manage-dialog]')?.classList.remove('hidden');
+                const dialog = state.view.querySelector('[data-project-manage-dialog]');
+                if (dialog && state.project) {
+                    const imageInput = dialog.querySelector('[data-code-image]');
+                    const testSelect = dialog.querySelector('[data-code-test]');
+                    const providerSelect = dialog.querySelector('[data-mcp-local-workspace-provider]');
+                    if (imageInput) imageInput.value = state.project.image || '';
+                    if (testSelect) testSelect.value = state.project.requiredTest || '';
+                    if (providerSelect) providerSelect.value = state.project.gitProvider || 'none';
+                    dialog._cwOpener = node;
+                    dialog.classList.remove('hidden');
+                    (imageInput || dialog.querySelector('[data-project-manage-close]'))?.focus();
+                }
                 return;
             }
             if (key === 'open-sessions') {
                 const dialog = state.view.querySelector('[data-project-sessions-dialog]');
                 if (dialog && state.project) {
+                    dialog._cwOpener = node;
                     dialog.classList.remove('hidden');
+                    dialog.querySelector('[data-project-sessions-close]')?.focus();
                     const manager = state.view.querySelector('.code-workspace-manager');
                     try { await api('mcp.projects').projectSessions(manager, state.project, false); }
                     catch (error) { showToast(error.message || '无法读取项目对话，请检查设备同步状态。', 'error'); }
@@ -251,8 +292,10 @@
                 const targetId = node.dataset.projectId;
                 const result = await bridge().requestLocalAuthorization('local_workspace', { action: 'forget', projectId: targetId });
                 if (!valid(state) || result?.canceled) return;
-                try { await bridge().syncLocalMcpConnector(); } catch (_) {}
+                let syncFailed = false;
+                try { await bridge().syncLocalMcpConnector(); } catch (_) { syncFailed = true; }
                 document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
+                if (syncFailed) showToast('项目已移除，设备同步失败，请点击同步设备。', 'warning');
                 return await refresh(state);
             }
             if (key === 'first') state.page = 1;
@@ -261,7 +304,7 @@
                 const total = Number.isFinite(Number(state.data?.total)) ? Number(state.data.total) : state.data?.tasks?.length || 0;
                 state.page = Math.max(1, Number.isFinite(Number(state.data?.totalPages)) ? Number(state.data.totalPages) : Math.ceil(total / pageSize));
             }
-            if (key === 'next' || key === 'prev') state.page += key === 'next' ? 1 : -1;
+            if (key === 'next' || key === 'prev') state.page = Math.max(1, state.page + (key === 'next' ? 1 : -1));
             await refresh(state, { runId: state.task?.id });
         } catch (error) { if (valid(state)) showToast(error.message || '操作失败，请重试。', 'error'); }
         finally { node.disabled = false; state.busy = false; }
@@ -296,7 +339,9 @@
             if (!ok()) return;
             if (latest.grants.local_workspace?.activationId !== activationId) return fail('项目已切换，请刷新。');
             if (options.review || options.runId) state.viewMode = 'tasks';
+            else if (!project && !runId) state.viewMode = 'projects';
             else if (!state.viewMode) state.viewMode = 'projects';
+            if (Number.isFinite(Number(data.page)) && Number(data.page) >= 1) state.page = Number(data.page);
             Object.assign(state, { data, offline, project, registry, activationId, task: runId && data.tasks.find(t => t.id === runId), single: !!runId });
             const inTasks = state.viewMode === 'tasks' || !!state.task;
             const sectionLabel = inTasks ? '项目任务' : '项目管理';
@@ -315,19 +360,31 @@
                 <section data-task-view aria-label="${sectionLabel}"></section></div>`);
             const manager = view.querySelector('.code-workspace-manager');
             api('mcp.projects').bind(manager, registry, async (type, input) => {
-                if (!ok()) return;
-                const result = await bridge().requestLocalAuthorization(type, input);
-                if (!ok() || result.canceled) return;
-                state.page = 1;
-                let failed = false;
-                try { await bridge().syncLocalMcpConnector(); } catch (_) { failed = true; }
-                if (!ok()) return;
-                document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
-                if (failed) showToast('登记已保存，设备同步失败，请点击同步设备。', 'warning');
-                await refresh(state);
+                if (!ok() || state.busy) return;
+                state.busy = true;
+                try {
+                    const result = await bridge().requestLocalAuthorization(type, input);
+                    if (!ok() || result.canceled) return;
+                    state.page = 1;
+                    let failed = false;
+                    try { await bridge().syncLocalMcpConnector(); } catch (_) { failed = true; }
+                    if (!ok()) return;
+                    document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
+                    if (failed) showToast('登记已保存，设备同步失败，请点击同步设备。', 'warning');
+                    await refresh(state);
+                } finally { state.busy = false; }
             });
             renderTasks(state);
-            if (options.sessions) manager.querySelector('[data-project-action="sessions"]')?.click();
+            if (options.sessions && project) {
+                const sessionsDialog = manager.querySelector('[data-project-sessions-dialog]');
+                if (sessionsDialog) {
+                    sessionsDialog.classList.remove('hidden');
+                    sessionsDialog.querySelector('[data-project-sessions-close]')?.focus();
+                    api('mcp.projects').projectSessions(manager, project, false).catch(err => {
+                        if (valid(state)) showToast(err.message || '无法读取项目对话，请重试。', 'error');
+                    });
+                }
+            }
             if (options.review && state.task) await review(state, options.review.worktreeName);
         } catch (error) { fail(error.message || '项目加载失败，请重试。'); }
     }
@@ -350,8 +407,8 @@
         state.timer = setInterval(async () => {
             if (!valid(state) || state.busy || document.hidden || state.polling || !state.data || state.offline) return;
             const task = state.task;
-            if (view.querySelector('.cw-review, .mcp-code-projects details[open], [data-project-history]:not([hidden])') ||
-                view.querySelector('input:focus, select:focus, textarea:focus, [data-instruction]')?.value) return;
+            if (view.querySelector('.cw-review, .mcp-code-projects details[open], .cw-modal-backdrop:not(.hidden)') ||
+                view.querySelector('input:focus, select:focus, textarea:focus') || view.querySelector('[data-instruction]')?.value) return;
             if (!state.data.tasks.some(item => !api('chat.taskState').isTerminal(item.status))) return;
             state.polling = true;
             const epoch = sequence;
@@ -367,7 +424,11 @@
                 state.data = data;
                 renderTasks(state, false);
             } catch (_) {
-                if (valid(state) && epoch === sequence) message(view.querySelector('.cw-notice'), '实时更新中断，请同步设备并刷新。');
+                if (valid(state) && epoch === sequence) {
+                    const notice = view.querySelector('.cw-notice');
+                    if (notice) message(notice, '实时更新中断，请同步设备并刷新。');
+                    else showToast('实时更新中断，请同步设备并刷新。', 'warning');
+                }
             } finally { state.polling = false; }
         }, 15000);
         message(view, '正在核对本机授权与项目任务…');

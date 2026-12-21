@@ -76,6 +76,7 @@ function createWorkspaceEditor({ getGrant, pick, confirm, insert, home = os.home
     function release(file) {
         clearTimeout(previews.get(file));
         previews.delete(file);
+        try { fs.chmodSync(file, 0o600); } catch (_) {}
         try { fs.unlinkSync(file); fs.rmdirSync(path.dirname(file)); } catch (_) { /* 编辑器仍在占用时保留临时副本。 */ }
     }
 

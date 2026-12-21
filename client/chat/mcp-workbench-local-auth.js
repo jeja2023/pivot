@@ -437,7 +437,11 @@ function confirmRevokeMcpLocalAuthorization(type) {
             const status = await bridge.revokeLocalAuthorization(type);
             mcpLocalAuthorizationStatusCache = mcpLocalAuthNormalizeStatus(status);
             renderMcpLocalAuthorizationCenter(mcpLocalAuthorizationStatusCache);
-            await registerMcpLocalExecutionBridge({ status: mcpLocalAuthorizationStatusCache, force: true });
+            try {
+                await registerMcpLocalExecutionBridge({ status: mcpLocalAuthorizationStatusCache, force: true });
+            } finally {
+                document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
+            }
             await window.Pivot.legacy.loadMcpWorkbench?.();
             showToast('本机授权已撤销。', 'success');
         } catch (e) {

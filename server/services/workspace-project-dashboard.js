@@ -71,20 +71,32 @@ async function getWorkspaceProjectDashboard(user, projectId, { limit = '20', pag
         ORDER BY r.updated_at DESC, r.id DESC LIMIT ? OFFSET ?
     `, [user.id, binding, binding, sessionId, sessionId, runId, runId, +limit + 1, (+page - 1) * +limit]);
     const access = await batchInspectRunKnowledgeAccess(rows.map(row => row.id), user);
+    const pageRows = rows.slice(0, +limit).filter(row => access.get(String(row.id))?.current);
+    const ancestorMap = new Map();
+    const { getRunForUser } = require('../repositories/agent-runs');
+    const loadAncestor = async id => {
+        const key = String(id);
+        if (ancestorMap.has(key)) return ancestorMap.get(key);
+        const parent = await getRunForUser(key, user.id, { includeDeleted: true });
+        ancestorMap.set(key, parent || null);
+        return parent || null;
+    };
     const tasks = [];
-    for (const row of rows.slice(0, +limit)) {
-        if (!access.get(String(row.id))?.current) continue;
+    for (const row of pageRows) {
         let root = row, meta = parseJson(row.lineage);
         // 只沿服务端双重记录的续跑关系寻找原任务。重新运行不继承旧工作树。
         const seen = new Set();
+        let brokenLineage = false;
         while (root.parent_run_id && root.parent_run_id === meta.resumedFromRunId
             && root.parent_run_id === (meta.resumeContext?.sourceRunId || meta.source)) {
-            if (seen.has(root.id) || seen.size >= 128) throw changed();
+            if (seen.has(root.id) || seen.size >= 128) { brokenLineage = true; break; }
             seen.add(root.id);
-            root = await require('../repositories/agent-runs').getRunForUser(root.parent_run_id, user.id);
-            if (!root || root.workspace_project_binding !== binding) throw changed();
+            const parent = await loadAncestor(root.parent_run_id);
+            if (!parent || parent.workspace_project_binding !== binding) { brokenLineage = true; break; }
+            root = parent;
             meta = parseJson(root.metadata);
         }
+        if (brokenLineage) continue;
         tasks.push({ ...presentRun(row, target), owner: ownerKey(user, target.deviceId, root, meta) });
     }
     if (runId && !tasks.length) throw workspaceError('任务不存在或已不可访问。', 'WORKSPACE_RUN_NOT_FOUND', 404);

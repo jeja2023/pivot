@@ -32,7 +32,10 @@ async function loadVerificationEvidence(runId, user, observations = [], deps = {
         const metadata = parseJsonObject(run.metadata) || {};
         const sourceRunIds = new Set();
         const resumedFrom = metadata.resumeContext?.sourceRunId;
-        if (resumedFrom && resumedFrom !== id) sourceRunIds.add(resumedFrom);
+        if (resumedFrom && resumedFrom !== id) {
+            if (run.parent_run_id && run.parent_run_id !== resumedFrom) throw incomplete('核验续跑来源与父任务不一致。');
+            sourceRunIds.add(resumedFrom);
+        }
         const continuation = metadata.goalContinuation;
         if (continuation) {
             if (metadata.goalKind !== 'goal' || continuation.goalId !== metadata.goalId || Number(continuation.goalVersion) !== Number(metadata.goalVersion)

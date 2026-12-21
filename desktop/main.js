@@ -974,6 +974,7 @@ if (!gotLock) {
         shuttingDown = true;
         workspaceEditor?.dispose();
         desktopVoice.stop();
+        try { require('../server/services/agent-capability-worker').shutdownCapabilityWorkers?.(); } catch (_) {}
         try { updaterController?.destroy?.(); deliveryController?.stop?.(); } catch (_) {}
         const deadline = setTimeout(() => app.exit(0), 6000);
         Promise.allSettled([getLocalMcpConnector().stopAndDrain(), shutdownServer()]).finally(() => {

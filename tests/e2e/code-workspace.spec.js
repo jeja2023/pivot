@@ -12,6 +12,7 @@ const { runGit } = require('../../desktop/local-workspace-automation');
 
 test('完整桌面端登记、项目会话、工作树差异、讨论、重载和撤权', async () => {
     test.skip(process.env.PIVOT_E2E_ISOLATED !== 'true' || !/^pivot_e2e_/.test(process.env.PG_TEST_SCHEMA), '仅在隔离数据库中验收');
+    test.skip(process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY, '当前 Linux 环境缺少 X/Wayland 显示服务');
     test.setTimeout(240000);
     const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'pivot-code-window-'));
     const repo = path.join(profile, 'repo');

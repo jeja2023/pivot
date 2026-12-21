@@ -1,3 +1,31 @@
+## [v0.9.19] - 2026-12-21
+
+### 代码开发（本机编程工作区）全链路缺陷修复、安全加固与性能优化
+
+对代码开发（`code-workspace`）前端工作台、后端运行/验收服务及桌面端本地连接器开展全面排查并完成高、中、低三批修复与优化：
+
+- **前端工作台与交互修复**
+  - 修复仅登记 1 个项目时「新建项目对话」按钮永久禁用及多项目切换下拉误禁用的问题；修复聊天侧栏「项目对话」快捷入口因死选择器失效的问题。
+  - 修复编程任务 15 秒实时轮询因 `[data-project-history]:not([hidden])` 恒真而完全失效及异常分支对空 `.cw-notice` 写入抛出 `TypeError` 的问题；修复差异审查面板点击「查询请求及 CI」时绕过 `uncertain` 交付状态锁的问题。
+  - 修复 `.code-workspace-page .form-input` 将所有多行 `<textarea>`（含冲突解决框）压扁为 36px 单行、`.cw-toolbar > button:first-of-type` 误右推返回/审查按钮、`.cw-sessions-list` 布局优先级被覆盖及窄屏 `.cw-field-grid` 未折叠单列的问题。
+  - 补齐「项目设置 / 项目对话」弹窗焦点转移与 `Escape` 关闭/焦点还原、取消设置重置脏值、`state.busy` 与会话列表请求序号竞态保护、执行时间线「查看更早记录」防连点与追加渲染、同步/撤权状态广播、切回聊天工作区恢复轮询，以及 `@workspace` 草案跨会话 DOM 串扰与大小写不敏感匹配。
+- **后端安全边界、状态机与性能修复**
+  - 在 `POST /api/agents/runs` 入口剥离 `workspaceTarget`、`taskDraft`、`goal*`、`resumeContext.sourceRunId` 等服务端内部元数据键，并在 `agent-verification-evidence.js` 补齐 `parent_run_id` 一致性校验；修复 `safeRelativePath` 在 `allowRoot: false` 时仍回退返回 `'.'` 绕过 `git_commit` / `patch` 路径限制的问题。
+  - 在流式工具执行路径（`agent-streaming-runtime.js`）补齐每轮 `requireTarget` 复核与 `workspaceInterrupted` 中断错误上抛，避免应用停用、切换项目或结果不确定时继续重试；在 `completeConnectorTask` 失败回执分支补齐 `'local_workspace'` 租约与过期校验。
+  - 修复 `verifyWorkspaceChecks` 未持久化前置 `git_diff` / `git_worktree_remove` 状态与缺少 `workspaceProjectId` 时生成幽灵树的问题；修复 `evidenceForReview` 未排除带 `base` 参数的 `git_diff` 导致误判阻断自动修复的问题，并在验收阶段同步校验暂存的 `git_push` / `git_pr`。
+  - 修复 `POST /sessions/:id/fork` 未继承 `workspace_project_binding`、续跑前置校验失败前先写入孤立 `steer` 消息、`workspace-memory-source-lifecycle.js` 丢失 `Error.message` 且无限重试的问题；将 `getWorkspaceProjectDashboard` 续跑链溯源由 N+1 查询优化为单条批量 `WITH RECURSIVE` CTE 且容忍软删除祖先任务；支持 `requireTarget` 按 `deviceId` 过滤，避免多设备打开同一项目误报冲突。
+- **桌面端持久化、Git 协作、语义索引与资源治理**
+  - 重构 `atomic-json.js`：使用 `crypto.randomUUID()` 生成临时文件名、移除 `renameSync` 前的 `rmSync` 删除窗口并增加 Windows 重试，避免并发写或崩溃清空本机授权与审查记录。
+  - 修复 `runGit` 屏蔽全局 Git 配置导致未单独配置本地作者的仓库（含新建工程模板）执行 `git_commit` / `git_sync` 失败的问题（自动提供安全回退作者并显式追加 `--no-gpg-sign`），并将 `git_commit` 单次路径上限由 32 放宽至 500 消除合并大变更时的死锁。
+  - 为 `pyrightRequest` 补齐 `child.stdin` 错误监听防止 `EPIPE` 引发主进程崩溃；加强恢复快照敏感文件过滤（拦截 `.env.*` / `.ssh` / `.aws` / `.netrc` / `.yarnrc*` / `config.json` 与硬链接，保留 `.env.example`）。
+  - 修复 Windows 差异临时文件以 `0o400` 创建导致 `release()` 删除恒报 `EPERM` 泄漏、2 个容器检查并发阻塞其他本机工具任务、容器超时清理目录覆盖原始错误及主进程退出未兜底 `shutdownCapabilityWorkers()`、工作树创建回滚未删分支、审查事件写入未加锁、`workspaceInstructions` 单文件异常阻断及桌面确认框未透传 `AbortSignal` 等问题。
+  - 优化 TypeScript / Python 语义索引（跳过 `.venv`/`venv`/`dist`/`build`、补齐文件大小/硬链接/总字节上限、`lspLocation` 容错、写操作后自动清缓存）与静态事实解析（SQL 增量行号统计与 Python 导入正则抗回溯）。
+- **测试补充**　新增 `tests/code-workspace-hardening.test.js`（8 项回归用例）覆盖路径边界、验收与独立审查证据、原子写、敏感快照与硬链接过滤、规范降级、静态分析与语义索引。
+
+**升级与回退**　从 v0.9.18 升级无新增数据库迁移、依赖或必填配置；需同步更新主服务、前端静态资源（含合并样式 `client/chat/chat.*.css`）与完整桌面客户端并重启。
+
+**验证范围**　`npm run build:chat-css`（6 个合并样式包）、`node scripts/check_chat_assets.js`（35 个模板片段，99 个样式导入）通过；全部 32 个改动 JS 文件及新增测试文件 ESLint 检查 0 error / 0 warning；工作区专项套件 12 个测试文件（含 Playwright Chromium 浏览器测试与真实 Git/编辑器/快照测试）共 67 项中 65 项通过、2 项环境依赖跳过、0 失败。未运行需独立 PostgreSQL 实例的数据库集成测试、全仓回归或打包桌面安装包。
+
 ## [v0.9.18] - 2026-12-21
 
 ### 代码开发操作列、对话弹窗与任务表格细节优化

@@ -105,15 +105,18 @@
             }
         } catch (_) {
             if (!valid()) return;
-            if (!binding || bar.hidden) return reset();
+            if (!binding) return;
+            if (bar.hidden) return reset();
             bar.querySelector('[data-chat-project-detail]').textContent = '设备未同步，请到项目管理刷新';
             select();
         }
     }
     for (const button of document.querySelectorAll('[data-chat-project-action]')) {
         button.addEventListener('click', async () => {
+            if (button.disabled) return;
             const action = button.dataset.chatProjectAction;
             const chosen = options[picker.selectedIndex];
+            button.disabled = true;
             try {
                 if (action === 'manage') return await open({});
                 if (!chosen || current?.id !== sessionId()) return;
@@ -122,6 +125,7 @@
                 if (action === 'diff') return await open({ review: scope });
                 await window.pivotDesktop.workspaceProjectAction({ ...scope, action: 'editor', editor: button.dataset.editor, mode: 'tree' });
             } catch (error) { showToast(error.message, 'error'); }
+            finally { button.disabled = false; select(); }
         });
     }
     function bound(id, target) {
@@ -130,13 +134,20 @@
         }
     }
     const refresh = () => update(current && { id: current.id, workspace_project_binding: current.binding });
-    // 恢复前台时重新核对开关与项目。避免跨会话保留旧任务的操作按钮。
+    // 恢复前台或切回聊天工作区时重新核对开关与项目，避免跨会话保留旧任务按钮或停滞轮询。
     window.addEventListener('focus', () => {
         if (document.body.dataset.activeWorkspace === 'chat' && current?.binding) void refresh();
     });
     document.addEventListener('pivot:chat-session-changing', () => { clear(); current = null; });
     document.addEventListener('pivot:app-shown', () => { reset(); void update(); });
     document.addEventListener('pivot:local-connector-changed', refresh);
-    document.addEventListener('visibilitychange', () => { if (!document.hidden) void refresh(); });
+    document.addEventListener('visibilitychange', () => {
+        if (!document.hidden && document.body.dataset.activeWorkspace === 'chat') void refresh();
+    });
+    if (typeof globalThis.MutationObserver === 'function') {
+        new globalThis.MutationObserver(() => {
+            if (document.body.dataset.activeWorkspace === 'chat' && current?.binding) void refresh();
+        }).observe(document.body, { attributes: true, attributeFilter: ['data-active-workspace'] });
+    }
     window.Pivot.exposeModule('chat.workspaceStatus', { update, reset, refresh, bound });
 }());

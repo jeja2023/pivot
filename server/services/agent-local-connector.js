@@ -336,9 +336,12 @@ async function claimNextTask(user, input) {
     await loadActiveDevice(user.id, deviceId);
     await connectorRecovery.drain();
     const now = getBeijingTimestamp();
+    const skipChecksSql = input.skipWorkspaceChecks === true
+        ? " AND NOT (grant_type = 'local_workspace' AND tool_name IN ('workspace.install', 'workspace.test'))"
+        : '';
     const candidate = await queryOne(`
         SELECT * FROM agent_local_connector_tasks
-        WHERE tenant_id = ? AND user_id = ? AND device_id = ? AND state = 'pending' AND expires_at > ?
+        WHERE tenant_id = ? AND user_id = ? AND device_id = ? AND state = 'pending' AND expires_at > ?${skipChecksSql}
         ORDER BY created_at ASC LIMIT 1
     `, [tenant.tenantId, user.id, deviceId, now]);
     if (!candidate) return { status: 'idle', task: null };
@@ -414,7 +417,7 @@ async function completeConnectorTask(user, taskId, input = {}) {
         const updated = await execute(`
             UPDATE agent_local_connector_tasks SET state = 'failed', failure_code = ?, failure_reason = ?, claim_token_hash = NULL, lease_expires_at = NULL, updated_at = ?
             WHERE id = ? AND tenant_id = ? AND user_id = ? AND device_id = ? AND state = 'claimed' AND claim_token_hash = ?
-              AND (grant_type NOT IN ('local_desktop_control', 'local_browser', 'local_blender') OR (lease_expires_at > ? AND expires_at > ?))
+              AND (grant_type NOT IN ('local_desktop_control', 'local_browser', 'local_blender', 'local_workspace') OR (lease_expires_at > ? AND expires_at > ?))
         `, [String(input.error?.code || 'device_failed').slice(0, 80), String(input.error?.message || '桌面端执行失败。').slice(0, 2000), now, taskId, tenant.tenantId, user.id, deviceId, hash(input.claimToken || ''), now, now]);
         if (updated !== 1) throw connectorError('连接器任务凭据无效或已被重新领取。', 'LOCAL_CONNECTOR_CLAIM_INVALID', 403);
         return { success: false };

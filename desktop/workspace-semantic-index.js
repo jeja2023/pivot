@@ -123,7 +123,7 @@ function collectSourceFiles(root, relative = '.', files = []) {
     if (files.length >= MAX_FILES) return files;
     const { root: safeRoot, file: directory } = realWorkspacePath(root, relative, { directory: true });
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-        if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.pivot-worktrees') continue;
+        if (['.git', 'node_modules', '.pivot-worktrees', '.venv', 'venv', 'dist', 'build'].includes(entry.name)) continue;
         const child = path.join(path.relative(safeRoot, directory), entry.name);
         if (entry.isDirectory()) collectSourceFiles(safeRoot, child, files);
         else if (entry.isFile() && SOURCE_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) files.push(child.replace(/\\/g, '/'));
@@ -136,7 +136,7 @@ function collectPythonFiles(root, relative = '.', files = []) {
     if (files.length >= MAX_PYTHON_SYMBOL_FILES) return files;
     const { root: safeRoot, file: directory } = realWorkspacePath(root, relative, { directory: true });
     for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
-        if (entry.name === '.git' || entry.name === 'node_modules' || entry.name === '.pivot-worktrees' || entry.name === '__pycache__') continue;
+        if (['.git', 'node_modules', '.pivot-worktrees', '__pycache__', '.venv', 'venv', 'dist', 'build'].includes(entry.name)) continue;
         const child = path.join(path.relative(safeRoot, directory), entry.name);
         if (entry.isDirectory()) collectPythonFiles(safeRoot, child, files);
         else if (entry.isFile() && PYTHON_EXTENSIONS.has(path.extname(entry.name).toLowerCase())) files.push(child.replace(/\\/g, '/'));
@@ -176,11 +176,6 @@ function collectTypeScriptSymbols(source, root, absoluteFile) {
     return symbols;
 }
 
-function workspaceFileFingerprint(file) {
-    const stat = fs.statSync(file);
-    return `${Math.floor(stat.mtimeMs)}:${stat.size}`;
-}
-
 function getTypeScriptWorkspaceIndex(root) {
     const workspace = realWorkspacePath(root, '.', { directory: true });
     const safeRoot = workspace.file;
@@ -198,9 +193,16 @@ function getTypeScriptWorkspaceIndex(root) {
     const nextFiles = new Map();
     let changedFiles = 0;
     let reusedFiles = 0;
+    let totalBytes = 0;
+    const MAX_TS_FILE_BYTES = 512 * 1024;
+    const MAX_TS_TOTAL_BYTES = 16 * 1024 * 1024;
     for (const relativePath of relativeFiles) {
         const absoluteFile = path.join(safeRoot, relativePath);
-        const fingerprint = workspaceFileFingerprint(absoluteFile);
+        let stat;
+        try { stat = fs.lstatSync(absoluteFile); } catch (_) { continue; }
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size > MAX_TS_FILE_BYTES || totalBytes + stat.size > MAX_TS_TOTAL_BYTES) continue;
+        totalBytes += stat.size;
+        const fingerprint = `${Math.floor(stat.mtimeMs)}:${stat.size}`;
         const previous = index.files.get(relativePath);
         if (previous?.fingerprint === fingerprint && Array.isArray(previous.symbols)) {
             nextFiles.set(relativePath, previous);
@@ -272,6 +274,13 @@ function createLanguageService(root) {
 
 function semanticPosition(root, relativePath, line, column) {
     const { root: safeRoot, file } = realWorkspacePath(root, relativePath);
+    if (!SOURCE_EXTENSIONS.has(path.extname(file).toLowerCase())) {
+        throw new Error('语义位置查询仅支持源码文件。');
+    }
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.nlink !== 1 || stat.size > 512 * 1024) {
+        throw new Error('目标文件不支持或超过 512KB 语义查询上限。');
+    }
     const source = ts.createSourceFile(file, fs.readFileSync(file, 'utf8'), ts.ScriptTarget.Latest, true);
     const offset = source.getPositionOfLineAndCharacter(Math.max(Number(line || 1) - 1, 0), Math.max(Number(column || 1) - 1, 0));
     return { root: safeRoot, file, offset };
@@ -349,6 +358,7 @@ function pyrightRequest(root, { method, params, requests = null, openDocument = 
             try { child.kill(); } catch (_) {}
             error ? reject(error) : resolve(result);
         };
+        child.stdin.on('error', error => finish(pyrightError('Python 语义服务输入通道异常。', error)));
         const send = message => {
             const body = Buffer.from(JSON.stringify({ jsonrpc: '2.0', ...message }), 'utf8');
             child.stdin.write(Buffer.concat([Buffer.from(`Content-Length: ${body.length}\r\n\r\n`, 'ascii'), body]));
@@ -434,7 +444,8 @@ function lspLocation(root, location) {
     let file;
     try { file = fileURLToPath(raw); } catch (_) { return null; }
     const workspace = realWorkspacePath(root, '.', { directory: true });
-    const resolved = fs.realpathSync(file);
+    let resolved;
+    try { resolved = fs.realpathSync(file); } catch (_) { return null; }
     if (!isPathWithin(workspace.file, resolved) || !PYTHON_EXTENSIONS.has(path.extname(resolved).toLowerCase())) return null;
     return { path: path.relative(workspace.file, resolved).replace(/\\/g, '/'), line: Number(range.start.line || 0) + 1, column: Number(range.start.character || 0) + 1, language: 'python' };
 }
@@ -517,9 +528,14 @@ function getPythonWorkspaceSymbolIndex(root) {
     const changedDocuments = [];
     let changedFiles = 0;
     let reusedFiles = 0;
+    let totalBytes = 0;
     for (const relativePath of relativeFiles) {
         const absoluteFile = path.join(safeRoot, relativePath);
-        const fingerprint = workspaceFileFingerprint(absoluteFile);
+        let stat;
+        try { stat = fs.lstatSync(absoluteFile); } catch (_) { continue; }
+        if (!stat.isFile() || stat.nlink !== 1 || stat.size > 512 * 1024 || totalBytes + stat.size > MAX_PYTHON_SYMBOL_BYTES) continue;
+        totalBytes += stat.size;
+        const fingerprint = `${Math.floor(stat.mtimeMs)}:${stat.size}`;
         const previous = index.files.get(relativePath);
         if (previous?.fingerprint === fingerprint && Array.isArray(previous.symbols)) {
             nextFiles.set(relativePath, previous);

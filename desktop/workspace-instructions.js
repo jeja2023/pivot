@@ -14,15 +14,19 @@ function workspaceInstructions(root, relative, resolvePath, { summary = false } 
     const instructions = [];
     let remaining = summary ? 0 : 24000;
     for (const file of candidates) {
-        const absolute = path.join(root, file);
-        if (!fs.existsSync(absolute)) continue;
-        const checked = resolvePath(root, file);
-        if (path.relative(checked, absolute) || !fs.statSync(checked).isFile()) continue;
-        const { digest, content } = readWorkspaceFile(checked, { action: 'workspace.read', path: file, maxBytes: 512 * 1024 });
-        const scope = file.endsWith('/AGENTS.md') ? path.posix.dirname(file) : '.';
-        const preview = content.slice(0, Math.min(remaining, 8000));
-        remaining -= preview.length;
-        instructions.push({ path: file, scope, digest, ...(summary ? {} : { content: preview, truncated: preview.length < content.length }) });
+        try {
+            const absolute = path.join(root, file);
+            if (!fs.existsSync(absolute)) continue;
+            const checked = resolvePath(root, file);
+            if (path.relative(checked, absolute) || !fs.statSync(checked).isFile()) continue;
+            const { digest, content } = readWorkspaceFile(checked, { action: 'workspace.read', path: file, maxBytes: 512 * 1024 });
+            const scope = file.endsWith('/AGENTS.md') ? path.posix.dirname(file) : '.';
+            const preview = content.slice(0, Math.min(remaining, 8000));
+            remaining -= preview.length;
+            instructions.push({ path: file, scope, digest, ...(summary ? {} : { content: preview, truncated: preview.length < content.length }) });
+        } catch (_) {
+            instructions.push({ path: file, scope: file.endsWith('/AGENTS.md') ? path.posix.dirname(file) : '.', unavailable: true });
+        }
     }
     return instructions;
 }
