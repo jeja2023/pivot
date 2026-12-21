@@ -74,7 +74,7 @@
         const atFirst = data.page <= 1;
         const atLast = !data.hasMore && data.page >= totalPages;
         return `<h3>编程任务</h3><div class="table-container"><table class="data-table compact-table">
-            <thead><tr><th class="cw-col-idx">序号</th><th>任务</th><th class="cw-col-sm">状态</th><th>工作树</th><th class="cw-col-sm">测试退出码</th><th class="cw-col-sm">独立审查</th><th class="cw-col-sm">任务验收</th><th>更新时间</th><th class="cw-col-sm">详情</th></tr></thead>
+            <thead><tr><th class="cw-col-idx">序号</th><th>任务</th><th class="cw-col-sm">状态</th><th class="cw-col-tree">工作树</th><th class="cw-col-sm">测试退出码</th><th class="cw-col-sm">独立审查</th><th class="cw-col-sm">任务验收</th><th class="cw-col-time">更新时间</th><th class="cw-col-detail">详情</th></tr></thead>
             <tbody>${data.tasks.map(title).join('') || `<tr><td colspan="9">${offline ? '任务记录暂不可用，请重试同步。' : '本页暂无可查看的项目任务。'}</td></tr>`}</tbody></table></div>
             <div class="workspace-pagination">${button('first', '首页', atFirst)}${button('prev', '上一页', atFirst)}<span class="workspace-pagination-info">第 ${data.page} / ${totalPages} 页（共 ${total} 条，每页 ${pageSize} 条）</span>${button('next', '下一页', atLast)}${button('last', '末页', atLast)}</div>`;
     }

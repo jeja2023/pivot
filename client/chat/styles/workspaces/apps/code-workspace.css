@@ -228,7 +228,6 @@
 .code-workspace-page .data-table th {
     white-space: nowrap;
 }
-.code-workspace-page .data-table td:first-child { width: 28%; }
 .code-workspace-page .data-table td[colspan] {
     text-align: center;
     padding: 32px 16px;
@@ -400,6 +399,9 @@
 .code-workspace-page .data-table .cw-col-idx { width: 56px; }
 .code-workspace-page .data-table .cw-col-id { width: 108px; }
 .code-workspace-page .data-table .cw-col-sm { width: 92px; }
+.code-workspace-page .data-table .cw-col-tree { width: 160px; }
+.code-workspace-page .data-table .cw-col-time { width: 156px; }
+.code-workspace-page .data-table .cw-col-detail { width: 76px; }
 .code-workspace-page .data-table .cw-col-actions { width: 260px; }
 .cw-row-actions {
     display: flex;

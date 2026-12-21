@@ -120,9 +120,14 @@ test('关闭会话时丢弃仍在等待的旧确认，重复启停不创建多�
     const sessions = createBrowserSessions({ createContext: async () => assert.fail('过期操作不应启动浏览器') });
     const url = 'https://oa.example.internal';
     const grant = { activationId, browsers: [{ id: 'test', engine: 'chromium', label: '测试', executablePath: process.execPath }], allowedOrigins: [url] };
+    const deferred = () => {
+        let resolve;
+        const promise = new Promise(done => { resolve = done; });
+        return { promise, resolve };
+    };
     for (let i = 0; i < 30; i++) {
-        const gate = Promise.withResolvers();
-        const reached = Promise.withResolvers();
+        const gate = deferred();
+        const reached = deferred();
         let signal;
         const start = sessions.run({ toolName: 'browser.start', input: { url, activationId, browserId: 'test', sessionOwner: 'owner', runId: 'run' },
             grant, profileRoot, check: async () => {}, confirmAction: async details => { signal = details.signal; reached.resolve(); return gate.promise; } });
