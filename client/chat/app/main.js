@@ -569,7 +569,10 @@ bind('new-chat-btn', async () => {
         creatingNewChat = false;
     }
 });
-bind('send-btn', () => window.Pivot.legacy.sendMessage());
+bind('send-btn', () => {
+    if (window.Pivot.moduleApi('chat.taskSuggestion')?.tryPromoteFromComposer?.()) return;
+    window.Pivot.legacy.sendMessage();
+});
 bind('chat-voice-input', event => window.Pivot.moduleApi('chat.voicePlatform').run('input', event.currentTarget,
     () => window.Pivot.moduleApi('chat.memoryActions').startChatVoiceInput()));
 bind('chat-realtime-voice', event => window.Pivot.moduleApi('chat.voicePlatform').run('realtime', event.currentTarget,

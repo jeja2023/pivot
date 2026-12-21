@@ -116,16 +116,46 @@
         return activeCard;
     }
 
+    function isWorkspaceExecutionAvailable() {
+        const inputMenu = window.Pivot.moduleApi('chat.inputMenu');
+        return inputMenu?.isAgentExecutionEnabled?.() !== false
+            && inputMenu?.isStandaloneApplicationEnabled?.('code-workspace') !== false;
+    }
+
     async function promoteFromInput() {
-        if (!isAgentExecutionAvailable()) return false;
         const input = document.getElementById('user-input');
         const value = String(input?.value || '').trim();
         if (!/^\/task\s+.+/i.test(value)) return false;
+        const isWorkspace = /^\/task\s+@workspace\s+\S/i.test(value);
+        if (!isAgentExecutionAvailable() && !(isWorkspace && isWorkspaceExecutionAvailable())) return false;
         return await window.Pivot.moduleApi('chat.execution').createTaskDraft({
-            goal: value,
+            goal: isWorkspace ? value.replace(/^\/task\s+@workspace\s+/i, '/task @workspace ') : value,
             opener: input,
             clearInput: true
         });
+    }
+
+    function tryPromoteFromComposer() {
+        const input = document.getElementById('user-input');
+        const raw = String(input?.value || '').trim();
+        if (!raw) return false;
+        if (/^\/task\s+.+/i.test(raw)) {
+            const isWorkspace = /^\/task\s+@workspace\s+\S/i.test(raw);
+            if (isAgentExecutionAvailable() || (isWorkspace && isWorkspaceExecutionAvailable())) {
+                void promoteFromInput();
+                return true;
+            }
+            return false;
+        }
+        if (!raw.startsWith('/') && isWorkspaceExecutionAvailable() && window.Pivot.moduleApi?.('chat.workspaceStatus')?.hasBinding?.()) {
+            void window.Pivot.moduleApi('chat.execution').createTaskDraft({
+                goal: `/task @workspace ${raw}`,
+                opener: input,
+                clearInput: true
+            });
+            return true;
+        }
+        return false;
     }
 
     document.addEventListener('pivot:chat-agent-execution-state', event => {
@@ -136,6 +166,7 @@
         classify: classifyTaskSuggestion,
         dismiss,
         promoteFromInput,
+        tryPromoteFromComposer,
         setPlanningBusy: value => { planningBusy = Boolean(value); },
         setSendBusy: value => { sendBusy = Boolean(value); },
         showForResponse

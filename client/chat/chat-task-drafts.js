@@ -395,14 +395,19 @@
     }
 
     async function prepareTaskDraft(options) {
-        if (window.Pivot.moduleApi('chat.inputMenu')?.isChatGenericAgentEnabled?.() !== true) {
-            showToast('聊天内通用任务入口已收口，请直接发送普通问答，或通过「＋ → 打开应用」与「自动化」工作台处理。', 'info');
-            return false;
-        }
         if (window.Pivot.moduleApi('chat.generations').busy?.()) { showToast('请等待当前回复结束后再规划新任务。', 'warning'); return false; }
         if (window.Pivot.legacy.pendingAttachments?.length) { showToast('任务规划当前只接收文本目标；请先发送附件，或在目标中说明附件用途。', 'warning'); return false; }
         const rawGoal = String(options.goal ?? document.getElementById('user-input')?.value ?? '').trim();
         const goal = rawGoal.replace(/^\/task\s+/i, '').trim();
+        const inputMenu = window.Pivot.moduleApi('chat.inputMenu');
+        const isWorkspaceDraft = /^@workspace\s+\S/.test(goal);
+        const canGeneric = inputMenu?.isChatGenericAgentEnabled?.() === true;
+        const canWorkspace = isWorkspaceDraft && inputMenu?.isAgentExecutionEnabled?.() !== false
+            && inputMenu?.isStandaloneApplicationEnabled?.('code-workspace') !== false;
+        if (!canGeneric && !canWorkspace) {
+            showToast('聊天内通用任务入口已收口，请直接发送普通问答，或通过「＋ → 打开应用」与「自动化」工作台处理。', 'info');
+            return false;
+        }
         if (!goal) { showToast('请先输入任务目标，再规划执行。', 'warning'); document.getElementById('user-input')?.focus(); return false; }
         if (!currentSessionId) {
             const data = await createSession(`${goal.slice(0, 15)}...`);

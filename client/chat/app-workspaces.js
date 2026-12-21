@@ -361,16 +361,7 @@ userInput && (userInput.onkeydown = (e) => {
     if (e.isComposing || e.keyCode === 229) return;
     if (e.key === 'Enter' && !e.shiftKey) {
         e.preventDefault();
-        const raw = String(userInput.value || '').trim();
-        if (chatGenericAgentEnabled && /^\/task\s+.+/i.test(raw)) {
-            window.Pivot.moduleApi('chat.taskSuggestion').promoteFromInput?.();
-            return;
-        }
-        if (chatGenericAgentEnabled && raw && !raw.startsWith('/') && window.Pivot.moduleApi?.('chat.workspaceStatus')?.hasBinding?.()) {
-            userInput.value = `/task @workspace ${raw}`;
-            window.Pivot.moduleApi('chat.taskSuggestion').promoteFromInput?.();
-            return;
-        }
+        if (window.Pivot.moduleApi('chat.taskSuggestion')?.tryPromoteFromComposer?.()) return;
         window.Pivot.legacy.sendMessage();
     }
 });

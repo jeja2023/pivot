@@ -348,13 +348,10 @@
             PivotSafeHtml.setHtml(view, `<div class="code-workspace-page">
                 <div class="cw-top-bar">
                     <div class="cw-toolbar">
-                        ${inTasks ? button('back-projects', '返回项目列表') : ''}
-                        <strong class="cw-toolbar-title">${esc(inTasks ? (project?.label || '未选择项目') : '代码开发项目')}</strong>
-                        <span>本机已登记 ${registry.projects.length} / 64</span>
-                        ${inTasks && project ? `<span>${project.treeCount} 棵工作树</span>` : ''}
+                        ${inTasks ? `${button('back-projects', '返回项目列表')}<strong class="cw-toolbar-title">${esc(project?.label || '未选择项目')}</strong>${project ? `<span>${project.treeCount} 棵工作树</span>` : ''}` : ''}
                         ${button('sync', '同步设备')}${button('reload', '刷新状态')}
                     </div>
-                    <section class="code-workspace-manager" aria-label="项目管理">${api('mcp.projects').render(registry, esc)}</section>
+                    <section class="code-workspace-manager" aria-label="项目管理"${inTasks ? ' hidden' : ''}>${api('mcp.projects').render(registry, esc)}</section>
                 </div>
                 ${offline && inTasks ? '<p role="status" class="cw-notice">设备未同步、任务无权访问或服务不可用。请先同步设备再刷新。</p>' : ''}
                 <section data-task-view aria-label="${sectionLabel}"></section></div>`);
