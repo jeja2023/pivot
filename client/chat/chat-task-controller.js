@@ -227,13 +227,19 @@
                     : window.Pivot.legacy.chatAgentResultText?.(run) || run.final_answer || '')
             : '';
         const diagramResultFiles = state.artifacts.some(artifact => artifact.rendition?.ready && String(artifact.rendition.format).toLowerCase() === 'svg');
-        if (body && (entry.renderedAnswer !== answer || entry.renderedDiagramFiles !== diagramResultFiles)) {
+        const collapsePartial = Boolean(answer) && run.status === 'partial';
+        const answerKey = `${collapsePartial ? 'partial:' : ''}${answer}`;
+        if (body && (entry.renderedAnswer !== answerKey || entry.renderedDiagramFiles !== diagramResultFiles)) {
             window.Pivot.legacy.teardownPivotCharts?.(body);
-            PivotSafeHtml.setHtml(body, answer ? renderAiMessage(answer, false, [], { diagramResultFiles }) : '');
+            const renderedBody = answer ? renderAiMessage(answer, false, [], { diagramResultFiles }) : '';
+            const html = collapsePartial
+                ? `<details class="chat-task-partial-answer"><summary>查看本轮阶段性说明</summary><div class="chat-task-partial-answer-body">${renderedBody}</div></details>`
+                : renderedBody;
+            PivotSafeHtml.setHtml(body, html);
             element._rawMessageContent = answer;
             const message = element.closest('.message');
             if (message) message._rawMessageContent = answer;
-            entry.renderedAnswer = answer;
+            entry.renderedAnswer = answerKey;
             entry.renderedDiagramFiles = diagramResultFiles;
             if (answer) window.Pivot.legacy.renderPivotCharts?.(body);
         }

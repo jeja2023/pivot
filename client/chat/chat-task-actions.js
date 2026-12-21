@@ -408,6 +408,27 @@
             } else if (['pause', 'resume', 'cancel'].includes(action)) {
                 result = await request(entry.runId, `/${action}`);
                 if (entry.disposed || entry.state.connection === 'forbidden') return;
+                const nextRun = result?.run;
+                if (action === 'resume' && nextRun?.id && String(nextRun.id) !== String(entry.runId) && typeof appendMessage === 'function') {
+                    const nextId = String(nextRun.id);
+                    if (![...document.querySelectorAll('[data-chat-agent-run-id]')].some(node => node.dataset.chatAgentRunId === nextId)) {
+                        window.Pivot.moduleApi('chat.messageVirtualizer').prepareForLiveAppend?.();
+                        const element = appendMessage('assistant', '', null, {
+                            createdAt: nextRun.created_at || new Date().toISOString(),
+                            modelName: nextRun.model_name || entry.state.run.model_name || ''
+                        });
+                        const nextEntry = tasks.attach?.(element, nextId, {
+                            sessionId: entry.state.sessionId,
+                            title: nextRun.title || entry.state.run.title,
+                            status: nextRun.status || 'queued'
+                        });
+                        if (nextEntry) tasks.renderEntry?.(nextEntry);
+                    }
+                    window.Pivot.moduleApi('chat.taskRender')?.syncControlDock?.();
+                    window.Pivot.moduleApi('chat.generations')?.syncControls?.();
+                    showToast('已创建续跑任务，原记录保留在上方。', 'info');
+                    return;
+                }
                 const feedback = action === 'cancel' && result.run?.status !== 'cancelled'
                     ? `当前状态：${window.Pivot.moduleApi('chat.taskState').labels[result.run?.status] || '已更新'}。`
                     : ({ pause: '已暂停任务，可以随后继续。', resume: '已请求继续任务。', cancel: '已停止后续处理，已完成操作保留记录。' })[action];

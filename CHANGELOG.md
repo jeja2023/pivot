@@ -3,11 +3,13 @@
 ### 编程对话输入框融合、工具直连优化与 Web 端会话过滤
 
 - **输入框与任务控制全面融合（Codex / Claude / Antigravity 风格）**
-  - 在 `#chat-task-approval-dock` 下方新增 `#chat-task-control-dock`（`client/chat/partials/workspaces/chat-shell.html`、`client/chat/chat-task-render.js`、`client/chat/styles/base/chat-task-execution.css`），将 `继续 / 续跑任务 / 改用普通问答重试 / 查看提交决定 / 重新连接` 收敛为输入框上方的紧凑停靠条，并移除执行记录卡片头部重复按钮（无 dock 宿主 DOM 时保留回退）。
+  - 在 `#chat-task-approval-dock` 下方新增 `#chat-task-control-dock`（`client/chat/partials/workspaces/chat-shell.html`、`client/chat/chat-task-render.js`、`client/chat/styles/base/chat-task-execution.css`），将 `继续 / 续跑任务 / 改用普通问答重试 / 查看提交决定 / 重新连接` 收敛为输入框上方的紧凑停靠条，并移除执行记录卡片头部重复按钮与卡片内重复需求标题（无 dock 宿主 DOM 时保留回退）；用户主动停止任务（`cancelled`）后不再弹出继续/续跑条。
   - 在 `client/chat/chat-task-controller.js` 新增 `activeControlTarget()`、`activeStoppableEntry()`、`stopActive()`；联动 `client/chat/chat-generations.js` 在后台任务运行期间隐藏 `#send-btn` 并显示统一的 `#stop-btn`（`停止任务`）；`client/chat/engine.js` 的 `cancelCurrentChatAgent()` 在无普通流时直接停止当前活跃任务。
-  - 修复点击「继续」后 `renderAnswer()` 在 `running / queued` 态清空正文导致此前结果文字消失的问题：保留 `entry.renderedAnswer` 直至产生新结果。
+  - 优化任务回答展示与续跑体验：`needs_input` 等非终态期间隐藏未核验的中间正文；`partial`（任务部分完成）的兜底正文默认折叠收进「查看本轮阶段性说明」（`.chat-task-partial-answer`）；点击「续跑任务」创建新子任务时，在对话流下方追加新助手消息气泡承接续跑（`client/chat/chat-task-actions.js`），完整保留上一轮记录与阶段性说明。
+  - 补齐刷新页面后历史记录完整性：`client/chat/render-messages.js` 在 `appendMessage()` 中重新挂载 `stats.agentRunId` 对应的历史执行记录卡片；`server/services/agent-task-drafts.js` 在启动任务时通过 `repositories/sessions.insertMessage` 将用户请求写入 `messages` 表。
+  - 优化「Agent 任务草案」弹窗（`#chat-task-draft-modal`）：扩大弹窗可用尺寸并收紧头部、表单、步骤列表与底部操作栏间距，减少垂直滚动条出现。
 - **编程智能体工具调用链路优化**
-  - 在 `server/services/agent-runtime/progressive-tool-discovery.js` 与 `server/services/agent-runtime/run-preparation.js` 中，仅对显式绑定 `workspaceTarget` 的编程任务直接向规划器暴露已授权核心工作区工具（`workspace.inspect / read / search / symbols / definition / references / git_status / git_diff / analyze / git_conflicts / patch / test / git_worktree`），并预填真实 `catalogVersion` 与 `toolRef` 到 `toolDiscoveryState`，消除反复 `search → describe → batch_read` 空转；高风险工具（`git_push / git_merge / git_worktree_remove / restore_snapshot / git_pr`）与非工作区 MCP 工具仍严格隔离，全部审批、授权与沙箱校验保持不变。
+  - 在 `server/services/agent-runtime/progressive-tool-discovery.js` 与 `server/services/agent-runtime/run-preparation.js` 中，仅对显式绑定 `workspaceTarget` 的编程任务直接向规划器暴露已授权核心工作区工具（`workspace.inspect / read / search / symbols / definition / references / git_status / git_diff / analyze / git_conflicts / patch / test / git_worktree`），预填真实 `catalogVersion` 与 `toolRef` 到 `toolDiscoveryState`，并移除规划列表中的 `tools.batch_read` 避免误调浪费轮次；高风险工具（`git_push / git_merge / git_worktree_remove / restore_snapshot / git_pr`）与非工作区 MCP 工具仍严格隔离，全部审批、授权与沙箱校验保持不变。
   - 修复 `server/services/agent-tools-discovery.js` 与 `server/services/tool-chain-status.js` 中 `TOOL_BATCH_READ_FORBIDDEN` / `TOOL_BATCH_READ_INVALID` 的失败提示，明确引导需单独确认授权的工具改用逐个调用。
   - 修复 `server/services/agent-runtime/run-lifecycle.js` 多次断点续跑时重复叠加 `断点续跑：` 前缀的问题（并在前端 `displayTitle()` 同步去重）。
 - **Web 端隐藏代码开发相关对话记录**

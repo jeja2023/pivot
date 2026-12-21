@@ -886,6 +886,58 @@ body.dark-mode .agent-run-metadata-grid > div > strong,
 }
 
 
+/* 部分完成任务的阶段性说明默认折叠，避免喧宾夺主 */
+.chat-task-partial-answer {
+    margin: 6px 0 2px;
+    border: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 75%, transparent));
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--bg-side) 40%, var(--surface));
+    overflow: hidden;
+}
+
+.chat-task-partial-answer > summary {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    padding: 7px 12px;
+    cursor: pointer;
+    user-select: none;
+    list-style: none;
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+
+.chat-task-partial-answer > summary::-webkit-details-marker {
+    display: none;
+}
+
+.chat-task-partial-answer > summary::before {
+    content: '';
+    display: inline-block;
+    width: 5px;
+    height: 5px;
+    border-right: 1.5px solid currentColor;
+    border-bottom: 1.5px solid currentColor;
+    transform: rotate(-45deg);
+    transition: transform 0.16s ease;
+}
+
+.chat-task-partial-answer[open] > summary::before {
+    transform: rotate(45deg);
+}
+
+.chat-task-partial-answer > summary:hover {
+    color: var(--text-main);
+    background: var(--bg-hover);
+}
+
+.chat-task-partial-answer-body {
+    padding: 10px 14px 12px;
+    border-top: 1px solid var(--border-subtle, color-mix(in srgb, var(--border) 65%, transparent));
+    background: var(--surface);
+}
+
 /* 输入框上方固定的任务继续/操作停靠条（Codex / Claude / Antigravity 风格） */
 .chat-task-control-dock {
     display: flex;
