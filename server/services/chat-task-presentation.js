@@ -124,7 +124,7 @@ function presentTaskEvent(row) {
         const statuses = { 'tool.requested': 'preparing', 'tool.started': 'running', 'tool.completed': 'completed',
             'tool.replayed': 'reused', 'transaction.effect_staged': 'staged', 'tool.denied': 'denied', 'sandbox.denied': 'denied', 'transaction.denied': 'denied' };
         const attempt = Math.max(1, Number(payload.attempt || 1));
-        return { ...base, kind: 'tool', operationId: `${String(payload.operationKey || base.id)}:attempt:${attempt}`, attempt,
+        return { ...base, kind: 'tool', operationId: `${String(payload.operationKey || payload.traceOperationId || base.id)}:attempt:${attempt}`, attempt,
             title: tool !== 'terminal.runtime' && /[\u3400-\u9fff]/.test(String(payload.toolTitle || '')) ? safeTaskText(payload.toolTitle, 80) : toolLabel(tool, { action: payload.action }),
             location: executionLocation(tool, parseObject(payload.executionPlan)),
             status: payload.outcomeMayBeUncertain ? 'uncertain' : statuses[type] || 'failed', durationMs: Math.max(0, Number(payload.durationMs || 0)),

@@ -2,6 +2,7 @@
 (function initializeChatTaskRender() {
     const escape = value => escapeCodeHtml(String(value ?? ''));
     const attr = value => escapeAttrValue(String(value ?? ''));
+    const displayTitle = value => String(value ?? '').replace(/^\s*@workspace\b[:：\s]*/i, '').trim() || String(value ?? '').trim();
     const model = () => window.Pivot.moduleApi('chat.taskState');
     const operationLabels = Object.freeze({ preparing: '准备中', running: '执行中', completed: '完成',
         failed: '失败', denied: '已阻止', waiting: '等待确认', rejected: '已拒绝', reused: '已复用', staged: '待提交', cancelled: '已停止', uncertain: '结果待确认' });
@@ -48,7 +49,7 @@
         if (!approval) return '';
         const expired = approval.expiresAt && model().timestamp(approval.expiresAt) <= Date.now();
         const rememberHtml = !expired && !approval.singleUse ? '<label class="chat-task-approval-remember"><input type="checkbox" data-task-approval-remember="1"> <span>在此次任务中信任该工具后续操作（免密继续）</span></label>' : '';
-        const taskTag = options.docked && state.run.title ? `<span class="chat-task-approval-task" title="${attr(state.run.title)}">${escape(state.run.title)}</span>` : '';
+        const taskTag = options.docked && state.run.title ? `<span class="chat-task-approval-task" title="${attr(displayTitle(state.run.title))}">${escape(displayTitle(state.run.title))}</span>` : '';
         const runAttr = options.docked && options.runId ? ` data-task-run-id="${attr(options.runId)}"` : '';
         return `<section class="chat-task-approval${options.docked ? ' is-docked' : ''}"${runAttr} aria-label="操作授权">
             <div class="chat-task-approval-head"><strong>${escape(approval.title)}需要你的确认</strong>${taskTag}</div>
@@ -274,7 +275,11 @@
         const verification = state.verification;
         const showVerification = !unavailable && verification && ((terminal && state.run.status !== 'cancelled')
             || ['awaiting_commit', 'needs_input'].includes(state.run.status));
-        const verificationMarkup = showVerification ? `<div class="chat-task-verification" data-verification-status="${attr(verification.status)}">${escape(verification.label || '暂无独立核验记录')}${verification.missing?.length ? `<p>${verification.needsBusinessInput ? '请补充' : '待处理'}：${verification.missing.map(escape).join('；')}</p>` : ''}</div>` : '';
+        const verificationMissingMarkup = showVerification && verification.missing?.length
+            ? `<p class="chat-task-verification-missing">${verification.needsBusinessInput ? '请补充' : '待处理'}：${verification.missing.map(escape).join('；')}</p>` : '';
+        const verificationBadgeMarkup = showVerification
+            ? `<div class="chat-task-verification${verificationMissingMarkup ? ' has-missing' : ''}" data-verification-status="${attr(verification.status)}">${escape(verification.label || '暂无独立核验记录')}${verificationMissingMarkup}</div>` : '';
+        const verificationMarkup = verificationBadgeMarkup;
         const showVerificationInline = showVerification && !completedCleanly && verification.status !== 'unknown';
         const statusLabel = connectionProblem ? '连接异常' : state.run.statusText || model().labels[state.run.status] || '正在确认';
         const emptyText = connectionProblem ? '执行记录暂时无法读取。可以重新连接，或直接停止此任务。'
@@ -284,32 +289,46 @@
         const end = model().timestamp(state.run.completed_at || state.run.updated_at);
         const elapsed = terminal && start && end > start ? model().duration(end - start) : '';
         const processMeta = [elapsed ? `用时 ${elapsed}` : '', countText && state.older?.hasMore ? `已加载 ${countText}` : countText].filter(Boolean).join(' · ');
+        const hasRounds = Boolean(state.progress?.totalRoundLimit && state.run.run_mode !== 'dag');
+        const segmentRoundCount = Number(state.progress?.segmentRoundCount || 0);
+        const segmentRoundLimit = Number(state.progress?.segmentRoundLimit || 0);
+        const totalRoundCount = Number(state.progress?.totalRoundCount || 0);
+        const totalRoundLimit = Number(state.progress?.totalRoundLimit || 0);
+        const roundsText = hasRounds
+            ? (segmentRoundCount === totalRoundCount && segmentRoundLimit === totalRoundLimit
+                ? `${totalRoundCount}/${totalRoundLimit} 轮`
+                : `本段 ${segmentRoundCount}/${segmentRoundLimit} · 累计 ${totalRoundCount}/${totalRoundLimit} 轮`)
+            : '';
+        const cleanTitle = displayTitle(state.run.title);
         const recent = !expanded && !terminal && !waitingAction && !connectionProblem && state.run.status !== 'verifying'
             ? model().recentOperations(rows, state.activeOperations) : [];
         const lastIssue = hasError && !state.run.error_message ? rows.findLast(row => ['failed', 'denied', 'rejected', 'uncertain'].includes(row.status)) : null;
         const terminalNote = state.run.error_message && (hasError || ['partial', 'cancelled'].includes(state.run.status))
             ? state.run.error_message : lastIssue?.detail || lastIssue?.title;
-        const processTitle = attr(state.run.title || '查看执行记录');
+        const processTitle = attr(cleanTitle || '查看执行记录');
         const olderButton = state.older?.hasMore
             ? button('older', entry.busyAction === 'older' ? '正在加载更早记录…' : '加载更早记录', '加载更早的执行记录', 'btn-secondary', '', entry.busyAction === 'older')
             : '';
+        const footerControls = controlsMarkup(entry);
+        const footerVerification = showVerificationInline || verificationMissingMarkup ? '' : verificationBadgeMarkup;
+        const footerMarkup = footerControls || footerVerification
+            ? `<div class="chat-task-footer">${footerControls}${footerVerification}</div>` : '';
         const detailMarkup = expanded ? `<div class="chat-task-detail">
-                ${state.run.title ? `<div class="chat-task-heading">${escape(state.run.title)}</div>` : ''}
-                ${state.progress?.totalRoundLimit && state.run.run_mode !== 'dag' ? `<small>本段 ${Number(state.progress.segmentRoundCount || 0)}/${Number(state.progress.segmentRoundLimit)} 轮 · 累计 ${Number(state.progress.totalRoundCount || 0)}/${Number(state.progress.totalRoundLimit)} 轮</small>` : ''}
+                ${cleanTitle ? `<div class="chat-task-heading">${escape(cleanTitle)}</div>` : ''}
                 ${olderButton ? `<div class="chat-task-older-bar">${olderButton}</div>` : ''}
                 ${rows.length ? `<ol class="chat-task-records">${rows.map(row => recordMarkup(row, state)).join('')}</ol>` : `<p class="chat-task-empty">${escape(emptyText)}</p>`}
-                ${showVerificationInline ? '' : verificationMarkup}
-                ${controlsMarkup(entry)}</div>` : '';
+                ${showVerificationInline || !verificationMissingMarkup ? '' : verificationMarkup}
+                ${footerMarkup}</div>` : '';
         const dockActive = syncApprovalDock(entry);
         const showApproval = !unavailable && Boolean(state.approval) && !terminal;
         const approvalInlineHtml = !showApproval ? '' : dockActive
             ? `<div class="chat-task-approval-hint is-docked">等待确认：${escape(state.approval.title)} · 请在输入框上方处理</div>`
             : approvalMarkup(state);
         const html = `<div class="chat-task-header"><details class="chat-task-process"${expanded ? ' open' : ''}>
-                <summary title="${processTitle}"><span class="chat-task-process-label">执行记录</span><span class="chat-task-status-summary" role="status">${escape(statusLabel)}</span>${processMeta ? `<span class="chat-task-process-meta">${escape(processMeta)}</span>` : ''}</summary>
+                <summary title="${processTitle}"><span class="chat-task-process-label">执行记录</span><span class="chat-task-status-summary" role="status">${escape(statusLabel)}</span>${processMeta ? `<span class="chat-task-process-meta">${escape(processMeta)}</span>` : ''}${roundsText ? `<span class="chat-task-process-rounds" title="执行轮次">${escape(roundsText)}</span>` : ''}</summary>
             </details>${controlsMarkup(entry, true)}</div>${detailMarkup}
             ${recent.length ? `<ol class="chat-task-recent" aria-label="最近操作">${recent.map(row => recordMarkup(row, state, true)).join('')}</ol>` : ''}
-            ${!expanded && !terminal && !recent.length && state.run.title ? `<p class="chat-task-current-title" title="${attr(state.run.title)}">${escape(state.run.title)}</p>` : ''}
+            ${!expanded && !terminal && !recent.length && cleanTitle ? `<p class="chat-task-current-title" title="${attr(cleanTitle)}">${escape(cleanTitle)}</p>` : ''}
             ${summary ? `<p class="chat-task-current-action" role="status">${escape(summary)}${connectionProblem && state.highWater >= 0 ? ` · 上次状态 ${escape(state.run.statusText || model().labels[state.run.status] || '')}` : ''}</p>` : ''}
             ${state.actionFeedback ? `<p class="chat-task-feedback" role="status">${escape(state.actionFeedback)}</p>` : ''}
             ${approvalInlineHtml}

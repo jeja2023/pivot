@@ -114,17 +114,14 @@ body.is-main-workspace-full .chat-container {
     background: var(--surface);
 }
 .chat-header { padding: 0.5rem 20px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
-.chat-project-status[hidden], .chat-project-status select[hidden], .chat-project-status-actions button[hidden] { display:none !important; }
-.chat-project-status { display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px 12px; width:calc(100% - 40px); max-width:var(--chat-reading-width, 880px); margin:8px auto 0; min-height:36px; padding:6px 12px; border:1px solid var(--border); border-radius:10px; background:var(--bg-side); box-sizing:border-box; }
-.chat-project-status-main { min-width:0; display:flex; align-items:center; gap:8px; flex-wrap:wrap; }
-.chat-project-status-main span { display:inline-flex; align-items:center; height:20px; padding:0 7px; border-radius:999px; background:var(--surface); border:1px solid var(--border); color:var(--text-muted); font-size:.7rem; font-weight:600; }
-.chat-project-status-main small { display:inline-flex; align-items:center; gap:6px; color:var(--text-muted); font-size:.74rem; overflow-wrap:anywhere; }
-.chat-project-status-main small::before { content:""; width:4px; height:4px; border-radius:999px; background:var(--border); flex:none; }
-.chat-project-status-main strong { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--text-main); font-size:.8rem; font-weight:600; }
-.chat-project-status-actions { display:flex; gap:6px; flex-wrap:wrap; align-items:center; min-width:0; max-width:100%; }
-.chat-project-status-actions .btn-secondary { height:26px; min-height:26px; padding:0 10px; font-size:.74rem; line-height:1; border-radius:7px; background:var(--surface); }
-.chat-project-status-actions select { height:26px; min-height:26px; padding:0 8px; font-size:.74rem; min-width:0; max-width:min(100%, 220px); }
-@media (max-width:720px) { .chat-project-status { width:calc(100% - 24px); margin:6px auto 0; padding:6px 10px; align-items:flex-start; flex-direction:column; } .chat-project-status-actions { width:100%; overflow:auto; } }
+.chat-project-status-inline[hidden], .chat-project-header-badge[hidden], .chat-project-status-inline select[hidden], .chat-project-status-inline button[hidden] { display:none !important; }
+.chat-project-header-badge { display:inline-flex; align-items:center; gap:6px; height:22px; max-width:260px; padding:0 9px; border-radius:999px; border:1px solid var(--border); background:var(--bg-side); color:var(--text-muted); font-size:.72rem; line-height:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:0 1 auto; }
+.chat-project-header-badge strong { display:none; color:var(--text-main); font-weight:600; }
+.chat-project-header-badge small { font-size:.72rem; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.chat-project-status-inline { display:flex; align-items:center; gap:6px; min-width:0; flex:0 0 auto; }
+.chat-project-status-inline .btn-secondary { height:28px; min-height:28px; padding:0 10px; font-size:.75rem; line-height:1; border-radius:7px; background:var(--surface); white-space:nowrap; }
+.chat-project-status-inline select { height:28px; min-height:28px; padding:0 8px; font-size:.74rem; min-width:0; max-width:170px; }
+@media (max-width:720px) { .chat-project-header-badge { display:none; } .chat-project-status-inline select { max-width:120px; } .chat-project-status-inline .btn-secondary { padding:0 8px; font-size:.72rem; } }
 .context-usage-btn {
     position: relative;
     width: 30px;

@@ -39,22 +39,40 @@
             <span>${tree.unavailable ? '工作树不可用' : (tree.dirty ? '有未提交修改' : '工作树干净') + ' · ' + esc(tree.head.slice(0, 10))}</span>
             ${button('diff', '差异与交付', tree.unavailable)}${button('vscode', 'VS Code', tree.unavailable)}${button('cursor', 'Cursor', tree.unavailable)}
         </div>`).join('');
+        const isActive = !api('chat.taskState').isTerminal(task.status);
+        const remaining = task.tokenBudget ? Math.max(0, task.tokenBudget - task.tokensUsed - task.reserved) : null;
         return `<section class="cw-detail" aria-label="任务详情">
-            <div class="cw-toolbar">${button('list', '返回任务列表')}<strong>${esc(task.title)}</strong>${button('reload', '刷新')}</div>
-            <p>${esc(labels()[task.status] || '状态待确认')} · ${time(task.createdAt)} 至 ${time(task.completedAt || task.updatedAt)}
-            · 已记录 ${task.lastStep} 步 · 规划上限 ${task.maxSteps || '按策略'} · 已用 ${task.tokensUsed} Token
-            ${task.tokenBudget ? '，剩余 ' + Math.max(0, task.tokenBudget - task.tokensUsed - task.reserved) + '，已预留 ' + task.reserved : ''}</p>
-            <div class="cw-toolbar">${task.sessionId ? button('chat', '继续原对话') : ''}${button('run', '运行与审批详情')}${controls}</div>
-            ${task.error ? `<p role="status">${esc(task.error)}</p>` : ''}
-            ${live && !/approval|commit/.test(task.status) ? `<label>补充执行要求<textarea class="form-input" data-instruction maxlength="1200" rows="2"></textarea></label>${button('steer', waiting ? '补充并继续' : '发送要求')}` : ''}
-            <h4>任务工作树</h4>${trees || '<p>此任务暂无可用的本机工作树。请核对任务进度、设备和项目登记。</p>'}
+            <div class="cw-detail-head">
+                <div class="cw-detail-head-top">
+                    <div class="cw-detail-title-group">
+                        ${button('list', '返回任务列表')}
+                        <h4>${esc(task.title)}</h4>
+                        <span class="cw-status-badge${isActive ? ' is-active' : ''}">${esc(labels()[task.status] || '状态待确认')}</span>
+                    </div>
+                    <div class="cw-detail-actions">
+                        ${task.sessionId ? button('chat', '继续原对话') : ''}${button('run', '运行与审批详情')}${controls}${button('reload', '刷新')}
+                    </div>
+                </div>
+                <div class="cw-detail-metrics">
+                    <div><span>时间范围</span><strong>${time(task.createdAt)} → ${time(task.completedAt || task.updatedAt)}</strong></div>
+                    <div><span>执行步数</span><strong>${task.lastStep} / ${task.maxSteps || '按策略'} 步</strong></div>
+                    <div><span>已用 Token</span><strong>${Number(task.tokensUsed || 0).toLocaleString('zh-CN')}</strong></div>
+                    ${remaining !== null ? `<div><span>剩余 / 预留</span><strong>${remaining.toLocaleString('zh-CN')} / ${Number(task.reserved || 0).toLocaleString('zh-CN')}</strong></div>` : ''}
+                </div>
+            </div>
+            ${task.error ? `<p role="status" class="cw-notice">${esc(task.error)}</p>` : ''}
+            ${live && !/approval|commit/.test(task.status) ? `<div class="cw-detail-steer"><label>补充执行要求<textarea class="form-input" data-instruction maxlength="1200" rows="2"></textarea></label>${button('steer', waiting ? '补充并继续' : '发送要求')}</div>` : ''}
+            <section class="cw-detail-section">
+                <h5>任务工作树</h5>
+                ${trees || '<p class="cw-detail-empty">此任务暂无可用的本机工作树。请核对任务进度、设备和项目登记。</p>'}
+            </section>
             <div data-review-panel></div>
-            <details open><summary>执行时间线</summary><div data-events role="status">正在读取执行记录…</div></details>
-            <details open><summary>测试回执 · ${task.tests.length}</summary><ul>${checks(task) || '<li>暂无已核验回执</li>'}</ul></details>
-            <details open><summary>独立审查 · ${task.reviews.length}</summary>
-            ${task.reviews.map(r => `<p>${esc(r.worktreeName)} · ${r.passed ? '通过' : '未通过'} · ${esc(r.summary)}</p>
-                <ul>${r.gaps.map(g => `<li>${esc(g)}</li>`).join('')}</ul>`).join('') || '<p>暂无审查回执</p>'}
-            ${task.worktrees.map(w => `<p>${esc(w.gaps.join(' · '))}</p>`).join('')}</details></section>`;
+            <details class="cw-detail-card" open><summary>执行时间线</summary><div class="cw-detail-card-body cw-events-scroll" data-events role="status">正在读取执行记录…</div></details>
+            <details class="cw-detail-card" open><summary>测试回执 · ${task.tests.length}</summary><div class="cw-detail-card-body"><ul class="cw-detail-list">${checks(task) || '<li class="cw-detail-empty">暂无已核验回执</li>'}</ul></div></details>
+            <details class="cw-detail-card" open><summary>独立审查 · ${task.reviews.length}</summary><div class="cw-detail-card-body">
+            ${task.reviews.map(r => `<p class="cw-detail-review-head"><strong>${esc(r.worktreeName)}</strong> · <span class="cw-status-badge${r.passed ? ' is-active' : ''}">${r.passed ? '通过' : '未通过'}</span> · ${esc(r.summary)}</p>
+                <ul class="cw-detail-list">${r.gaps.map(g => `<li>${esc(g)}</li>`).join('')}</ul>`).join('') || '<p class="cw-detail-empty">暂无审查回执</p>'}
+            ${task.worktrees.filter(w => w.gaps?.length).map(w => `<p class="cw-detail-empty">${esc(w.gaps.join(' · '))}</p>`).join('')}</div></details></section>`;
     }
     function table(data, offline) {
         const pageSize = Number(data.pageSize) || 15;

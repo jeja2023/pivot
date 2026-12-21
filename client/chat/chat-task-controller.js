@@ -443,6 +443,7 @@
                 item.disposed = true;
                 entries.delete(key);
                 window.Pivot.moduleApi('chat.taskRender')?.syncApprovalDock?.();
+                window.Pivot.moduleApi('chat.uxComposer')?.syncComposerState?.();
             }
         }
         if (cachedStates.size > 80) {
@@ -580,6 +581,19 @@
         }
     });
     window.addEventListener('pagehide', closeSource);
+    function activeSummary() {
+        const api = window.Pivot.moduleApi('chat.taskState');
+        if (!api?.isTerminal) return null;
+        for (const entry of entries.values()) {
+            if (!current(entry)) continue;
+            const status = String(entry.state?.run?.status || '');
+            if (status && !api.isTerminal(status)) {
+                return { status, label: api.summary?.(entry.state) || '任务执行中' };
+            }
+        }
+        return null;
+    }
+
     window.Pivot.exposeModule('chat.tasks', { attach, refresh, loadOlder, replaceRun, applyControlResult,
-        renderEntry: render, detachAll, handleStreaming, subscribe });
+        activeSummary, renderEntry: render, detachAll, handleStreaming, subscribe });
 })();

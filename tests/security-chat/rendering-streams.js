@@ -342,7 +342,7 @@ test('知识库和工具库工作台入口保持可点击', () => {
     assert.match(chatShellPartial, /id="chat-task-draft-modal"/);
     assert.doesNotMatch(chatShellPartial, /id="chat-mode-trigger"/);
     assert.doesNotMatch(chatShellPartial, /data-chat-mode-option=/);
-    assert.match(appWorkspaces, /chat\.taskSuggestion'\)\.promoteFromInput/);
+    assert.match(appWorkspaces, /chat\.taskSuggestion'\)\?\.(?:promoteFromInput|tryPromoteFromComposer)/);
     assert.match(appWorkspaces, /CHAT_TOOL_STATUS_COPY/);
     assert.match(appWorkspaces, /updateChatToolReadiness/);
     assert.match(appWorkspaces, /fetchChatToolReadiness/);

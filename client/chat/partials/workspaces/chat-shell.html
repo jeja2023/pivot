@@ -183,8 +183,16 @@
                     </button>
                     <h3 id="current-title" title="点击重命名当前会话">请选择或新建对话</h3>
                     <button id="chat-header-prompt-badge" class="btn-secondary chat-header-prompt-badge hidden" type="button" title="当前会话已配置专属系统提示词，点击查看或修改">已设提示词</button>
+                    <span id="chat-project-badge" class="chat-project-header-badge" hidden aria-label="当前代码项目状态"><strong data-chat-project-name></strong><small data-chat-project-detail></small></span>
                 </div>
                 <div id="chat-header-actions" class="chat-header-actions" role="toolbar" aria-label="当前会话操作">
+                    <div id="chat-project-status" class="chat-project-status-inline" hidden aria-label="当前代码项目操作">
+                        <select class="form-input" aria-label="对话工作树" data-chat-tree hidden></select>
+                        <button type="button" class="btn-secondary" data-chat-project-action="diff" hidden>差异</button>
+                        <button type="button" class="btn-secondary" data-chat-project-action="editor" data-editor="vscode" title="在 VS Code 中打开" hidden>打开 VS Code</button>
+                        <button type="button" class="btn-secondary" data-chat-project-action="editor" data-editor="cursor" title="在 Cursor 中打开" hidden>打开 Cursor</button>
+                        <button type="button" class="btn-secondary" data-chat-project-action="manage">项目管理</button>
+                    </div>
                     <div class="chat-header-tool-group">
                         <button id="chat-in-session-search-btn" class="btn-secondary chat-header-action-btn chat-header-requires-messages" type="button" title="当前对话内查找 (Alt+F)" aria-label="当前对话内查找">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
@@ -201,16 +209,6 @@
                     </div>
                 </div>
             </header>
-            <div id="chat-project-status" class="chat-project-status" hidden aria-label="当前代码项目状态">
-                <div class="chat-project-status-main"><span>项目</span><strong data-chat-project-name></strong><small data-chat-project-detail></small></div>
-                <div class="chat-project-status-actions">
-                    <select class="form-input" aria-label="对话工作树" data-chat-tree hidden></select>
-                    <button type="button" class="btn-secondary" data-chat-project-action="diff">查看差异</button>
-                    <button type="button" class="btn-secondary" data-chat-project-action="editor" data-editor="vscode">用 VS Code 打开</button>
-                    <button type="button" class="btn-secondary" data-chat-project-action="editor" data-editor="cursor">用 Cursor 打开</button>
-                    <button type="button" class="btn-secondary" data-chat-project-action="manage">项目管理</button>
-                </div>
-            </div>
             <div id="chat-in-session-search" class="chat-in-session-search" role="search" aria-label="会话内查找" hidden>
                 <span class="chat-in-session-search-icon" aria-hidden="true">
                     <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>
@@ -404,12 +402,7 @@
                     <h3 id="chat-task-draft-heading">先审阅计划，再开始执行</h3>
                     <p>生成草案不会调用模型、检索知识库、发现工具或产生外部副作用。</p>
                 </div>
-                <button type="button" id="chat-task-draft-close" class="btn-secondary chat-task-draft-close-btn" aria-label="关闭任务草案" title="关闭任务草案">
-                    <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round">
-                        <line x1="18" y1="6" x2="6" y2="18"></line>
-                        <line x1="6" y1="6" x2="18" y2="18"></line>
-                    </svg>
-                </button>
+                <button type="button" id="chat-task-draft-close" class="btn-secondary btn-danger-outline" aria-label="关闭任务草案" title="关闭任务草案">关闭</button>
             </header>
             <div class="chat-task-draft-body">
                 <p id="chat-task-draft-status" class="chat-task-draft-status" aria-live="polite"></p>
@@ -430,7 +423,6 @@
                 <div id="chat-task-draft-plan" class="chat-task-draft-plan" aria-live="polite"></div>
             </div>
             <footer class="chat-task-draft-actions">
-                <button type="button" id="chat-task-draft-dismiss" class="btn-secondary chat-task-draft-dismiss">关闭</button>
                 <span class="chat-task-draft-action-spacer"></span>
                 <button type="button" id="chat-task-draft-open-run" class="btn-secondary" hidden>查看运行</button>
                 <button type="button" id="chat-task-draft-save" class="btn-secondary chat-task-draft-save">

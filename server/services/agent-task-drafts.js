@@ -110,8 +110,9 @@ function buildTaskDraftPlan({ goal, title, modelId, modelCfg = {}, maxTokenBudge
         risk.reasons = [local.type === 'browser' ? '网页操作可能提交表单、保存数据或回传页面内容。' : '本机建模可读取场景摘要并在确认后保存文件。'];
     }
     const clarificationItems = [];
-    if (goal.length < 16) clarificationItems.push('请补充期望交付物、范围或完成标准。');
-    if (/^(帮我|处理一下|做一下|看看|分析一下)[。！!？?]*$/i.test(goal)) clarificationItems.push('请说明要处理的对象、范围和可接受的结果形式。');
+    const effectiveGoal = local?.type === 'workspace' ? goal.replace(/^@workspace\s+/i, '').trim() : goal;
+    if (local?.type !== 'workspace' && goal.length < 16) clarificationItems.push('请补充期望交付物、范围或完成标准。');
+    if (/^(帮我|处理一下|做一下|看看|分析一下)[。！!？?]*$/i.test(effectiveGoal)) clarificationItems.push('请说明要处理的对象、范围和可接受的结果形式。');
 
     const requiresApproval = !!local || risk.level !== 'low';
     return {

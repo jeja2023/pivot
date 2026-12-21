@@ -1,3 +1,4 @@
+const { randomUUID } = require('node:crypto');
 const { enforceToolPolicy } = require('./agent-policy');
 const {
     beginAgentToolCheckpoint,
@@ -77,6 +78,7 @@ function createToolOrchestrator(overrides = {}) {
                     toolTitle: request.tool.title || '',
                     action: String(request.input?.action || '').slice(0, 32),
                     operationKey: request.operationKey || '',
+                    ...(request.traceOperationId ? { traceOperationId: request.traceOperationId } : {}),
                     attempt: Number(request.attempt || 1),
                     ...payload
                 }
@@ -171,7 +173,8 @@ function createToolOrchestrator(overrides = {}) {
         const effectiveInput = policy?.input || input;
         await context.budget?.persistUsageSnapshot?.();
         const operationKey = operationKeyFor({ run, tool, input: effectiveInput, context });
-        const requestWithKey = { ...request, operationKey };
+        const traceOperationId = operationKey ? '' : `meta:${randomUUID()}`;
+        const requestWithKey = { ...request, operationKey, traceOperationId };
         const hooksEnabled = context.lifecycleHooksEnabled === true
             || String((context.env || process.env).PIVOT_AGENT_LIFECYCLE_HOOKS_ENABLED || '').toLowerCase() === 'true';
         if (hooksEnabled) {

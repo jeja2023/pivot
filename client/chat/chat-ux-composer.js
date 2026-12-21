@@ -472,19 +472,26 @@
         const isBusy = Boolean(generations?.busy?.());
         const phase = String(generations?.phase?.() || '');
         const isThinking = isBusy && phase === 'generating' && isLatestAssistantThinking();
+        const activeTask = !isBusy ? window.Pivot?.moduleApi?.('chat.tasks')?.activeSummary?.() : null;
+        const isActive = isBusy || Boolean(activeTask);
 
         sendBtn?.classList.toggle('is-send-empty', isEmpty);
         if (wrapper) {
-            wrapper.classList.toggle('is-generating', isBusy);
+            wrapper.classList.toggle('is-generating', isActive);
             wrapper.classList.toggle('is-thinking', isThinking);
             if (isBusy && phase) wrapper.dataset.generationPhase = phase;
+            else if (activeTask) wrapper.dataset.generationPhase = 'task';
             else delete wrapper.dataset.generationPhase;
         }
         if (input) {
             if (!input.dataset.defaultPlaceholder) {
                 input.dataset.defaultPlaceholder = input.getAttribute('placeholder') || '';
             }
-            const nextPlaceholder = isBusy ? BUSY_PLACEHOLDER : input.dataset.defaultPlaceholder;
+            const nextPlaceholder = isBusy
+                ? BUSY_PLACEHOLDER
+                : activeTask
+                    ? (/approval|waiting|needs_input|awaiting/.test(activeTask.status) ? '任务等待确认，请先处理上方提示…' : '任务执行中，可随时查看上方执行记录或停止任务…')
+                    : input.dataset.defaultPlaceholder;
             if (input.getAttribute('placeholder') !== nextPlaceholder) {
                 input.setAttribute('placeholder', nextPlaceholder);
             }
@@ -500,6 +507,9 @@
                     : (BUSY_META_LABELS.get(phase) || '正在生成回复');
                 meta.textContent = trimmedLength ? `${trimmedLength} 字 · Enter 排队` : liveLabel;
                 meta.classList.add('is-active', 'is-generating-meta');
+            } else if (activeTask) {
+                meta.textContent = trimmedLength ? `${trimmedLength} 字` : (activeTask.label || '任务执行中');
+                meta.classList.add('is-active', 'is-generating-meta');
             } else {
                 meta.textContent = trimmedLength ? `${trimmedLength} 字` : isEmpty ? 'Enter 发送' : '';
                 meta.classList.toggle('is-active', trimmedLength > 0);
@@ -508,7 +518,7 @@
         }
 
         if (shortcuts) {
-            shortcuts.hidden = !isEmpty || isBusy;
+            shortcuts.hidden = !isEmpty || isActive;
         }
     }
 

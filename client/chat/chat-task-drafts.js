@@ -349,7 +349,10 @@
     function mountInitialTaskMessage(draft, options = {}) {
         if (options.clearInput !== false) {
             const input = document.getElementById('user-input');
-            if (input) input.value = '';
+            if (input) {
+                input.value = '';
+                input.dispatchEvent(new window.Event('input', { bubbles: true }));
+            }
             window.Pivot.legacy?.resizeUserInput?.();
         }
         const runId = String(draft?.runId || draft?.run?.id || '').trim();
@@ -361,6 +364,10 @@
         const targetSessionId = String(options.sessionId || draft.sessionId || '');
         if (targetSessionId && String(window.Pivot.legacy.currentSessionId || '') !== targetSessionId) return;
         const modelName = draft.modelId || draft.plan?.budget?.modelId || document.getElementById('selected-model-name')?.innerText || '';
+        const userText = String(draft.goal || draft.title || '').replace(/^@workspace\s+/i, '').trim();
+        if (typeof appendMessage === 'function' && userText) {
+            appendMessage('user', userText, null, { createdAt: new Date().toISOString() });
+        }
         const aiMsgEl = typeof appendMessage === 'function' ? appendMessage('assistant', '', null, {
             agentRunId: runId,
             modelName,

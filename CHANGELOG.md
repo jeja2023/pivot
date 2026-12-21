@@ -1,3 +1,33 @@
+## [v0.9.21] - 2026-12-21
+
+### 编程对话交互体验、执行记录与任务详情页深度优化
+
+围绕本机编程项目（`code-workspace`）在对话中的发起、授权、执行反馈及任务详情查看链路，完成以下问题修复与界面优化：
+
+- **执行记录卡片布局与视觉重构**
+  - 新增标题展示清洗（`displayTitle`），在执行记录卡片、折叠摘要与授权停靠标签中去除前导 `@workspace` 指令前缀，避免向用户重复暴露内部命令标记。
+  - 将轮次进度（`本段 X/Y 轮 · 累计 X/Y 轮`）上移至卡片头部摘要行右侧并按需精简显示（本段与累计一致时显示 `X/Y 轮`），消除孤立占位行；头部状态文本按 `data-tone` 呈现轻量胶囊底色并增加折叠箭头旋转过渡。
+  - 移除 `ol.chat-task-records` 内层圆角边框与灰底，消除“卡片套卡片”视觉冗余；优化步骤行内边距、`查看说明` 展开箭头及说明块层次。
+  - 新增 `.chat-task-footer` 底部栏：左侧紧凑放置操作按钮（`任务详情 / 转为计划 / 另存模板`，高 `26px`），右侧内联展示 `结果已通过核验` 胶囊徽章（存在 `missing` 待补充项时保留在 `.chat-task-verification` 内并独立成行以兼容既有断言）。
+- **项目状态栏融合与弹窗按钮统一**
+  - 将原独立的 `#chat-project-status` 横幅收敛至聊天顶栏 `.chat-header`：标题旁显示项目徽标 `#chat-project-badge`，右侧操作区 `#chat-header-actions` 内联显示状态与「项目管理」入口，不再遮挡会话内容。
+  - 移除任务草稿弹窗左下角冗余关闭按钮 `#chat-task-draft-dismiss`，右上角 `#chat-task-draft-close` 统一为全局红字红框按钮（`btn-secondary btn-danger-outline`）。
+- **编程对话请求显示、草稿冲突与运行态联动修复**
+  - 修复 `@workspace` 任务草稿在发起后未及时渲染用户消息气泡且未同步清理输入框草稿状态导致重复弹出「另一设备有一份不同的草稿」冲突提示的问题（`client/chat/chat-task-drafts.js`）。
+  - 为 `chat.tasks` 新增 `activeSummary()`，并与输入框（`client/chat/chat-ux-composer.js`）联动，使任务执行期间输入框实时呈现 `.is-generating` 运行态指示与占位提示。
+  - 修复 `@workspace` 短指令（如「阅读项目」）被通用 `goal.length < 16` 规则误拦截为「暂不可执行」的问题（`server/services/agent-task-drafts.js`）。
+- **授权与工具执行记录准确性修复**
+  - 修复发现类元工具（`operationKey === ''`）在 `tool.started` / `tool.completed` 事件中因缺少每次调用唯一标识而误判为 `结果待确认`（`uncertain`）的问题：在 `server/services/agent-tool-orchestrator.js` 生成 `meta:<uuid>` 并在 `server/services/chat-task-presentation.js` 按此合并状态。
+  - 强化执行卡片顶部「停止任务」按钮（`.chat-task-btn-danger`）的红字红框视觉辨识度；将授权确认区的「本次允许 / 拒绝并停止 / 查看完整范围」按钮统一收紧为 `28px` 高。
+- **编程任务详情页深度优化**
+  - 重构 `client/chat/apps-workbench-code-workspace.js` 与 `client/chat/styles/workspaces/apps/code-workspace.css` 中的任务详情视图：新增 `.cw-detail-head`、`.cw-detail-metrics`、`.cw-detail-section`、`.cw-detail-card`、`.cw-events-scroll` 与 `.cw-detail-list`，修复「测试回执 / 独立审查」空态多余圆点。
+- **测试断言同步**
+  - 更新 `tests/chat-input-menu.test.js` 与 `tests/security-chat/rendering-streams.js` 正则断言以匹配可选链调用 `chat.taskSuggestion')?.(?:promoteFromInput|tryPromoteFromComposer)`。
+
+**升级与回退**　从 v0.9.20 升级无新增数据库迁移、依赖或必填配置；同步更新主服务与前端静态资源（含重新编译的 `client/chat/chat.*.css`）并重启即可。
+
+**验证范围**　`npm run build:chat-css`（6 个合并样式包）、`node scripts/check_chat_assets.js`（35 个模板片段，99 个样式导入）、`npx eslint client/chat/chat-task-render.js` 及 `node --test tests/chat-task-and-apps-hardening.test.js`（3/3 通过，含浏览器验证步骤记录布局与深色可读性）、`tests/chat-input-menu.test.js`、`tests/security-chat/rendering-streams.js` 均已通过；未运行依赖独立 PostgreSQL 的 E2E 用例（当前环境未配置 `DATABASE_URL`）。
+
 ## [v0.9.20] - 2026-12-21
 
 ### 独立浏览器、Blender、外部编辑器与原生桌面控制可靠性及安全加固

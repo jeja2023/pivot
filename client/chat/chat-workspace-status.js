@@ -3,7 +3,10 @@
 (function () {
     const api = name => window.Pivot.moduleApi(name);
     const bar = document.getElementById('chat-project-status');
+    const badge = document.getElementById('chat-project-badge');
     if (!bar) return;
+    const nameEl = (badge || bar).querySelector('[data-chat-project-name]');
+    const detailEl = (badge || bar).querySelector('[data-chat-project-detail]');
     const picker = bar.querySelector('[data-chat-tree]');
     const account = () => window.Pivot.legacy.currentUser?.id;
     const sessionId = () => String(window.Pivot.legacy.currentSessionId || '');
@@ -15,8 +18,9 @@
         options = [];
         picker.replaceChildren();
         bar.hidden = true;
-        bar.querySelector('[data-chat-project-name]').textContent = '';
-        bar.querySelector('[data-chat-project-detail]').textContent = '';
+        if (badge) badge.hidden = true;
+        if (nameEl) nameEl.textContent = '';
+        if (detailEl) detailEl.textContent = '';
     }
     function reset() {
         clear();
@@ -33,7 +37,7 @@
             button.disabled = !chosen;
             button.hidden = !chosen;
         }
-        if (chosen) bar.querySelector('[data-chat-project-detail]').textContent = chosen.tree.branch + ' · ' +
+        if (chosen && detailEl) detailEl.textContent = chosen.tree.branch + ' · ' +
             (api('chat.taskState')?.labels[chosen.task.status] || '查看任务');
     }
     picker.addEventListener('change', select);
@@ -56,14 +60,15 @@
             if (!binding) return;
             const recorded = projects.find(item => binding.endsWith(':' + item.id));
             bar.hidden = false;
+            if (badge) badge.hidden = false;
             select();
-            bar.querySelector('[data-chat-project-name]').textContent = recorded?.label || '原项目';
-            const detail = bar.querySelector('[data-chat-project-detail]');
+            if (nameEl) nameEl.textContent = recorded?.label || '原项目';
+            const detail = detailEl;
             if (!recorded?.active || active?.projectId !== recorded.id) {
-                detail.textContent = recorded ? '未启用，请先切回原项目' : '本机未登记或已撤权';
+                if (detail) detail.textContent = recorded ? '未启用，请先切回原项目' : '本机未登记或已撤权';
                 return;
             }
-            detail.textContent = '正在核对任务…';
+            if (detail) detail.textContent = '正在核对任务…';
             const data = await bridge.workspaceProjectAction({ action: 'overview', projectId: recorded.id,
                 activationId: active.activationId, sessionId: id });
             if (!valid()) return;
@@ -82,7 +87,7 @@
                 options.unshift(null);
                 if (last && options.some(o => o?.task.id === last.task.id && o.tree.name === last.tree.name)) picker.value = last.tree.name;
             }
-            detail.textContent = options.length ? '请选择本次操作的工作树' : '暂无可用工作树';
+            if (detail) detail.textContent = options.length ? '请选择工作树' : '暂无工作树';
             select();
             if (data.tasks.some(task => !api('chat.taskState')?.isTerminal(task.status))) {
                 timer = setTimeout(() => { if (valid() && !document.hidden && document.body.dataset.activeWorkspace === 'chat') update(session); }, 12000);
@@ -91,7 +96,7 @@
             if (!valid()) return;
             if (!binding) return;
             if (bar.hidden) return reset();
-            bar.querySelector('[data-chat-project-detail]').textContent = '设备未同步，请到项目管理刷新';
+            if (detailEl) detailEl.textContent = '设备未同步';
             select();
         }
     }
