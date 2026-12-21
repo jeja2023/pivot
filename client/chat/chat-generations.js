@@ -20,7 +20,7 @@
             stop.title = entry
                 ? (entry.phase !== 'generating' ? '取消发送' : '停止生成')
                 : stoppableTask ? '停止任务' : '停止生成';
-            stop.setAttribute('aria-label', stop.title);
+            stop.setAttribute?.('aria-label', stop.title);
         }
         window.Pivot.moduleApi('chat.taskSuggestion').setSendBusy?.(Boolean(entry));
         window.Pivot.moduleApi('chat.execution').syncController?.();

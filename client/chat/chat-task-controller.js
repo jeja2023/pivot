@@ -219,13 +219,13 @@
         if (state.highWater < 0 && entry.historical) return;
         const run = state.run;
         const body = element.querySelector('.text-body');
-        const showAnswer = model().isTerminal(run.status) || model().isWaiting(run.status);
+        const showAnswer = model().isTerminal(run.status);
         const suppressDuplicateError = ['error', 'failed'].includes(run.status) && !String(run.final_answer || '').trim() && Boolean(String(run.error_message || '').trim());
         const answer = showAnswer
             ? (suppressDuplicateError ? ''
-                : run.status === 'cancelled' || (model().isWaiting(run.status) && run.status !== 'needs_input') ? run.final_answer || ''
+                : run.status === 'cancelled' ? run.final_answer || ''
                     : window.Pivot.legacy.chatAgentResultText?.(run) || run.final_answer || '')
-            : (entry.renderedAnswer || '');
+            : '';
         const diagramResultFiles = state.artifacts.some(artifact => artifact.rendition?.ready && String(artifact.rendition.format).toLowerCase() === 'svg');
         if (body && (entry.renderedAnswer !== answer || entry.renderedDiagramFiles !== diagramResultFiles)) {
             window.Pivot.legacy.teardownPivotCharts?.(body);
@@ -509,6 +509,7 @@
         entry.state.expanded = previous.expanded;
         entry.renderedHtml = null;
         entry.renderedArtifactsHtml = '';
+        entry.renderedAnswer = undefined;
         entry.finishedStatus = null;
         entry.terminalReadCount = 0;
         entry.element.dataset.chatAgentRunId = entry.runId;
@@ -611,7 +612,7 @@
         if (active) return active;
         return list.findLast(entry => {
             const status = String(entry.state?.run?.status || '');
-            return ['partial', 'needs_input', 'error', 'failed', 'cancelled', 'awaiting_commit'].includes(status)
+            return ['partial', 'needs_input', 'error', 'failed', 'awaiting_commit'].includes(status)
                 || entry.state?.connection === 'unavailable';
         }) || null;
     }

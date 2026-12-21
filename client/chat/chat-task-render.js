@@ -55,9 +55,9 @@
         const { state } = entry;
         const status = state.run.status;
         const terminal = model().isTerminal(status);
-        const resumable = ['partial', 'needs_input', 'error', 'failed', 'cancelled'].includes(status);
+        const resumable = ['partial', 'needs_input', 'error', 'failed'].includes(status);
         const canRetryDirect = Boolean(state.sessionId)
-            && ['error', 'failed', 'completed_with_errors', 'partial', 'cancelled'].includes(status);
+            && ['error', 'failed', 'completed_with_errors', 'partial'].includes(status);
         const hasApproval = Boolean(state.approval) && !terminal;
         const showBar = !hasApproval && (resumable || status === 'awaiting_commit' || state.connection === 'unavailable');
         if (!showBar) {
@@ -238,9 +238,9 @@
         const status = state.run.status;
         const terminal = model().isTerminal(status);
         const waiting = model().isWaiting(status);
-        const resumable = ['partial', 'needs_input', 'error', 'failed', 'cancelled'].includes(status);
+        const resumable = ['partial', 'needs_input', 'error', 'failed'].includes(status);
         const canRetryDirect = Boolean(state.sessionId)
-            && ['error', 'failed', 'completed_with_errors', 'partial', 'cancelled'].includes(status);
+            && ['error', 'failed', 'completed_with_errors', 'partial'].includes(status);
         const control = (action, label, title, className = 'btn-secondary') => button(action,
             entry.busyAction === action ? ({ cancel: '正在停止…', pause: '正在暂停…', resume: '正在继续…', 'retry-direct': '正在转普通问答…' })[action] || '处理中…' : label,
             title, className, '', entry.actionInFlight);
@@ -379,7 +379,6 @@
         const footerMarkup = footerControls || footerVerification
             ? `<div class="chat-task-footer">${footerControls}${footerVerification}</div>` : '';
         const detailMarkup = expanded ? `<div class="chat-task-detail">
-                ${cleanTitle ? `<div class="chat-task-heading">${escape(cleanTitle)}</div>` : ''}
                 ${olderButton ? `<div class="chat-task-older-bar">${olderButton}</div>` : ''}
                 ${rows.length ? `<ol class="chat-task-records">${rows.map(row => recordMarkup(row, state)).join('')}</ol>` : `<p class="chat-task-empty">${escape(emptyText)}</p>`}
                 ${showVerificationInline || !verificationMissingMarkup ? '' : verificationMarkup}
@@ -395,7 +394,6 @@
                 <summary title="${processTitle}"><span class="chat-task-process-label">执行记录</span><span class="chat-task-status-summary" role="status">${escape(statusLabel)}</span>${processMeta ? `<span class="chat-task-process-meta">${escape(processMeta)}</span>` : ''}${roundsText ? `<span class="chat-task-process-rounds" title="执行轮次">${escape(roundsText)}</span>` : ''}</summary>
             </details>${controlsMarkup(entry, true)}</div>${detailMarkup}
             ${recent.length ? `<ol class="chat-task-recent" aria-label="最近操作">${recent.map(row => recordMarkup(row, state, true)).join('')}</ol>` : ''}
-            ${!expanded && !terminal && !recent.length && cleanTitle ? `<p class="chat-task-current-title" title="${attr(cleanTitle)}">${escape(cleanTitle)}</p>` : ''}
             ${summary ? `<p class="chat-task-current-action" role="status">${escape(summary)}${connectionProblem && state.highWater >= 0 ? ` · 上次状态 ${escape(state.run.statusText || model().labels[state.run.status] || '')}` : ''}</p>` : ''}
             ${state.actionFeedback ? `<p class="chat-task-feedback" role="status">${escape(state.actionFeedback)}</p>` : ''}
             ${approvalInlineHtml}
