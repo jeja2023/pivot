@@ -4,7 +4,7 @@
         const { projects, requiredTests } = registry;
         const current = projects.find(item => item.active);
         const option = (value, label, selected, disabled = false) => `<option value="${escape(value)}"${selected ? ' selected' : ''}${disabled ? ' disabled' : ''}>${escape(label)}</option>`;
-        const action = (key, text) => `<button type="button" class="btn-secondary" data-project-action="${key}">${text}</button>`;
+        const action = (key, text, primary = false) => `<button type="button" class="${primary ? 'btn-primary' : 'btn-secondary'}" data-project-action="${key}">${text}</button>`;
         const templates = [['node', 'Node.js'], ['python', 'Python'], ['go', 'Go'], ['rust', 'Rust'], ['cpp', 'C++ / CMake'],
             ['java', 'Java / Gradle'], ['maven', 'Java / Maven'], ['dotnet', 'C# / .NET 8'], ['empty', '基础 Git 工程']];
         const profile = current?.profile;
@@ -17,7 +17,7 @@
             return option(name, name + suffix, name === current.requiredTest, disabled);
         };
         return `<div class="mcp-local-browser-grant mcp-code-projects">
-            <footer>${action('register', '登记已有仓库')}</footer>
+            <footer class="cw-project-actions">${action('register', '登记已有仓库', !projects.length)}<button type="button" class="btn-secondary" data-project-dialog-open>新建工程</button><span class="cw-inline-hint">通过「新建项目对话」输入任务指令和开发要求，审批在原对话处理。</span></footer>
             ${projects.length ? `<label><span>已登记项目（${projects.length}）</span>
                 <select class="form-input" data-code-project>${projects.map(item => option(item.id,
                     (item.active ? '当前 · ' : '') + item.label + ' · ' + item.id.slice(0, 8) + ' · ' + item.treeCount + ' 个工作树', item.active)).join('')}</select></label>
@@ -41,11 +41,21 @@
                 </select></label>
                 <small>远程查询、推送和合并请求需另行确认。切换项目后重新核对授权。</small>
                 <footer>${action('configure', '保存当前项目设置')}</footer></details>` : ''}
-            <details><summary>从空目录新建工程</summary>
-                <label><span>工程模板</span><select class="form-input" data-code-template>${templates.map(([id, name]) => option(id, name)).join('')}</select></label>
-                <small>创建基础文件并完成首次本地提交。测试需预装对应工具链和离线依赖。</small>
-                <footer>${action('create', '选择空目录并创建')}</footer>
-            </details>
+            <div class="cw-modal-backdrop hidden" data-project-dialog role="dialog" aria-modal="true" aria-label="从空目录新建工程">
+                <div class="cw-modal-card">
+                    <div class="cw-modal-head">
+                        <h4>从空目录新建工程</h4>
+                    </div>
+                    <div class="cw-modal-body">
+                        <label><span>工程模板</span><select class="form-input" data-code-template>${templates.map(([id, name]) => option(id, name)).join('')}</select></label>
+                        <small>创建基础文件并完成首次本地提交。测试需预装对应工具链和离线依赖。</small>
+                    </div>
+                    <footer class="cw-modal-foot">
+                        <button type="button" class="btn-secondary" data-project-dialog-close>取消</button>
+                        ${action('create', '选择空目录并创建', true)}
+                    </footer>
+                </div>
+            </div>
         </div>`;
     }
 
@@ -111,6 +121,15 @@
         };
         selector?.addEventListener('change', toggle);
         toggle();
+        const dialog = body.querySelector('[data-project-dialog]');
+        const closeDialog = () => dialog?.classList.add('hidden');
+        body.querySelector('[data-project-dialog-open]')?.addEventListener('click', () => {
+            dialog?.classList.remove('hidden');
+            dialog?.querySelector('[data-code-template]')?.focus();
+        });
+        body.querySelectorAll('[data-project-dialog-close]').forEach(btn => btn.addEventListener('click', closeDialog));
+        dialog?.addEventListener('click', event => { if (event.target === dialog) closeDialog(); });
+        dialog?.addEventListener('keydown', event => { if (event.key === 'Escape') closeDialog(); });
         body.querySelectorAll('[data-project-action]').forEach(button => {
             button.addEventListener('click', async () => {
                 const action = button.dataset.projectAction;
@@ -122,6 +141,7 @@
                         template: field('[data-code-template]'), image: field('[data-code-image]').trim(),
                         requiredTest: field('[data-code-test]'), gitProvider: action === 'configure' ? field('[data-mcp-local-workspace-provider]') : 'none'
                     });
+                    if (action === 'create') closeDialog();
                 } catch (error) { showToast(error.message || '项目操作失败，请刷新重试。', 'error'); }
                 finally { button.disabled = false; toggle(); }
             });

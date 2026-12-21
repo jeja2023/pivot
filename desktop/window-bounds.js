@@ -81,6 +81,26 @@ function resolveViewportZoomFactor(contentWidth, contentHeight) {
     return Math.max(MAIN_WINDOW_MIN_ZOOM, Math.min(MAIN_WINDOW_MAX_ZOOM, Math.floor(rawScale * 1000) / 1000));
 }
 
+function attachViewportFitZoom(targetWindow, initialZoomFactor, isManuallyZoomed) {
+    let timer = null;
+    const applyFitZoom = () => {
+        if (!targetWindow || targetWindow.isDestroyed() || isManuallyZoomed()) return;
+        if (typeof targetWindow.getContentSize !== 'function' || typeof targetWindow.webContents?.setZoomFactor !== 'function') return;
+        const [contentW, contentH] = targetWindow.getContentSize();
+        const nextZoom = resolveViewportZoomFactor(contentW, contentH);
+        if (Math.abs((targetWindow.webContents.getZoomFactor?.() || 1) - nextZoom) > 0.002) {
+            targetWindow.webContents.setZoomFactor(nextZoom);
+        }
+    };
+    targetWindow.on('resize', () => {
+        if (isManuallyZoomed()) return;
+        clearTimeout(timer);
+        timer = setTimeout(applyFitZoom, 60);
+    });
+    targetWindow.on('closed', () => clearTimeout(timer));
+    return applyFitZoom;
+}
+
 module.exports = {
     MAIN_WINDOW_TITLEBAR_HEIGHT,
     MAIN_WINDOW_DESIGN_WIDTH,
@@ -91,5 +111,6 @@ module.exports = {
     MAIN_WINDOW_MIN_ZOOM,
     MAIN_WINDOW_MAX_ZOOM,
     resolveMainWindowLayout,
-    resolveViewportZoomFactor
+    resolveViewportZoomFactor,
+    attachViewportFitZoom
 };

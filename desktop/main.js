@@ -39,7 +39,7 @@ const { buildApplicationMenu } = require('./application-menu');
 const { installRendererPermissionPolicy } = require('./renderer-permissions');
 const { normalizeSessionListViewport, shouldForwardSessionListWheel } = require('./session-list-wheel');
 const { createServerConfigController } = require('./server-config-controller');
-const { MAIN_WINDOW_TITLEBAR_HEIGHT, resolveMainWindowLayout, resolveViewportZoomFactor } = require('./window-bounds');
+const { MAIN_WINDOW_TITLEBAR_HEIGHT, resolveMainWindowLayout, attachViewportFitZoom } = require('./window-bounds');
 const {
     createWorkerApprovalStore,
     isSecureWorkerRendererUrl,
@@ -585,22 +585,7 @@ function createMainWindow(config) {
         }
     });
 
-    let resizeZoomTimer = null;
-    const applyFitZoom = () => {
-        if (!mainWindow || mainWindow.isDestroyed() || hasManualZoomAdjustment) return;
-        if (typeof mainWindow.getContentSize !== 'function' || typeof mainWindow.webContents.setZoomFactor !== 'function') return;
-        const [contentW, contentH] = mainWindow.getContentSize();
-        const nextZoom = resolveViewportZoomFactor(contentW, contentH);
-        if (Math.abs((mainWindow.webContents.getZoomFactor?.() || 1) - nextZoom) > 0.002) {
-            mainWindow.webContents.setZoomFactor(nextZoom);
-        }
-    };
-    mainWindow.on('resize', () => {
-        if (hasManualZoomAdjustment) return;
-        clearTimeout(resizeZoomTimer);
-        resizeZoomTimer = setTimeout(applyFitZoom, 60);
-    });
-    mainWindow.on('closed', () => clearTimeout(resizeZoomTimer));
+    const applyFitZoom = attachViewportFitZoom(mainWindow, windowLayout.zoomFactor, () => hasManualZoomAdjustment);
 
     mainWindow.webContents.on('dom-ready', () => {
         if (!shuttingDown && isTrustedMainRendererUrl(mainWindow.webContents.getURL())) getLocalMcpConnector().start();

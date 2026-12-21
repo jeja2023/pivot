@@ -63,10 +63,15 @@
             <td>${esc(task.tests.map(check => check.exitCode ?? '未知').join('、') || '—')}</td>
             <td>${task.reviews.length ? task.reviews.every(r => r.passed) ? '通过' : '待处理' : '未审查'}</td>
             <td>${esc(outcome[task.verificationStatus] || '未验收')}</td><td>${time(task.updatedAt)}</td></tr>`;
+        const pageSize = Number(data.pageSize) || 20;
+        const total = Number.isFinite(Number(data.total)) ? Number(data.total) : data.tasks.length;
+        const totalPages = Math.max(1, Number.isFinite(Number(data.totalPages)) ? Number(data.totalPages) : Math.ceil(total / pageSize));
+        const atFirst = data.page <= 1;
+        const atLast = !data.hasMore && data.page >= totalPages;
         return `<h3>编程任务</h3><div class="table-container"><table class="data-table compact-table">
             <thead><tr><th>任务与详情</th><th>状态</th><th>工作树</th><th>测试退出码</th><th>独立审查</th><th>任务验收</th><th>更新时间</th></tr></thead>
             <tbody>${data.tasks.map(title).join('') || `<tr><td colspan="7">${offline ? '任务记录暂不可用，请重试同步。' : '本页暂无可查看的项目任务。'}</td></tr>`}</tbody></table></div>
-            <div class="workspace-pagination">${button('prev', '上一页', data.page <= 1)}第 ${data.page} 页${button('next', '下一页', !data.hasMore)}</div>`;
+            <div class="workspace-pagination">${button('first', '首页', atFirst)}${button('prev', '上一页', atFirst)}<span class="workspace-pagination-info">第 ${data.page} / ${totalPages} 页（共 ${total} 条，每页 ${pageSize} 条）</span>${button('next', '下一页', atLast)}${button('last', '末页', atLast)}</div>`;
     }
     function renderTasks(state, focus = true) {
         const container = state.view.querySelector('[data-task-view]');
@@ -162,6 +167,12 @@
             if (key === 'vscode' || key === 'cursor') return await bridge().workspaceProjectAction({ ...scope(state, name), action: 'editor', mode: 'tree', editor: key });
             if (['pause', 'resume', 'cancel', 'steer'].includes(key)) return await control(state, key);
             if (key === 'sync') await bridge().syncLocalMcpConnector();
+            if (key === 'first') state.page = 1;
+            if (key === 'last') {
+                const pageSize = Number(state.data?.pageSize) || 20;
+                const total = Number.isFinite(Number(state.data?.total)) ? Number(state.data.total) : state.data?.tasks?.length || 0;
+                state.page = Math.max(1, Number.isFinite(Number(state.data?.totalPages)) ? Number(state.data.totalPages) : Math.ceil(total / pageSize));
+            }
             if (key === 'next' || key === 'prev') state.page += key === 'next' ? 1 : -1;
             await refresh(state, { runId: state.task?.id });
         } catch (error) { if (valid(state)) showToast(error.message || '操作失败，请重试。', 'error'); }
@@ -198,12 +209,11 @@
             if (latest.grants.local_workspace?.activationId !== activationId) return fail('项目已切换，请刷新。');
             Object.assign(state, { data, offline, project, activationId, task: runId && data.tasks.find(t => t.id === runId), single: !!runId });
             PivotSafeHtml.setHtml(view, `<div class="code-workspace-page">
-                <div class="cw-toolbar"><strong>${esc(project?.label || '尚未启用项目')}</strong><span>本机已登记 ${registry.projects.length} / 64</span>
+                <div class="cw-toolbar"><strong class="cw-toolbar-title">${esc(project?.label || '未选择项目')}</strong><span>本机已登记 ${registry.projects.length} / 64</span>
                 <span>${project ? project.treeCount + ' 棵工作树' : '可登记已有仓库或新建工程'}</span>
                 ${button('sync', '同步设备')}${button('reload', '刷新状态')}</div>
                 <section class="code-workspace-manager" aria-label="项目管理">${api('mcp.projects').render(registry, esc)}</section>
-                <p role="status" class="cw-notice">${offline ? '设备未同步、任务无权访问或服务不可用。请先同步设备再刷新。'
-                    : '通过「新建项目对话」输入 /task @workspace 和开发要求。审批在原对话处理。'}</p>
+                ${offline ? '<p role="status" class="cw-notice">设备未同步、任务无权访问或服务不可用。请先同步设备再刷新。</p>' : ''}
                 <section data-task-view aria-label="项目任务"></section></div>`);
             const manager = view.querySelector('.code-workspace-manager');
             api('mcp.projects').bind(manager, registry, async (type, input) => {
