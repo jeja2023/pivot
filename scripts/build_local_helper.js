@@ -14,7 +14,7 @@ async function main(){
     const output=path.join(root,'dist-local-helper','build-'+Date.now());
     const config={appId:'com.pivot.localhelper',productName:'Pivot Local Helper',asar:true,electronVersion:require('electron/package.json').version,electronDist:path.dirname(require('electron')),directories:{output},files:['desktop/**','server/**','client/**','package.json'],win:{target:['nsis'],executableName:'PivotLocalHelper',...signing.build.win,...(unsigned?{signExecutable:false}:{})},nsis:{oneClick:false,perMachine:false,allowToChangeInstallationDirectory:true,createDesktopShortcut:true,runAfterFinish:false,artifactName:unsigned?'PivotLocalHelper-Dev-Setup-${version}.${ext}':'PivotLocalHelper-Setup-${version}.${ext}'}};
     const configFile=path.join(stage,'electron-builder.json');fs.writeFileSync(configFile,JSON.stringify(config,null,2));
-    const args=[path.join(root,'node_modules/electron-builder/cli.js'),'--projectDir',stage,'--config',configFile,'--win','--x64'];
+    const args=['--require',path.join(root,'scripts','electron_builder_json_guard.js'),path.join(root,'node_modules/electron-builder/cli.js'),'--projectDir',stage,'--config',configFile,'--win','--x64'];
     if(process.argv.includes('--dir'))args.push('--dir');
     const result=cp.spawnSync(process.execPath,args,{cwd:root,stdio:'inherit',windowsHide:true,env:{...process.env,CSC_IDENTITY_AUTO_DISCOVERY:'false'}});
     if(result.error)throw result.error;if(result.status!==0)throw new Error('独立助手打包失败。');
