@@ -225,6 +225,11 @@
 .code-workspace-page .table-container {
     overflow: auto;
 }
+.code-workspace-page > [data-task-view] .table-container {
+    min-height: 608px; /* 固定 15 行高度，保持分页控件位置不变 */
+    overflow-x: auto;
+    overflow-y: visible;
+}
 .code-workspace-page .data-table {
     width: 100%;
     min-width: 760px;
