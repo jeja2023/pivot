@@ -270,6 +270,37 @@ test('只有任务所有者能看到模型排队提示，状态读取不包含�
     }
 });
 
+test('新旧工作区事件展示受控失败原因，未知错误不回显本机诊断', () => {
+    const { failureStage, resultStage } = require('../server/services/tool-chain-status');
+    for (const [errorCode, pattern] of [['LOCAL_WORKSPACE_OUTPUT_LIMIT', /2 MiB/], ['LOCAL_WORKSPACE_FILE_TYPE_DENIED', /UTF-8/]]) {
+        for (const chain of [failureStage({}), failureStage({ code: errorCode })]) {
+            const result = presentTaskEvent({ event_type: 'tool.failed', payload: { tool: 'mcp.0.workspace.read', errorCode, chain, errorMessage: '敏感路径' } });
+            assert.match(result.detail, pattern);
+            assert.doesNotMatch(result.detail, /敏感路径/);
+            assert.equal(result.chain.reasonCode, errorCode);
+        }
+    }
+    const unknown = presentTaskEvent({ event_type: 'tool.failed', payload: { errorCode: 'LOCAL_WORKSPACE_UNKNOWN', errorMessage: '敏感路径' } });
+    assert.equal(unknown.detail, failureStage({}).message);
+    assert.equal(resultStage({ structuredContent: { action: 'workspace.git_diff', truncated: true } }).status, 'partial');
+});
+
+test('分批预览在时间线标记为部分差异，不与下一次完整差异合并', async () => {
+    const value = await fixture();
+    try {
+        for (const truncated of [true, false]) {
+            const task = { tool_name: 'workspace.git_diff', user_id: value.user.id, attempt_count: 1, id: crypto.randomUUID() };
+            const input = { runId: value.runId, workspaceTurnRevision: 1, path: '.' };
+            const result = { action: task.tool_name, truncated, preview: { shown: 2, total: 3 } };
+            await transaction(trx => require('../server/services/workspace-progress').recordReceipt(trx, task, input, result));
+        }
+        const { events } = await getChatTaskFeed(value.runId, value.user);
+        assert.deepEqual(events.map(row => row.status), ['partial', 'completed']);
+        assert.notEqual(events[0].groupId, events[1].groupId);
+        assert.match(events[0].note, /分批预览 2\/3 个文件/);
+    } finally { await value.cleanup(); }
+});
+
 test('复测编号按本轮真实命令和数据库选项持久化，跨页不依赖本地计数', async () => {
     const value = await fixture();
     try {

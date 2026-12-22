@@ -68,7 +68,7 @@
                     : stage === 'material' ? items[0].operation : group.title;
             const ordinal = items[0].commandAttempt;
             const attemptBadge = ordinal ? `<span class="workspace-stage-badge">同一命令第 ${esc(ordinal)} 次</span>` : '';
-            const statusText = status === 'failed' ? '未通过' : status === 'uncertain' ? '结果待核对'
+            const statusText = status === 'failed' ? '未通过' : status === 'uncertain' ? '结果待核对' : status === 'partial' ? '部分预览'
                 : stage === 'test' ? '通过' : '';
             const statusBadge = statusText ? `<span class="workspace-stage-status" data-status="${esc(status)}">${esc(statusText)}</span>` : '';
             const totalMs = items.reduce((sum, item) => sum + (Number(item.durationMs) > 0 ? Number(item.durationMs) : 0), 0);
@@ -105,7 +105,7 @@
         const visible = expanded ? result : result.filter((_, index) => {
             const item = list[index];
             return item.boundary?.kind === 'control' || item.items && state.disclosures?.has(item.id)
-                || !state.run.terminal && (index >= result.length - 2 || ['uncertain','failed'].includes(item.status));
+                || !state.run.terminal && (index >= result.length - 2 || ['uncertain','failed','partial'].includes(item.status));
         });
         if (!visible.length) return '';
         return `<section class="workspace-stages" aria-label="编程进度">` +

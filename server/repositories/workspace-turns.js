@@ -126,7 +126,9 @@ async function unresolved(userId, sessionId, binding, db = { queryOne }) {
 }
 
 async function receipts(userId, sessionId, binding, activationId, runId = '', db = { query }, tool = '') {
-    return db.query(`SELECT t.id, t.updated_at, t.tool_name, t.state, t.input_json->'args' AS args, t.input_json->'postgres' AS postgres, t.input_json->>'path' AS path,
+    return db.query(`SELECT t.id, t.updated_at, t.tool_name, t.state, t.failure_code,
+        t.tool_name = 'workspace.git_diff' AND t.result_json->>'truncated' = 'true' AS partial_diff,
+        t.input_json->'args' AS args, t.input_json->'postgres' AS postgres, t.input_json->>'path' AS path,
         t.input_json->>'command' AS command, COALESCE(t.result_json->>'worktreeName', t.input_json->>'worktreeName') AS tree,
         t.result_json->'changed' AS changed, t.result_json->'result'->'exitCode' AS exit_code,
         t.result_json->'result'->'diagnostic'->>'hint' AS hint,
@@ -136,6 +138,30 @@ async function receipts(userId, sessionId, binding, activationId, runId = '', db
             AND t.grant_type = 'local_workspace' AND t.input_json->>'workspaceActivationId' = ? AND (? = '' OR r.id = ?)
             AND (? = '' OR t.tool_name = ?)
         ORDER BY t.created_at DESC, t.id DESC LIMIT 24`, [userId, sessionId, binding, activationId, runId, runId, tool, tool]);
+}
+
+// 完成状态按整轮回执计算，不受时间线分页和最近 24 条摘要限制。重试时忽略逐次生成的标识，保留工作树、路径、行范围和命令参数。
+async function hasIncompleteOperations(userId, runId) {
+    const row = await queryOne(`SELECT EXISTS (
+        SELECT 1 FROM (
+            -- 连接器记录时间精度为秒，同秒相互矛盾的回执不能按随机编号推断已恢复。
+            SELECT RANK() OVER (PARTITION BY t.tool_name,
+                t.input_json - ARRAY['workspaceOperation','workspaceCheckpoint','automaticId','maxBytes']::text[]
+                ORDER BY t.created_at DESC, t.updated_at DESC) AS attempt,
+                t.state <> 'completed' OR t.result_json->>'action' IS DISTINCT FROM t.tool_name
+                OR (t.tool_name = 'workspace.git_diff' AND t.result_json->>'truncated' = 'true')
+                OR (t.tool_name IN ('workspace.test','workspace.install') AND (
+                    t.result_json->'result'->>'passed' IS DISTINCT FROM 'true'
+                    OR t.result_json->'result'->>'exitCode' IS DISTINCT FROM '0'
+                    OR t.result_json->'result'->>'timedOut' = 'true')) AS incomplete
+            FROM agent_runs r JOIN agent_local_connector_tasks t ON t.user_id=r.user_id AND t.input_json->>'runId'=r.id
+            WHERE r.user_id=? AND r.id=? AND r.deleted_at IS NULL AND r.status='completed'
+                AND t.grant_type='local_workspace' AND t.device_id=r.metadata->'workspaceTarget'->>'deviceId'
+                AND t.input_json->>'workspaceProjectId'=r.metadata->'workspaceTarget'->>'projectId'
+                AND t.input_json->>'workspaceActivationId'=r.metadata->'workspaceTarget'->>'activationId'
+        ) operations WHERE attempt=1 AND incomplete
+    ) AS incomplete`, [userId, runId]);
+    return row.incomplete;
 }
 
 async function source(userId, sessionId, binding, activationId, runId = '', db = { queryOne }, originId = '') {
@@ -171,4 +197,4 @@ async function source(userId, sessionId, binding, activationId, runId = '', db =
     [activationId, activationId, userId, sessionId, binding, activationId, originId, originId, originId, runId, runId]);
 }
 
-module.exports = { source, transaction, session, active, record, previous, recent, creationReceipt, receipts, unresolved, previousStage, commandAttempt, queueMaterials, dismissPending, priorDevelopment };
+module.exports = { source, transaction, session, active, record, previous, recent, creationReceipt, receipts, hasIncompleteOperations, unresolved, previousStage, commandAttempt, queueMaterials, dismissPending, priorDevelopment };

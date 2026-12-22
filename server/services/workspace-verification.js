@@ -63,7 +63,7 @@ function verifyWorkspaceChecks(observations, runId, target = null) {
             continue;
         }
         if (action === 'workspace.git_diff') {
-            if (ok && typeof output.diff === 'string' && output.diff.trim() && /^[a-f0-9]{64}$/.test(output.sourceDigest || '')) {
+            if (ok && !output.truncated && typeof output.diff === 'string' && output.diff.trim() && /^[a-f0-9]{64}$/.test(output.sourceDigest || '')) {
                 // 人工保存后先查看新差异，再在同版复测，最后再次核对差异。单次查看不能替代修改回执。
                 if (tree.confirmed && tree.sourceDigest !== output.sourceDigest && Array.isArray(output.project?.files)
                     && output.project.files.length && (!runId || !item.sourceRunId || item.sourceRunId === runId)) {

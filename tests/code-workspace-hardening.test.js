@@ -65,6 +65,8 @@ test('verifyWorkspaceChecks 保留前置 git_diff / git_worktree_remove 状态�
     const tree2 = results.find(t => t.worktreeName === 'wt-2');
     assert.ok(tree1, '前置 git_diff 的工作树状态应被保留');
     assert.equal(tree1.diff?.digest, createHash('sha256').update(diffText).digest('hex'));
+    const partial = { ...observations[0], output: { ...observations[0].output, truncated: true } };
+    assert.equal(verifyWorkspaceChecks([...observations, partial], 'run-1').find(t => t.worktreeName === 'wt-1').diff, null);
     assert.ok(tree2, '前置 git_worktree_remove 的工作树状态应被保留');
     assert.equal(tree2.projectId, 'proj-1');
     assert.equal(tree2.passed, false);

@@ -11,14 +11,17 @@ const { excluded } = require('./workspace-check');
 const projectTextNames = new Set(['Dockerfile', '.dockerignore', '.gitignore', '.gitattributes', '.python-version',
     '.gitkeep', 'requirements.lock', 'preview-requirements.lock', 'Cargo.lock', 'Makefile', 'go.work']);
 
-function supportedWorkspaceText(relative, extensions) {
+function supportedWorkspaceText(relative, extensions, action) {
     if (excluded(relative)) return false;
+    const name = path.posix.basename(relative);
+    // 按平台锁定的 Python 依赖只允许显式读取，不扩展补丁、冲突处理和搜索的范围。
+    if (action === 'workspace.read' && /^requirements-\w[\w.-]*\.lock$/.test(name)) return true;
     return relative === '.env.example' || relative === '.githooks/pre-commit'
-        || projectTextNames.has(path.posix.basename(relative)) || extensions.has(path.extname(relative).toLowerCase());
+        || projectTextNames.has(name) || extensions.has(path.extname(relative).toLowerCase());
 }
 
-function regularWorkspaceText(root, relative, extensions) {
-    if (!supportedWorkspaceText(relative, extensions)) return false;
+function regularWorkspaceText(root, relative, extensions, action) {
+    if (!supportedWorkspaceText(relative, extensions, action)) return false;
     try {
         if (safeRelativePath(relative) !== relative) return false;
         const file = path.join(root, relative);
@@ -76,6 +79,16 @@ async function changedWorkspacePaths(root, git) {
     return (await workspaceChanges(root, git)).map(change => change.path);
 }
 
+function newFilePatch(root, relative, extensions) {
+    if (!regularWorkspaceText(root, relative, extensions)) return '';
+    const file = path.resolve(root, relative);
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || path.relative(fs.realpathSync(file), file) || stat.size > 512 * 1024) return '';
+    const content = fs.readFileSync(file, 'utf8');
+    if (content.includes('\0')) return '';
+    return createTwoFilesPatch('/dev/null', 'b/' + relative, '', content);
+}
+
 async function workspaceDiff(root, task, git, extensions) {
     if (task.base || !task.worktreeName) {
         const refs = task.base ? [task.base + '...HEAD'] : [];
@@ -89,16 +102,56 @@ async function workspaceDiff(root, task, git, extensions) {
     let diff = await git(root, ['diff', '--no-ext-diff', '--no-textconv', task.baseline || 'HEAD', '--']);
     // Git 默认不展示新建的未跟踪文件，补充受支持文本的预览，不改变暂存区。
     for (const relative of await untrackedFiles(root, git)) {
-        if (!regularWorkspaceText(root, relative, extensions)) continue;
-        const file = path.resolve(root, relative);
-        const stat = fs.lstatSync(file);
-        if (!stat.isFile() || path.relative(fs.realpathSync(file), file) || stat.size > 512 * 1024) continue;
-        const content = fs.readFileSync(file, 'utf8');
-        if (content.includes('\0')) continue;
-        diff += createTwoFilesPatch('/dev/null', 'b/' + relative, '', content);
+        diff += newFilePatch(root, relative, extensions);
         if (Buffer.byteLength(diff) > 2 * 1024 * 1024) throw workspaceError('差异过大，请分批检查修改。', 'LOCAL_WORKSPACE_OUTPUT_LIMIT', 413);
     }
     return diff;
+}
+
+// 仅用于查看。交付、合并和推送仍调用严格的 workspaceDiff，不能使用分批结果生成版本证明。
+async function previewLargeDiff(root, task, git, extensions, check) {
+    const managed = task.worktreeName && !task.base;
+    const refs = task.base ? [task.base + '...HEAD'] : managed ? [task.baseline || 'HEAD'] : [];
+    const options = ['diff', '--no-ext-diff', '--no-textconv', '--no-renames'];
+    check();
+    const stats = await git(root, [...options, '--numstat', '-z', ...refs, '--']);
+    const files = stats.split('\0').filter(Boolean).map(line => {
+        const [added, deleted, ...parts] = line.split('\t');
+        return { path: parts.join('\t'), added, deleted };
+    });
+    if (managed) {
+        for (const file of await untrackedFiles(root, git)) files.push({ path: file, untracked: true });
+    }
+    if (files.some(file => !file.path || excluded(file.path))) {
+        throw workspaceError('差异包含受保护文件，请先在本机核对。', 'LOCAL_WORKSPACE_DIFF_PROTECTED', 403);
+    }
+    // 限制 Git 子进程数量和送入规划上下文的文本，避免一个大文件耗尽其余文件的预览空间。
+    const batch = files.slice(0, 40);
+    const limit = Math.floor(32768 / Math.max(batch.length, 1));
+    let diff = '', shown = 0;
+    for (const file of batch) {
+        check();
+        let patch, prefix;
+        try {
+            patch = file.untracked ? newFilePatch(root, file.path, extensions)
+                : await git(root, ['--literal-pathspecs', ...options, ...refs, '--', file.path], {
+                    onOutputLimit: text => { prefix = text.slice(0, limit); }
+                });
+        } catch (error) {
+            if (error.code !== 'LOCAL_WORKSPACE_OUTPUT_LIMIT') throw error;
+            patch = prefix;
+        }
+        if (!patch) {
+            file.omitted = true;
+            continue;
+        }
+        shown++;
+        file.truncated = Boolean(prefix) || patch.length > limit;
+        diff += file.truncated ? patch.slice(0, limit).replace(/[\uD800-\uDBFF]$/, '') + '\n…\n' : patch;
+    }
+    check();
+    return { truncated: true, preview: { total: files.length, shown, files: batch }, diff,
+        warning: '差异超过安全上限，已按文件分批预览 ' + shown + '/' + files.length + ' 个文件。请按路径核对未展示的内容，预览不能用于交付核验。' };
 }
 
 // 只取受控 Git 基线的普通文件，不切换分支、不写索引，也不执行仓库检出过滤器。
@@ -170,4 +223,4 @@ async function restoreGitFiles(root, git, env, head, excluded, target, result) {
     }
 }
 
-module.exports = { changedWorkspacePaths, restoreGitFiles, workspaceChanges, workspaceDiff, supportedWorkspaceText, regularWorkspaceText, searchWorkspace };
+module.exports = { changedWorkspacePaths, restoreGitFiles, workspaceChanges, workspaceDiff, previewLargeDiff, supportedWorkspaceText, regularWorkspaceText, searchWorkspace };

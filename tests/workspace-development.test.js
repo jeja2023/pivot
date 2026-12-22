@@ -284,6 +284,22 @@ test('大仓库在隔离分支读取分层规范，修改、新建、改名和�
     await assert.rejects(run('restore_snapshot', { ...snapshot, targetName }), { code: 'AGENT_WORKSPACE_RECOVERY_RESTORE_TARGET_EXISTS' });
 });
 
+test('隔离工作树的多份新文件合计超限时提供分批预览，不生成交付摘要', async t => {
+    const { start, tree, run } = fixture(t);
+    await start();
+    for (let i = 0; i < 5; i++) {
+        fs.writeFileSync(path.join(tree, '新增' + i + '.txt'), ('内容' + i + '\n').repeat(60000));
+    }
+    const result = await run('git_diff');
+    assert.equal(result.sourceDigest, null);
+    assert.equal(result.truncated, true);
+    assert.equal(result.preview.shown, 5);
+    assert.match(result.diff, /内容4/);
+    assert.match(result.warning, /不能用于交付核验/);
+    fs.writeFileSync(path.join(tree, 'config.json'), '{}');
+    await assert.rejects(run('git_diff'), { code: 'LOCAL_WORKSPACE_DIFF_PROTECTED' });
+});
+
 test('受控工作树支持部署脚本与根配置模板，保护私人设置并完整登记新文件差异', async t => {
     const { start, run, root } = fixture(t);
     await start();

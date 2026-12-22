@@ -88,7 +88,7 @@ test('数据分析历史记录默认分页参数与空数据处理', () => {
     const { app, box, pager, getLastPaginationOptions } = createHistoryPaginationHarness();
 
     assert.equal(app.state.historyPage, 1);
-    assert.equal(app.state.historyPageSize, 10);
+    assert.equal(app.state.historyPageSize, 15);
 
     app.state.artifacts = [];
     app.renderHistory();
@@ -123,8 +123,8 @@ test('数据分析历史记录不超过一页时不展示分页控件', () => {
 test('数据分析历史记录超过一页时切片渲染，且操作按钮索引正确映射回原始条目', () => {
     const { app, box, pager, getLastPaginationOptions } = createHistoryPaginationHarness();
 
-    // 生成 25 条历史记录
-    app.state.artifacts = Array.from({ length: 25 }, (_, i) => ({
+    // 生成 35 条历史记录（覆盖 3 页，每页 15 条）
+    app.state.artifacts = Array.from({ length: 35 }, (_, i) => ({
         type: 'chart',
         title: `分析条目_${i + 1}`,
         createdAt: `2026-09-04 10:${String(i).padStart(2, '0')}:00`,
@@ -135,44 +135,44 @@ test('数据分析历史记录超过一页时切片渲染，且操作按钮索�
     app.state.historyPage = 1;
     app.renderHistory();
 
-    // 应该只展示第 1 至第 10 条
+    // 应该只展示第 1 至第 15 条
     assert.match(box.innerHTML, /分析条目_1</);
-    assert.match(box.innerHTML, /分析条目_10</);
-    assert.doesNotMatch(box.innerHTML, /分析条目_11</);
+    assert.match(box.innerHTML, /分析条目_15</);
+    assert.doesNotMatch(box.innerHTML, /分析条目_16</);
     // 第一条序号为 1，按钮索引映射为 0
     assert.match(box.innerHTML, /<td class="col-history-index text-center data-analysis-row-index">1<\/td>/);
     assert.match(box.innerHTML, /data-data-analysis-history="0"/);
-    // 第十条序号为 10，按钮索引映射为 9
-    assert.match(box.innerHTML, /<td class="col-history-index text-center data-analysis-row-index">10<\/td>/);
-    assert.match(box.innerHTML, /data-data-analysis-history="9"/);
+    // 第十五条序号为 15，按钮索引映射为 14
+    assert.match(box.innerHTML, /<td class="col-history-index text-center data-analysis-row-index">15<\/td>/);
+    assert.match(box.innerHTML, /data-data-analysis-history="14"/);
 
     // 分页器状态验证
     let pagination = getLastPaginationOptions();
-    assert.equal(pagination.total, 25);
+    assert.equal(pagination.total, 35);
     assert.equal(pagination.page, 1);
-    assert.equal(pagination.limit, 10);
-    assert.match(pager.innerHTML, /第 1 \/ 3 页（共 25 条，每页 10 条）/);
+    assert.equal(pagination.limit, 15);
+    assert.match(pager.innerHTML, /第 1 \/ 3 页（共 35 条，每页 15 条）/);
 
     // 模拟分页切换至第 2 页
     pagination.onPageChange(2);
     assert.equal(app.state.historyPage, 2);
 
-    // 第 2 页展示第 11 至第 20 条
-    assert.doesNotMatch(box.innerHTML, /分析条目_10</);
-    assert.match(box.innerHTML, /分析条目_11</);
-    assert.match(box.innerHTML, /分析条目_20</);
-    assert.doesNotMatch(box.innerHTML, /分析条目_21</);
+    // 第 2 页展示第 16 至第 30 条
+    assert.doesNotMatch(box.innerHTML, /分析条目_15</);
+    assert.match(box.innerHTML, /分析条目_16</);
+    assert.match(box.innerHTML, /分析条目_30</);
+    assert.doesNotMatch(box.innerHTML, /分析条目_31</);
 
-    // 第 11 条序号为 11，按钮索引依然精准映射至原始数组 index 10
-    assert.match(box.innerHTML, /<td class="col-history-index text-center data-analysis-row-index">11<\/td>/);
-    assert.match(box.innerHTML, /data-data-analysis-history="10"/);
+    // 第 16 条序号为 16，按钮索引依然精准映射至原始数组 index 15
+    assert.match(box.innerHTML, /<td class="col-history-index text-center data-analysis-row-index">16<\/td>/);
+    assert.match(box.innerHTML, /data-data-analysis-history="15"/);
 
     // 再次切换至第 3 页
     pagination = getLastPaginationOptions();
     pagination.onPageChange(3);
     assert.equal(app.state.historyPage, 3);
-    assert.match(box.innerHTML, /分析条目_21</);
-    assert.match(box.innerHTML, /分析条目_25</);
-    assert.match(box.innerHTML, /<td class="col-history-index text-center data-analysis-row-index">25<\/td>/);
-    assert.match(box.innerHTML, /data-data-analysis-history="24"/);
+    assert.match(box.innerHTML, /分析条目_31</);
+    assert.match(box.innerHTML, /分析条目_35</);
+    assert.match(box.innerHTML, /<td class="col-history-index text-center data-analysis-row-index">35<\/td>/);
+    assert.match(box.innerHTML, /data-data-analysis-history="34"/);
 });

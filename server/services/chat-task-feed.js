@@ -97,10 +97,15 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
         includeActive && highWater > 0 && row.has_tool_events ? store.listActiveTaskOperations(runId, user.id, highWater) : [],
         ['ocr', 'pdf-tools'].includes(row.chat_application) ? require('./chat-document-apps').listChatDocumentJobs(runId, user.id) : []
     ]);
-    let workspaceProgress, workspaceAction, turnChanges, workspaceTiming;
+    let workspaceProgress, workspaceAction, turnChanges, workspaceTiming, workspaceIncomplete = false;
     if (row.workspace_turn) {
-        const items = await require('../repositories/workspace-turns').receipts(user.id, row.session_id, row.workspace_project_binding, row.workspace_activation, runId);
-        const { row: source, view } = await require('./workspace-actions').state(user.id, row.session_id, row.workspace_project_binding, row.workspace_activation, runId);
+        const turns = require('../repositories/workspace-turns');
+        const [items, { row: source, view }, incomplete] = await Promise.all([
+            turns.receipts(user.id, row.session_id, row.workspace_project_binding, row.workspace_activation, runId),
+            require('./workspace-actions').state(user.id, row.session_id, row.workspace_project_binding, row.workspace_activation, runId),
+            status === 'completed' && turns.hasIncompleteOperations(user.id, runId)
+        ]);
+        workspaceIncomplete = incomplete;
         workspaceAction = view;
         const duration = value => value == null || !Number.isFinite(Number(value)) ? null : Math.max(0, Math.round(Number(value)));
         workspaceTiming = {
@@ -109,7 +114,10 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
         };
         turnChanges = require('./workspace-progress').changeSummary(source?.changes, runId);
         workspaceProgress = require('./workspace-turns').summarizeReceipts(items).slice(0, 6);
-        if (status === 'completed') verification.label = row.workspace_turn.check ? '本轮检查完成，交付前需复核版本和讨论'
+        if (workspaceIncomplete) {
+            verification.status = 'partial';
+            verification.label = '已答复，部分检查未完成';
+        } else if (status === 'completed') verification.label = row.workspace_turn.check ? '本轮检查完成，交付前需复核版本和讨论'
             : row.workspace_turn.mode === 'plan' ? '已提供计划，本轮只读' : '已答复，本轮只读';
     }
     const forward = normalized.after !== undefined;
@@ -123,7 +131,7 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
         version: 1,
         progress: require('./agent-round-progress').buildRunProgress(row),
         run: {
-            ...(row.workspace_turn ? { workspaceMode: row.workspace_turn.mode, workspaceProgress, workspaceAction, turnChanges, workspaceTiming, workspaceSource: row.workspace_turn.sourceRunId,
+            ...(row.workspace_turn ? { workspaceMode: row.workspace_turn.mode, workspaceIncomplete, workspaceProgress, workspaceAction, turnChanges, workspaceTiming, workspaceSource: row.workspace_turn.sourceRunId,
                 workspaceImages: row.workspace_turn.attachments?.filter(ref => ref.image).map(ref => ref.id) } : {}),
             modelQueueMessage: TERMINAL.has(status) || WAITING.has(status) ? '' : require('./model-request-monitor').taskQueueMessage(user, row.id),
             id: String(row.id), run_mode: row.run_mode || 'standard', session_id: row.session_id || null, conversationTaskId: row.conversation_task_id || String(row.id),
@@ -132,7 +140,7 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
                 && parseObject(row.verification_report || row.legacy_verification).semanticVerification?.verifier === 'blender_receipts'
                 && ['cube', 'sphere', 'cylinder'].includes(row.modeling_shape) ? { modelingScene: true } : {}),
             title: safeTaskText(taskDisplayTitle(row.title), 160), status, ...(recovery ? { recovery } : {}),
-            statusText: recovery?.label || (status === 'completed' && applicationJobs.length
+            statusText: recovery?.label || (workspaceIncomplete ? verification.label : status === 'completed' && applicationJobs.length
                 ? '已提交应用处理' : STATUS_LABELS[status] || '正在确认任务状态'),
             final_answer: recovery && status === 'awaiting_commit' ? '' : sanitizeUserVisibleText(row.final_answer || ''), error_message: safeTaskText(row.error_message, 500),
             created_at: row.created_at, updated_at: row.updated_at, started_at: row.started_at, completed_at: row.completed_at,

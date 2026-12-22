@@ -317,6 +317,10 @@ test('双协议长上下文保留版本缺口与约束，不改变原始证据�
     assert.match(messages[1].content, /node_test/);
     assert.match(messages[1].content, /版本已变化/);
     assert.equal(copy, JSON.stringify(list));
+    list.push({ tool: 'mcp.0.workspace.git_diff', output: { action: 'workspace.git_diff', worktreeName: 'stars', truncated: true } });
+    const partial = protectContext([{ role: 'system', content: '系统要求' }], { metadata }, list, { max_input_tokens: 16000 });
+    assert.match(partial[1].content, /差异仅部分预览/);
+    assert.doesNotMatch(partial[1].content, /版本已变化/);
 });
 
 test('首次建树后保留同树文件摘要，补丁后不再提示复用旧摘要', () => {

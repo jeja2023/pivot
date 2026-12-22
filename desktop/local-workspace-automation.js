@@ -15,7 +15,7 @@ const { excluded, inspectWorkspaceChecks, runWorkspaceCheck, workspaceSourceDige
 const { applyWorkspaceEdits, readWorkspaceFile } = require('./workspace-edits');
 const { workspaceInstructions, projectMemory } = require('./workspace-instructions');
 const { withWorkspaceLock, projectPlan, projectState, conflictDetails, resolveConflict, commitWorkspace, mergeReviewed } = require('./workspace-project-state');
-const { changedWorkspacePaths, restoreGitFiles, workspaceDiff, supportedWorkspaceText, regularWorkspaceText, searchWorkspace } = require('./workspace-git-files');
+const { changedWorkspacePaths, restoreGitFiles, workspaceDiff, previewLargeDiff, supportedWorkspaceText, regularWorkspaceText, searchWorkspace } = require('./workspace-git-files');
 const { createWorkspaceRecoverySnapshot, restoreWorkspaceRecoverySnapshot, snapshotRoot } = require('./workspace-recovery-snapshot');
 const {
     clearWorkspaceSemanticIndexCache,
@@ -95,7 +95,7 @@ function resolvePath(root, relative = '.', { forWrite = false } = {}) {
     return path.join(resolvedExisting, path.relative(existing, target));
 }
 
-function runProcess(command, args, { cwd, timeoutMs = 30000, env = process.env, checkout = false } = {}) {
+function runProcess(command, args, { cwd, timeoutMs = 30000, env = process.env, checkout = false, onOutputLimit } = {}) {
     return new Promise((resolve, reject) => {
         const child = spawn(command, args, { cwd, env, shell: false, windowsHide: true,
             detached: checkout && process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
@@ -123,6 +123,8 @@ function runProcess(command, args, { cwd, timeoutMs = 30000, env = process.env, 
             if (settled) return;
             settled = true;
             clearTimeout(timer);
+            // 仅单文件预览保留已接收的标准输出片段。超限仍中止并报错，诊断输出不进入差异。
+            if (error?.code === 'LOCAL_WORKSPACE_OUTPUT_LIMIT') onOutputLimit?.(result.stdout);
             error ? reject(error) : resolve(result);
         };
         const append = (list, chunk) => {
@@ -248,7 +250,7 @@ async function runLocalWorkspaceTask(options = {}) {
 async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, assertAuthorization, recheckOperation, onManagedWorktreeCreated, onManagedWorktreeRemoved, primaryRoot, task, record }) {
     const root = task.worktreeName ? resolveManagedWorktree(primaryRoot, grant, task.worktreeName) : primaryRoot;
     function ensureTextFile(filePath) {
-        if (!supportedWorkspaceText(path.relative(root, filePath).split(path.sep).join('/'), SAFE_TEXT_EXTENSIONS)) {
+        if (!supportedWorkspaceText(path.relative(root, filePath).split(path.sep).join('/'), SAFE_TEXT_EXTENSIONS, task.action)) {
             throw workspaceAutomationError('当前工作区仅允许读取或修改受支持的文本代码文件。', 'LOCAL_WORKSPACE_FILE_TYPE_DENIED', 403);
         }
     }
@@ -288,7 +290,7 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
     if (task.action === 'workspace.read') {
         const file = resolvePath(root, task.path);
         ensureTextFile(file);
-        if (!regularWorkspaceText(root, task.path, SAFE_TEXT_EXTENSIONS)) throw workspaceAutomationError('请读取工作树内的普通文本文件。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
+        if (!regularWorkspaceText(root, task.path, SAFE_TEXT_EXTENSIONS, task.action)) throw workspaceAutomationError('请读取工作树内的普通文本文件。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
         return { ...readWorkspaceFile(file, task), instructions: workspaceInstructions(root, task.path, resolvePath, { summary: true }) };
     }
     if (task.action === 'workspace.search') {
@@ -392,7 +394,19 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
         if (project?.changes.some(change => excluded(change.path))) {
             throw workspaceAutomationError('存在未纳入检查的受保护文件，请先在本机核对工作树。', 'LOCAL_WORKSPACE_DIFF_PROTECTED', 403);
         }
-        const diff = await workspaceDiff(root, { ...task, baseline: project?.baseline }, runGit, SAFE_TEXT_EXTENSIONS);
+        const request = { ...task, baseline: project?.baseline };
+        let diff;
+        try {
+            diff = await workspaceDiff(root, request, runGit, SAFE_TEXT_EXTENSIONS);
+        } catch (error) {
+            if (error.code !== 'LOCAL_WORKSPACE_OUTPUT_LIMIT') throw error;
+            const preview = await previewLargeDiff(root, request, runGit, SAFE_TEXT_EXTENSIONS, () => {
+                signal?.throwIfAborted();
+                assertAuthorization?.();
+            });
+            return { action: task.action, ...preview, sourceDigest: null, workspace: await workspaceSummary(root),
+                worktreeName: task.worktreeName || null, ...(project ? { project } : {}), ...(history ? { undoEpoch: history.epoch() } : {}) };
+        }
         const incomplete = project?.changes.some(change => !['A', 'M', 'D'].includes(change.status)
             || !supportedWorkspaceText(change.path, SAFE_TEXT_EXTENSIONS)
             || change.untracked && fs.lstatSync(resolvePath(root, change.path)).size > MAX_READ_BYTES);

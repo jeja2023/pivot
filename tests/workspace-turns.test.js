@@ -95,6 +95,53 @@ async function registerProject(user, sessionId) {
     return { project, deviceId, refresh, sign: text => crypto.sign(null, Buffer.from(text), privateKey).toString('base64') };
 }
 
+test('编程答复跨页保留未完成检查，只有同范围的后续完整回执才能恢复', async t => {
+    const fixture = createChatFixture({ prefix: 'workspace_partial', upstreamUrl: 'http://127.0.0.1:1/v1' });
+    t.after(() => fixture.cleanup());
+    const { user, sessionId } = fixture;
+    const { project, deviceId } = await registerProject(user, sessionId);
+    const target = { deviceId, projectId: project.projectId, activationId: project.activationId };
+    const runId = crypto.randomUUID();
+    const metadata = { workspaceTarget: target, workspaceTurn: { mode: 'ask', version: 1 }, taskVerification: { outcomeStatus: 'verified' } };
+    await execute(`INSERT INTO agent_runs (id, user_id, session_id, workspace_project_binding, status, goal, metadata, final_answer)
+        VALUES (?,?,?,?,'completed','检查代码',?,'已答复')`, [runId, user.id, sessionId, deviceId + ':' + project.projectId, JSON.stringify(metadata)]);
+    const feed = () => require('../server/services/chat-task-feed').getChatTaskFeed(runId, user, { limit: 1 });
+    let order = 0;
+    async function save(action, params, result = {}) {
+        const input = { runId, action, workspaceProjectId: project.projectId, workspaceActivationId: project.activationId,
+            workspaceOperation: crypto.randomUUID(), workspaceCheckpoint: crypto.randomUUID(), workspaceTurnRevision: 1, ...params };
+        await execute(`INSERT INTO agent_local_connector_tasks
+            (id, tenant_id, user_id, device_id, grant_type, tool_name, state, input_digest, input_json, result_json, created_at, expires_at)
+            VALUES (?,1,?,?,'local_workspace',?,?,?,?::jsonb,?::jsonb,NOW() + ? * INTERVAL '1 second',NOW()+INTERVAL '1 hour')`,
+        [input.workspaceOperation, user.id, deviceId, action, result ? 'completed' : 'failed', 'a'.repeat(64), JSON.stringify(input),
+            JSON.stringify(result && { action, ...result }), ++order]);
+    }
+    const file = { path: 'docker/requirements-sm75.lock' };
+    await save('workspace.read', file, null);
+    await save('workspace.read', { ...file, worktreeName: 'other' });
+    await save('workspace.read', { ...file, startLine: 1, endLine: 2 });
+    for (let i = 0; i < 25; i++) await save('workspace.read', { path: i + '.js' });
+    const first = await feed();
+    assert.equal(first.run.status, 'completed');
+    assert.equal(first.run.statusText, '已答复，部分检查未完成');
+    assert.equal(first.verification.status, 'partial');
+    await save('workspace.read', { ...file, maxBytes: 524288 });
+    assert.equal((await feed()).verification.label, '已答复，本轮只读');
+    await save('workspace.git_diff', {}, { truncated: true });
+    await save('workspace.git_diff', { base: 'main' });
+    assert.ok((await feed()).run.workspaceIncomplete);
+    await save('workspace.git_diff', {}, { diff: '完整差异' });
+    assert.equal((await feed()).run.workspaceIncomplete, false);
+    const check = { worktreeName: 'main-test', command: 'node_test', args: ['a.test.js'] };
+    await save('workspace.test', check, { result: { exitCode: 1, passed: false } });
+    assert.ok((await feed()).run.workspaceIncomplete);
+    await save('workspace.test', check, { result: { exitCode: 0, passed: true } });
+    assert.equal((await feed()).verification.status, 'verified');
+    await execute(`UPDATE agent_local_connector_tasks SET created_at=NOW(), updated_at=NOW()
+        WHERE user_id=? AND input_json->>'runId'=? AND tool_name='workspace.test'`, [user.id, runId]);
+    assert.ok((await feed()).run.workspaceIncomplete);
+});
+
 test('项目发送在隔离库原子去重、续接补充，两种协议均能直接答复且不触发通用核验', async t => {
     const saved = { AGENT_NATIVE_TOOL_CALLS: process.env.AGENT_NATIVE_TOOL_CALLS, AGENT_STREAMING_TOOLS: process.env.AGENT_STREAMING_TOOLS };
     const calls = [];

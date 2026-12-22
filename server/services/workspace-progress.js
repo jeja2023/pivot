@@ -25,6 +25,12 @@ function notes(stage, result, input, status) {
         const rules = Array.isArray(result.instructions) && result.instructions.map(rule => safeTaskText(rule?.path, 120)).filter(Boolean).slice(0, 3);
         if (rules?.length) return '已核对项目规范 ' + rules.join('、') + '。';
     }
+    if (stage === 'review' && result.truncated) {
+        const { shown, total } = result.preview || {};
+        const count = Number.isSafeInteger(shown) && Number.isSafeInteger(total) && shown >= 0 && shown <= total
+            ? ' ' + shown + '/' + total + ' 个文件' : '';
+        return '差异超过安全上限，已按文件分批预览' + count + '。请核对未展示的内容，预览不能用于交付核验。';
+    }
     if (stage === 'review' && Array.isArray(result.project?.changes)) return '已核对累计差异，涉及 ' + result.project.changes.length + ' 个路径。' +
         (result.sourceDigest ? '' : '当前版本尚未确认。');
     if (stage === 'test' && status === 'completed') return '本次 ' + input.command + ' 测试通过，仍需核对差异和独立审查。';
@@ -68,7 +74,7 @@ async function recordReceipt(trx, task, input, result) {
     const exit = checking && Number.isInteger(command?.exitCode) ? command.exitCode : null;
     const confirmed = command?.version === 2 && command.command === input.command && command.postgres === input.postgres
         && JSON.stringify(command.args) === JSON.stringify(input.args) && /^[a-f0-9]{64}$/.test(command.sourceDigest);
-    const status = !checking ? 'completed' : exit === null ? 'uncertain'
+    const status = stage === 'review' && result.truncated ? 'partial' : !checking ? 'completed' : exit === null ? 'uncertain'
         : command.passed !== true || exit !== 0 || command.timedOut ? 'failed' : confirmed ? 'completed' : 'uncertain';
     const operation = checking ? [input.command, ...input.args || [], input.postgres && '独立数据库'].filter(Boolean).join(' ')
         : files.length ? files.join('、') : input.path !== '.' ? input.path : name;

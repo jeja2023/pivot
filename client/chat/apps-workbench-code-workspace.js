@@ -251,8 +251,9 @@
     async function click(state, node) {
         if (!valid(state) || state.busy) return;
         state.busy = true;
-        node.disabled = true;
         const key = node.dataset.cw, name = node.closest('[data-tree]')?.dataset.tree;
+        // 模态框打开前禁用触发按钮会使浏览器丢失关闭后应恢复的焦点。
+        if (key !== 'authorizations') node.disabled = true;
         try {
             if (key === 'detail' && state.data.tasks[Number(node.dataset.task)]?.mode) {
                 return await refresh(state, { runId: state.data.tasks[Number(node.dataset.task)].id });

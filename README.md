@@ -1,6 +1,6 @@
 # Pivot（智枢）
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.9.33-%2310b981)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.9.34-%2310b981)
 ![授权](https://img.shields.io/badge/%E6%8E%88%E6%9D%83-%E5%85%A8%E6%A0%88%E7%89%88-blue)
 ![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169e1)
@@ -15,7 +15,7 @@ Pivot 是面向企业内网和离线环境的办公与业务自动化平台。�
 
 [使用帮助](使用帮助.md) · [正式架构方案](docs/design/分层混合架构.md) · [发展路线图](docs/roadmap.md) · [本地快速启动](#本地快速启动) · [生产部署与升级](#生产部署与升级docker--离线内网) · [离线部署手册](docs/生产环境离线部署.md) · [更新日志](CHANGELOG.md)
 
-**当前版本** v0.9.33（源码） · [本版更新](CHANGELOG.md#编程执行记录排版优化项目读取范围确认记忆与多轮任务挂载修复) · [升级与回退](docs/生产环境离线部署.md#v0932-升级与回退)
+**当前版本** v0.9.34（源码） · [本版更新](CHANGELOG.md#编程任务失败提示与大差异分批预览) · [升级与回退](docs/生产环境离线部署.md#v0934-升级与回退)
 
 ## 智能体执行与交付
 

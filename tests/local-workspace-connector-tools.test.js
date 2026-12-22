@@ -100,6 +100,69 @@ test('全仓搜索覆盖隐藏项目模板并排除凭据、硬链接和其他�
     await assert.rejects(run('workspace.git_diff', {}), { code: 'LOCAL_WORKSPACE_DIFF_PROTECTED' });
 });
 
+test('按平台命名的 Python 锁文件只可显式读取，仍校验路径、链接、内容和大小', async t => {
+    const root = createWorkspace();
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const run = (toolName, input) => runLocalWorkspaceTask({ toolName, input, grant: { path: root } });
+    const file = 'docker/requirements-sm75.lock';
+    for (const name of [file, 'requirements-.lock', 'other.lock', '.ssh/requirements-cpu.lock', 'requirements-cuda12.1-x64.lock']) {
+        fs.mkdirSync(path.dirname(path.join(root, name)), { recursive: true });
+        fs.writeFileSync(path.join(root, name), '依赖甲\n依赖乙\n');
+    }
+    const read = (path, options) => run('workspace.read', { path, ...options });
+    assert.equal((await read(file, { startLine: 2, endLine: 2 })).content, '依赖乙\n');
+    assert.match((await read('requirements-cuda12.1-x64.lock')).digest, /^[a-f0-9]{64}$/);
+    for (const name of ['requirements-.lock', 'other.lock', '.ssh/requirements-cpu.lock']) {
+        await assert.rejects(read(name), { code: 'LOCAL_WORKSPACE_FILE_TYPE_DENIED' });
+    }
+    await assert.rejects(read(file, { maxBytes: 2 }), { code: 'LOCAL_WORKSPACE_FILE_TOO_LARGE' });
+    await assert.rejects(run('workspace.patch', { changes: [{ path: file, content: '修改' }] }), { code: 'LOCAL_WORKSPACE_FILE_TYPE_DENIED' });
+    assert.deepEqual((await run('workspace.search', { query: '依赖甲' })).matches, []);
+    fs.writeFileSync(path.join(root, file), Buffer.from([0xff, 0]));
+    await assert.rejects(read(file), { code: 'LOCAL_WORKSPACE_FILE_TYPE_DENIED' });
+    fs.linkSync(path.join(root, 'sample.js'), path.join(root, 'requirements-link.lock'));
+    await assert.rejects(read('requirements-link.lock'), { code: 'LOCAL_WORKSPACE_PATH_DENIED' });
+});
+
+test('超过 2 MiB 的 Git 差异按文件分批预览，保留基线和保护规则，完整差异仍严格限长', async t => {
+    const root = createWorkspace();
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const { runGit, SAFE_TEXT_EXTENSIONS } = require('../desktop/local-workspace-automation');
+    const { workspaceDiff } = require('../desktop/workspace-git-files');
+    const run = (input = {}) => runLocalWorkspaceTask({ toolName: 'workspace.git_diff', input, grant: { path: root } });
+    const base = (await runGit(root, ['rev-parse', 'HEAD'])).trim();
+    for (const name of ['sample.js', 'sample.py']) {
+        fs.writeFileSync(path.join(root, name), (name + ' 实测行\n').repeat(80000));
+    }
+    await assert.rejects(workspaceDiff(root, {}, runGit, SAFE_TEXT_EXTENSIONS), { code: 'LOCAL_WORKSPACE_OUTPUT_LIMIT' });
+    const preview = await run();
+    assert.equal(preview.truncated, true);
+    assert.equal(preview.sourceDigest, null);
+    assert.equal(preview.preview.shown, 2);
+    assert.ok(preview.preview.files.every(file => file.truncated));
+    assert.ok(Buffer.byteLength(preview.diff) < 128 * 1024);
+    for (const file of ['sample.js', 'sample.py']) assert.ok(preview.diff.includes(file + ' 实测行'));
+    await runGit(root, ['commit', '-am', '大差异']);
+    fs.appendFileSync(path.join(root, 'sample.js'), '尚未提交\n');
+    const branch = await run({ base });
+    assert.equal(branch.truncated, true);
+    assert.equal(branch.preview.shown, 2);
+    assert.doesNotMatch(branch.diff, /尚未提交/);
+    const normal = await run();
+    assert.match(normal.diff, /尚未提交/);
+    assert.ok(!normal.truncated);
+    fs.appendFileSync(path.join(root, 'sample.js'), '单文件超限\n'.repeat(160000));
+    const single = await run();
+    assert.equal(single.preview.shown, 1);
+    assert.ok(single.preview.files[0].truncated);
+    assert.match(single.diff, /单文件超限/);
+    assert.ok(Buffer.byteLength(single.diff) < 128 * 1024);
+    fs.writeFileSync(path.join(root, 'config.json'), '{}');
+    await runGit(root, ['add', '-f', 'config.json']);
+    fs.writeFileSync(path.join(root, 'config.json'), '禁止\n'.repeat(400000));
+    await assert.rejects(run(), { code: 'LOCAL_WORKSPACE_DIFF_PROTECTED' });
+});
+
 test('中文工作区中的文件可读写、搜索、定位定义并以原名显示 Git 状态和差异', async () => {
     const root = createWorkspace('pivot-中文工作区-');
     const dir = '源码/业务 模块';

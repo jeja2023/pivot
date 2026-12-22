@@ -1230,7 +1230,7 @@ body.dark-mode .agent-run-metadata-grid > div > strong,
 .workspace-stage-group[data-status="failed"] .workspace-stage-dot {
     background: var(--danger);
 }
-.workspace-stage-group[data-status="uncertain"] .workspace-stage-dot {
+.workspace-stage-group:is([data-status="uncertain"], [data-status="partial"]) .workspace-stage-dot {
     background: var(--warning);
 }
 .workspace-stage-group[data-status="running"] .workspace-stage-dot,
@@ -1276,7 +1276,7 @@ body.dark-mode .agent-run-metadata-grid > div > strong,
     background: color-mix(in srgb, var(--danger) 11%, var(--surface));
     color: var(--danger);
 }
-.workspace-stage-status[data-status="uncertain"] {
+.workspace-stage-status:is([data-status="uncertain"], [data-status="partial"]) {
     background: color-mix(in srgb, var(--warning) 13%, var(--surface));
     color: color-mix(in srgb, var(--warning) 60%, var(--text-main));
 }
@@ -1338,7 +1338,7 @@ body.dark-mode .agent-run-metadata-grid > div > strong,
 .workspace-stage-item[data-status="failed"] .workspace-stage-item-dot {
     background: var(--danger);
 }
-.workspace-stage-item[data-status="uncertain"] .workspace-stage-item-dot {
+.workspace-stage-item:is([data-status="uncertain"], [data-status="partial"]) .workspace-stage-item-dot {
     background: var(--warning);
 }
 .workspace-stage-item[data-status="running"] .workspace-stage-item-dot,
@@ -1430,7 +1430,7 @@ body.dark-mode .agent-run-metadata-grid > div > strong,
     font-size: 0.76rem;
 }
 .workspace-stages [data-status="failed"] > summary .workspace-stage-title { color: var(--danger); }
-.workspace-stages [data-status="uncertain"] > summary .workspace-stage-title { color: color-mix(in srgb, var(--warning) 60%, var(--text-main)); }
+.workspace-stages :is([data-status="uncertain"], [data-status="partial"]) > summary .workspace-stage-title { color: color-mix(in srgb, var(--warning) 60%, var(--text-main)); }
 .workspace-turn-files > strong {
     font-size: 0.78rem;
     color: var(--text-main);

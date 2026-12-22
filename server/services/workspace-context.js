@@ -8,6 +8,7 @@ function fact(item) {
     if (!result?.action?.startsWith?.('workspace.') || item.error || item.output?.isError) return null;
     const check = result.result;
     return { action: result.action, tree: result.worktreeName || item.input?.worktreeName,
+        ...(result.action === 'workspace.git_diff' && result.truncated ? { partial: true } : {}),
         path: result.path || item.input?.path, digest: result.digest, startLine: result.startLine, endLine: result.endLine, version: result.sourceDigest || check?.sourceDigest,
         files: Array.isArray(result.changed) ? result.changed.slice(0,64).map(f => f?.path) : undefined, ref: item.resumedFromCheckpointId || item.step,
         ...(check?.command ? { command: check.command, args: check.args, postgres: check.postgres, exitCode: check.exitCode,
@@ -81,8 +82,9 @@ function planningBrief(metadata, observations) {
     const current = diff?.version || version;
     const gaps = [...required.values()].filter(({ item }) => !current || !item.passed || (item.version || item.sourceDigest) !== current)
         .map(({ command, item }) => ({ ...command, hint: item.hint || item.kind }));
-    const external = diff && version && diff.version !== version;
-    const next = !scope.check ? '本轮保持只读' : external ? '版本已变化，重读相关文件并核对人工改动，重新复测，不可覆盖人工修改'
+    const external = diff && !diff.partial && version && diff.version !== version;
+    const next = diff?.partial ? '差异仅部分预览，按路径核对相关文件并说明缺口，不可视为同版完整差异'
+        : !scope.check ? '本轮保持只读' : external ? '版本已变化，重读相关文件并核对人工改动，重新复测，不可覆盖人工修改'
         : scope.write && tree && !version && !scope.confirmedSource
             ? '已选定工作树。先在该树读取目标文件，再使用最新摘要修改，避免重复创建和重复调查。'
         : gaps.length ? '先核对诊断并补齐缺失检查，已确认补丁不要重放'
@@ -91,7 +93,7 @@ function planningBrief(metadata, observations) {
         constraints: metadata.taskContract?.constraints, tree, version, current, gaps, next,
         scope: { mode: scope.mode, write: scope.write, check: scope.check, testsOnly: scope.testsOnly, testSubject: scope.testSubject,
             allowedPaths: scope.allowedPaths, deniedPaths: scope.deniedPaths },
-        ...(scope.write && reads.size && !external ? { latestReads: [...reads.values()].slice(-8),
+        ...(scope.write && reads.size && !external && !diff?.partial ? { latestReads: [...reads.values()].slice(-8),
             editHint: '仅在目标需要且已读原文时调用 mcp.0.workspace.patch。input 包含 worktreeName 和 changes 数组。局部替换的每项提供 op=replace、path、expectedDigest、oldText、newText。文件变化需重读。' } : {}),
         changed: [...new Set([...(saved?.changed || []), ...facts.filter(o => o.tree === tree).flatMap(o => o.files || [])])].slice(-64) };
 }

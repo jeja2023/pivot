@@ -162,10 +162,10 @@ test('完整桌面端登记、项目会话、工作树差异、讨论、重载�
         await page.setViewportSize({ width: 1280, height: 800 });
         await view.locator('[data-cw="back-projects"]').click();
         await view.locator('[data-cw="forget-project"]').click();
-        await expect(view.locator('[data-project-action="new"]')).toHaveCount(0, { timeout: 20000 });
+        await expect(view.locator('[data-cw="forget-project"]')).toHaveCount(0, { timeout: 20000 });
         expect(fs.existsSync(path.join(tree, 'index.js'))).toBeTruthy();
-        await page.locator('#apps-back-btn').click();
-        await page.locator('[data-workspace-authorizations]').click();
+        const manage = view.getByRole('button', { name: '管理限时授权' });
+        await manage.click();
         const history = page.getByRole('dialog', { name: '管理限时授权' });
         await expect(history).toBeVisible();
         await history.getByRole('button', { name: '紧急停用全站限时授权' }).click();
@@ -173,7 +173,8 @@ test('完整桌面端登记、项目会话、工作树差异、讨论、重载�
         await expect(history.getByRole('button', { name: '紧急停用全站限时授权' })).toBeVisible();
         await page.keyboard.press('Escape');
         await expect(history).toHaveCount(0);
-        await expect(page.locator('[data-workspace-authorizations]')).toBeFocused();
+        await expect(manage).toBeFocused();
+        await page.locator('#apps-back-btn').click();
         await page.locator('[data-app-toggle="code-workspace"]').click();
         try {
             await expect(page.locator('[data-app-id="code-workspace"]')).toBeDisabled();

@@ -145,7 +145,7 @@ function presentTaskEvent(row) {
             groupId: safeTaskText(payload.groupId, 90), note: safeTaskText(payload.note, 480),
             attempt: Math.max(1, Number(payload.attempt || 1)), operationId: safeTaskText(payload.receiptId || base.id, 96), files: (Array.isArray(payload.files) ? payload.files : []).map(p => safeTaskText(p, 240)),
             operation: safeTaskText(payload.operation, 600), detail: [exit, safeTaskText(payload.hint, 220)].filter(Boolean).join(' · '),
-            status: ['failed','uncertain'].includes(payload.status) ? payload.status : 'completed',
+            status: ['failed','uncertain','partial'].includes(payload.status) ? payload.status : 'completed',
             durationMs: Number.isFinite(payload.durationMs) ? Math.max(0, payload.durationMs) : null,
             location: ['test','install'].includes(stage) ? '本机断网容器' : stage === 'material' ? '服务器' : '我的电脑' };
     }
@@ -155,13 +155,17 @@ function presentTaskEvent(row) {
         const statuses = { 'tool.requested': 'preparing', 'tool.started': 'running', 'tool.completed': 'completed',
             'tool.replayed': 'reused', 'transaction.effect_staged': 'staged', 'tool.denied': 'denied', 'sandbox.denied': 'denied', 'transaction.denied': 'denied' };
         const attempt = Math.max(1, Number(payload.attempt || 1));
+        // 旧事件仍保留原错误码。只从受控文案表恢复原因，避免直接展示设备返回的路径或诊断。
+        const chain = type === 'tool.failed' && payload.errorCode?.startsWith?.('LOCAL_WORKSPACE_')
+            && (!payload.chain || payload.chain.reasonCode === 'TOOL_EXECUTION_FAILED')
+            ? require('./tool-chain-status').failureStage({ code: payload.errorCode }) : payload.chain;
         return { ...base, kind: 'tool', operationId: `${String(payload.operationKey || payload.traceOperationId || base.id)}:attempt:${attempt}`, attempt,
             title: tool !== 'terminal.runtime' && /[\u3400-\u9fff]/.test(String(payload.toolTitle || '')) ? safeTaskText(payload.toolTitle, 80) : toolLabel(tool, { action: payload.action }),
             location: executionLocation(tool, parseObject(payload.executionPlan)),
             status: payload.outcomeMayBeUncertain ? 'uncertain' : statuses[type] || 'failed', durationMs: Math.max(0, Number(payload.durationMs || 0)),
-            chain: payload.chain ? { stage: safeTaskText(payload.chain.stage, 40), status: safeTaskText(payload.chain.status, 40), reasonCode: safeTaskText(payload.chain.reasonCode, 100) } : undefined,
+            chain: chain ? { stage: safeTaskText(chain.stage, 40), status: safeTaskText(chain.status, 40), reasonCode: safeTaskText(chain.reasonCode, 100) } : undefined,
             detail: payload.outcomeMayBeUncertain ? '操作结果尚未确认，请核实后再决定是否重试。'
-                : payload.chain ? safeTaskText(payload.chain.message, 240)
+                : chain ? safeTaskText(chain.message, 240)
                 : safeTaskText(payload.errorMessage || payload.resultSummary || (type === 'tool.replayed' ? '复用已完成结果，未重复执行。' : type === 'transaction.effect_staged' ? '已准备外部操作，尚未提交执行。' : '')) };
     }
     if (type.startsWith('approval.')) return { ...base, kind: 'approval',

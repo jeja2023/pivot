@@ -16,7 +16,7 @@ function evidenceForReview(tree, observations) {
             && typeof value(item)?.diff === 'string'
             && createHash('sha256').update(value(item).diff).digest('hex') === tree.diff.digest);
     const diff = value(diffItem)?.diff;
-    if (!diff || createHash('sha256').update(diff).digest('hex') !== tree.diff.digest) return null;
+    if (!diff || value(diffItem).truncated || createHash('sha256').update(diff).digest('hex') !== tree.diff.digest) return null;
     const analysis = value(last('analyze'));
     return { diff, steps: tree.steps, files: tree.files, checks: tree.checks.map(({ request, exitCode }) => ({ request, exitCode })),
         ...(analysis ? { hints: { calls: analysis.calls?.slice(0, 20), endpoints: analysis.endpoints?.slice(0, 20),
@@ -88,7 +88,7 @@ async function verifyCurrentDiff(tree, { user, run, signal }, deps) {
     const read = deps.readDiff || require('./agent-local-connector').executeConnectorTool;
     const current = await read('workspace.git_diff', { deviceId: tree.device, worktreeName: tree.worktreeName }, user,
         { workspaceRunId: run.id, signal });
-    return current?.action === 'workspace.git_diff' && current.workspaceDeviceId === tree.device &&
+    return current?.action === 'workspace.git_diff' && !current.truncated && current.workspaceDeviceId === tree.device &&
         current.workspaceProjectId === tree.projectId && current.worktreeName === tree.worktreeName &&
         current.workspaceActivationId === tree.checks[0]?.activationId && current.sourceDigest === tree.diff.sourceDigest &&
         (current.undoEpoch || '') === (tree.diff.undoEpoch || '') && current.workspace?.head === tree.diff.head && current.project?.primaryHead === tree.diff.primaryHead &&

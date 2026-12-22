@@ -1,6 +1,10 @@
 'use strict';
 
 const FAILURES = Object.freeze({
+    LOCAL_WORKSPACE_OUTPUT_LIMIT: ['execution', 'failed', '工作区命令输出超过 2 MiB 安全上限，请缩小检查范围或分批查看。'],
+    LOCAL_WORKSPACE_FILE_TYPE_DENIED: ['input', 'blocked', '工作区仅支持允许的 UTF-8 文本文件，请核对文件名、类型和编码。'],
+    LOCAL_WORKSPACE_FILE_TOO_LARGE: ['input', 'failed', '文件或选定内容超过大小上限，请按行分段读取或拆分文件。'],
+    LOCAL_WORKSPACE_DIFF_PROTECTED: ['authorization', 'blocked', '差异包含受保护的文件，请在本机核对。'],
     KNOWLEDGE_SCOPE_DENIED: ['knowledge', 'blocked', '所选资料不可用或不在任务范围内，请重新选择。'],
     KNOWLEDGE_RETRIEVAL_UNAVAILABLE: ['knowledge', 'failed', '资料检索服务暂不可用，请稍后重试。'],
     KNOWLEDGE_SOURCE_UNAVAILABLE: ['knowledge', 'blocked', '资料来源已变化或不可访问，请重新选择资料并运行检索。'],
@@ -31,6 +35,9 @@ function failureStage(error = {}) {
 
 function resultStage(output) {
     const value = output?.structuredContent || output;
+    if (value?.action === 'workspace.git_diff' && value.truncated) {
+        return { stage: 'execution', status: 'partial', reasonCode: 'WORKSPACE_DIFF_PARTIAL', message: '差异过大，已按文件分批预览，请核对未展示的内容。' };
+    }
     if (['workspace.test', 'workspace.install'].includes(value?.action) && value.result?.version === 2 && value.result.passed === false) {
         return { stage: 'execution', status: 'failed', reasonCode: 'WORKSPACE_CHECK_FAILED', message: '工作区检查未通过，请查看诊断和复测结果。' };
     }

@@ -355,7 +355,7 @@
             || Boolean(state.run.error_message && ['partial', 'error', 'failed', 'cancelled'].includes(state.run.status));
         const waitingAction = ['needs_input', 'approval_required', 'waiting_approval', 'awaiting_approval', 'awaiting_commit'].includes(state.run.status)
             || Boolean(state.approval);
-        const completedCleanly = state.run.status === 'completed' && !hasError && !waitingAction;
+        const completedCleanly = state.run.status === 'completed' && !hasError && !waitingAction && !state.run.workspaceIncomplete;
         const previousProcess = panel.querySelector('.chat-task-process');
         if (previousProcess && previousProcess.open !== entry.renderedExpanded) state.expanded = previousProcess.open;
         const expanded = state.expanded === true;
@@ -365,12 +365,13 @@
         const unavailable = state.connection === 'forbidden';
         const summary = connectionProblem || unavailable ? model().summary(state) : '';
         const tone = connectionProblem ? 'warning' : ['error', 'failed'].includes(state.run.status) ? 'error'
-            : completedCleanly ? 'complete' : ['partial', 'completed_with_errors', 'needs_input'].includes(state.run.status) ? 'warning'
+            : completedCleanly ? 'complete' : state.run.workspaceIncomplete || ['partial', 'completed_with_errors', 'needs_input'].includes(state.run.status) ? 'warning'
                 : state.run.status === 'cancelled' ? 'cancelled' : 'active';
         panel.dataset.tone = tone;
         panel.dataset.taskCompleted = completedCleanly ? 'true' : 'false';
         const verification = state.verification;
-        const showVerification = !unavailable && verification && ((terminal && state.run.status !== 'cancelled')
+        const showVerification = !unavailable && verification && (!state.run.workspaceIncomplete || verification.missing?.length)
+            && ((terminal && state.run.status !== 'cancelled')
             || ['awaiting_commit', 'needs_input'].includes(state.run.status));
         const verificationMissingMarkup = showVerification && verification.missing?.length
             ? `<p class="chat-task-verification-missing">${verification.needsBusinessInput ? '请补充' : '待处理'}：${verification.missing.map(escape).join('；')}</p>` : '';

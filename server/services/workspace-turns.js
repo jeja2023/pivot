@@ -30,7 +30,9 @@ function summarizeReceipts(rows) {
         const action = ({ inspect: '核对规范', search: '搜索', read: '读取', git_status: '分支状态', git_diff: '查看差异',
             patch: '修改', test: '测试', install: '依赖预检', git_worktree: '创建工作树', symbols: '查找符号',
             definition: '查找定义', references: '查找引用', analyze: '分析关联', git_conflicts: '查看冲突' })[tool] || tool;
-        const label = { completed: '已返回', failed: '失败', pending: '等待设备', claimed: '本机执行中' }[item.state] || '待核对';
+        const label = item.partial_diff ? '差异过大，仅分批预览' : item.state === 'failed' && item.failure_code
+            ? '失败，' + require('./tool-chain-status').failureStage({ code: item.failure_code }).message
+            : { completed: '已返回', failed: '失败', pending: '等待设备', claimed: '本机执行中' }[item.state] || '待核对';
         const changed = item.changed || item.changes;
         const files = Array.isArray(changed) ? changed.slice(0, 10).map(file => file?.path).filter(Boolean) : [];
         return redactDiagnostic([action, item.tree, item.path !== '.' ? item.path : '', files.join('、'), item.command, Array.isArray(item.args) && item.args.join(' '), item.postgres && '独立数据库', label,

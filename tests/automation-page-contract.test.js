@@ -689,7 +689,7 @@ test('数据分析历史记录数据表格具备全局统一分页控件与行�
 
     // 1. context.js 具备历史记录分页状态
     assert.match(contextJs, /historyPage:\s*1/);
-    assert.match(contextJs, /historyPageSize:\s*10/);
+    assert.match(contextJs, /historyPageSize:\s*15/);
 
     // 2. view.js 中包含规范的历史表格包裹层与全局统一分页控件槽位
     assert.match(viewJs, /class="table-container workspace-table-wrap data-analysis-history-table-wrap"/);
