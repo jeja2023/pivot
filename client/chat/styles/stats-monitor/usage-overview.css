@@ -568,7 +568,10 @@
 #tab-content-ops :is(.ops-stat, circle, #ops-models li):nth-child(1) { --series: var(--primary); }
 #tab-content-ops :is(.ops-stat, circle, #ops-models li):nth-child(2) { --series: var(--chart-blue); }
 #tab-content-ops :is(.ops-stat, circle, #ops-models li):nth-child(3) { --series: var(--warning); }
-#tab-content-ops :is(.ops-stat, circle, #ops-models li):nth-child(4) { --series: color-mix(in srgb, var(--chart-blue), var(--success)); }
+#tab-content-ops :is(.ops-stat, circle, #ops-models li):nth-child(4) { --series: var(--chart-blue); }
+@supports (color: color-mix(in srgb, red, blue)) {
+    #tab-content-ops :is(.ops-stat, circle, #ops-models li):nth-child(4) { --series: color-mix(in srgb, var(--chart-blue), var(--success)); }
+}
 #tab-content-ops :is(circle, #ops-models li):nth-child(5) { --series: var(--text-muted); }
 
 /* 累计数据紧凑单行网格 */

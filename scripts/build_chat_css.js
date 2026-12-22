@@ -109,38 +109,46 @@ function resolveColorMixFallback(prop, inner) {
 }
 
 function replaceColorMixCalls(prop, value) {
-    let result = '';
-    let i = 0;
+    let current = value;
     let changed = false;
-    while (i < value.length) {
-        const idx = value.indexOf('color-mix(', i);
-        if (idx === -1) {
-            result += value.slice(i);
-            break;
+    // 循环展开嵌套 color-mix()，避免外层替换后仍残留旧内核无法解析的内层调用。
+    for (let pass = 0; pass < 6 && current.includes('color-mix('); pass++) {
+        let result = '';
+        let i = 0;
+        let passChanged = false;
+        while (i < current.length) {
+            const idx = current.indexOf('color-mix(', i);
+            if (idx === -1) {
+                result += current.slice(i);
+                break;
+            }
+            result += current.slice(i, idx);
+            let depth = 1;
+            let j = idx + 'color-mix('.length;
+            while (j < current.length && depth > 0) {
+                if (current[j] === '(') depth++;
+                else if (current[j] === ')') depth--;
+                j++;
+            }
+            if (depth !== 0) {
+                result += current.slice(idx);
+                break;
+            }
+            const inner = current.slice(idx + 'color-mix('.length, j - 1);
+            const fallback = resolveColorMixFallback(prop, inner);
+            if (fallback) {
+                result += fallback;
+                passChanged = true;
+                changed = true;
+            } else {
+                result += current.slice(idx, j);
+            }
+            i = j;
         }
-        result += value.slice(i, idx);
-        let depth = 1;
-        let j = idx + 'color-mix('.length;
-        while (j < value.length && depth > 0) {
-            if (value[j] === '(') depth++;
-            else if (value[j] === ')') depth--;
-            j++;
-        }
-        if (depth !== 0) {
-            result += value.slice(idx);
-            break;
-        }
-        const inner = value.slice(idx + 'color-mix('.length, j - 1);
-        const fallback = resolveColorMixFallback(prop, inner);
-        if (fallback) {
-            result += fallback;
-            changed = true;
-        } else {
-            result += value.slice(idx, j);
-        }
-        i = j;
+        if (!passChanged) break;
+        current = result;
     }
-    return changed ? result : null;
+    return changed ? current : null;
 }
 
 // 为旧版浏览器（如 Chromium < 111 / 内网常见浏览器）自动补齐 color-mix() 前置回退声明，
