@@ -363,6 +363,8 @@
 
         const targetSessionId = String(options.sessionId || draft.sessionId || '');
         if (targetSessionId && String(window.Pivot.legacy.currentSessionId || '') !== targetSessionId) return;
+        // 挂载实时任务消息前先退出虚拟列表窗口，避免后续重排把新追加的消息节点直接移除。
+        window.Pivot.moduleApi('chat.messageVirtualizer')?.prepareForLiveAppend?.();
         const modelName = draft.modelId || draft.plan?.budget?.modelId || document.getElementById('selected-model-name')?.innerText || '';
         const userText = String(draft.goal || draft.title || '').replace(/^@workspace\s+/i, '').trim();
         if (typeof appendMessage === 'function' && userText) {

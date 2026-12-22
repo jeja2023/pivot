@@ -2,14 +2,21 @@
 let confirmCallback = null;
 let confirmResolve = null;
 let confirmPreviousFocus = null;
-window.Pivot.legacy.showConfirm = (title, message, callback) => {
+window.Pivot.legacy.showConfirm = (title, message, callback, options = null) => {
     const container = document.getElementById('confirm-container');
     const titleEl = document.getElementById('confirm-title');
     const messageEl = document.getElementById('confirm-message');
+    const okBtn = document.getElementById('confirm-ok-btn');
     if (!container || !titleEl || !messageEl) return Promise.resolve(false);
     if (confirmResolve) confirmResolve(false);
     titleEl.innerText = title;
     messageEl.innerText = message;
+    if (okBtn) {
+        const usePrimary = options?.confirmVariant === 'primary';
+        okBtn.classList.toggle('btn-danger', !usePrimary);
+        okBtn.classList.toggle('btn-primary', usePrimary);
+        okBtn.innerText = options?.confirmText || '确定';
+    }
     confirmCallback = typeof callback === 'function' ? callback : null;
     confirmPreviousFocus = document.activeElement;
     container.classList.remove('hidden');
@@ -20,6 +27,12 @@ window.Pivot.legacy.showConfirm = (title, message, callback) => {
 };
 window.Pivot.legacy.closeConfirmModal = (confirmed = false) => {
     document.getElementById('confirm-container')?.classList.add('hidden');
+    const okBtn = document.getElementById('confirm-ok-btn');
+    if (okBtn) {
+        okBtn.classList.add('btn-danger');
+        okBtn.classList.remove('btn-primary');
+        okBtn.innerText = '确定';
+    }
     const resolve = confirmResolve;
     confirmCallback = null;
     confirmResolve = null;

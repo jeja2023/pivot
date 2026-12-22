@@ -43,7 +43,36 @@
             option.classList.toggle('is-active', active);
         }
     }
-    let context, selection, ambiguous, pending, busy, proposal, consent, expiration;
+    let context, selection, ambiguous, pending, busy, proposal, expiration;
+    const memoryConsents = new Set();
+    const consentStorageKey = account => `pivot_workspace_read_consent:${account}`;
+    const consentIdentity = (data, modelId) => JSON.stringify([data.binding || data.projectId || '', modelId || '']);
+    function hasReadConsent(data, modelId) {
+        const account = data.account;
+        const identity = consentIdentity(data, modelId);
+        const memKey = `${account}:${identity}`;
+        if (memoryConsents.has(memKey)) return true;
+        try {
+            const raw = localStorage.getItem(consentStorageKey(account));
+            const list = raw ? JSON.parse(raw) : [];
+            return Array.isArray(list) && list.includes(identity);
+        } catch (_) {
+            return false;
+        }
+    }
+    function saveReadConsent(data, modelId) {
+        const account = data.account;
+        const identity = consentIdentity(data, modelId);
+        memoryConsents.add(`${account}:${identity}`);
+        try {
+            const storageKey = consentStorageKey(account);
+            const raw = localStorage.getItem(storageKey);
+            const list = raw ? JSON.parse(raw) : [];
+            const next = Array.isArray(list) ? list.filter(item => item !== identity) : [];
+            next.push(identity);
+            localStorage.setItem(storageKey, JSON.stringify(next.slice(-100)));
+        } catch (_) { /* 存储不可用时退回当前页面内存记忆。 */ }
+    }
     const key = data => JSON.stringify([data.account, data.sessionId, data.binding, data.activationId]);
     const valid = data => context && key(context) === key(data) && legacy.currentUser?.id === data.account
         && String(legacy.currentSessionId) === data.sessionId;
@@ -51,7 +80,7 @@
         clearTimeout(expiration);
         setModeMenuOpen(false);
         panel.hidden = true;
-        context = selection = proposal = consent = busy = pending = null;
+        context = selection = proposal = busy = pending = null;
         ambiguous = false;
         setModeValue('ask');
     }
@@ -203,13 +232,13 @@
                 if (ids.length !== prepared.items.length || ids.length > 5) throw new Error('项目对话最多附带 5 个已上传附件。');
                 details.attachmentIds = ids;
             }
-            const identity = key(data) + modelId + (data.authorization?.expires || '');
-            if (consent !== identity) {
+            if (!hasReadConsent(data, modelId)) {
                 const label = model?.selectedOptions?.[0]?.textContent || '所选模型';
                 if (!await legacy.showConfirm('确认项目读取范围', '「' + data.label + '」的会话记录、规范、源码片段、差异与测试诊断可能发送给' + label +
-                    '。限时授权范围外的本机修改和检查仍需逐次确认，未提交的主目录改动不会带入新工作树。')) return;
+                    '。限时授权范围外的本机修改和检查仍需逐次确认，未提交的主目录改动不会带入新工作树。', null,
+                { confirmVariant: 'primary', confirmText: '确认并发送' })) return;
                 if (busy !== attempt || !valid(data) || !api('chat.workspaceStatus')?.ready() || (model?.value || '') !== modelId) return;
-                consent = identity;
+                saveReadConsent(data, modelId);
             }
             if ((model?.value || '') !== modelId || !valid(data) || busy !== attempt ||
                 pendingItems.some(item => !legacy.pendingAttachments.some(live => live.id === item.id))) return;
@@ -243,6 +272,7 @@
                 proposal = turn.offerImplementation ? { runId: turn.runId, mode: details.mode } : null;
                 api('chat.taskDrafts').mountInitialTaskMessage({ ...turn, goal: message, modelId }, { clearInput: false, sessionId: data.sessionId });
             } else if (!turn.replay) {
+                api('chat.messageVirtualizer')?.prepareForLiveAppend?.();
                 appendMessage('user', message);
                 appendMessage('assistant', turn.answer);
             }

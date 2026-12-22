@@ -1,3 +1,29 @@
+## [v0.9.33] - 2026-12-22
+
+### 编程执行记录排版优化、项目读取范围确认记忆与多轮任务挂载修复
+
+本版优化项目对话编程时的执行记录可读性与紧凑度，减少重复的项目读取范围确认弹窗，并修复多轮编程任务在虚拟消息列表下丢失记录卡片和授权停靠条的问题。此版本号对应源码，安装包与在线服务版本以实际构建和部署记录为准。
+
+#### 执行记录区域优化
+
+- 结构化重构 `chat.workspaceTimeline` 分组渲染：每个阶段包入 `.workspace-stage-group`，`<summary>` 统一使用 CSS 细箭头、状态圆点、尝试次数/状态胶囊与多操作总耗时右对齐提示，说明文字 `.workspace-stage-note` 缩进归属于对应分组下方。
+- 仅对文件路径与命令保留等宽字体，将「已通过受控操作检查」等中文说明改为 `.workspace-stage-item-text` 继承全局无衬线 UI 字体，避免 Windows 下中文回退到宋体。
+- 为 `.workspace-stages` 和 `.workspace-turn-files` 补齐顶部分隔线与内边距，同时提升选择器作用域至 `.chat-task-panel .workspace-stages`，显式覆盖全局 `.message-content p / li` 的外边距与 `1.7` 倍行高，将记录行高收紧至 `1.3`～`1.32`。
+
+#### 项目读取范围确认记忆
+
+- 将 `chat-workspace-turns.js` 的项目读取范围确认从内存变量改为按账号隔离的 `localStorage` 持久化（键名 `pivot_workspace_read_consent:${account}`，最多保留 100 条，存储不可用时退回内存 `Set`），粒度收窄为「项目标识 + 模型 ID」；同一账号、项目与模型下新建会话、切换会话、刷新页面或续期限时授权不再重复弹窗，切换项目或模型时重新确认。
+- 为 `window.Pivot.legacy.showConfirm` 新增可选 `options` 参数（`confirmVariant` / `confirmText`），向后兼容既有调用方；读取范围确认改为常规主色按钮「确认并发送」，关闭弹窗时自动恢复默认 `btn-danger` 与「确定」文案。
+
+#### 多轮编程任务挂载修复
+
+- 修复 `mountInitialTaskMessage()` 与 `chat-workspace-turns.js` 非 `run` 回复追加消息前未调用 `chat.messageVirtualizer.prepareForLiveAppend()` 的问题，避免虚拟列表重排把第二轮新追加的消息节点直接移除，从而导致页面看不到执行记录和授权停靠条、仅底部输入框持续显示「正在安排执行步骤 / 等待操作授权」。
+
+#### 验证范围
+
+- `npm run build:chat-css`、`node scripts/check_chat_assets.js`、`npm run check:standards:changed`、`node scripts/check_syntax.js`、`node --test tests/workspace-autonomy.test.js`（17/17 通过）及渲染冒烟测试通过。
+- 未在隔离环境运行 `tests/e2e/code-workspace.spec.js`，也未做真实浏览器刷新后的暗黑模式/窄屏截图验收。
+
 ## [v0.9.32] - 2026-12-22
 
 ### 代码开发路径确认与执行回执核对
