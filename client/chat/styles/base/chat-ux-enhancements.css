@@ -234,8 +234,13 @@
 
 /* 用户消息改为柔和浅主题色气泡，操作栏外置底部且默认悬停显示，保持气泡紧凑 */
 .message.user {
-    --user-bubble-bg: color-mix(in srgb, var(--primary) 11%, var(--surface));
+    --user-bubble-bg: var(--bg-side);
     padding-bottom: 24px;
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .message.user {
+        --user-bubble-bg: color-mix(in srgb, var(--primary) 11%, var(--surface));
+    }
 }
 
 .message.user .message-content {

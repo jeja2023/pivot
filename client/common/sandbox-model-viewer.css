@@ -697,8 +697,20 @@ canvas:active {
 }
 /* 模型选择与四档思考滑块样式已统一提升至 client/common/styles/theme.css。 */
 #model-select.app-model-combo-select {
+    height: 24px;
+    padding: 0 10px;
+    border: 0;
+    border-radius: 999px;
     background: transparent;
     background-image: none;
+    box-shadow: none;
+}
+#model-select.app-model-combo-select:hover:not(:disabled):not(:focus),
+#model-select.app-model-combo-select:focus,
+#model-select.app-model-combo-select:focus-visible {
+    border: 0;
+    outline: none;
+    box-shadow: none;
 }
 .assistant-title {
     display: inline-flex;

@@ -1720,9 +1720,9 @@ body.dark-mode .personal-kpi-card.btn-secondary:hover,
     min-height: 0;
     display: flex;
     flex-direction: column;
-    border: 1px solid color-mix(in srgb, var(--surface) 92%, transparent);
+    border: 1px solid var(--border);
     border-radius: 14px;
-    background: color-mix(in srgb, var(--surface) 78%, transparent);
+    background: color-mix(in srgb, var(--surface) 88%, transparent);
     -webkit-backdrop-filter: blur(12px) saturate(135%);
     backdrop-filter: blur(12px) saturate(135%);
     box-shadow: var(--shadow-sm), inset 0 1px 0 color-mix(in srgb, var(--surface) 90%, transparent);

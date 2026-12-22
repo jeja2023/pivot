@@ -1,3 +1,25 @@
+## [v0.9.35] - 2026-12-22
+
+### 旧版浏览器样式兼容修复、个人工作台卡片描边与 AI 建模助手模型框精简
+
+本版修复旧版浏览器下全局 `color-mix()` 语义变量失效导致的界面样式丢失问题，提升个人工作台卡片描边对比度，并去除 AI 建模助手模型切换区域的双层边框。此版本号对应源码，仅涉及网页样式，客户端与本机助手安装包无需重新打包（若需刷新内置助手构建脚本记录可参考上一提交）。
+
+#### 全局主题与旧版浏览器兼容
+
+- 在 `client/common/styles/theme.css` 中为 `:root` 和深色模式下的 `--bg-tertiary`、`--bg-hover`、`--border-subtle`、`--shadow-sm`、`--shadow-md`、`--pwa-update-shadow` 提供纯色/变量回退值，并将 `color-mix()` 覆盖包裹进 `@supports (color: color-mix(in srgb, red, blue))`，避免不支持 `color-mix()` 的旧内核浏览器（如 Chromium < 111）将自定义属性判为计算失效（IACVT）从而丢失全站多处背景、边框与阴影。
+- 为 `theme.css` 中的 `.app-model-combo:focus-within`、`.app-thinking-chip`、`.thinking-popover`、`.thinking-track`、`.thinking-dot` 补齐前置回退声明。
+- 在 `client/chat/styles/layout-refresh.css` 与 `client/chat/styles/base/chat-ux-enhancements.css` 中同步为 `--ui-primary-soft`、`--ui-focus`、`--user-bubble-bg` 补齐回退值与 `@supports` 保护。
+
+#### 个人工作台与 AI 建模助手
+
+- 将 `client/chat/styles/workspaces/personal.css` 中 `.personal-card` 边框从几乎不可见的 `92%` 白色 `color-mix()` 调整为明确的 `1px solid var(--border)`，背景不透明度提升至 `88%`，确保在浅灰底色及各类显示器下卡片边界清晰。
+- 修复 `client/common/sandbox-model-viewer.css` 中 `.form-input` / `select.form-input` 覆盖全局融合式模型选择器样式导致的双层边框问题：为 `#model-select.app-model-combo-select` 补齐 `height: 24px`、`padding: 0 10px`、`border: 0`、`border-radius: 999px`、`box-shadow: none` 及 hover/focus 状态重置。
+
+#### 验证范围
+
+- `npm run build:chat-css`、`node scripts/check_chat_assets.js`、`npm run check:standards:changed` 及 `theme.css` / `chat.shell.css` 括号配平检查通过。
+- 未连接生产环境核实实际浏览器内核与网络响应，未在旧版 Chromium 中截图复测。
+
 ## [v0.9.34] - 2026-12-22
 
 ### 编程任务失败提示与大差异分批预览

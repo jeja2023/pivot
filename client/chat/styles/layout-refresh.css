@@ -27,8 +27,15 @@ body.dark-mode,
     --ui-muted: var(--text-muted);
     --ui-line: var(--border);
     --ui-primary: var(--primary);
-    --ui-primary-soft: color-mix(in srgb, var(--primary) 16%, transparent);
-    --ui-focus: color-mix(in srgb, var(--primary) 28%, transparent);
+    --ui-primary-soft: var(--bg-tertiary);
+    --ui-focus: var(--border);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    body.dark-mode,
+    [data-theme="dark"] {
+        --ui-primary-soft: color-mix(in srgb, var(--primary) 16%, transparent);
+        --ui-focus: color-mix(in srgb, var(--primary) 28%, transparent);
+    }
 }
 
 #app {

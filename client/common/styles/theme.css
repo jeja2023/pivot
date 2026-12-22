@@ -15,13 +15,13 @@
     --surface-muted: #f1f5f9;
     --bg-subtle: #f8fafc;
     --bg-secondary: var(--bg-side);
-    --bg-tertiary: color-mix(in srgb, var(--border) 45%, var(--surface));
+    --bg-tertiary: #f1f5f9;
     --bg-card: var(--surface);
-    --bg-hover: color-mix(in srgb, var(--text-main) 6%, transparent);
+    --bg-hover: #f0f2f5;
     --text-heading: var(--text-main);
     --text-primary: var(--text-main);
     --text-secondary: var(--text-muted);
-    --border-subtle: color-mix(in srgb, var(--border) 70%, transparent);
+    --border-subtle: #edf0f3;
     --danger: #ef4444;
     --success: #10b981;
     --warning: #f59e0b;
@@ -92,19 +92,19 @@ body.light-mode {
         --msg-user: #2d333f;
         --msg-ai: #232730;
         --bg-secondary: var(--bg-side);
-        --bg-tertiary: color-mix(in srgb, var(--border) 42%, var(--surface));
+        --bg-tertiary: #2f3542;
         --bg-card: var(--surface);
-        --bg-hover: color-mix(in srgb, var(--text-main) 8%, transparent);
+        --bg-hover: #313641;
         --text-heading: var(--text-main);
         --text-primary: var(--text-main);
         --text-secondary: var(--text-muted);
-        --border-subtle: color-mix(in srgb, var(--border) 65%, transparent);
-        --shadow-sm: 0 1px 2px color-mix(in srgb, CanvasText 28%, transparent);
-        --shadow-md: 0 6px 16px -2px color-mix(in srgb, CanvasText 38%, transparent);
+        --border-subtle: #333844;
+        --shadow-sm: 0 1px 2px var(--bg-main);
+        --shadow-md: 0 6px 16px -2px var(--bg-main);
         --pwa-update-bg: var(--surface, #252932);
         --pwa-update-text: var(--text-main, #ececf1);
         --pwa-update-border: var(--border, #3a3f4b);
-        --pwa-update-shadow: 0 16px 36px color-mix(in srgb, CanvasText 42%, transparent);
+        --pwa-update-shadow: 0 16px 36px var(--bg-main);
         --scrollbar-track: var(--ui-scrollbar-track, transparent);
         --scrollbar-thumb: var(--ui-scrollbar-thumb, rgba(148, 163, 184, 0.35));
         --scrollbar-thumb-hover: var(--ui-scrollbar-thumb-hover, rgba(203, 213, 225, 0.65));
@@ -127,19 +127,19 @@ body.dark-mode {
     --msg-user: #2d333f;
     --msg-ai: #232730;
     --bg-secondary: var(--bg-side);
-    --bg-tertiary: color-mix(in srgb, var(--border) 42%, var(--surface));
+    --bg-tertiary: #2f3542;
     --bg-card: var(--surface);
-    --bg-hover: color-mix(in srgb, var(--text-main) 8%, transparent);
+    --bg-hover: #313641;
     --text-heading: var(--text-main);
     --text-primary: var(--text-main);
     --text-secondary: var(--text-muted);
-    --border-subtle: color-mix(in srgb, var(--border) 65%, transparent);
-    --shadow-sm: 0 1px 2px color-mix(in srgb, CanvasText 28%, transparent);
-    --shadow-md: 0 6px 16px -2px color-mix(in srgb, CanvasText 38%, transparent);
+    --border-subtle: #333844;
+    --shadow-sm: 0 1px 2px var(--bg-main);
+    --shadow-md: 0 6px 16px -2px var(--bg-main);
     --pwa-update-bg: var(--surface, #252932);
     --pwa-update-text: var(--text-main, #ececf1);
     --pwa-update-border: var(--border, #3a3f4b);
-    --pwa-update-shadow: 0 16px 36px color-mix(in srgb, CanvasText 42%, transparent);
+    --pwa-update-shadow: 0 16px 36px var(--bg-main);
     --scrollbar-track: var(--ui-scrollbar-track, transparent);
     --scrollbar-thumb: var(--ui-scrollbar-thumb, rgba(148, 163, 184, 0.35));
     --scrollbar-thumb-hover: var(--ui-scrollbar-thumb-hover, rgba(203, 213, 225, 0.65));
@@ -302,6 +302,7 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
 }
 .app-model-combo:focus-within {
     border-color: var(--primary);
+    box-shadow: 0 0 0 2px var(--border-subtle);
     box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 12%, transparent);
 }
 .app-model-combo-select {
@@ -340,9 +341,11 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
     font-size: 0.71rem;
     font-weight: 600;
     color: var(--primary);
+    background: var(--surface-subtle);
     background: color-mix(in srgb, var(--primary) 10%, var(--surface));
 }
 .app-thinking-chip:hover {
+    background: var(--bg-tertiary);
     background: color-mix(in srgb, var(--primary) 16%, var(--surface));
 }
 .app-thinking-chip.is-off {
@@ -365,6 +368,7 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
     background: var(--surface);
     border: 1px solid var(--border);
     border-radius: 14px;
+    box-shadow: var(--shadow-md);
     box-shadow: 0 12px 28px color-mix(in srgb, var(--text-main) 14%, transparent);
 }
 .thinking-popover[hidden] {
@@ -424,6 +428,7 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
     width: 100%;
     height: 26px;
     border-radius: 999px;
+    background: var(--border);
     background: color-mix(in srgb, var(--border) 62%, var(--surface));
     overflow: hidden;
 }
@@ -463,6 +468,7 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
     width: 5px;
     height: 5px;
     border-radius: 999px;
+    background: var(--surface);
     background: color-mix(in srgb, var(--surface) 75%, transparent);
 }
 .thinking-slider[data-effort-index="0"] .thinking-stop[data-effort-index="1"] .thinking-dot,
@@ -471,6 +477,7 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
 .thinking-slider[data-effort-index="1"] .thinking-stop[data-effort-index="2"] .thinking-dot,
 .thinking-slider[data-effort-index="1"] .thinking-stop[data-effort-index="3"] .thinking-dot,
 .thinking-slider[data-effort-index="2"] .thinking-stop[data-effort-index="3"] .thinking-dot {
+    background: var(--text-muted);
     background: color-mix(in srgb, var(--text-muted) 65%, transparent);
 }
 .thinking-stop.is-active .thinking-dot {
@@ -504,4 +511,31 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
 .thinking-scale .is-active {
     color: var(--primary);
     font-weight: 700;
+}
+
+/* 仅在支持 color-mix() 的现代浏览器中覆盖上述语义变量，避免旧版内核出现 IACVT 失效 */
+@supports (color: color-mix(in srgb, red, blue)) {
+    :root {
+        --bg-tertiary: color-mix(in srgb, var(--border) 45%, var(--surface));
+        --bg-hover: color-mix(in srgb, var(--text-main) 6%, transparent);
+        --border-subtle: color-mix(in srgb, var(--border) 70%, transparent);
+    }
+    @media (prefers-color-scheme: dark) {
+        body:not(.light-mode) {
+            --bg-tertiary: color-mix(in srgb, var(--border) 42%, var(--surface));
+            --bg-hover: color-mix(in srgb, var(--text-main) 8%, transparent);
+            --border-subtle: color-mix(in srgb, var(--border) 65%, transparent);
+            --shadow-sm: 0 1px 2px color-mix(in srgb, CanvasText 28%, transparent);
+            --shadow-md: 0 6px 16px -2px color-mix(in srgb, CanvasText 38%, transparent);
+            --pwa-update-shadow: 0 16px 36px color-mix(in srgb, CanvasText 42%, transparent);
+        }
+    }
+    body.dark-mode {
+        --bg-tertiary: color-mix(in srgb, var(--border) 42%, var(--surface));
+        --bg-hover: color-mix(in srgb, var(--text-main) 8%, transparent);
+        --border-subtle: color-mix(in srgb, var(--border) 65%, transparent);
+        --shadow-sm: 0 1px 2px color-mix(in srgb, CanvasText 28%, transparent);
+        --shadow-md: 0 6px 16px -2px color-mix(in srgb, CanvasText 38%, transparent);
+        --pwa-update-shadow: 0 16px 36px color-mix(in srgb, CanvasText 42%, transparent);
+    }
 }
