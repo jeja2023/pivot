@@ -67,7 +67,7 @@
         semanticLoadVersion: 0,
         semanticPollTimer: null,
         overviewPage: 1,
-        overviewPageSize: 10,
+        overviewPageSize: 15,
         queryPage: 1,
         queryPageSize: 10,
         previewDatasetId: '',

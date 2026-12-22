@@ -293,7 +293,6 @@
                         </span>
                     </span>
                 </button>
-                ${app.id === 'code-workspace' ? '<button type="button" class="btn-secondary" data-workspace-authorizations>管理限时授权</button>' : ''}
             </article>`;
         };
         const groups = new Map();
@@ -423,10 +422,6 @@
     document.addEventListener('click', event => {
         const toggleButton = event.target.closest('[data-app-toggle]');
         if (toggleButton) { void toggle(toggleButton.dataset.appToggle); return; }
-        if (event.target.closest('[data-workspace-authorizations]')) {
-            void window.Pivot.moduleApi('chat.workspaceGrants').open();
-            return;
-        }
         if (event.target.closest('[data-app-catalog-retry]')) { void refresh(); return; }
         const categoryBtn = event.target.closest('[data-app-category]');
         if (categoryBtn) {

@@ -280,6 +280,7 @@
             if (key === 'diff' || key === 'round') return await review(state, name, key === 'round');
             if (key === 'vscode' || key === 'cursor') return await bridge().workspaceProjectAction({ ...scope(state, name), action: 'editor', mode: 'tree', editor: key });
             if (['pause', 'resume', 'reverify', 'cancel', 'steer'].includes(key)) return await control(state, key);
+            if (key === 'authorizations') return await api('chat.workspaceGrants').open();
             if (key === 'sync') {
                 await bridge().syncLocalMcpConnector();
                 document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
@@ -400,7 +401,7 @@
                 <div class="cw-top-bar">
                     <div class="cw-toolbar">
                         ${inTasks ? `${button('back-projects', '返回项目列表')}<strong class="cw-toolbar-title">${esc(project?.label || '未选择项目')}</strong>${project ? `<span>${project.treeCount} 棵工作树</span>` : ''}` : ''}
-                        ${button('sync', '同步设备')}${button('reload', '刷新状态')}
+                        ${button('sync', '同步设备')}${button('reload', '刷新状态')}${button('authorizations', '管理限时授权')}
                     </div>
                     <section class="code-workspace-manager" aria-label="项目管理"${inTasks ? ' hidden' : ''}>${api('mcp.projects').render(registry, esc)}</section>
                 </div>

@@ -1095,7 +1095,9 @@ body.dark-mode .data-analysis-tab.active,
 /* 数据总览数据集管理表格 */
 .data-analysis-dataset-table-wrap {
     flex: 0 0 auto;
-    max-height: min(420px, 55vh);
+    min-height: 608px; /* 36px 表头 + 15 行 × 38px + 边框，保持分页控件位置稳定 */
+    max-height: none;
+    overflow-y: visible;
     margin-top: 0;
 }
 

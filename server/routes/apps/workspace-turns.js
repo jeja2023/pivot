@@ -12,9 +12,9 @@ function registerWorkspaceTurns(router, { authMiddleware, automationGuard, logAc
         if (!/^[1-9]\d{0,3}$/.test(page)) return res.status(400).json({ error: '页码无效。' });
         const policy = await grants.policy();
         const trial = policy.enabled && require('../../services/workspace-auto-authorization').eligible(req.user.id);
-        const rows = await grants.history(req.user, (Number(page) - 1) * 20);
+        const rows = await grants.history(req.user, (Number(page) - 1) * 15);
         res.set('Cache-Control', 'private, no-store').json({ canManage: isSuperAdmin(req.user), enabled: policy.enabled, trial,
-            items: rows.slice(0, 20), hasMore: rows.length > 20 });
+            items: rows.slice(0, 15), hasMore: rows.length > 15 });
     }));
     router.put(base, authMiddleware, asyncHandler(async (req, res) => {
         if (!isSuperAdmin(req.user)) return res.status(403).json({ error: '仅系统管理员可调整站点授权。' });

@@ -45,19 +45,40 @@
         async function draw() {
             const data = await request('?page=' + page);
             if (!valid()) return;
-            PivotSafeHtml.setHtml(modal, `<div class="workspace-modal-header"><strong>管理限时授权</strong><button type="button" class="btn-secondary" data-close>关闭</button></div>
+            PivotSafeHtml.setHtml(modal, `<div class="workspace-modal-header"><strong>管理限时授权</strong><button type="button" class="btn-secondary workspace-modal-close" data-close>关闭</button></div>
                 <div class="workspace-modal-body">
-                ${data.canManage ? '<button type="button" data-policy class="' + (data.enabled ? 'btn-danger' : 'btn-secondary') + '">' +
-                    (data.enabled ? '紧急停用全站限时授权' : '重新开放试用') + '</button>' : ''}
+                ${data.canManage ? '<div class="workspace-grants-toolbar"><button type="button" data-policy class="' + (data.enabled ? 'btn-danger' : 'btn-secondary') + '">' +
+                    (data.enabled ? '紧急停用全站限时授权' : '重新开放试用') + '</button></div>' : ''}
                 <p>仅列出本账号近 90 天的授权。撤销后请核对已开始操作的回执。</p>
-                <ul>${data.items.map(row => item(row, data.trial)).join('') || '<li>暂无授权记录</li>'}</ul>
-                <div class="workspace-pagination"><button type="button" class="btn-secondary" data-prev ${page === 1 ? 'disabled' : ''}>上一页</button>
-                第 ${page} 页<button type="button" class="btn-secondary" data-next ${data.hasMore ? '' : 'disabled'}>下一页</button></div></div>`);
+                <ul>${data.items.map(row => item(row, data.trial)).join('') || '<li class="workspace-grants-empty">暂无授权记录</li>'}</ul>
+                </div>
+                <div class="workspace-modal-footer"><div class="pagination workspace-pagination" data-grants-pagination></div></div>`);
+            const pager = modal.querySelector('[data-grants-pagination]');
+            if (pager) {
+                const limit = 15;
+                const approxTotal = data.hasMore ? page * limit + 1 : (page - 1) * limit + data.items.length;
+                if (typeof legacy.renderWorkspacePagination === 'function') {
+                    legacy.renderWorkspacePagination(pager, {
+                        total: approxTotal,
+                        page,
+                        limit,
+                        alwaysShow: true,
+                        onPageChange: targetPage => {
+                            if (busy || !valid() || targetPage === page) return;
+                            page = targetPage;
+                            void draw().catch(error => { if (valid()) { modal.close(); showToast(error.message, 'error'); } });
+                        }
+                    });
+                } else {
+                    PivotSafeHtml.setHtml(pager, `<button type="button" class="btn-secondary" data-prev ${page === 1 ? 'disabled' : ''}>上一页</button><span class="pagination-info">第 ${page} 页</span><button type="button" class="btn-secondary" data-next ${data.hasMore ? '' : 'disabled'}>下一页</button>`);
+                }
+            }
             modal.querySelector('[data-close]').focus();
             modal.onclick = async event => {
                 const button = event.target.closest('button');
                 if (!button || busy || !valid()) return;
                 if (button.hasAttribute('data-close')) return modal.close();
+                if (!button.dataset.revoke && !button.hasAttribute('data-policy') && !button.hasAttribute('data-prev') && !button.hasAttribute('data-next')) return;
                 busy = true;
                 try {
                     if (button.dataset.revoke) {

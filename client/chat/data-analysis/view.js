@@ -724,7 +724,7 @@
         const pager = document.getElementById('data-analysis-dataset-pagination');
         if (!body) return;
         const total = state.datasets.length;
-        const pageSize = Math.max(Number(state.overviewPageSize) || 10, 1);
+        const pageSize = Math.max(Number(state.overviewPageSize) || 15, 1);
         const pageCount = Math.max(Math.ceil(total / pageSize), 1);
         state.overviewPage = Math.min(Math.max(Number(state.overviewPage) || 1, 1), pageCount);
         if (!total) {
@@ -766,6 +766,7 @@
                 total,
                 page: state.overviewPage,
                 limit: pageSize,
+                alwaysShow: true,
                 onPageChange: targetPage => {
                     state.overviewPage = targetPage;
                     renderOverview();

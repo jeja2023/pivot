@@ -55,7 +55,7 @@ function history(user, offset) {
         (SELECT COUNT(*) FROM agent_local_connector_tasks t WHERE t.user_id=a.user_id AND t.device_id=a.device_id
             AND t.input_json->>'automaticId'=a.id AND t.state='completed') AS used
         FROM workspace_authorizations a WHERE a.user_id=? AND a.expires_at>NOW()-INTERVAL '90 days'
-        ORDER BY a.created_at DESC,a.id DESC LIMIT 21 OFFSET ?`, [user.id, offset]);
+        ORDER BY a.created_at DESC,a.id DESC LIMIT 16 OFFSET ?`, [user.id, offset]);
 }
 
 module.exports = { policy, setEnabled, synchronize, live, revoke, history };
