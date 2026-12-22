@@ -117,9 +117,10 @@ body.is-main-workspace-full .chat-container {
 .chat-project-status-inline[hidden], .chat-project-header-badge[hidden], .chat-project-status-inline select[hidden], .chat-project-status-inline button[hidden] { display:none !important; }
 .chat-project-header-badge { display:inline-flex; align-items:center; gap:6px; height:22px; max-width:260px; padding:0 9px; border-radius:999px; border:1px solid var(--border); background:var(--bg-side); color:var(--text-muted); font-size:.72rem; line-height:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:0 1 auto; }
 .chat-workspace-composer[hidden], .chat-workspace-composer [hidden] { display:none !important; }
-.chat-workspace-composer { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; max-width:100%; margin-bottom:6px; }
-.chat-workspace-composer .form-input { width:auto; max-width:min(48%, 240px); min-width:0; }
-.chat-workspace-composer [data-workspace-hint] { flex:1 1 140px; color:var(--text-muted); overflow-wrap:anywhere; }
+.chat-workspace-composer { display:flex; flex-wrap:wrap; align-items:center; gap:8px; min-width:0; width:100%; max-width:min(var(--chat-read-width, 780px), 100%); margin:0 auto 8px; }
+.chat-workspace-composer .form-input { width:auto; height:28px; min-height:28px; max-width:min(48%, 220px); min-width:0; padding:0 24px 0 10px; font-size:.76rem; line-height:1; border-radius:8px; background-color:var(--surface); }
+.chat-workspace-composer .btn-secondary, .chat-workspace-composer .btn-primary { height:28px; min-height:28px; padding:0 10px; font-size:.75rem; line-height:1; border-radius:7px; white-space:nowrap; }
+.chat-workspace-composer [data-workspace-hint] { flex:1 1 140px; font-size:.76rem; line-height:1.4; color:var(--text-muted); overflow-wrap:anywhere; }
 .input-area:has(.chat-workspace-composer:not([hidden])) .chat-scene-shortcuts { display:none; }
 @media (max-width:1100px) { .chat-project-status-inline [data-editor] { display:none; } }
 @media (max-width:720px) { .chat-workspace-composer [data-workspace-hint] { flex-basis:100%; } }
