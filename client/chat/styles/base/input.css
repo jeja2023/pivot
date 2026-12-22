@@ -18,6 +18,7 @@
     display: grid;
     grid-template-areas:
         "preview preview"
+        "workspace workspace"
         "textarea textarea"
         "actions-left actions-right";
     grid-template-columns: 1fr auto;
