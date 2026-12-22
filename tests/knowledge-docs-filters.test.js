@@ -391,6 +391,7 @@ test('批量重建失败与部分就绪联动筛选范围，超级管理员可�
             db.prepare('DELETE FROM knowledge_docs WHERE id = ?').run(docId);
         }
         db.prepare('DELETE FROM knowledge_collections WHERE id = ?').run(colAId);
+        db.prepare('DELETE FROM audit_logs WHERE user_id IN (?, ?)').run(userAId, userBId);
         db.prepare('DELETE FROM users WHERE id IN (?, ?)').run(userAId, userBId);
     }
 });
