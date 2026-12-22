@@ -88,7 +88,14 @@ async function loadVerificationEvidence(runId, user, observations = [], deps = {
                 messageType: row.message_type, observedAt: row.applied_at, fromRunId: row.from_run_id || '', payload: current.payload });
         }
         const current = persisted.splice(startIndex);
-        current.sort((left, right) => new Date(left.observedAt || 0).getTime() - new Date(right.observedAt || 0).getTime());
+        current.sort((left, right) => {
+            const timeDiff = new Date(left.observedAt || 0).getTime() - new Date(right.observedAt || 0).getTime();
+            if (timeDiff !== 0) return timeDiff;
+            const leftStep = Number.isFinite(Number(left.step)) ? Number(left.step) : null;
+            const rightStep = Number.isFinite(Number(right.step)) ? Number(right.step) : null;
+            if (leftStep !== null && rightStep !== null && leftStep !== rightStep) return leftStep - rightStep;
+            return 0;
+        });
         persisted.push(...current);
         if (persisted.length > MAX_RECORDS) throw incomplete('核验执行记录超过本次读取容量。', 'VERIFICATION_CONTEXT_LIMIT');
         ancestry.delete(id);
