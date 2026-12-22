@@ -1,6 +1,8 @@
 .code-workspace-view {
     flex: 1 1 auto;
     min-height: 0;
+    display: flex;
+    flex-direction: column;
     overflow: auto;
     padding: 16px 22px 24px;
     background: var(--bg-side);
@@ -8,7 +10,10 @@
 }
 /* 顶部项目状态与操作区（宽屏合并为一行卡片） */
 .code-workspace-page {
+    width: 100%;
     max-width: none;
+    flex: 1 0 auto;
+    min-height: 100%;
     margin: 0 auto;
     display: flex;
     flex-direction: column;
@@ -215,6 +220,9 @@
 
 /* 编程任务卡片与表格 */
 .code-workspace-page > [data-task-view] {
+    flex: 1 1 auto;
+    display: flex;
+    flex-direction: column;
     min-width: 0;
     background: var(--surface);
     border: 1px solid var(--border);
@@ -226,7 +234,7 @@
     overflow: auto;
 }
 .code-workspace-page > [data-task-view] .table-container {
-    min-height: 608px; /* 固定 15 行高度，保持分页控件位置不变 */
+    flex: 1 0 auto;
     overflow-x: auto;
     overflow-y: visible;
 }
@@ -244,10 +252,12 @@
 }
 .code-workspace-page .workspace-pagination {
     display: flex;
+    flex: 0 0 auto;
     align-items: center;
     gap: 8px;
     justify-content: center;
-    margin-top: 12px;
+    margin-top: auto;
+    padding-top: 12px;
     font-size: 0.82rem;
     color: var(--text-muted);
 }

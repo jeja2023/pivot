@@ -1092,13 +1092,23 @@ body.dark-mode .data-analysis-tab.active,
     padding: 10px;
 }
 
+#data-analysis-overview-panel:not(.hidden) {
+    display: flex;
+    flex-direction: column;
+}
+
 /* 数据总览数据集管理表格 */
 .data-analysis-dataset-table-wrap {
-    flex: 0 0 auto;
-    min-height: 608px; /* 36px 表头 + 15 行 × 38px + 边框，保持分页控件位置稳定 */
+    flex: 1 0 auto;
     max-height: none;
     overflow-y: visible;
     margin-top: 0;
+}
+
+#data-analysis-dataset-pagination {
+    flex: 0 0 auto;
+    margin-top: auto;
+    padding-top: 12px;
 }
 
 .data-analysis-dataset-table {
