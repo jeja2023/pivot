@@ -618,8 +618,8 @@
         if (active) return active;
         return list.findLast(entry => {
             const status = String(entry.state?.run?.status || '');
-            return ['partial', 'needs_input', 'error', 'failed', 'awaiting_commit'].includes(status)
-                || entry.state?.connection === 'unavailable';
+            return ['needs_input', 'awaiting_commit'].includes(status)
+                || (!api.isTerminal(status) && entry.state?.connection === 'unavailable');
         }) || null;
     }
 

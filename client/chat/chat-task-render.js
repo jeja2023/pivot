@@ -33,7 +33,6 @@
     }
 
     const dockedApprovals = new Map();
-    const dismissedControlDockKeys = new Set();
     let lastDockHtml = '';
     let lastControlDockHtml = '';
 
@@ -56,16 +55,9 @@
         const { state } = entry;
         const status = state.run.status;
         const terminal = model().isTerminal(status);
-        const dockKey = `${entry.runId}:${status}`;
-        if (terminal && dismissedControlDockKeys.has(dockKey)) {
-            clearControlDock();
-            return true;
-        }
-        const resumable = ['partial', 'needs_input', 'error', 'failed'].includes(status);
-        const canRetryDirect = !state.run.workspaceMode && Boolean(state.sessionId)
-            && ['error', 'failed', 'completed_with_errors', 'partial'].includes(status);
+        const resumable = status === 'needs_input';
         const hasApproval = Boolean(state.approval) && !terminal;
-        const showBar = !hasApproval && (resumable || status === 'awaiting_commit' || state.connection === 'unavailable');
+        const showBar = !hasApproval && !terminal && (resumable || status === 'awaiting_commit' || state.connection === 'unavailable');
         if (!showBar) {
             clearControlDock();
             return true;
@@ -74,11 +66,9 @@
             entry.busyAction === action ? ({ cancel: '正在停止…', pause: '正在暂停…', resume: '正在继续…', reverify: '正在重新核验…', 'retry-direct': '正在转普通问答…' })[action] || '处理中…' : label,
             title, className, '', entry.actionInFlight);
         const actions = [
-            state.connection === 'unavailable' && button('refresh', terminal ? '刷新记录' : '重新连接', '重新获取任务最新状态'),
-            canRetryDirect && control('retry-direct', '改用普通问答重试', '保留原任务记录，使用原问题直接进行普通问答回复', 'btn-secondary'),
+            state.connection === 'unavailable' && button('refresh', '重新连接', '重新获取任务最新状态'),
             status === 'awaiting_commit' && commitButton(state.run),
-            resumable && recoveryButton(state.run, terminal, control),
-            terminal && button('dismiss-dock', '收起', '收起此任务提示条，任务记录保留在上方', 'btn-secondary')
+            resumable && recoveryButton(state.run, false, control)
         ].filter(Boolean).join('');
         if (!actions) {
             clearControlDock();
@@ -102,14 +92,7 @@
         lastControlDockHtml = html;
         dock.hidden = false;
         const bar = dock.querySelector('.chat-task-control-bar');
-        if (bar) bar.onclick = event => {
-            if (event.target?.closest?.('[data-task-action="dismiss-dock"]')) {
-                dismissedControlDockKeys.add(dockKey);
-                clearControlDock();
-                return;
-            }
-            handleAction(entry, event);
-        };
+        if (bar) bar.onclick = event => handleAction(entry, event);
         return true;
     }
 
