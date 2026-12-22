@@ -30,6 +30,8 @@
         if (sqlText) sqlText.value = 'SELECT * FROM ';
         const tableNameInput = document.getElementById('data-analysis-db-table');
         if (tableNameInput) tableNameInput.value = '';
+        const limitInput = document.getElementById('data-analysis-db-limit');
+        if (limitInput) limitInput.value = '';
         const datasetNameInput = document.getElementById('data-analysis-db-name');
         if (datasetNameInput) datasetNameInput.value = '';
 
@@ -42,11 +44,13 @@
         const connSelect = document.getElementById('data-analysis-db-conn');
         const sqlText = document.getElementById('data-analysis-db-sql');
         const tableNameInput = document.getElementById('data-analysis-db-table');
+        const limitInput = document.getElementById('data-analysis-db-limit');
         const datasetNameInput = document.getElementById('data-analysis-db-name');
 
         const mcpServerId = connSelect?.value;
         const sql = sqlText?.value || '';
         const table = tableNameInput?.value || '';
+        const limitRaw = String(limitInput?.value || '').trim();
         const name = datasetNameInput?.value || '';
 
         if (!mcpServerId) {
@@ -57,6 +61,16 @@
             toast('请输入只读 SQL 查询或数据表名', 'warning');
             return;
         }
+        let limit;
+        if (limitRaw) {
+            const parsed = Number(limitRaw);
+            if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1000) {
+                toast('最大返回行数需为 1～1000 的整数', 'warning');
+                limitInput?.focus();
+                return;
+            }
+            limit = parsed;
+        }
 
         // 默认命名规则：优先使用自定义名称 -> 表名 -> 连接原名
         const selectedConnText = connSelect.options[connSelect.selectedIndex]?.text || '';
@@ -66,15 +80,17 @@
         document.getElementById('data-analysis-db-import-modal')?.classList.add('hidden');
         setBusy(true, '正在从服务器可访问数据库导入...');
         try {
+            const payload = {
+                mcpServerId,
+                sql: sql.trim(),
+                table: table.trim(),
+                name: finalName.trim()
+            };
+            if (limit !== undefined) payload.limit = limit;
             const data = await fetchJson(`${API}/import-database`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({
-                    mcpServerId,
-                    sql: sql.trim(),
-                    table: table.trim(),
-                    name: finalName.trim()
-                })
+                body: JSON.stringify(payload)
             });
             app.resetAiWorkspace?.();
             state.activeId = data.dataset?.id || '';

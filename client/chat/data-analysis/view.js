@@ -645,6 +645,7 @@
                         <label class="data-analysis-db-modal-field">服务器可访问数据库<select id="data-analysis-db-conn" class="form-input" required></select></label>
                         <label class="data-analysis-db-modal-field">只读 SQL 查询 (可选)<textarea id="data-analysis-db-sql" class="form-input" placeholder="例如: SELECT * FROM my_table LIMIT 100 (留空则从下方表名导入)"></textarea></label>
                         <label class="data-analysis-db-modal-field">数据表名 (若未填写 SQL 查询)<input id="data-analysis-db-table" class="form-input" type="text" placeholder="例如: my_table"></label>
+                        <label class="data-analysis-db-modal-field">最大返回行数 (可选，1～1000)<input id="data-analysis-db-limit" class="form-input" type="number" min="1" max="1000" step="1" placeholder="留空默认 1000，受数据库连接上限约束"></label>
                         <label class="data-analysis-db-modal-field">导入后的数据集名称 (可选)<input id="data-analysis-db-name" class="form-input" type="text" placeholder="留空则自动生成名称"></label>
                         <div class="data-analysis-db-modal-actions">
                             <button id="data-analysis-db-import-modal-cancel" class="btn-secondary" type="button">取消</button>
