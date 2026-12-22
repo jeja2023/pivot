@@ -1375,7 +1375,7 @@ test('三维工作台拒绝伪造模型，导出菜单支持键盘收起，取�
     await page.locator('#modal-confirm-cancel').click();
     await page.locator('#confirm-container').waitFor({ state: 'hidden' });
     await view.locator('canvas').press('ArrowRight');
-    await view.locator('canvas').press('Escape');
+    await page.keyboard.press('Escape');
     await page.locator('#m3d-new-project').waitFor({ timeout: 4000 });
     assert.equal(await page.locator('#modeling-3d-view iframe').count(), 0);
     assert.deepEqual(downloads, []);
