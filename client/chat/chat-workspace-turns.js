@@ -50,6 +50,7 @@
             : historical ? '原工作树仅供查看，请返回原任务或新建工作树'
             : active ? '正在处理，可直接补充要求或询问进度'
                 : [selection?.tree.branch || (tree.value === '@new' ? '新工作树' : context.label), permission].filter(Boolean).join(' · ');
+        mode.title = descriptions[mode.value] || '';
     }
     function bind(data) {
         if (!context || key(context) !== key(data)) {

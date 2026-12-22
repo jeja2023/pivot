@@ -186,6 +186,18 @@
                     <span id="chat-project-badge" class="chat-project-header-badge" hidden aria-label="当前代码项目状态"><strong data-chat-project-name></strong><small data-chat-project-detail></small></span>
                 </div>
                 <div id="chat-header-actions" class="chat-header-actions" role="toolbar" aria-label="当前会话操作">
+                    <div id="chat-workspace-composer" class="chat-workspace-composer" role="group" aria-label="代码开发" hidden>
+                        <select class="form-input" aria-label="开发模式" data-workspace-mode>
+                            <option value="ask">问答</option>
+                            <option value="plan">计划</option>
+                            <option value="code">编程</option>
+                        </select>
+                        <select class="form-input" aria-label="对话工作树" data-chat-tree hidden></select>
+                        <span role="status" data-workspace-hint hidden></span>
+                        <button type="button" class="btn-secondary" data-workspace-grant hidden>限时授权</button>
+                        <button type="button" class="btn-secondary" data-workspace-retest hidden>仅复测</button>
+                        <button type="button" class="btn-primary" data-workspace-implement hidden>切换到编程并实施</button>
+                    </div>
                     <div id="chat-project-status" class="chat-project-status-inline" hidden aria-label="当前代码项目操作">
                         <button type="button" class="btn-secondary" data-chat-project-action="diff" hidden>差异</button>
                         <button type="button" class="btn-secondary" data-chat-project-action="editor" data-editor="vscode" title="在 VS Code 中打开" hidden>打开 VS Code</button>
@@ -283,18 +295,6 @@
                         accept=".png,.jpg,.jpeg,.gif,.webp,.bmp,.pdf,.txt,.md,.csv,.doc,.docx,.xls,.xlsx,.mp4,.mkv,.webm,.mov,.m4v,.avi,video/mp4,video/x-matroska,video/webm,video/quicktime,video/x-m4v,video/x-msvideo">
                     <input type="file" id="folder-input" class="hidden" webkitdirectory directory multiple
                         accept=".png,.jpg,.jpeg,.gif,.webp,.bmp,.pdf,.txt,.md,.csv,.doc,.docx,.xls,.xlsx,.mp4,.mkv,.webm,.mov,.m4v,.avi,video/mp4,video/x-matroska,video/webm,video/quicktime,video/x-m4v,video/x-msvideo">
-                    <div id="chat-workspace-composer" class="chat-workspace-composer" role="group" aria-label="代码开发" hidden>
-                        <select class="form-input" aria-label="开发模式" data-workspace-mode>
-                            <option value="ask">问答</option>
-                            <option value="plan">计划</option>
-                            <option value="code">编程</option>
-                        </select>
-                        <select class="form-input" aria-label="对话工作树" data-chat-tree hidden></select>
-                        <span role="status" data-workspace-hint></span>
-                        <button type="button" class="btn-secondary" data-workspace-grant hidden>限时授权</button>
-                        <button type="button" class="btn-secondary" data-workspace-retest hidden>仅复测</button>
-                        <button type="button" class="btn-primary" data-workspace-implement hidden>切换到编程并实施</button>
-                    </div>
                     <textarea id="user-input" class="form-input" placeholder="输入消息… 需要指定资料或工具时可输入 @"></textarea>
                     <span id="chat-composer-send-status" class="chat-composer-meta is-active chat-composer-send-status" role="status"></span>
                     <div id="chat-route-mention-menu" class="chat-route-mention-menu" role="listbox" aria-label="选择知识库或工具" hidden></div>

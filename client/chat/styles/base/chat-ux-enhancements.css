@@ -844,7 +844,6 @@
     grid-template-areas:
         "composer-bars composer-bars composer-bars"
         "preview preview preview"
-        "workspace workspace workspace"
         "textarea textarea return-to-latest"
         "send-status send-status send-status"
         "actions-left actions-right actions-right";
