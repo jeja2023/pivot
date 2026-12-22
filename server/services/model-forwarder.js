@@ -65,7 +65,9 @@ async function forwardChatCompletion({
     stream = false,
     signal = null,
     allowVideo = false,
-    beforeProviderRequest
+    beforeProviderRequest,
+    onProviderAttempt,
+    allowCompatibilityRetry = true
 } = {}) {
     if (!modelCfg) throw new Error('模型转发失败：缺少必需的 modelCfg 配置');
     if (!url) throw new Error('模型转发失败：缺少必需的 url 地址');
@@ -81,6 +83,7 @@ async function forwardChatCompletion({
     beforeProviderRequest?.();
     modelRequestSent(signal, stream);
     const send = async payload => {
+        onProviderAttempt?.();
         const response = await axios.post(url, payload, {
             headers,
             responseType: stream ? 'stream' : 'json',
@@ -107,7 +110,7 @@ async function forwardChatCompletion({
     try {
         return await send(providerData);
     } catch (error) {
-        if (!hasThinkingField || signal?.aborted) throw error;
+        if (!allowCompatibilityRetry || !hasThinkingField || signal?.aborted) throw error;
         const status = Number(error?.response?.status);
         if (![400, 422].includes(status)) throw error;
         const bodyText = await readErrorBodyForRetry(error);

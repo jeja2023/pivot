@@ -211,3 +211,20 @@ test('降级执行器写入路由审计、保留安全约束并返回候选的�
     assert.equal(calls.find(item => item[0] === 'routing')[1].details.preservedConstraints.length, 4);
     assert.equal(calls.find(item => item[0] === 'event')[1].payload.safe, true);
 });
+
+test('自动恢复仅按当前执行代次认领，暂停、核验和待提交状态均不能重排', async () => {
+    const { requeueExecution } = require('../server/services/agent-runtime/run-continuation');
+    const run = { id: 'bound', realtimeLeaseOwner: 'worker-a', realtimeLeaseEpoch: '7' };
+    const calls = [];
+    const deps = { updateRunCas: async (...args) => { calls.push(args); return 0; } };
+    for (const status of ['needs_input','verifying','awaiting_commit','cancelled']) {
+        assert.equal(await requeueExecution(run, status, { status: 'queued' }, {}, deps), false);
+    }
+    assert.equal(calls.length, 0);
+    assert.equal(await requeueExecution(run, 'planning', { status: 'queued' }, { resumeContext: { latestStepIndex: 9 } }, deps), 0);
+    assert.deepEqual(calls[0][1], ['planning']);
+    assert.equal(JSON.parse(calls[0][2].metadata).resumeContext.latestStepIndex, 9);
+    assert.deepEqual(calls[0][3].leaseBinding, { owner: 'worker-a', epoch: '7' });
+    assert.equal(calls[0][3].requireLiveLease, true);
+    assert.equal(calls[0][3].requireClearOperations, true);
+});

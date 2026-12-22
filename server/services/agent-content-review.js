@@ -299,7 +299,7 @@ function buildReviewMessages(record, chunk, chunkIndex, chunkCount, instructions
 async function callReviewModel(params) {
     const fitted = fitMessagesToContextBudget(params.messages, params.modelCfg, { maxOutputTokens: params.maxTokens });
     const usageRef = {};
-    const content = await params.deps.callModelText(params.modelCfg, fitted.messages, { user: params.user, monitorSource: 'agent_review', taskId: params.context.run?.id || params.context.runId, temperature: 0.1, maxTokens: params.maxTokens, usageRef, budget: params.context.budget, signal: params.context.signal });
+    const content = await params.deps.callModelText(params.modelCfg, fitted.messages, { user: params.user, monitorSource: 'agent_review', taskId: params.context.run?.id || params.context.runId, temperature: 0.1, maxTokens: params.maxTokens, usageRef, budget: params.context.budget, signal: params.context.signal, ...(params.thinkingEffort ? { thinkingEffort: params.thinkingEffort } : {}) });
     await params.deps.recordAgentModelUsage(params.user, params.modelCfg, fitted.messages, content, 'agent_content_review', params.context.run?.id || params.context.runId || '', { usageRef, budget: params.context.budget });
     return { content, contextBudget: fitted.metadata };
 }
@@ -362,6 +362,8 @@ async function executeContentReview(input = {}, user, context = {}, injectedDeps
     const chunkTokens = Math.min(requestedChunkTokens, Math.max(512, Math.floor(safeInputBudget * 0.72)));
     const overlapTokens = Math.max(0, Math.min(Number.parseInt(input.overlapTokens, 10) || 80, 256));
     const concurrency = Math.max(1, Math.min(Number.parseInt(input.concurrency, 10) || 2, 6));
+    const rawEffort = String(input.thinkingEffort || input.thinking_effort || '').trim().toLowerCase();
+    const thinkingEffort = ['off', 'low', 'high', 'xhigh'].includes(rawEffort) ? rawEffort : '';
     const reportTitle = String(input.reportTitle || '新闻内容校对报告').trim().slice(0, 120) || '新闻内容校对报告';
     const records = new Array(sources.length);
     let modelCallCount = 0;
@@ -373,12 +375,12 @@ async function executeContentReview(input = {}, user, context = {}, injectedDeps
         for (let index = 0; index < chunks.length; index += 1) {
             try {
                 modelCallCount += 1;
-                const response = await callReviewModel({ modelCfg, user, context, maxTokens, deps, messages: buildReviewMessages(record, chunks[index], index, chunks.length, String(input.instructions || '').trim().slice(0, 6000)) });
+                const response = await callReviewModel({ modelCfg, user, context, maxTokens, thinkingEffort, deps, messages: buildReviewMessages(record, chunks[index], index, chunks.length, String(input.instructions || '').trim().slice(0, 6000)) });
                 contextAdjusted = contextAdjusted || Boolean(response.contextBudget?.adjusted);
                 let parsed = parseModelJson(response.content);
                 if (!parsed || !Array.isArray(parsed.issues)) {
                     modelCallCount += 1;
-                    const repaired = await callReviewModel({ modelCfg, user, context, maxTokens, deps, messages: [{ role: 'system', content: '把输入修复为合法 JSON，只输出包含 issues 数组的 JSON 对象。' }, { role: 'user', content: String(response.content || '').slice(0, 16000) }] });
+                    const repaired = await callReviewModel({ modelCfg, user, context, maxTokens, thinkingEffort, deps, messages: [{ role: 'system', content: '把输入修复为合法 JSON，只输出包含 issues 数组的 JSON 对象。' }, { role: 'user', content: String(response.content || '').slice(0, 16000) }] });
                     parsed = parseModelJson(repaired.content);
                 }
                 if (!parsed || !Array.isArray(parsed.issues)) throw new Error('模型未返回合法的结构化校对结果。');

@@ -288,6 +288,26 @@ function closeServer(server) {
     return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }
 
+test('项目原生响应为空时保留已有观察并交回兼容规划，不调用通用总结', async t => {
+    const run = { id: 'workspace-empty', user_id: 7, goal: '查看源码并解释', max_steps: 5,
+        metadata: { workspaceTurn: { version: 1, mode: 'ask' }, workspaceTarget: { deviceId: 'fixture' } } };
+    t.mock.method(require('../server/services/workspace-project-bindings'), 'requireTarget', async () => run.metadata.workspaceTarget);
+    t.mock.method(require('../server/services/workspace-turn-policy'), 'pendingInput', async () => false);
+    const observations = [{ tool: 'mcp.0.workspace.inspect', output: { label: '测试项目' } }];
+    const steps = [];
+    const deps = streamingDeps({ run, steps, events: [] });
+    const changes = [];
+    deps.setRunMetadata = async (id, patch) => changes.push({ id, patch });
+    deps.callModelStreamingWithTools = async () => ({ content: '', toolCalls: [], hasToolCalls: false });
+    const result = await tryRunAgentStreaming({ run, user: { id: 7 }, modelCfg: { id: 3 }, runId: run.id, toolList: [],
+        observations, deadline: Date.now() + 30000, assertRunWithinBudget() {}, assertRunNotCancelled: async () => {} }, deps);
+    assert.equal(result.completed, false);
+    assert.equal(result.roundsUsed, 1);
+    assert.equal(observations.length, 1);
+    assert.equal(steps[0].title, '未收到有效答复，切换兼容规划');
+    assert.deepEqual(changes, [{ id: run.id, patch: { workspaceProtocolFallback: 'empty_native' } }]);
+});
+
 function streamingDeps({ run, _modelCfg, _toolList, steps, events, executeToolByName, maybePauseForApproval }) {
     return {
         agentToolTimeoutMs: 30_000,
@@ -649,4 +669,50 @@ test('持续目标接续资料超出上下文时不降级原生协议或带残�
         deadline: Date.now() + 30000, assertRunWithinBudget() {}, assertRunNotCancelled: async () => {} }, deps),
     error => ['AGENT_GOAL_CONTEXT_LIMIT', 'CONTEXT_LENGTH_EXCEEDED'].includes(error.code));
     assert.equal(steps.some(step => step.title === '流式工具调用兜底'), false);
+});
+
+test('兼容端点把流请求返回为完整 JSON 时只接收一次有效响应，截断参数不得执行', async t => {
+    let truncated = false;
+    const server = http.createServer((req, res) => {
+        req.resume();
+        const frame = JSON.stringify({ choices: [{ index: 0, finish_reason: 'stop', message: { role: 'assistant', content: '完整结果' } }],
+            usage: { prompt_tokens: 10, completion_tokens: 3, total_tokens: 13 } });
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.write('  ' + frame.slice(0, 4));
+        res.end(frame.slice(4, truncated ? -1 : undefined));
+    });
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    t.after(() => closeServer(server));
+    const model = { id: 3, model_name: 'json-stream', url: 'http://127.0.0.1:' + server.address().port };
+    const call = () => callModelStreamingWithTools(model, [{ role: 'user', content: '核对完整结果' }], []);
+    const result = await call();
+    assert.equal(result.content, '完整结果');
+    assert.equal(result.usage.total_tokens, 13);
+    truncated = true;
+    const incomplete = await call();
+    assert.equal(incomplete.content, '');
+    assert.equal(incomplete.hasToolCalls, false);
+});
+
+test('通用任务收到空帧或截断的原生工具计划后只交回兼容规划，不执行半截操作', async () => {
+    for (const empty of [true, false]) {
+        const run = { id: 'managed-incomplete', user_id: 7, goal: '导出两份报告', max_steps: 5, metadata: { verificationPolicy: { version: 1 } } };
+        const observations = [{ tool: 'read', output: { name: '已取得的原始结果' } }];
+        const deps = streamingDeps({ run, steps: [], events: [], executeToolByName: () => assert.fail('不能执行截断调用') });
+        const changes = [];
+        deps.setRunMetadata = async (id, patch) => changes.push({ id, patch });
+        deps.callModelStreamingWithTools = async (_, messages) => {
+            assert.match(messages[0].content, /所需文件格式为 pdf、docx/);
+            return empty ? { content: '', hasToolCalls: false, toolCalls: [] }
+                : { content: '', hasToolCalls: true, finishReason: 'length', toolCalls: [{ name: 'tools.execute', arguments: {} }] };
+        };
+        deps.synthesizeFinalAnswer = () => assert.fail('不能用总结替代执行');
+        const result = await tryRunAgentStreaming({ run, user: { id: 7 }, modelCfg: { id: 3 }, runId: run.id, toolList: [],
+            chatContext: { executionGuidance: '所需文件格式为 pdf、docx。' }, observations, deadline: Date.now() + 30000,
+            assertRunWithinBudget() {}, assertRunNotCancelled: async () => {} }, deps);
+        assert.equal(result.completed, false);
+        assert.equal(result.roundsUsed, 1);
+        assert.equal(observations.length, 1);
+        if (empty) assert.deepEqual(changes, [{ id: run.id, patch: { agentProtocolFallback: 'empty_native' } }]);
+    }
 });

@@ -206,6 +206,9 @@ async function assembleChatContext({
     const scopeInstructions = requestScopeInstructions(requestScope);
     if (scopeInstructions.length) history = [{ role: 'system', content: scopeInstructions.join('\n') + '\n未提供或未经核实的外部事实须说明不确定，不得虚构检索或分析结果。' }, ...history];
     const capabilityDecision = getCapabilityDecision(state);
+    const path = capabilityDecision && state.intentDecision?.executionPath;
+    const direct = path === 'direct' && !state.routeOverrides?.tools?.length && !state.routeOverrides?.forceRag;
+    const singleRead = path === 'single_read' && !state.routeOverrides?.tools?.length;
     let pendingMemoryUsage = null;
     const effectiveThinking = resolveEffectiveThinkingState(modelCfg, state.thinkingEffort);
     const disableChatThinking = effectiveThinking.disableChatThinking;
@@ -241,10 +244,10 @@ async function assembleChatContext({
     // 工具目录的可见性、治理与白名单在路由前完成；路由器只能缩小该集合，
     // 永远不能重新引入无权或用户未允许的工具。
     const requestedToolOverrides = Array.isArray(state.routeOverrides?.tools) && state.routeOverrides.tools.length > 0;
-    const toolRoutingRequested = state.routeOverrides?.excludeTools !== true && (requestedToolOverrides || (capabilityDecision ? capabilityDecision.tools !== 'none' : detectExplicitMcpCapabilityIntent(retrievalQuery)));
+    const toolRoutingRequested = !direct && state.routeOverrides?.excludeTools !== true && (requestedToolOverrides || (capabilityDecision ? capabilityDecision.tools !== 'none' : detectExplicitMcpCapabilityIntent(retrievalQuery)));
     const explicitRagScope = hasRagScopeFilter(state.ragScope) || Boolean(state.routeOverrides?.collections?.length
         || state.routeOverrides?.docIds?.length || state.routeOverrides?.tagNames?.length);
-    const ragRoutingRequested = state.routeOverrides?.excludeRag !== true && (explicitRagScope || state.routeOverrides?.forceRag === true
+    const ragRoutingRequested = (!direct || explicitRagScope) && state.routeOverrides?.excludeRag !== true && (explicitRagScope || state.routeOverrides?.forceRag === true
         || (capabilityDecision && capabilityDecision.knowledge !== 'auto' ? capabilityDecision.knowledge === 'required' : requiresKnowledgeRetrieval(retrievalQuery)));
     let accessibleMcpTools = [];
     if (toolRoutingRequested) {
@@ -253,6 +256,7 @@ async function assembleChatContext({
             accessibleMcpTools = filterChatMcpToolsByAllowlist(capabilityFiltered, mcpToolAllowlist).filter(tool => toolAllowedByRequestScope(tool, requestScope));
             accessibleMcpTools = filterChatToolOverrides(accessibleMcpTools, normalizeRouteOverrides(state.routeOverrides));
             if (!requestedToolOverrides && capabilityDecision?.toolNames?.length) accessibleMcpTools = accessibleMcpTools.filter(tool => capabilityDecision.toolNames.includes(tool.fullName || tool.name));
+            if (singleRead && !Array.isArray(state.automaticReadCapabilities)) accessibleMcpTools = [];
             if (Array.isArray(state.automaticReadCapabilities)) {
                 accessibleMcpTools = accessibleMcpTools.filter(raw => {
                     return isAutomaticReadTool(raw, state.automaticReadCapabilities);
@@ -278,6 +282,14 @@ async function assembleChatContext({
             onQueryEmbedding(result) { routeEmbedding = result; },
             signal
         });
+        if (direct || singleRead) {
+            const execution = routePlan.execution || {};
+            const candidates = (execution.tools?.candidates || []).filter(tool => accessibleMcpTools.some(allowed =>
+                (allowed.fullName || allowed.name) === (tool.fullName || tool.name)));
+            routePlan = { ...routePlan, execution: { ...execution,
+                rag: direct && !explicitRagScope ? { ...execution.rag, shouldRetrieve: false } : execution.rag,
+                tools: { ...execution.tools, shouldPlan: Boolean(singleRead && candidates.length && execution.tools?.shouldPlan), candidates } } };
+        }
         writeSse(JSON.stringify(buildRouteSseEvent(routePlan)));
     } catch (error) {
         // 路由是增强层，任何初始化或外部 Embedding 异常均不可中断原有聊天。
@@ -522,6 +534,7 @@ async function assembleChatContext({
             ? routePlan.execution.tools.candidates
             : accessibleMcpTools;
         chatMcpTools = mcpTools;
+        if (singleRead && taskState.toolIntent.automaticReadScope) taskState.toolIntent.automaticReadScope.singleRead = true;
         if (taskState.toolIntent.automaticReadScope) taskState.toolIntent.automaticReadScope.toolNames = mcpTools.map(tool => tool.fullName || tool.name);
         mcpContext = await maybeBuildMcpChatContext({
             modelCfg,

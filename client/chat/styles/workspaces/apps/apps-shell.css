@@ -23,6 +23,287 @@
     background: var(--surface);
 }
 
+.modeling-3d-view.is-projects-list {
+    display: flex;
+    flex-direction: column;
+    overflow: auto;
+    background: var(--bg-side);
+}
+
+.m3d-projects-page {
+    display: flex;
+    flex: 1 1 auto;
+    flex-direction: column;
+    gap: 12px;
+    width: 100%;
+    min-width: 0;
+    min-height: 0;
+    padding: 14px clamp(16px, 2vw, 24px) 16px;
+}
+
+.m3d-projects-filters {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 12px;
+    padding: 10px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    flex: 0 0 auto;
+}
+
+.m3d-projects-search-group {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 1 1 320px;
+    max-width: 480px;
+    min-width: 0;
+}
+
+.m3d-projects-search.form-input {
+    flex: 1 1 200px;
+    max-width: 280px;
+    min-width: 140px;
+    height: 32px;
+    margin: 0;
+    padding: 0 10px;
+    font-size: 0.78rem;
+    border-radius: 6px;
+}
+
+.m3d-projects-search-group .btn-secondary,
+.m3d-projects-reset-btn {
+    flex: 0 0 auto;
+    height: 32px;
+    padding: 0 12px;
+    font-size: 0.78rem;
+    border-radius: 6px;
+    white-space: nowrap;
+}
+
+.m3d-projects-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+}
+
+.m3d-projects-actions .btn-primary,
+.m3d-projects-actions .btn-secondary {
+    height: 32px;
+    padding: 0 14px;
+    font-size: 0.8rem;
+    border-radius: 8px;
+    white-space: nowrap;
+}
+
+.m3d-projects-table-wrap {
+    flex: 1 1 auto;
+    min-height: 280px;
+    overflow: auto;
+}
+
+.m3d-projects-table {
+    width: 100%;
+    min-width: 720px;
+}
+
+.m3d-projects-table tbody tr {
+    transition: background-color 0.12s ease;
+}
+
+.m3d-projects-table tbody tr:hover {
+    background: var(--bg-side);
+}
+
+.m3d-col-idx {
+    width: 64px;
+    font-variant-numeric: tabular-nums;
+}
+
+.m3d-col-name {
+    min-width: 240px;
+}
+
+.m3d-project-name-cell {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.m3d-project-name-cell strong {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.m3d-project-dot {
+    flex: 0 0 12px;
+    width: 12px;
+    height: 12px;
+    border-radius: 3px;
+    background: var(--primary);
+    opacity: 0.85;
+}
+
+.m3d-col-num {
+    width: 108px;
+    font-variant-numeric: tabular-nums;
+}
+
+.m3d-col-time {
+    width: 196px;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-muted);
+}
+
+.m3d-col-actions {
+    width: 148px;
+}
+
+.m3d-row-actions {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    white-space: nowrap;
+}
+
+.m3d-row-actions .btn-sm {
+    height: 26px;
+    min-height: 26px;
+    padding: 0 10px;
+    font-size: 0.74rem;
+}
+
+.m3d-projects-empty {
+    text-align: center;
+    padding: 40px 16px !important;
+    color: var(--text-muted);
+}
+
+.m3d-projects-page > .pagination {
+    flex: 0 0 auto;
+    flex-wrap: wrap;
+    margin-top: 0;
+    padding-top: 12px;
+    border-top: 1px solid var(--border);
+}
+
+.m3d-create-dialog {
+    width: min(440px, calc(100vw - 32px));
+    max-width: 440px;
+    height: auto !important;
+    min-height: 0 !important;
+    max-height: calc(100vh - 48px);
+    border-radius: var(--radius-md);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-md);
+    overflow: hidden;
+}
+
+.m3d-create-dialog .workspace-modal-header {
+    padding: 14px 20px;
+    border-bottom: 1px solid var(--border);
+}
+
+.m3d-create-dialog .workspace-modal-header h3 {
+    margin: 0;
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.m3d-create-body {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 18px 20px;
+}
+
+.m3d-create-field {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    color: var(--text-main);
+}
+
+.m3d-create-field .form-input {
+    height: 36px;
+    padding: 0 12px;
+    font-size: 0.86rem;
+}
+
+.m3d-create-field .m3d-create-prompt {
+    height: auto;
+    min-height: 78px;
+    padding: 8px 12px;
+    resize: vertical;
+    line-height: 1.5;
+}
+
+.m3d-create-error {
+    margin: 0;
+    font-size: 0.78rem;
+    color: var(--danger);
+}
+
+.m3d-create-footer {
+    display: flex;
+    justify-content: flex-end;
+    gap: 8px;
+    padding: 12px 20px;
+    border-top: 1px solid var(--border);
+    background: var(--bg-side);
+}
+
+.m3d-create-footer .btn-primary,
+.m3d-create-footer .btn-secondary {
+    height: 34px;
+    padding: 0 16px;
+    font-size: 0.84rem;
+    border-radius: var(--radius-sm);
+}
+
+@media (max-width: 690px) {
+    .m3d-projects-page {
+        padding: 12px;
+        gap: 10px;
+    }
+
+    .m3d-projects-search-group {
+        max-width: none;
+        width: 100%;
+    }
+
+    .m3d-projects-search.form-input {
+        max-width: none;
+    }
+
+    .m3d-projects-actions {
+        width: 100%;
+    }
+
+    .m3d-projects-actions button {
+        flex: 1 1 0;
+    }
+
+    .m3d-projects-table {
+        table-layout: auto;
+    }
+}
+
 .modeling-3d-view iframe {
     display: block;
     width: 100%;

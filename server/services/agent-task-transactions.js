@@ -221,11 +221,11 @@ function createTaskTransactionStore(deps = {}) {
         });
     }
 
-    async function resumeTaskTransactionAfterInput(transactionId, user, taskContract) {
-        return runTransaction(async trx => {
+    async function resumeTaskTransactionAfterInput(transactionId, user, taskContract, executor = null, { requireWaiting = false } = {}) {
+        const resume = async trx => {
             const current = await loadTransaction(trx, String(transactionId), user?.id, true);
             if (!current) throw transactionNotFound();
-            if (['planned','executing'].includes(current.status)) return current;
+            if (!requireWaiting && ['planned','executing'].includes(current.status)) return current;
             const remaining = current.effects.filter(effect => !['cancelled', 'compensated'].includes(effect.status));
             if (current.status !== 'needs_input' || remaining.some(effect => !isConfirmedWorkspacePreview(effect))) {
                 throw transactionError('任务仍有待核对的外部动作或工作区预览，请先在事务详情完成处理，再继续。', 'AGENT_TASK_RESUME_EFFECT_REVIEW_REQUIRED', 409);
@@ -240,11 +240,12 @@ function createTaskTransactionStore(deps = {}) {
             const snapshot = { ...current.workspaceSnapshot, inputResume: { at: now(), priorVerification: current.verification, contractRevision: contract.revision } };
             await trx.execute("UPDATE agent_task_transactions SET status = 'executing', task_contract = ?::jsonb, verification = '{}'::jsonb, workspace_snapshot = ?::jsonb, failure_reason = '', updated_at = ? WHERE id = ? AND status = 'needs_input'", [JSON.stringify(contract), JSON.stringify(snapshot), now(), current.id]);
             return loadTransaction(trx, current.id, user.id, false);
-        });
+        };
+        return executor ? resume(executor) : runTransaction(resume);
     }
 
-    async function transitionTaskTransaction(id, user, targetStatus, { failureReason = '', commitEvidence = null } = {}) {
-        return await runTransaction(async trx => {
+    async function transitionTaskTransaction(id, user, targetStatus, { failureReason = '', commitEvidence = null, executor = null } = {}) {
+        const transition = async trx => {
             const current = await loadTransaction(trx, String(id), user?.id, true);
             if (!current) throw transactionNotFound();
             const target = assertTransactionTransition(current.status, targetStatus);
@@ -264,7 +265,8 @@ function createTaskTransactionStore(deps = {}) {
                 await releaseLeases(trx, current.id, { now: timestamp });
             }
             return await loadTransaction(trx, current.id, user.id, false);
-        });
+        };
+        return executor ? transition(executor) : runTransaction(transition);
     }
 
     async function stageTaskEffect(transactionId, user, planInput = {}, request = {}) {
@@ -279,7 +281,8 @@ function createTaskTransactionStore(deps = {}) {
             const existing = await trx.queryOne('SELECT * FROM agent_task_effects WHERE transaction_id = ? AND idempotency_key = ? FOR UPDATE', [transactionRow.id, plan.idempotencyKey]);
             if (existing) {
                 const normalized = normalizeEffectRow(existing);
-                if (normalized.effectType !== plan.effectType || normalized.commitMode !== plan.commitMode) {
+                if (normalized.effectType !== plan.effectType || normalized.commitMode !== plan.commitMode ||
+                    ((normalized.request.intentDigest || request.intentDigest) && normalized.request.intentDigest !== request.intentDigest)) {
                     throw transactionError('同一幂等键的副作用计划不一致。', 'AGENT_TASK_EFFECT_IDEMPOTENCY_CONFLICT', 409);
                 }
                 await renewLeases(trx, { transactionId: transactionRow.id, now: now() });
@@ -319,11 +322,11 @@ function createTaskTransactionStore(deps = {}) {
         }
     }
 
-    async function updateTaskEffect(id, user, targetStatus, { result = null, errorInfo = null, requireRunAwaitingCommit = false } = {}) {
-        return await runTransaction(async trx => {
+    async function updateTaskEffect(id, user, targetStatus, { result = null, errorInfo = null, requireRunAwaitingCommit = false, executor } = {}) {
+        const change = async trx => {
             const row = await trx.queryOne(`
                 SELECT e.*, t.status AS transaction_status, t.verification AS transaction_verification,
-                       r.status AS run_status, r.deleted_at AS run_deleted_at FROM agent_task_effects e
+                       r.status AS run_status, r.deleted_at AS run_deleted_at, r.metadata AS run_metadata FROM agent_task_effects e
                 JOIN agent_task_transactions t ON t.id = e.transaction_id
                 JOIN agent_runs r ON r.id = t.run_id
                 WHERE e.id = ? AND t.user_id = ? FOR UPDATE OF e, t, r
@@ -336,6 +339,13 @@ function createTaskTransactionStore(deps = {}) {
             }
             if (targetStatus === 'executing' && String(row.commit_mode || 'after_verify') !== 'preview') {
                 const verification = parseJson(row.transaction_verification, {});
+                const metadata = parseJson(row.run_metadata, {});
+                if (metadata.verificationPolicy) {
+                    require('./agent-verification-recovery').assertVersion(metadata);
+                    const { digest } = require('./agent-verification-policy');
+                    if (metadata.recovery?.phase !== 'resolved' || metadata.recovery.candidateId !== verification.recovery?.candidateId ||
+                        digest(metadata.taskContract) !== digest(verification.taskContract)) throw transactionError('任务要求已变化，请重新核对。', 'AGENT_TASK_EFFECT_VERIFICATION_REQUIRED', 409);
+                }
                 if (String(row.transaction_status || '') !== 'awaiting_commit'
                     || String(verification.outcomeStatus || verification.outcome_status || '') !== 'verified') {
                     throw transactionError('副作用必须在事务仍待提交且独立验收通过时才能开始执行。', 'AGENT_TASK_EFFECT_VERIFICATION_REQUIRED', 409);
@@ -366,7 +376,8 @@ function createTaskTransactionStore(deps = {}) {
             if (targetStatus === 'committed') { fields.push('committed_at = ?'); params.push(timestamp); }
             await trx.execute(`UPDATE agent_task_effects SET ${fields.join(', ')} WHERE id = ?`, [...params, row.id]);
             return normalizeEffectRow(await trx.queryOne('SELECT * FROM agent_task_effects WHERE id = ?', [row.id]));
-        });
+        };
+        return executor ? change(executor) : runTransaction(change);
     }
 
     async function resolveUncertainTaskEffect(id, user, review = {}) {
@@ -404,8 +415,8 @@ function createTaskTransactionStore(deps = {}) {
         });
     }
 
-    async function recordTaskWorkspaceSnapshot(transactionId, user, snapshot = {}) {
-        return await runTransaction(async trx => {
+    async function recordTaskWorkspaceSnapshot(transactionId, user, snapshot = {}, executor = null) {
+        const save = async trx => {
             const current = await loadTransaction(trx, String(transactionId), user?.id, true);
             if (!current) throw transactionNotFound();
             const source = snapshot && typeof snapshot === 'object' && !Array.isArray(snapshot) ? snapshot : {};
@@ -435,7 +446,8 @@ function createTaskTransactionStore(deps = {}) {
             const next = { ...currentSnapshot, shadowWorktrees: nextEntries, snapshotVersion: 1 };
             await trx.execute('UPDATE agent_task_transactions SET workspace_snapshot = ?::jsonb, updated_at = ? WHERE id = ?', [JSON.stringify(next), now(), current.id]);
             return await loadTransaction(trx, current.id, user.id, false);
-        });
+        };
+        return executor ? save(executor) : runTransaction(save);
     }
 
     async function recordTaskTransactionVerification(transactionId, user, verification, executor = null) {
@@ -572,6 +584,7 @@ function createTaskTransactionStore(deps = {}) {
 const defaultStore = createTaskTransactionStore();
 
 module.exports = {
+    isConfirmedWorkspacePreview,
     beginTaskCompensation: defaultStore.beginTaskCompensation,
     commitTaskTransaction: defaultStore.commitTaskTransaction,
     completeTaskCompensation: defaultStore.completeTaskCompensation,

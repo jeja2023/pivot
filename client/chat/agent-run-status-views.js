@@ -18,7 +18,7 @@ function renderAgentPendingApproval(approval) {
     return `<div class="agent-approval-card agent-run-approval-card"><h4>待人工授权执行</h4>
         <p>${title} ${agentEscape(approval?.location || '')}</p>${fields}
         ${expired ? '<p>授权请求已过期，请更新后再审阅。</p>' : expiresAt ? '<p>本次请求有效至 ' + agentEscape(expiresAt) + '。</p>' : ''}
-        <label><input type="checkbox" id="agent-approval-remember-check"> 在本次任务中记住此操作授权</label>
+        ${approval?.singleUse ? '<p>仅确认本次操作，后续动作需另行审批。</p>' : '<label><input type="checkbox" id="agent-approval-remember-check"> 在本次任务中记住此操作授权</label>'}
         <div class="agent-run-approval-actions"><button type="button" class="btn-primary btn-xs" data-agent-approve ${expired ? 'disabled' : ''}>同意放行</button>
         <button type="button" class="btn-danger-outline btn-xs" data-agent-reject>拒绝执行</button>
         ${expired ? '<button type="button" class="btn-secondary btn-xs" data-agent-refresh-approval>更新授权请求</button>' : ''}</div></div>`;
@@ -213,4 +213,45 @@ function appendAgentVerificationViews(container, markup, { prepend = false } = {
     PivotSafeHtml.setHtml(group, markup);
     if (prepend) container.prepend(group);
     else container.append(group);
+}
+
+function appendAgentRecoveryActions(actions, run) {
+    if (run.status === 'needs_input' && ['reverify', 'reauthorize'].includes(run.recovery?.action) && run.recovery.token) {
+        actions.push(`<button type="button" class="btn-primary" data-agent-resume="${agentEscape(run.id)}" data-verify-token="${agentEscape(run.recovery.token)}">${run.recovery.action === 'reauthorize' ? '复查授权' : '重新核验'}</button>`);
+    } else if (run.status === 'needs_input' && run.recovery?.action === 'supplement') {
+        actions.push(`<button type="button" class="btn-primary" data-agent-steer="${agentEscape(run.id)}">补充信息</button>`);
+    } else if (run.status === 'needs_input' && (!run.recovery || run.recovery.action === 'resume')) actions.push(`<button type="button" class="btn-primary" data-agent-resume="${agentEscape(run.id)}">继续任务</button>`);
+    if (run.status === 'needs_input' && run.recovery?.action === 'select_verifier' && run.recovery.token) {
+        actions.push(`<select class="form-input" aria-label="核验模型" data-verifier-select><option value="">选择核验模型</option></select>
+            <button type="button" class="btn-primary" data-select-verifier>仅核验原结果</button>`);
+    }
+    if (run.recovery?.action === 'review_receipt' && run.recovery.checkpointId) {
+        actions.push(`<button type="button" class="btn-primary" data-agent-checkpoint-review="${agentEscape(run.recovery.checkpointId)}">核对外部回执</button>`);
+    }
+}
+
+function bindAgentRecoveryActions(container, run) {
+    const verifier = container.querySelector('[data-verifier-select]');
+    if (verifier) {
+        const owner = window.Pivot.legacy.currentUser?.id;
+        const valid = () => verifier.isConnected && window.Pivot.legacy.currentUser?.id === owner;
+        window.Pivot.legacy.loadSelectableModels().then(({ models }) => {
+            if (!valid()) return;
+            for (const model of models.filter(item => item.type !== 'embedding' && window.Pivot.moduleApi('chat.ui')?.isSelectableModelForCurrentUser?.(item) !== false)) {
+                const option = document.createElement('option');
+                option.value = model.id;
+                option.textContent = model.name;
+                verifier.append(option);
+            }
+        }).catch(() => { if (valid()) showToast('模型清单加载失败，请刷新后重试。', 'error'); });
+        container.querySelector('[data-select-verifier]').addEventListener('click', () => {
+            if (!valid()) return;
+            if (!verifier.value) return showToast('请先选择有足够上下文的核验模型。', 'error');
+            if (window.confirm('将完整候选答复和证据发送给所选模型核验，原任务模型保持不变。确认继续？')) {
+                window.Pivot.legacy.resumeAgentRun(run.id, run.recovery.token, Number(verifier.value));
+            }
+        });
+    }
+    container.querySelector('[data-agent-checkpoint-review]')?.addEventListener('click', () =>
+        resolveUncertainAgentTaskEffect(run.recovery.checkpointId, run.id, true));
 }

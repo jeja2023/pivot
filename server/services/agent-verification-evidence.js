@@ -100,7 +100,12 @@ async function loadVerificationEvidence(runId, user, observations = [], deps = {
     for (const item of observations) {
         const key = observationKey(item), count = counts.get(key) || 0;
         if (count) counts.set(key, count - 1);
-        else persisted.push(item);
+        else {
+            // 窗口仅补足未持久化的上下文。不能把内存中的标识作为本次执行的凭证。
+            const extra = { ...item };
+            delete extra.evidenceId;
+            persisted.push(extra);
+        }
     }
     if (persisted.length > MAX_RECORDS || Buffer.byteLength(JSON.stringify(persisted), 'utf8') > 32 * 1024 * 1024) {
         throw incomplete('核验执行记录超过本次读取容量。', 'VERIFICATION_CONTEXT_LIMIT');

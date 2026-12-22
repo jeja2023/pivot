@@ -13,11 +13,17 @@ async function getTaskSnapshot(runId, userId) {
                r.metadata->'taskContract'->'acceptance'->'requiredFormats' @> '["pptx"]'::jsonb AS presentation_task,
                r.metadata->>'conversationTaskId' AS conversation_task_id,
                r.metadata->'chatBridge'->>'application' AS chat_application,
+               r.metadata->'workspaceTurn' AS workspace_turn, r.workspace_project_binding,
+               r.metadata->'workspaceTarget'->>'activationId' AS workspace_activation,
+               r.metadata->'blenderRecipe'->'parameters'->>'shape' AS modeling_shape,
                r.metadata->'chatBridge'->>'userMessageId' AS user_message_id,
                COALESCE(r.metadata->'chatBridge'->>'messageId',
                    (SELECT id::text FROM messages WHERE agent_run_id = r.id AND user_id = r.user_id
                        AND deleted_at IS NULL AND role = 'assistant' LIMIT 1)) AS message_id,
                r.metadata->'pendingApproval' AS pending_approval,
+               ${require('./agent-delivery-receipts').deliveryRecoverySql} AS recovery,
+               r.metadata->'verificationPolicy'->>'semantic' AS semantic_required,
+               r.metadata->>'taskTransactionStatus' AS transaction_status,
                jsonb_build_object('outcomeStatus', r.metadata->'taskVerification'->>'outcomeStatus',
                    'verifiedAt', r.metadata->'taskVerification'->>'verifiedAt',
                    'semanticVerification', r.metadata->'taskVerification'->'semanticVerification') AS legacy_verification,
@@ -32,6 +38,7 @@ async function getTaskSnapshot(runId, userId) {
         LEFT JOIN models m ON m.id = r.model_id
         LEFT JOIN models cm ON cm.id = r.chosen_model_id
         LEFT JOIN agent_verifications v ON v.run_id = r.id AND v.user_id = r.user_id
+           AND (r.metadata->'verificationPolicy' IS NULL OR v.contract->>'revision'=r.metadata->'taskContract'->>'revision')
         WHERE r.id = ? AND r.user_id = ? AND r.deleted_at IS NULL
           AND (r.session_id IS NULL OR EXISTS (SELECT 1 FROM sessions s
               WHERE s.id = r.session_id AND s.user_id = r.user_id AND s.deleted_at IS NULL))

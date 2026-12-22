@@ -50,12 +50,12 @@ async function continueRunFromCheckpoint({ run, runId, user, taskBudget = null, 
     const elapsedMs = Math.max(Date.now() - runStartedAtMs(run), 0);
     if (count >= AGENT_MAX_AUTO_CONTINUATIONS || (Number(run.timeout_ms) !== 0 && elapsedMs >= AGENT_MAX_TOTAL_RUNTIME_MS)) return false;
     const currentStatus = await getRunStatus(runId);
-    if (TERMINAL_STATUSES.has(currentStatus)) return false;
+    if (TERMINAL_STATUSES.has(currentStatus) || ['needs_input', 'approval_required', 'awaiting_approval', 'waiting_approval', 'awaiting_commit', 'verifying'].includes(currentStatus)) return false;
     // 工具尚未提交时不能立刻续跑：底层进程可能仍在收尾，直接再次执行会制造
     // 重复副作用。幂等工具可由既有恢复机制重放，非幂等工具必须走人工审批。
     const pendingTool = await queryOne(`
         SELECT checkpoint_id FROM agent_run_checkpoints
-        WHERE run_id = ? AND checkpoint_type = 'tool' AND status = 'pending'
+        WHERE run_id = ? AND checkpoint_type = 'tool' AND (status = 'pending' OR status = 'uncertain')
         ORDER BY step_index DESC, id DESC LIMIT 1
     `, [runId]);
     if (pendingTool) return false;
@@ -68,7 +68,7 @@ async function continueRunFromCheckpoint({ run, runId, user, taskBudget = null, 
         0
     );
     const now = getBeijingTimestamp();
-    await setRunMetadata(runId, {
+    const patch = {
         resumeContext,
         autoContinuation: {
             count: nextCount,
@@ -79,15 +79,21 @@ async function continueRunFromCheckpoint({ run, runId, user, taskBudget = null, 
             lastReason: String(error?.message || '任务时间片结束').slice(0, 1000),
             lastAt: now
         }
-    });
+    };
     await taskBudget?.persistUsageSnapshot?.();
-    await updateRun(runId, {
+    const fields = {
         status: 'queued',
         error_message: '',
         resume_from_step: resumeFromStep,
         last_heartbeat_at: now,
         updated_at: now
-    });
+    };
+    if (deps.updateRunCas && getRunMetadata?.(run)?.verificationPolicy) {
+        if (!await requeueExecution(run, currentStatus, fields, patch, deps)) return true;
+    } else {
+        await setRunMetadata(runId, patch);
+        await updateRun(runId, fields);
+    }
     const title = reason === 'step_limit' ? '当前时间片达到轮次上限，自动续跑' : '任务时间片结束，自动续跑';
     await insertStep(runId, (await listSteps(runId)).length + 1, {
         type: 'control',
@@ -108,6 +114,17 @@ async function continueRunFromCheckpoint({ run, runId, user, taskBudget = null, 
     return true;
 }
 
+// 只有读取到的活跃状态和原租约仍匹配，才可将检查点和排队决定一起写入。
+async function requeueExecution(run, from, fields, patch, deps) {
+    if (!['planning', 'running', 'executing', 'observing', 'replanning', 'diagnosing', 'resuming'].includes(from)) return false;
+    return deps.updateRunCas(run.id, [from], { ...fields, metadata: JSON.stringify(patch) }, {
+        mergeMetadata: true,
+        ...(run.realtimeLeaseOwner ? { leaseBinding: { owner: run.realtimeLeaseOwner, epoch: run.realtimeLeaseEpoch }, requireLiveLease: true } : {}),
+        requireClearOperations: true
+    });
+}
+
 module.exports = {
+    requeueExecution,
     continueRunFromCheckpoint
 };

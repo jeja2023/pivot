@@ -1,0 +1,16 @@
+diff --git a/render.js b/render.js
+index c9f880a..a907f15 100644
+--- a/render.js
++++ b/render.js
+@@ -1 +1,10 @@
+-exports.display = order => String(order.total);
++const STATUS_LABELS = {
++  paid: '已支付',
++  shipped: '已发货',
++  refunded: '已退款',
++};
++
++exports.display = order => {
++  const label = STATUS_LABELS[order.status];
++  return label ? `${label} ${order.total}` : String(order.total);
++};

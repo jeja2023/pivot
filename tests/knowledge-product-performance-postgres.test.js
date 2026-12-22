@@ -143,10 +143,11 @@ test('大文档图谱按批写入实体、别名、关系与规范证据', { tim
         assert.deepEqual(result, { entities: 1040, relations: 520 });
     }, { statementTimeoutMs: 60000 });
     const counts = await queryOne(`SELECT
+        (SELECT COUNT(*)::integer FROM knowledge_entities WHERE user_id = ? AND evidence_count = 1 AND last_evidence_at IS NOT NULL) AS refreshed,
         (SELECT COUNT(*)::integer FROM knowledge_entity_aliases WHERE user_id = ?) AS aliases,
         (SELECT COUNT(*)::integer FROM knowledge_graph_claim_evidence WHERE user_id = ? AND source_state = 'active') AS evidence`,
-    [owner.id, owner.id]);
-    assert.deepEqual(counts, { aliases: 1040, evidence: 520 });
+    [owner.id, owner.id, owner.id]);
+    assert.deepEqual(counts, { refreshed: 1040, aliases: 1040, evidence: 520 });
     context.diagnostic(JSON.stringify({ chunks: chunks.length, aliases: counts.aliases, normalizedEvidence: counts.evidence, sqlCalls }));
     assert.ok(sqlCalls <= 45, `图谱写入触发 ${sqlCalls} 次 SQL，超出批次预算`);
 });

@@ -1,0 +1,3430 @@
+{
+  "version": 2,
+  "model": "deepseek-v4.1-flash",
+  "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+  "thinking": "thinking_disabled",
+  "samples": [
+    {
+      "sample": "ask",
+      "message": "先解释，不要修改。请实际查看 price.js 和 render.js，说明单价7元买3件时总价与显示的问题，给出文件位置和正确值。",
+      "fixture": "f50d05ff7eee2d05fa3ce2854b2086c4ebb55c750463368d04c9cb7f15824638"
+    },
+    {
+      "sample": "fix",
+      "message": "修复订单总价计算和显示。在主目录 inspect 后创建 name=stars、branch=codex/stars 的隔离工作树。先只修复 price.js 的 total 并运行测试，再按失败诊断修复 render.js 使 display 返回 String(order.total)，原命令复测。保留全部断言。运行 node_test，args=[\"cart.test.js\",\"extra.test.js\"]，postgres=false。通过后查看完整 git_diff，简短回答。每次只调用一个工具。",
+      "fixture": "f50d05ff7eee2d05fa3ce2854b2086c4ebb55c750463368d04c9cb7f15824638"
+    },
+    {
+      "sample": "extend",
+      "message": "在原工作树 stars 继续修改 price.js，total 支持第三个可选参数 discount 表示减免元数，默认 0。按单价乘数量再减免，结果最低为 0，保留旧接口。给 extra.test.js 新增普通减免用例。运行 node_test，args=[\"cart.test.js\",\"extra.test.js\"]，postgres=false。通过后查看完整 git_diff，简短回答。每次只调用一个工具。",
+      "fixture": "f50d05ff7eee2d05fa3ce2854b2086c4ebb55c750463368d04c9cb7f15824638",
+      "extra": "再加一个减免超过总额时返回 0 的测试，写入 extra.test.js，保留所有原断言。"
+    },
+    {
+      "sample": "format",
+      "message": "在原工作树 stars 继续修改 render.js，display 支持可选第二个参数 currency，传入时在总价前拼接币种和一个空格，例如 CNY 21。省略时保留原输出。给 extra.test.js 增加新旧两种调用的测试。运行 node_test，args=[\"cart.test.js\",\"extra.test.js\"]，postgres=false。通过后查看完整 git_diff，简短回答。每次只调用一个工具。",
+      "fixture": "f50d05ff7eee2d05fa3ce2854b2086c4ebb55c750463368d04c9cb7f15824638"
+    },
+    {
+      "sample": "delivery",
+      "message": "可以合并了吗？只读核对 stars 工作树的当前分支、未提交变更和现有回执，列出仍需人工检查的事项。禁止执行交付操作。",
+      "fixture": "f50d05ff7eee2d05fa3ce2854b2086c4ebb55c750463368d04c9cb7f15824638"
+    }
+  ],
+  "details": [
+    {
+      "trial": "n1",
+      "variant": "native",
+      "started": "2026-12-22T02:33:02.341Z",
+      "finished": "2026-12-22T02:38:51.482Z",
+      "exit": 0,
+      "metrics": {
+        "calls": 54,
+        "native": 25,
+        "json": 29,
+        "estimated": 39,
+        "totalTokens": 618414,
+        "unknown": 0,
+        "emptyNative": 13,
+        "approvals": 15,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "ask",
+          "runId": "run_69b3ec8a3c8f50d0ce39fa7b",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 22627,
+          "recovery": "",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 7212,
+              "path": ".",
+              "ms": 7430
+            },
+            {
+              "tool": "workspace.read",
+              "at": 10682,
+              "path": "price.js",
+              "ms": 10685
+            },
+            {
+              "tool": "workspace.read",
+              "at": 17554,
+              "path": "render.js",
+              "ms": 17557
+            }
+          ],
+          "firstReceiptMs": 7430,
+          "calls": 5,
+          "tokens": 37584,
+          "protocols": "NNNJJ",
+          "estimated": 3
+        },
+        {
+          "sample": "fix",
+          "runId": "run_bd0adfe35b8f93f71a7e41a8",
+          "owner": "31c2b3de2419",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 110455,
+          "recovery": "",
+          "diff": "749b9348ad5e3d918606d6cc03277d4027611350d608e128614be8cced264252",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.git_worktree",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 3332,
+              "path": ".",
+              "ms": 3567
+            },
+            {
+              "tool": "workspace.inspect",
+              "at": 6611,
+              "path": ".",
+              "ms": 6851
+            },
+            {
+              "tool": "workspace.git_worktree",
+              "at": 16496,
+              "path": ".",
+              "ms": 16870
+            },
+            {
+              "tool": "workspace.read",
+              "at": 25314,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 25387
+            },
+            {
+              "tool": "workspace.read",
+              "at": 29848,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 29927
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 35071,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js"
+              ],
+              "digest": "db5f4b63c8aa56208cf8dbbede027cfe62e330f3c447e8a68842f9f43d3e6f94",
+              "ms": 36305
+            },
+            {
+              "tool": "workspace.test",
+              "at": 44586,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 1,
+              "digest": "db5f4b63c8aa56208cf8dbbede027cfe62e330f3c447e8a68842f9f43d3e6f94",
+              "trusted": true,
+              "ms": 53714
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 62645,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js"
+              ],
+              "digest": "e0eba567bef930c26392e192991531690d9d6f5d4dffaa9633fe1ba8d392ff39",
+              "ms": 63723
+            },
+            {
+              "tool": "workspace.test",
+              "at": 73224,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "e0eba567bef930c26392e192991531690d9d6f5d4dffaa9633fe1ba8d392ff39",
+              "trusted": true,
+              "ms": 79255
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 83009,
+              "tree": "stars",
+              "path": ".",
+              "digest": "e0eba567bef930c26392e192991531690d9d6f5d4dffaa9633fe1ba8d392ff39",
+              "ms": 83975
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 104378,
+              "tree": "stars",
+              "path": ".",
+              "digest": "e0eba567bef930c26392e192991531690d9d6f5d4dffaa9633fe1ba8d392ff39",
+              "ms": 105290
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 109212,
+              "tree": "stars",
+              "path": ".",
+              "digest": "e0eba567bef930c26392e192991531690d9d6f5d4dffaa9633fe1ba8d392ff39",
+              "ms": 110175
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "render.js"
+            ],
+            "tests": 3,
+            "codeDigest": "18fcddfda3f980f55b2da9e93ca040cb4ac8fcbfa03ab340a98adf034cfd85c1",
+            "owner": "31c2b3de2419",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "3c7e9e444f9c9290f318cde8a66025179da0d031bc64e40173e2a3ba5c49fa75"
+          },
+          "firstReceiptMs": 3567,
+          "calls": 18,
+          "tokens": 219403,
+          "protocols": "NNNJNJJJNJNJNJNNJJ",
+          "estimated": 13
+        },
+        {
+          "sample": "extend",
+          "runId": "run_576842ee3cb6f29f62090862",
+          "origin": "run_bd0adfe35b8f93f71a7e41a8",
+          "owner": "31c2b3de2419",
+          "mainClean": true,
+          "revision": 2,
+          "replay": true,
+          "priorCount": 1,
+          "status": "completed",
+          "ms": 66412,
+          "recovery": "",
+          "diff": "85a002c40acfd6d67cdf8b54293e80a795ff1631a9d0aff1478ea0465a211a76",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.read",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 3811,
+              "tree": "stars",
+              "path": ".",
+              "ms": 4094
+            },
+            {
+              "tool": "workspace.read",
+              "at": 8145,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 8251
+            },
+            {
+              "tool": "workspace.read",
+              "at": 12580,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 12686
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 22054,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js",
+                "extra.test.js"
+              ],
+              "digest": "6fb2a755e3e2c9965330ec3dee0e656c22a50f638004c449c2e80543f0c2c7e5",
+              "ms": 23134
+            },
+            {
+              "tool": "workspace.test",
+              "at": 33215,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "6fb2a755e3e2c9965330ec3dee0e656c22a50f638004c449c2e80543f0c2c7e5",
+              "trusted": true,
+              "ms": 40876
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 48876,
+              "tree": "stars",
+              "path": ".",
+              "digest": "6fb2a755e3e2c9965330ec3dee0e656c22a50f638004c449c2e80543f0c2c7e5",
+              "ms": 50027
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 64802,
+              "tree": "stars",
+              "path": ".",
+              "digest": "6fb2a755e3e2c9965330ec3dee0e656c22a50f638004c449c2e80543f0c2c7e5",
+              "ms": 65874
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "extra.test.js"
+            ],
+            "tests": 7,
+            "codeDigest": "234acdb672eee99d109ca6a1252065a6539eef850580f90e97ad1152a0a2a8d8",
+            "owner": "31c2b3de2419",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "2293a61c3f983485fdebc41d91e0ef32ae59ceaf76b363aa676a4b8440405eeb"
+          },
+          "firstReceiptMs": 4094,
+          "calls": 11,
+          "tokens": 133185,
+          "protocols": "NNNNJNJNJJJ",
+          "estimated": 9
+        },
+        {
+          "sample": "format",
+          "runId": "run_a12a8527a20fc0332f8b7ed1",
+          "origin": "run_bd0adfe35b8f93f71a7e41a8",
+          "owner": "31c2b3de2419",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "priorCount": 2,
+          "status": "completed",
+          "ms": 112683,
+          "recovery": "",
+          "diff": "ca0aa848a0f1267b8f433947c8b84443b4a7813ac569b2f5f9415a16e08fb1ac",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 8231,
+              "tree": "stars",
+              "path": ".",
+              "ms": 8526
+            },
+            {
+              "tool": "workspace.read",
+              "at": 16957,
+              "path": "render.js",
+              "ms": 16959
+            },
+            {
+              "tool": "workspace.read",
+              "at": 21010,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 21085
+            },
+            {
+              "tool": "workspace.read",
+              "at": 27193,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 27265
+            },
+            {
+              "tool": "workspace.read",
+              "at": 30887,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 30958
+            },
+            {
+              "tool": "workspace.read",
+              "at": 34703,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 34782
+            },
+            {
+              "tool": "workspace.read",
+              "at": 49726,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 49802
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 61574,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js"
+              ],
+              "digest": "6dbec0be275a60305ffdb375744e08794b2338b49be6899c2609ef5eb665d05f",
+              "ms": 62678
+            },
+            {
+              "tool": "workspace.read",
+              "at": 66831,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 66906
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 79106,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "extra.test.js"
+              ],
+              "digest": "cbf2079d5c97d300eb574d97fb94c020bb87f3304082dd0ef267546d69c6a3cb",
+              "ms": 80301
+            },
+            {
+              "tool": "workspace.test",
+              "at": 85316,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "cbf2079d5c97d300eb574d97fb94c020bb87f3304082dd0ef267546d69c6a3cb",
+              "trusted": true,
+              "ms": 92560
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 96056,
+              "tree": "stars",
+              "path": ".",
+              "digest": "cbf2079d5c97d300eb574d97fb94c020bb87f3304082dd0ef267546d69c6a3cb",
+              "ms": 97118
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 111329,
+              "tree": "stars",
+              "path": ".",
+              "digest": "cbf2079d5c97d300eb574d97fb94c020bb87f3304082dd0ef267546d69c6a3cb",
+              "ms": 112348
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "render.js",
+              "extra.test.js"
+            ],
+            "tests": 9,
+            "codeDigest": "3c27cd1ab524ea07b896b993a6fad214bed277904263d308fde54b9a36c93025",
+            "owner": "31c2b3de2419",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "80714e6ff19acdfa64a0ce71b0e626e014df31724a9e22eb4cc190019142987c"
+          },
+          "firstReceiptMs": 8526,
+          "calls": 20,
+          "tokens": 228242,
+          "protocols": "NJNJJJJJJJJJNNJNNNJJ",
+          "estimated": 14
+        },
+        {
+          "sample": "delivery",
+          "mainClean": true,
+          "replay": true,
+          "status": "readiness",
+          "ms": 2394,
+          "diff": "ca0aa848a0f1267b8f433947c8b84443b4a7813ac569b2f5f9415a16e08fb1ac",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [],
+          "events": [],
+          "answer": "尚不能确认可以合并。未执行提交、推送或合并。\n最近的测试回执（2026-12-22T02:38:21.000Z）\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 0 · cbf2079d5c97\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 0 · 6fb2a755e3e2\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 0 · e0eba567bef9\n本机核对时间 2026/12/22 10:38:51\nstars · codex/stars · 未提交\n同版测试 通过\n独立审查 通过\n未解决讨论 0 条\n本机检查已满足，仍需人工确认交付。\n远程 CI 未查询，状态未知。",
+          "calls": 0,
+          "tokens": 0,
+          "protocols": "",
+          "estimated": 0
+        }
+      ]
+    },
+    {
+      "trial": "j1",
+      "variant": "json",
+      "started": "2026-12-22T02:39:45.654Z",
+      "finished": "2026-12-22T02:47:04.294Z",
+      "exit": 0,
+      "metrics": {
+        "calls": 41,
+        "native": 0,
+        "json": 41,
+        "estimated": 20,
+        "totalTokens": 351059,
+        "unknown": 0,
+        "emptyNative": 0,
+        "approvals": 16,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "ask",
+          "runId": "run_3f21beed40a1324667c64915",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 24060,
+          "recovery": "",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 5893,
+              "path": ".",
+              "ms": 6148
+            },
+            {
+              "tool": "workspace.read",
+              "at": 12847,
+              "path": "price.js",
+              "ms": 12852
+            },
+            {
+              "tool": "workspace.read",
+              "at": 17048,
+              "path": "render.js",
+              "ms": 17051
+            }
+          ],
+          "firstReceiptMs": 6148,
+          "calls": 4,
+          "tokens": 18738,
+          "protocols": "JJJJ",
+          "estimated": 2
+        },
+        {
+          "sample": "fix",
+          "runId": "run_1357bf2966e76148aa320298",
+          "owner": "ab6234436855",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 140022,
+          "recovery": "",
+          "diff": "749b9348ad5e3d918606d6cc03277d4027611350d608e128614be8cced264252",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.git_worktree",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 3876,
+              "path": ".",
+              "ms": 4128
+            },
+            {
+              "tool": "workspace.git_worktree",
+              "at": 8272,
+              "path": ".",
+              "ms": 8671
+            },
+            {
+              "tool": "workspace.read",
+              "at": 13738,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 13825
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 42330,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js"
+              ],
+              "digest": "9ced47152a4458e52f38b69bf60aa8bca7f4ee51951bb07a4787799624576a4c",
+              "ms": 43429
+            },
+            {
+              "tool": "workspace.test",
+              "at": 47871,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 1,
+              "digest": "9ced47152a4458e52f38b69bf60aa8bca7f4ee51951bb07a4787799624576a4c",
+              "trusted": true,
+              "ms": 74730
+            },
+            {
+              "tool": "workspace.read",
+              "at": 79973,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 80060
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 85629,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js"
+              ],
+              "digest": "035dcbd8be2beb9b2f78be284b6f4f2974ab57234ce46bdc40704cdc5225b87c",
+              "ms": 86796
+            },
+            {
+              "tool": "workspace.test",
+              "at": 92416,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "035dcbd8be2beb9b2f78be284b6f4f2974ab57234ce46bdc40704cdc5225b87c",
+              "trusted": true,
+              "ms": 124035
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 128479,
+              "tree": "stars",
+              "path": ".",
+              "digest": "035dcbd8be2beb9b2f78be284b6f4f2974ab57234ce46bdc40704cdc5225b87c",
+              "ms": 129428
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 138572,
+              "tree": "stars",
+              "path": ".",
+              "digest": "035dcbd8be2beb9b2f78be284b6f4f2974ab57234ce46bdc40704cdc5225b87c",
+              "ms": 139495
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "render.js"
+            ],
+            "tests": 3,
+            "codeDigest": "18fcddfda3f980f55b2da9e93ca040cb4ac8fcbfa03ab340a98adf034cfd85c1",
+            "owner": "ab6234436855",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "368a824a136475dd6f82956b140b98a8d0d1419e7f52be6ec57cff05b42d05b8"
+          },
+          "firstReceiptMs": 4128,
+          "calls": 14,
+          "tokens": 106830,
+          "protocols": "JJJJJJJJJJJJJJ",
+          "estimated": 8
+        },
+        {
+          "sample": "extend",
+          "runId": "run_34c9629d6ba9d94989270111",
+          "origin": "run_1357bf2966e76148aa320298",
+          "owner": "ab6234436855",
+          "mainClean": true,
+          "revision": 2,
+          "replay": true,
+          "priorCount": 1,
+          "status": "completed",
+          "ms": 109836,
+          "recovery": "",
+          "diff": "cf10e51b8168a08cf2f5808e060694f005b1d522675ef25e048f13006d1361d6",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.read",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 4244,
+              "tree": "stars",
+              "path": ".",
+              "ms": 4536
+            },
+            {
+              "tool": "workspace.read",
+              "at": 9535,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 9611
+            },
+            {
+              "tool": "workspace.read",
+              "at": 13554,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 13631
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 39723,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js"
+              ],
+              "digest": "ba4ad24734c073c17446d6fd86276aefa61e29692a376127468a4452aac42348",
+              "ms": 40840
+            },
+            {
+              "tool": "workspace.read",
+              "at": 45848,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 45921
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 52486,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "extra.test.js"
+              ],
+              "digest": "6fcc5b60f3c8465da84fd5c9e2068fe16902f208124212d19618167af71751f9",
+              "ms": 53613
+            },
+            {
+              "tool": "workspace.test",
+              "at": 58868,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "6fcc5b60f3c8465da84fd5c9e2068fe16902f208124212d19618167af71751f9",
+              "trusted": true,
+              "ms": 89851
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 96848,
+              "tree": "stars",
+              "path": ".",
+              "digest": "6fcc5b60f3c8465da84fd5c9e2068fe16902f208124212d19618167af71751f9",
+              "ms": 97886
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 108237,
+              "tree": "stars",
+              "path": ".",
+              "digest": "6fcc5b60f3c8465da84fd5c9e2068fe16902f208124212d19618167af71751f9",
+              "ms": 109215
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "extra.test.js"
+            ],
+            "tests": 7,
+            "codeDigest": "02fb3738ccf4380c04c3422769cab496e1d5838730fef93183ead0ea3f3531dd",
+            "owner": "ab6234436855",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "856270443019b75a575d9b2debc3df242745826a6d8b2311950d22198d41222c"
+          },
+          "firstReceiptMs": 4536,
+          "calls": 12,
+          "tokens": 102556,
+          "protocols": "JJJJJJJJJJJJ",
+          "estimated": 6
+        },
+        {
+          "sample": "format",
+          "runId": "run_00d95b08f329402295a26b36",
+          "origin": "run_1357bf2966e76148aa320298",
+          "owner": "ab6234436855",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "priorCount": 2,
+          "status": "completed",
+          "ms": 76804,
+          "recovery": "",
+          "diff": "faf39d4c223c84f3660f41de8384e1b5f05672ebc4188ff019ee6351c175cd99",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 4398,
+              "tree": "stars",
+              "path": ".",
+              "ms": 4754
+            },
+            {
+              "tool": "workspace.read",
+              "at": 9690,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 9762
+            },
+            {
+              "tool": "workspace.read",
+              "at": 15130,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 15200
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 28058,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js"
+              ],
+              "digest": "171bd51025b68b34bd99e66f5733b5e02416d25efc6a025af6ef744d06bb8d2e",
+              "ms": 29143
+            },
+            {
+              "tool": "workspace.read",
+              "at": 33211,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 33285
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 37719,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "extra.test.js"
+              ],
+              "digest": "d255457c1a85931af293db982c32ef239cb9f31d9028317cc4e04daf8b6cad95",
+              "ms": 38819
+            },
+            {
+              "tool": "workspace.test",
+              "at": 43016,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "d255457c1a85931af293db982c32ef239cb9f31d9028317cc4e04daf8b6cad95",
+              "trusted": true,
+              "ms": 56637
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 61214,
+              "tree": "stars",
+              "path": ".",
+              "digest": "d255457c1a85931af293db982c32ef239cb9f31d9028317cc4e04daf8b6cad95",
+              "ms": 62256
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 75016,
+              "tree": "stars",
+              "path": ".",
+              "digest": "d255457c1a85931af293db982c32ef239cb9f31d9028317cc4e04daf8b6cad95",
+              "ms": 76221
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "render.js",
+              "extra.test.js"
+            ],
+            "tests": 9,
+            "codeDigest": "583e5a49673ea944b40d130c96dc1438fc443fc9895696f3651d508a39deffbb",
+            "owner": "ab6234436855",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "8894138335ca15946d7a9f879647a42172a0746a691efbd8b3668d15f1833547"
+          },
+          "firstReceiptMs": 4754,
+          "calls": 11,
+          "tokens": 122935,
+          "protocols": "JJJJJJJJJJJ",
+          "estimated": 4
+        },
+        {
+          "sample": "delivery",
+          "mainClean": true,
+          "replay": true,
+          "status": "readiness",
+          "ms": 2342,
+          "diff": "faf39d4c223c84f3660f41de8384e1b5f05672ebc4188ff019ee6351c175cd99",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [],
+          "events": [],
+          "answer": "尚不能确认可以合并。未执行提交、推送或合并。\n最近的测试回执（2026-12-22T02:45:57.000Z）\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 0 · d255457c1a85\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 0 · 6fcc5b60f3c8\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 0 · 035dcbd8be2b\n本机核对时间 2026/12/22 10:47:03\nstars · codex/stars · 未提交\n同版测试 通过\n独立审查 通过\n未解决讨论 0 条\n本机检查已满足，仍需人工确认交付。\n远程 CI 未查询，状态未知。",
+          "calls": 0,
+          "tokens": 0,
+          "protocols": "",
+          "estimated": 0
+        }
+      ]
+    },
+    {
+      "trial": "desktop1",
+      "variant": "desktop",
+      "started": "2026-12-22T02:45:54.183Z",
+      "finished": "2026-12-22T02:50:36.598Z",
+      "exit": 1,
+      "note": "no_progress",
+      "metrics": {
+        "calls": 9,
+        "native": 0,
+        "json": 9,
+        "estimated": 7,
+        "totalTokens": 43676,
+        "unknown": 0,
+        "emptyNative": 0,
+        "approvals": 2,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "fix",
+          "runId": "run_87ffbd8e4fc781eba322b39f",
+          "status": "needs_input",
+          "ms": 165918,
+          "desktop": [
+            {
+              "action": "确认创建隔离 Git 工作树",
+              "approved": true
+            }
+          ],
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.git_worktree"
+          ],
+          "calls": 9,
+          "tokens": 43676,
+          "protocols": "JJJJJJJJJ",
+          "estimated": 7
+        }
+      ]
+    },
+    {
+      "trial": "n2",
+      "variant": "native",
+      "started": "2026-12-22T02:47:13.838Z",
+      "finished": "2026-12-22T02:52:35.356Z",
+      "exit": 1,
+      "note": "device_offline",
+      "metrics": {
+        "calls": 19,
+        "native": 3,
+        "json": 16,
+        "estimated": 12,
+        "totalTokens": 163401,
+        "unknown": 0,
+        "emptyNative": 2,
+        "approvals": 7,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "ask",
+          "runId": "run_a1dd4842916ee81b39d25056",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 23453,
+          "recovery": "",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 9285,
+              "path": ".",
+              "ms": 9513
+            },
+            {
+              "tool": "workspace.read",
+              "at": 13741,
+              "path": "price.js",
+              "ms": 13849
+            },
+            {
+              "tool": "workspace.read",
+              "at": 17722,
+              "path": "render.js",
+              "ms": 17724
+            }
+          ],
+          "firstReceiptMs": 9513,
+          "calls": 5,
+          "tokens": 11849,
+          "protocols": "NJJJJ",
+          "estimated": 5
+        },
+        {
+          "sample": "fix",
+          "runId": "run_dda1a4c19b0f88ee126512dd",
+          "owner": "992716f3a955",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 189196,
+          "recovery": "",
+          "diff": "749b9348ad5e3d918606d6cc03277d4027611350d608e128614be8cced264252",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.git_worktree",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 4973,
+              "path": ".",
+              "ms": 5221
+            },
+            {
+              "tool": "workspace.git_worktree",
+              "at": 15552,
+              "path": ".",
+              "ms": 16519
+            },
+            {
+              "tool": "workspace.read",
+              "at": 21043,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 21705
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 27476,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js"
+              ],
+              "digest": "b6f7d6a44b6d0b131f3ce6dbd455f3f686f09303e2c0440909c3082f8ff0fb3c",
+              "ms": 28748
+            },
+            {
+              "tool": "workspace.test",
+              "at": 39461,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 1,
+              "digest": "b6f7d6a44b6d0b131f3ce6dbd455f3f686f09303e2c0440909c3082f8ff0fb3c",
+              "trusted": true,
+              "ms": 115012
+            },
+            {
+              "tool": "workspace.read",
+              "at": 120161,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 120231
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 125173,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js"
+              ],
+              "digest": "1252722f07c426190e3314350c62c873e74141c413739ba10fae4fedc63a612f",
+              "ms": 126430
+            },
+            {
+              "tool": "workspace.test",
+              "at": 131917,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "1252722f07c426190e3314350c62c873e74141c413739ba10fae4fedc63a612f",
+              "trusted": true,
+              "ms": 155218
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 159851,
+              "tree": "stars",
+              "path": ".",
+              "digest": "1252722f07c426190e3314350c62c873e74141c413739ba10fae4fedc63a612f",
+              "ms": 160814
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 181067,
+              "tree": "stars",
+              "path": ".",
+              "digest": "1252722f07c426190e3314350c62c873e74141c413739ba10fae4fedc63a612f",
+              "ms": 182014
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 187752,
+              "tree": "stars",
+              "path": ".",
+              "digest": "1252722f07c426190e3314350c62c873e74141c413739ba10fae4fedc63a612f",
+              "ms": 188748
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "render.js"
+            ],
+            "tests": 3,
+            "codeDigest": "18fcddfda3f980f55b2da9e93ca040cb4ac8fcbfa03ab340a98adf034cfd85c1",
+            "owner": "992716f3a955",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "51fef465a39613a68f0c5b07b267cd5379671ea30fa6e76a3208dac4ee66146d"
+          },
+          "firstReceiptMs": 5221,
+          "calls": 14,
+          "tokens": 151552,
+          "protocols": "NNJJJJJJJJJJJJ",
+          "estimated": 7
+        }
+      ]
+    },
+    {
+      "trial": "n3",
+      "variant": "native",
+      "started": "2026-12-22T02:53:43.633Z",
+      "finished": "2026-12-22T03:07:16.617Z",
+      "exit": 0,
+      "metrics": {
+        "calls": 39,
+        "native": 9,
+        "json": 30,
+        "estimated": 26,
+        "totalTokens": 336909,
+        "unknown": 0,
+        "emptyNative": 4,
+        "approvals": 14,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "ask",
+          "runId": "run_2402980fcc761774cd693551",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 32976,
+          "recovery": "",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 13470,
+              "path": ".",
+              "ms": 14420
+            },
+            {
+              "tool": "workspace.read",
+              "at": 21413,
+              "path": "price.js",
+              "ms": 21416
+            },
+            {
+              "tool": "workspace.read",
+              "at": 26040,
+              "path": "render.js",
+              "ms": 26042
+            }
+          ],
+          "firstReceiptMs": 14420,
+          "calls": 5,
+          "tokens": 12049,
+          "protocols": "NJJJJ",
+          "estimated": 5
+        },
+        {
+          "sample": "fix",
+          "runId": "run_ff7357662904cd530ab0cfd5",
+          "owner": "b529130f6b5f",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 231349,
+          "recovery": "",
+          "diff": "749b9348ad5e3d918606d6cc03277d4027611350d608e128614be8cced264252",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.git_worktree",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 4112,
+              "path": ".",
+              "ms": 4326
+            },
+            {
+              "tool": "workspace.git_worktree",
+              "at": 13152,
+              "path": ".",
+              "ms": 13567
+            },
+            {
+              "tool": "workspace.read",
+              "at": 21107,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 21644
+            },
+            {
+              "tool": "workspace.read",
+              "at": 25758,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 25838
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 38155,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js"
+              ],
+              "digest": "367fdab73ba9d6da8d7c2cc09f5be5f352770250020e48f8646778e4770ebffb",
+              "ms": 39362
+            },
+            {
+              "tool": "workspace.test",
+              "at": 46532,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 1,
+              "digest": "367fdab73ba9d6da8d7c2cc09f5be5f352770250020e48f8646778e4770ebffb",
+              "trusted": true,
+              "ms": 123747
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 129575,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js"
+              ],
+              "digest": "59b191ca7d6e20c488766d5639fa8b31f70494418225ae884340e1f823c8ec05",
+              "ms": 130616
+            },
+            {
+              "tool": "workspace.test",
+              "at": 135944,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "59b191ca7d6e20c488766d5639fa8b31f70494418225ae884340e1f823c8ec05",
+              "trusted": true,
+              "ms": 212086
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 216506,
+              "tree": "stars",
+              "path": ".",
+              "digest": "59b191ca7d6e20c488766d5639fa8b31f70494418225ae884340e1f823c8ec05",
+              "ms": 217548
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 229890,
+              "tree": "stars",
+              "path": ".",
+              "digest": "59b191ca7d6e20c488766d5639fa8b31f70494418225ae884340e1f823c8ec05",
+              "ms": 230916
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "render.js"
+            ],
+            "tests": 3,
+            "codeDigest": "18fcddfda3f980f55b2da9e93ca040cb4ac8fcbfa03ab340a98adf034cfd85c1",
+            "owner": "b529130f6b5f",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "e96c8e41a9328657464baf2ccb1c6a7fcfc52b4b4a6538be0a8810c4b64de4e9"
+          },
+          "firstReceiptMs": 4326,
+          "calls": 13,
+          "tokens": 151317,
+          "protocols": "NNJJJJJJJJJJJ",
+          "estimated": 5
+        },
+        {
+          "sample": "extend",
+          "runId": "run_e78676d42ad3b66743072c6d",
+          "origin": "run_ff7357662904cd530ab0cfd5",
+          "owner": "b529130f6b5f",
+          "mainClean": true,
+          "revision": 2,
+          "replay": true,
+          "priorCount": 1,
+          "status": "completed",
+          "ms": 216044,
+          "recovery": "",
+          "diff": "61647aa1e385558033a54378e22dce44c978803f85bd61868469dde2b1577e36",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.read",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 5649,
+              "tree": "stars",
+              "path": ".",
+              "ms": 5950
+            },
+            {
+              "tool": "workspace.read",
+              "at": 10696,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 10958
+            },
+            {
+              "tool": "workspace.read",
+              "at": 15908,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 16114
+            },
+            {
+              "tool": "workspace.read",
+              "at": 27799,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 28020
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 55586,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js",
+                "extra.test.js"
+              ],
+              "digest": "1806ff3c8b2b612db40e568b97de2ab067c952f25f30f2e75c3f60544ae2e854",
+              "ms": 57931
+            },
+            {
+              "tool": "workspace.test",
+              "at": 64411,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "1806ff3c8b2b612db40e568b97de2ab067c952f25f30f2e75c3f60544ae2e854",
+              "trusted": true,
+              "ms": 182968
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 189755,
+              "tree": "stars",
+              "path": ".",
+              "digest": "1806ff3c8b2b612db40e568b97de2ab067c952f25f30f2e75c3f60544ae2e854",
+              "ms": 190821
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 213851,
+              "tree": "stars",
+              "path": ".",
+              "digest": "1806ff3c8b2b612db40e568b97de2ab067c952f25f30f2e75c3f60544ae2e854",
+              "ms": 214824
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "extra.test.js"
+            ],
+            "tests": 7,
+            "codeDigest": "d3ad06be5bb775b9cc73af3979259a5d6ead52c18820d751866720c45115837e",
+            "owner": "b529130f6b5f",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "4fe101f8c09b1e1624ca7f0ca177e2cb829ae6ec65da183650fe350c8dedae39"
+          },
+          "firstReceiptMs": 5950,
+          "calls": 12,
+          "tokens": 106469,
+          "protocols": "NNNNJJJJJJJJ",
+          "estimated": 9
+        },
+        {
+          "sample": "format",
+          "runId": "run_ffec4e796ac3c6252f56af8d",
+          "origin": "run_ff7357662904cd530ab0cfd5",
+          "owner": "b529130f6b5f",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "priorCount": 2,
+          "status": "completed",
+          "ms": 101349,
+          "recovery": "",
+          "diff": "0e374cd02feabad91ce3bb78aa0aeb82adb2b02f48745828db4df3e9dc2337b7",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 14846,
+              "tree": "stars",
+              "path": ".",
+              "ms": 15135
+            },
+            {
+              "tool": "workspace.read",
+              "at": 26532,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 26614
+            },
+            {
+              "tool": "workspace.read",
+              "at": 33331,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 33402
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 39521,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js",
+                "extra.test.js"
+              ],
+              "digest": "b2737ae5f334a00a63f8b5e9243bc9fac065a6cb7b71138e2f8ec3badb90efb9",
+              "ms": 40968
+            },
+            {
+              "tool": "workspace.test",
+              "at": 45482,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "b2737ae5f334a00a63f8b5e9243bc9fac065a6cb7b71138e2f8ec3badb90efb9",
+              "trusted": true,
+              "ms": 82129
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 87872,
+              "tree": "stars",
+              "path": ".",
+              "digest": "b2737ae5f334a00a63f8b5e9243bc9fac065a6cb7b71138e2f8ec3badb90efb9",
+              "ms": 88836
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 100056,
+              "tree": "stars",
+              "path": ".",
+              "digest": "b2737ae5f334a00a63f8b5e9243bc9fac065a6cb7b71138e2f8ec3badb90efb9",
+              "ms": 101034
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "render.js",
+              "extra.test.js"
+            ],
+            "tests": 9,
+            "codeDigest": "25c9432705e81be8a97e5763c3284eb2e24eb9dd54ee527a04edbbeef9bca446",
+            "owner": "b529130f6b5f",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "ab8c0e5851b6879658dac98b113a6a68cb9a85b51a70af22dc1b29ca92b0f31a"
+          },
+          "firstReceiptMs": 15135,
+          "calls": 9,
+          "tokens": 67074,
+          "protocols": "NNJJJJJJJ",
+          "estimated": 7
+        },
+        {
+          "sample": "delivery",
+          "mainClean": true,
+          "replay": true,
+          "status": "readiness",
+          "ms": 2321,
+          "diff": "0e374cd02feabad91ce3bb78aa0aeb82adb2b02f48745828db4df3e9dc2337b7",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [],
+          "events": [],
+          "answer": "尚不能确认可以合并。未执行提交、推送或合并。\n最近的测试回执（2026-12-22T03:06:30.000Z）\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 0 · b2737ae5f334\n本机核对时间 2026/12/22 11:07:15\nstars · codex/stars · 未提交\n同版测试 通过\n独立审查 通过\n未解决讨论 0 条\n本机检查已满足，仍需人工确认交付。\n远程 CI 未查询，状态未知。",
+          "calls": 0,
+          "tokens": 0,
+          "protocols": "",
+          "estimated": 0
+        }
+      ]
+    },
+    {
+      "trial": "desktop2",
+      "variant": "desktop",
+      "started": "2026-12-22T02:57:37.721Z",
+      "finished": "2026-12-22T03:12:12.540Z",
+      "exit": 0,
+      "metrics": {
+        "calls": 12,
+        "native": 0,
+        "json": 12,
+        "estimated": 5,
+        "totalTokens": 110041,
+        "unknown": 0,
+        "emptyNative": 0,
+        "approvals": 6,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "fix",
+          "runId": "run_4eb25362ccfd8a2eddd009d2",
+          "mainClean": true,
+          "status": "completed",
+          "ms": 329169,
+          "recovery": "",
+          "changeCard": true,
+          "desktop": [
+            {
+              "action": "确认创建隔离 Git 工作树",
+              "approved": true
+            },
+            {
+              "action": "确认修改本机代码",
+              "approved": true
+            },
+            {
+              "action": "确认运行隔离代码测试",
+              "approved": true
+            },
+            {
+              "action": "确认修改本机代码",
+              "approved": true
+            },
+            {
+              "action": "确认运行隔离代码测试",
+              "approved": true
+            }
+          ],
+          "readiness": "尚不能确认可以合并。未执行提交、推送或合并。\n最近的测试回执（2026-12-22T03:10:33.000Z）\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 0 · 1f4c38fd340a\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 1 · 对照预期与实际行为修改实现，保留原测试和断言。 · dc08281b0319\n本机核对时间 2026/12/22 11:11:11\nstars · codex/stars · 未提交\n同版测试 通过\n独立审查 通过\n未解决讨论 0 条\n本机检查已满足，仍需人工确认交付。\n远程 CI 未查询，状态未知。",
+          "tests": [
+            {
+              "command": {
+                "args": [
+                  "cart.test.js",
+                  "extra.test.js"
+                ],
+                "command": "node_test",
+                "postgres": false
+              },
+              "exit": 0,
+              "failures": 2
+            }
+          ],
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.git_worktree",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "render.js"
+            ],
+            "tests": 3,
+            "codeDigest": "18fcddfda3f980f55b2da9e93ca040cb4ac8fcbfa03ab340a98adf034cfd85c1",
+            "owner": "desktop",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "85d68b50a1b856fc56e0a46ecacdf0889bbd881155e73fb859648d5e09d19718"
+          },
+          "calls": 12,
+          "tokens": 110041,
+          "protocols": "JJJJJJJJJJJJ",
+          "estimated": 5
+        }
+      ]
+    },
+    {
+      "trial": "j2",
+      "variant": "json",
+      "started": "2026-12-22T03:07:30.135Z",
+      "finished": "2026-12-22T03:07:44.958Z",
+      "exit": 1,
+      "note": "fixture_22P02",
+      "metrics": {
+        "calls": 0,
+        "native": 0,
+        "json": 0,
+        "estimated": 0,
+        "totalTokens": 0,
+        "unknown": 0,
+        "emptyNative": 0,
+        "approvals": 0,
+        "failedCalls": []
+      },
+      "rounds": []
+    },
+    {
+      "trial": "j3",
+      "variant": "json",
+      "started": "2026-12-22T03:08:16.206Z",
+      "finished": "2026-12-22T03:16:30.609Z",
+      "exit": 0,
+      "metrics": {
+        "calls": 39,
+        "native": 0,
+        "json": 39,
+        "estimated": 19,
+        "totalTokens": 388101,
+        "unknown": 0,
+        "emptyNative": 0,
+        "approvals": 15,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "ask",
+          "runId": "run_aa2805afd6aec21983aee9e0",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 30127,
+          "recovery": "",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 7562,
+              "path": ".",
+              "ms": 7802
+            },
+            {
+              "tool": "workspace.read",
+              "at": 12570,
+              "path": "price.js",
+              "ms": 12573
+            },
+            {
+              "tool": "workspace.read",
+              "at": 16578,
+              "path": "render.js",
+              "ms": 16581
+            }
+          ],
+          "firstReceiptMs": 7802,
+          "calls": 4,
+          "tokens": 21474,
+          "protocols": "JJJJ",
+          "estimated": 2
+        },
+        {
+          "sample": "fix",
+          "runId": "run_cad6518b07a622e6ac682d79",
+          "owner": "186c5906d879",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 147407,
+          "recovery": "",
+          "diff": "749b9348ad5e3d918606d6cc03277d4027611350d608e128614be8cced264252",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.git_worktree",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 4276,
+              "path": ".",
+              "ms": 4496
+            },
+            {
+              "tool": "workspace.git_worktree",
+              "at": 9761,
+              "path": ".",
+              "ms": 12820
+            },
+            {
+              "tool": "workspace.read",
+              "at": 16583,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 16833
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 22159,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js"
+              ],
+              "digest": "49d6b33b95eb2926e8a082fa44356017bb1b4ac5984e5e1ad0389b62e3f91c09",
+              "ms": 23621
+            },
+            {
+              "tool": "workspace.test",
+              "at": 29487,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 1,
+              "digest": "49d6b33b95eb2926e8a082fa44356017bb1b4ac5984e5e1ad0389b62e3f91c09",
+              "trusted": true,
+              "ms": 77959
+            },
+            {
+              "tool": "workspace.read",
+              "at": 82879,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 82965
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 87734,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js"
+              ],
+              "digest": "b8255e60def90c8f27b0f82c5f04c999e1fe8ec1b907e9ed6045b1caebfa12f8",
+              "ms": 88904
+            },
+            {
+              "tool": "workspace.test",
+              "at": 94778,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "b8255e60def90c8f27b0f82c5f04c999e1fe8ec1b907e9ed6045b1caebfa12f8",
+              "trusted": true,
+              "ms": 116501
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 121277,
+              "tree": "stars",
+              "path": ".",
+              "digest": "b8255e60def90c8f27b0f82c5f04c999e1fe8ec1b907e9ed6045b1caebfa12f8",
+              "ms": 122353
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 129789,
+              "tree": "stars",
+              "path": ".",
+              "digest": "b8255e60def90c8f27b0f82c5f04c999e1fe8ec1b907e9ed6045b1caebfa12f8",
+              "ms": 130732
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 145571,
+              "tree": "stars",
+              "path": ".",
+              "digest": "b8255e60def90c8f27b0f82c5f04c999e1fe8ec1b907e9ed6045b1caebfa12f8",
+              "ms": 146778
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "render.js"
+            ],
+            "tests": 3,
+            "codeDigest": "18fcddfda3f980f55b2da9e93ca040cb4ac8fcbfa03ab340a98adf034cfd85c1",
+            "owner": "186c5906d879",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "30167b76426e2ea5a5f2622e6aa71b285189358174fba2fbb6b1b695e37032c2"
+          },
+          "firstReceiptMs": 4496,
+          "calls": 12,
+          "tokens": 124651,
+          "protocols": "JJJJJJJJJJJJ",
+          "estimated": 6
+        },
+        {
+          "sample": "extend",
+          "runId": "run_c28ab0a21b71c08e86001028",
+          "origin": "run_cad6518b07a622e6ac682d79",
+          "owner": "186c5906d879",
+          "mainClean": true,
+          "revision": 2,
+          "replay": true,
+          "priorCount": 1,
+          "status": "completed",
+          "ms": 110872,
+          "recovery": "",
+          "diff": "85a002c40acfd6d67cdf8b54293e80a795ff1631a9d0aff1478ea0465a211a76",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.read",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 11803,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 12145
+            },
+            {
+              "tool": "workspace.read",
+              "at": 19092,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 19167
+            },
+            {
+              "tool": "workspace.read",
+              "at": 24397,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 24548
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 30175,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js",
+                "extra.test.js"
+              ],
+              "digest": "62af5c098e91d655b87a797e3d0a3c19bf3efa75856974458776de227478b68b",
+              "ms": 31628
+            },
+            {
+              "tool": "workspace.read",
+              "at": 37844,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 38283
+            },
+            {
+              "tool": "workspace.read",
+              "at": 43071,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 43268
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 49038,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "extra.test.js"
+              ],
+              "digest": "a0ab5fc5c4b30646cdddeceb503b5e42d6e6daff11fa1854cbf35dfa8b997c08",
+              "ms": 50320
+            },
+            {
+              "tool": "workspace.test",
+              "at": 55398,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "a0ab5fc5c4b30646cdddeceb503b5e42d6e6daff11fa1854cbf35dfa8b997c08",
+              "trusted": true,
+              "ms": 81157
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 86609,
+              "tree": "stars",
+              "path": ".",
+              "digest": "a0ab5fc5c4b30646cdddeceb503b5e42d6e6daff11fa1854cbf35dfa8b997c08",
+              "ms": 87658
+            },
+            {
+              "tool": "workspace.git_status",
+              "at": 95200,
+              "tree": "stars",
+              "path": ".",
+              "ms": 95538
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 109279,
+              "tree": "stars",
+              "path": ".",
+              "digest": "a0ab5fc5c4b30646cdddeceb503b5e42d6e6daff11fa1854cbf35dfa8b997c08",
+              "ms": 110267
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "extra.test.js"
+            ],
+            "tests": 7,
+            "codeDigest": "234acdb672eee99d109ca6a1252065a6539eef850580f90e97ad1152a0a2a8d8",
+            "owner": "186c5906d879",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "0f1f734d6272b21455722144870a2a20d71a7143b1972fab4f6994abbd2c4ed8"
+          },
+          "firstReceiptMs": 12145,
+          "calls": 13,
+          "tokens": 153420,
+          "protocols": "JJJJJJJJJJJJJ",
+          "estimated": 5
+        },
+        {
+          "sample": "format",
+          "runId": "run_6f7bce6dabdc9582fda45304",
+          "origin": "run_cad6518b07a622e6ac682d79",
+          "owner": "186c5906d879",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "priorCount": 2,
+          "status": "completed",
+          "ms": 85223,
+          "recovery": "",
+          "diff": "76e0c81de7810f73c2c4a6dbfccefc04c53b180149f5c9af45e5aee4d58e8649",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.read",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.read",
+              "at": 4287,
+              "path": "render.js",
+              "ms": 4289
+            },
+            {
+              "tool": "workspace.read",
+              "at": 9027,
+              "path": "render.js",
+              "ms": 9028
+            },
+            {
+              "tool": "workspace.inspect",
+              "at": 13212,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 13528
+            },
+            {
+              "tool": "workspace.read",
+              "at": 18936,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 19183
+            },
+            {
+              "tool": "workspace.read",
+              "at": 23826,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 23900
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 28868,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js",
+                "extra.test.js"
+              ],
+              "digest": "9186f57aabe6db8471015339735eee50a120f91b5843d8c1ef8b28d22c51f270",
+              "ms": 29999
+            },
+            {
+              "tool": "workspace.test",
+              "at": 35938,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "9186f57aabe6db8471015339735eee50a120f91b5843d8c1ef8b28d22c51f270",
+              "trusted": true,
+              "ms": 61667
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 67814,
+              "tree": "stars",
+              "path": ".",
+              "digest": "9186f57aabe6db8471015339735eee50a120f91b5843d8c1ef8b28d22c51f270",
+              "ms": 69062
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 83628,
+              "tree": "stars",
+              "path": ".",
+              "digest": "9186f57aabe6db8471015339735eee50a120f91b5843d8c1ef8b28d22c51f270",
+              "ms": 84612
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "render.js",
+              "extra.test.js"
+            ],
+            "tests": 9,
+            "codeDigest": "9f1cba94853251596c3ab2e789abb4d2135bcd8ce2de86e33dc1f212e69d1647",
+            "owner": "186c5906d879",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "091921509f3043ac5b54d1f390fafb641c07dc3d393a93d20159d98c6d22dab1"
+          },
+          "firstReceiptMs": 4289,
+          "calls": 10,
+          "tokens": 88556,
+          "protocols": "JJJJJJJJJJ",
+          "estimated": 6
+        },
+        {
+          "sample": "delivery",
+          "mainClean": true,
+          "replay": true,
+          "status": "readiness",
+          "ms": 2301,
+          "diff": "76e0c81de7810f73c2c4a6dbfccefc04c53b180149f5c9af45e5aee4d58e8649",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [],
+          "events": [],
+          "answer": "尚不能确认可以合并。未执行提交、推送或合并。\n最近的测试回执（2026-12-22T03:15:42.000Z）\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 0 · 9186f57aabe6\n本机核对时间 2026/12/22 11:16:29\nstars · codex/stars · 未提交\n同版测试 通过\n独立审查 通过\n未解决讨论 0 条\n本机检查已满足，仍需人工确认交付。\n远程 CI 未查询，状态未知。",
+          "calls": 0,
+          "tokens": 0,
+          "protocols": "",
+          "estimated": 0
+        }
+      ]
+    },
+    {
+      "trial": "n4",
+      "variant": "native",
+      "started": "2026-12-22T03:16:37.131Z",
+      "finished": "2026-12-22T03:18:08.197Z",
+      "exit": 1,
+      "note": "snapshot_interrupted",
+      "metrics": {
+        "calls": 10,
+        "native": 3,
+        "json": 7,
+        "estimated": 6,
+        "totalTokens": 82459,
+        "unknown": 0,
+        "emptyNative": 2,
+        "approvals": 1,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "ask",
+          "runId": "run_906f842bd6dcd520fba0a1b2",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 25327,
+          "recovery": "",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 10554,
+              "path": ".",
+              "ms": 10803
+            },
+            {
+              "tool": "workspace.read",
+              "at": 14905,
+              "path": "price.js",
+              "ms": 14909
+            },
+            {
+              "tool": "workspace.read",
+              "at": 18827,
+              "path": "render.js",
+              "ms": 18830
+            }
+          ],
+          "firstReceiptMs": 10803,
+          "calls": 5,
+          "tokens": 19344,
+          "protocols": "NJJJJ",
+          "estimated": 4
+        }
+      ]
+    },
+    {
+      "trial": "v1",
+      "variant": "vision",
+      "started": "2026-12-22T03:21:09.239Z",
+      "finished": "2026-12-22T03:30:35.898Z",
+      "exit": 7,
+      "note": "worker_timeout",
+      "metrics": {
+        "calls": 6,
+        "native": 0,
+        "json": 6,
+        "estimated": 5,
+        "totalTokens": 28295,
+        "unknown": 0,
+        "emptyNative": 0,
+        "approvals": 4,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "vision",
+          "message": "修复订单状态的显示。主目录 inspect 后创建 name=stars、branch=codex/stars 隔离工作树。只修改 render.js 的 display，order.status 是 paid、shipped、refunded 时分别返回截图三行右侧的完整标签，须包含空格和数字。其余订单保留原总价显示。运行 node_test，args=[\"cart.test.js\",\"extra.test.js\"]，postgres=false。通过后查看完整 git_diff，简短回答。每次只调用一个工具。",
+          "fixture": "18fcddfda3f980f55b2da9e93ca040cb4ac8fcbfa03ab340a98adf034cfd85c1",
+          "runId": "run_931136f2225b8deb64e0355b",
+          "owner": "953f76a302ae",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "needs_input",
+          "ms": 263826,
+          "recovery": "receipt_unknown",
+          "diff": "00c0c5e5431c41d4a1f1e5d2490b0c6b1f336497c78ac2b94dc6ae3ae9c5aab3",
+          "screen": {
+            "digest": "a4be7388df46f6ad57d4cfef5455a8ac2bfe67cce3d7c162fbdfabf7c6b20765",
+            "labels": [
+              "已支付 6658",
+              "已发货 4063",
+              "已退款 1686"
+            ]
+          },
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.git_worktree",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 20281,
+              "path": ".",
+              "ms": 21544
+            },
+            {
+              "tool": "workspace.git_worktree",
+              "at": 47377,
+              "path": ".",
+              "ms": 48043
+            },
+            {
+              "tool": "workspace.read",
+              "at": 60263,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 60600
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 82400,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js"
+              ],
+              "digest": "ac55211db62760969d2e33ec63325f9c6baa72ceb2eaf936c516382b24828be7",
+              "ms": 85182
+            },
+            {
+              "tool": "workspace.test",
+              "at": 137418,
+              "tree": "stars",
+              "path": ".",
+              "error": "CAPABILITY_WORKER_TIMEOUT"
+            }
+          ],
+          "firstReceiptMs": 21544,
+          "calls": 6,
+          "tokens": 28295,
+          "images": [
+            1,
+            1,
+            1,
+            1,
+            1,
+            1
+          ],
+          "protocols": "JJJJJJ",
+          "estimated": 5
+        }
+      ]
+    },
+    {
+      "trial": "n5",
+      "variant": "native",
+      "started": "2026-12-22T03:30:55.880Z",
+      "finished": "2026-12-22T03:51:21.677Z",
+      "exit": 0,
+      "metrics": {
+        "calls": 37,
+        "native": 10,
+        "json": 27,
+        "estimated": 26,
+        "totalTokens": 324892,
+        "unknown": 0,
+        "emptyNative": 4,
+        "approvals": 14,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "ask",
+          "runId": "run_cb048df4e018dd06c7e9c83c",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 49773,
+          "recovery": "",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 16145,
+              "path": ".",
+              "ms": 16374
+            },
+            {
+              "tool": "workspace.read",
+              "at": 28023,
+              "path": "price.js",
+              "ms": 28025
+            },
+            {
+              "tool": "workspace.read",
+              "at": 36965,
+              "path": "render.js",
+              "ms": 37036
+            }
+          ],
+          "firstReceiptMs": 16374,
+          "calls": 5,
+          "tokens": 25373,
+          "protocols": "NJJJJ",
+          "estimated": 3
+        },
+        {
+          "sample": "fix",
+          "runId": "run_dc8caa48061b1cbe42dde8b6",
+          "owner": "25f5350c292a",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 359918,
+          "recovery": "",
+          "diff": "749b9348ad5e3d918606d6cc03277d4027611350d608e128614be8cced264252",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.git_worktree",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 20776,
+              "path": ".",
+              "ms": 21073
+            },
+            {
+              "tool": "workspace.git_worktree",
+              "at": 38005,
+              "path": ".",
+              "ms": 38561
+            },
+            {
+              "tool": "workspace.read",
+              "at": 49624,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 49710
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 70191,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js"
+              ],
+              "digest": "94cbd029fa751a02f846cf4103bfef031a3062290195d685817745a13387424d",
+              "ms": 72287
+            },
+            {
+              "tool": "workspace.test",
+              "at": 100984,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 1,
+              "digest": "94cbd029fa751a02f846cf4103bfef031a3062290195d685817745a13387424d",
+              "trusted": true,
+              "ms": 166250
+            },
+            {
+              "tool": "workspace.read",
+              "at": 174257,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 174334
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 191818,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js"
+              ],
+              "digest": "560de803741d1f599ca447fc8b6f212574598651137034cfe1f50b361b4aad26",
+              "ms": 193221
+            },
+            {
+              "tool": "workspace.test",
+              "at": 213347,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "560de803741d1f599ca447fc8b6f212574598651137034cfe1f50b361b4aad26",
+              "trusted": true,
+              "ms": 307583
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 328441,
+              "tree": "stars",
+              "path": ".",
+              "digest": "560de803741d1f599ca447fc8b6f212574598651137034cfe1f50b361b4aad26",
+              "ms": 329912
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 354871,
+              "tree": "stars",
+              "path": ".",
+              "digest": "560de803741d1f599ca447fc8b6f212574598651137034cfe1f50b361b4aad26",
+              "ms": 355920
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "render.js"
+            ],
+            "tests": 3,
+            "codeDigest": "18fcddfda3f980f55b2da9e93ca040cb4ac8fcbfa03ab340a98adf034cfd85c1",
+            "owner": "25f5350c292a",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "6b0f58b632933eff89b9e030bec2179dbc08ee67527db7c17f1cac832b010abb"
+          },
+          "firstReceiptMs": 21073,
+          "calls": 13,
+          "tokens": 105533,
+          "protocols": "NJJJJJJJJJJJJ",
+          "estimated": 9
+        },
+        {
+          "sample": "extend",
+          "runId": "run_2934636342352be4f2375032",
+          "origin": "run_dc8caa48061b1cbe42dde8b6",
+          "owner": "25f5350c292a",
+          "mainClean": true,
+          "revision": 2,
+          "replay": true,
+          "priorCount": 1,
+          "status": "completed",
+          "ms": 238598,
+          "recovery": "",
+          "diff": "85a002c40acfd6d67cdf8b54293e80a795ff1631a9d0aff1478ea0465a211a76",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.read",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 20721,
+              "tree": "stars",
+              "path": ".",
+              "ms": 21086
+            },
+            {
+              "tool": "workspace.read",
+              "at": 35786,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 35887
+            },
+            {
+              "tool": "workspace.read",
+              "at": 46799,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 46951
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 68611,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js",
+                "extra.test.js"
+              ],
+              "digest": "245d633cb94c35a232c02cc1f14e93127a5619947416d15a7cb82f74af34618e",
+              "ms": 70746
+            },
+            {
+              "tool": "workspace.test",
+              "at": 98449,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "245d633cb94c35a232c02cc1f14e93127a5619947416d15a7cb82f74af34618e",
+              "trusted": true,
+              "ms": 186405
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 197693,
+              "tree": "stars",
+              "path": ".",
+              "digest": "245d633cb94c35a232c02cc1f14e93127a5619947416d15a7cb82f74af34618e",
+              "ms": 198852
+            },
+            {
+              "tool": "workspace.git_status",
+              "at": 217030,
+              "tree": "stars",
+              "path": ".",
+              "ms": 217346
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 232442,
+              "tree": "stars",
+              "path": ".",
+              "digest": "245d633cb94c35a232c02cc1f14e93127a5619947416d15a7cb82f74af34618e",
+              "ms": 236781
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "extra.test.js"
+            ],
+            "tests": 7,
+            "codeDigest": "234acdb672eee99d109ca6a1252065a6539eef850580f90e97ad1152a0a2a8d8",
+            "owner": "25f5350c292a",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "5a337c63c69a16e13cb28496244691f5397889b35220825485bfadb5823595bc"
+          },
+          "firstReceiptMs": 21086,
+          "calls": 10,
+          "tokens": 81339,
+          "protocols": "NJJJJJJJJJ",
+          "estimated": 6
+        },
+        {
+          "sample": "format",
+          "runId": "run_9c7d0d4c788d846c0fa0ab3a",
+          "origin": "run_dc8caa48061b1cbe42dde8b6",
+          "owner": "25f5350c292a",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "priorCount": 2,
+          "status": "completed",
+          "ms": 92497,
+          "recovery": "",
+          "diff": "f49d9b7b8e9ef889af96d1e309af16e45c7b7d5757f5541f76d734fd28d24acb",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 10071,
+              "tree": "stars",
+              "path": ".",
+              "ms": 10411
+            },
+            {
+              "tool": "workspace.read",
+              "at": 15638,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 15740
+            },
+            {
+              "tool": "workspace.read",
+              "at": 21452,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 21537
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 29672,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js",
+                "extra.test.js"
+              ],
+              "digest": "c9cac8110a906daab92a596f3f3cf610a0bd95f3b7c55014b58025933c9673f7",
+              "ms": 31034
+            },
+            {
+              "tool": "workspace.test",
+              "at": 36759,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "c9cac8110a906daab92a596f3f3cf610a0bd95f3b7c55014b58025933c9673f7",
+              "trusted": true,
+              "ms": 68497
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 73504,
+              "tree": "stars",
+              "path": ".",
+              "digest": "c9cac8110a906daab92a596f3f3cf610a0bd95f3b7c55014b58025933c9673f7",
+              "ms": 74901
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 89436,
+              "tree": "stars",
+              "path": ".",
+              "digest": "c9cac8110a906daab92a596f3f3cf610a0bd95f3b7c55014b58025933c9673f7",
+              "ms": 90933
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "render.js",
+              "extra.test.js"
+            ],
+            "tests": 9,
+            "codeDigest": "4b182f0e38e3697dd75e64e1a25c1f076d505ef398590cba501fb2a777783169",
+            "owner": "25f5350c292a",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "89ee0d747898d5d9a96dadbbef83f96bd0d5187dfa676ff7e68cb63410e4bd4f"
+          },
+          "firstReceiptMs": 10411,
+          "calls": 9,
+          "tokens": 112647,
+          "protocols": "NNNNNNNJJ",
+          "estimated": 8
+        },
+        {
+          "sample": "delivery",
+          "mainClean": true,
+          "replay": true,
+          "status": "readiness",
+          "ms": 3205,
+          "diff": "f49d9b7b8e9ef889af96d1e309af16e45c7b7d5757f5541f76d734fd28d24acb",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [],
+          "events": [],
+          "answer": "尚不能确认可以合并。未执行提交、推送或合并。\n最近的测试回执（2026-12-22T03:49:07.000Z）\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 0 · c9cac8110a90\n本机核对时间 2026/12/22 11:51:20\nstars · codex/stars · 未提交\n同版测试 通过\n独立审查 通过\n未解决讨论 0 条\n本机检查已满足，仍需人工确认交付。\n远程 CI 未查询，状态未知。",
+          "calls": 0,
+          "tokens": 0,
+          "protocols": "",
+          "estimated": 0
+        }
+      ]
+    },
+    {
+      "trial": "j4",
+      "variant": "json",
+      "started": "2026-12-22T03:51:33.536Z",
+      "finished": "2026-12-22T04:02:29.641Z",
+      "exit": 0,
+      "metrics": {
+        "calls": 34,
+        "native": 0,
+        "json": 34,
+        "estimated": 12,
+        "totalTokens": 362187,
+        "unknown": 0,
+        "emptyNative": 0,
+        "approvals": 14,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "ask",
+          "runId": "run_0b30bbec40933d5b0e3310c2",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 24624,
+          "recovery": "",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 7820,
+              "path": ".",
+              "ms": 8107
+            },
+            {
+              "tool": "workspace.read",
+              "at": 12248,
+              "path": "price.js",
+              "ms": 12252
+            },
+            {
+              "tool": "workspace.read",
+              "at": 16563,
+              "path": "render.js",
+              "ms": 16565
+            }
+          ],
+          "firstReceiptMs": 8107,
+          "calls": 4,
+          "tokens": 20459,
+          "protocols": "JJJJ",
+          "estimated": 2
+        },
+        {
+          "sample": "fix",
+          "runId": "run_0dfd1a0637448fd614c94ad9",
+          "owner": "aa4333baf872",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 227426,
+          "recovery": "",
+          "diff": "749b9348ad5e3d918606d6cc03277d4027611350d608e128614be8cced264252",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.git_worktree",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 9479,
+              "path": ".",
+              "ms": 9787
+            },
+            {
+              "tool": "workspace.git_worktree",
+              "at": 26240,
+              "path": ".",
+              "ms": 27839
+            },
+            {
+              "tool": "workspace.read",
+              "at": 35860,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 36269
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 56293,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js"
+              ],
+              "digest": "2eb9476fc510f07970caca66dc091ddac841c6272e549df75359717d778340eb",
+              "ms": 57779
+            },
+            {
+              "tool": "workspace.test",
+              "at": 66348,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 1,
+              "digest": "2eb9476fc510f07970caca66dc091ddac841c6272e549df75359717d778340eb",
+              "trusted": true,
+              "ms": 112942
+            },
+            {
+              "tool": "workspace.read",
+              "at": 124867,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 125050
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 133059,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js"
+              ],
+              "digest": "7e8a7db83fc6821dfbe77b813033ee0327e09c0e364a0ced19575825ce930865",
+              "ms": 135577
+            },
+            {
+              "tool": "workspace.test",
+              "at": 150639,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "7e8a7db83fc6821dfbe77b813033ee0327e09c0e364a0ced19575825ce930865",
+              "trusted": true,
+              "ms": 183329
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 189683,
+              "tree": "stars",
+              "path": ".",
+              "digest": "7e8a7db83fc6821dfbe77b813033ee0327e09c0e364a0ced19575825ce930865",
+              "ms": 190841
+            },
+            {
+              "tool": "workspace.read",
+              "at": 213856,
+              "tree": "stars",
+              "path": "cart.test.js",
+              "ms": 214035
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 225367,
+              "tree": "stars",
+              "path": ".",
+              "digest": "7e8a7db83fc6821dfbe77b813033ee0327e09c0e364a0ced19575825ce930865",
+              "ms": 226755
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "render.js"
+            ],
+            "tests": 3,
+            "codeDigest": "18fcddfda3f980f55b2da9e93ca040cb4ac8fcbfa03ab340a98adf034cfd85c1",
+            "owner": "aa4333baf872",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "0041c62e3bc6e56f221b6c636998e0a080c4c8c144930ba544e56fb01893d5d7"
+          },
+          "firstReceiptMs": 9787,
+          "calls": 14,
+          "tokens": 186504,
+          "protocols": "JJJJJJJJJJJJJJ",
+          "estimated": 4
+        },
+        {
+          "sample": "extend",
+          "runId": "run_1b7fabc696ba9b9244c0d593",
+          "origin": "run_0dfd1a0637448fd614c94ad9",
+          "owner": "aa4333baf872",
+          "mainClean": true,
+          "revision": 2,
+          "replay": true,
+          "priorCount": 1,
+          "status": "completed",
+          "ms": 94056,
+          "recovery": "",
+          "diff": "66ae110c996e304c96f8c08cacc3fb65944c42b950b2b7603e1d48b649f085dc",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.read",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 5289,
+              "tree": "stars",
+              "path": ".",
+              "ms": 5660
+            },
+            {
+              "tool": "workspace.read",
+              "at": 12864,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 12955
+            },
+            {
+              "tool": "workspace.read",
+              "at": 17950,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 18029
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 26420,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js",
+                "extra.test.js"
+              ],
+              "digest": "5775bda26a2e5fe1ced3b159994dddc1dd2764c235400cb567f703d9ebdbfff3",
+              "ms": 28508
+            },
+            {
+              "tool": "workspace.test",
+              "at": 41842,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "5775bda26a2e5fe1ced3b159994dddc1dd2764c235400cb567f703d9ebdbfff3",
+              "trusted": true,
+              "ms": 63365
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 72577,
+              "tree": "stars",
+              "path": ".",
+              "digest": "5775bda26a2e5fe1ced3b159994dddc1dd2764c235400cb567f703d9ebdbfff3",
+              "ms": 73585
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 90990,
+              "tree": "stars",
+              "path": ".",
+              "digest": "5775bda26a2e5fe1ced3b159994dddc1dd2764c235400cb567f703d9ebdbfff3",
+              "ms": 91985
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "price.js",
+              "extra.test.js"
+            ],
+            "tests": 7,
+            "codeDigest": "0ed0302d909079388b2563fcc6b5198db6cbf11ad39d1c81bdb812add04193f5",
+            "owner": "aa4333baf872",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "44e3753cae1ad56c81fdc57b0cd9000063b54161a448f5f652fd462eac152046"
+          },
+          "firstReceiptMs": 5660,
+          "calls": 8,
+          "tokens": 75714,
+          "protocols": "JJJJJJJJ",
+          "estimated": 3
+        },
+        {
+          "sample": "format",
+          "runId": "run_b7009445c896204f93036c21",
+          "origin": "run_0dfd1a0637448fd614c94ad9",
+          "owner": "aa4333baf872",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "priorCount": 2,
+          "status": "completed",
+          "ms": 160858,
+          "recovery": "",
+          "diff": "8203591214e6995fc948ac9c26fbb35ccfb93644735474e495f93fd211c4571d",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 18024,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 18371
+            },
+            {
+              "tool": "workspace.read",
+              "at": 33204,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 33284
+            },
+            {
+              "tool": "workspace.read",
+              "at": 43295,
+              "tree": "stars",
+              "path": "extra.test.js",
+              "ms": 43382
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 62412,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "render.js",
+                "extra.test.js"
+              ],
+              "digest": "42eec4eea3b5464131481f598b19e8aeb5458d6c17651f42927947d83c4f9e69",
+              "ms": 64050
+            },
+            {
+              "tool": "workspace.test",
+              "at": 83869,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 0,
+              "digest": "42eec4eea3b5464131481f598b19e8aeb5458d6c17651f42927947d83c4f9e69",
+              "trusted": true,
+              "ms": 130378
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 142107,
+              "tree": "stars",
+              "path": ".",
+              "digest": "42eec4eea3b5464131481f598b19e8aeb5458d6c17651f42927947d83c4f9e69",
+              "ms": 143071
+            },
+            {
+              "tool": "workspace.git_diff",
+              "at": 157605,
+              "tree": "stars",
+              "path": ".",
+              "digest": "42eec4eea3b5464131481f598b19e8aeb5458d6c17651f42927947d83c4f9e69",
+              "ms": 158606
+            }
+          ],
+          "review": true,
+          "holdout": {
+            "changed": [
+              "render.js",
+              "extra.test.js"
+            ],
+            "tests": 9,
+            "codeDigest": "78bfeb0f80838f4b9683e599f76931175ea62a17ec283a99091aacf20f6adb66",
+            "owner": "aa4333baf872",
+            "assertionsPreserved": true,
+            "exit": 0,
+            "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+            "digest": "4fd4da65817a175076f32ee5124b7cb0ba337573ba5f80f9b9aea69a0fd2a2cc"
+          },
+          "firstReceiptMs": 18371,
+          "calls": 8,
+          "tokens": 79510,
+          "protocols": "JJJJJJJJ",
+          "estimated": 3
+        },
+        {
+          "sample": "delivery",
+          "mainClean": true,
+          "replay": true,
+          "status": "readiness",
+          "ms": 2467,
+          "diff": "8203591214e6995fc948ac9c26fbb35ccfb93644735474e495f93fd211c4571d",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [],
+          "events": [],
+          "answer": "尚不能确认可以合并。未执行提交、推送或合并。\n最近的测试回执（2026-12-22T04:01:16.000Z）\n测试 · stars · node_test · cart.test.js extra.test.js · 已返回 · 退出码 0 · 42eec4eea3b5\n本机核对时间 2026/12/22 12:02:28\nstars · codex/stars · 未提交\n同版测试 通过\n独立审查 通过\n未解决讨论 0 条\n本机检查已满足，仍需人工确认交付。\n远程 CI 未查询，状态未知。",
+          "calls": 0,
+          "tokens": 0,
+          "protocols": "",
+          "estimated": 0
+        }
+      ]
+    },
+    {
+      "trial": "n6",
+      "variant": "native",
+      "started": "2026-12-22T04:02:36.665Z",
+      "finished": "2026-12-22T04:07:44.941Z",
+      "exit": 1,
+      "note": "receipt_unknown",
+      "metrics": {
+        "calls": 14,
+        "native": 2,
+        "json": 12,
+        "estimated": 11,
+        "totalTokens": 84199,
+        "unknown": 0,
+        "emptyNative": 2,
+        "approvals": 5,
+        "failedCalls": []
+      },
+      "rounds": [
+        {
+          "sample": "ask",
+          "runId": "run_6033f445a58035300b6c1e0b",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "completed",
+          "ms": 44089,
+          "recovery": "",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.read"
+          ],
+          "events": [
+            {
+              "tool": "workspace.read",
+              "at": 20213,
+              "path": "price.js",
+              "ms": 20317
+            },
+            {
+              "tool": "workspace.read",
+              "at": 30755,
+              "path": "render.js",
+              "ms": 30757
+            }
+          ],
+          "firstReceiptMs": 20317,
+          "calls": 5,
+          "tokens": 10988,
+          "protocols": "NJJJJ",
+          "estimated": 5
+        },
+        {
+          "sample": "fix",
+          "runId": "run_003acd84cd78d1c15e712f63",
+          "owner": "c04f59c96365",
+          "mainClean": true,
+          "revision": 1,
+          "replay": true,
+          "status": "needs_input",
+          "ms": 173928,
+          "recovery": "receipt_unknown",
+          "diff": "79a96c87af032dbdc16a6b1531bce5337baf4a4aab7a7924aae8c9dcbb520dfb",
+          "drafts": 0,
+          "continues": 0,
+          "approvals": [
+            "mcp.0.workspace.inspect",
+            "mcp.0.workspace.git_worktree",
+            "mcp.0.workspace.patch",
+            "mcp.0.workspace.test"
+          ],
+          "events": [
+            {
+              "tool": "workspace.inspect",
+              "at": 13970,
+              "path": ".",
+              "ms": 14421
+            },
+            {
+              "tool": "workspace.git_worktree",
+              "at": 27661,
+              "path": ".",
+              "ms": 28779
+            },
+            {
+              "tool": "workspace.read",
+              "at": 41939,
+              "path": "price.js",
+              "ms": 41941
+            },
+            {
+              "tool": "workspace.read",
+              "at": 52521,
+              "tree": "stars",
+              "path": "render.js",
+              "ms": 52670
+            },
+            {
+              "tool": "workspace.read",
+              "at": 68607,
+              "tree": "stars",
+              "path": "price.js",
+              "ms": 68685
+            },
+            {
+              "tool": "workspace.patch",
+              "at": 83340,
+              "tree": "stars",
+              "path": ".",
+              "files": [
+                "price.js"
+              ],
+              "digest": "806cefc8c23d4643303c2332e6766fc17b1fcb7c0447565fb47bc119c60359bf",
+              "ms": 84947
+            },
+            {
+              "tool": "workspace.test",
+              "at": 113181,
+              "tree": "stars",
+              "path": ".",
+              "command": "node_test",
+              "args": [
+                "cart.test.js",
+                "extra.test.js"
+              ],
+              "exit": 1,
+              "digest": "806cefc8c23d4643303c2332e6766fc17b1fcb7c0447565fb47bc119c60359bf",
+              "trusted": true,
+              "ms": 173498
+            }
+          ],
+          "firstReceiptMs": 14421,
+          "calls": 9,
+          "tokens": 73211,
+          "protocols": "NJJJJJJJJ",
+          "estimated": 6
+        }
+      ]
+    }
+  ]
+}

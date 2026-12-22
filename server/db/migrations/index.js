@@ -241,7 +241,10 @@ const migrationModules = [
     require('./regulation-search-filters'),
     require('./transcription-recovery'),
     require('./decision-history-retirement'),
-    require('./workspace-project-bindings')
+    require('./workspace-project-bindings'),
+    require('./agent-verification-candidates'),
+    require('./modeling-3d-projects'),
+    require('./workspace-authorizations')
 ];
 
 module.exports = migrationModules

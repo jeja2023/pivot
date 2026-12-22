@@ -163,3 +163,30 @@ test('PostgreSQL 保存沟通偏好的独立更新时间，后续称呼变更不
     const saved = await queryOne('SELECT metadata FROM agent_runs WHERE id = ?', [runId]);
     assert.ok(saved.metadata.memoryUsage.memoryIds.includes(remembered.id));
 });
+
+test('普通会话从语义判断到执行范围使用同一条受控分级，观察或关闭开关时保留旧入口', async () => {
+    const env = { AGENT_VERIFICATION_RECOVERY_USERS: '9', AGENT_VERIFICATION_RECOVERY_SCENES: 'chat', AGENT_EXECUTION_ROUTING_MODE: 'active' };
+    const request = { ...input, userId: 9, modelContent: input.prompt, agentExecutionAllowed: true,
+        autoExecutionEnabled: true, sessionsRepository: { listMessages: async () => [] } };
+    const deps = { env, config: { mode: 'active', rolloutPercent: 100, timeoutMs: 5000 },
+        getChatCapabilityAvailability: async () => ({ tools: [] }), getConversationTasks: async () => [],
+        retrieveLongTermMemories: async () => [], resolveChatIntent: async options => resolveChatIntent(options, modelDeps(decision)) };
+    const active = await decideAutomaticChatExecution(request, deps);
+    assert.equal(active.executionPath, 'single_read');
+    const state = { modelContent: request.modelContent, ragEnabled: true, mcpEnabled: false };
+    applyAutomaticExecutionDecision(state, active, { enabled: true, autoRagEnabled: true, autoToolDiscoveryEnabled: true });
+    assert.equal(state.intentDecision.executionPath, 'single_read');
+    assert.equal(state.routeOverrides.forceRag, true);
+    assert.equal(state.mcpEnabled, false);
+    const observed = await decideAutomaticChatExecution(request, { ...deps, env: { ...env, AGENT_EXECUTION_ROUTING_MODE: 'observe' } });
+    assert.equal(observed.recommendedLevel, 'L1');
+    assert.equal(observed.executionPath, undefined);
+    const off = await decideAutomaticChatExecution({ ...request, autoExecutionEnabled: false }, deps);
+    assert.equal(off.executionPath, undefined);
+    const { executeChatMcpTool } = require('../server/services/chat-mcp-context');
+    const scope = { singleRead: true, toolNames: ['mcp.1.query'] };
+    await assert.rejects(executeChatMcpTool({ name: 'mcp.1.other' }, {}, user, { executionScope: scope }), { code: 'CHAT_READ_SCOPE_EXHAUSTED' });
+    assert.equal(scope.invoked, undefined);
+    scope.invoked = true;
+    await assert.rejects(executeChatMcpTool({ name: 'mcp.1.query' }, {}, user, { executionScope: scope }), { code: 'CHAT_READ_SCOPE_EXHAUSTED' });
+});

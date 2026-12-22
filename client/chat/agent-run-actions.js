@@ -263,13 +263,15 @@ window.Pivot.legacy.rerunAgentRun = async function(runId, expectedNextRunGoal = 
     }, '重新运行失败');
 };
 
-window.Pivot.legacy.resumeAgentRun = async function(runId) {
+window.Pivot.legacy.resumeAgentRun = async function(runId, verificationToken, verifierModelId) {
     if (!runId) return;
     await runAgentActionOnce(`resume:${runId}`, runId, '[data-agent-resume]', async () => {
-        const res = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}/resume`, { method: 'POST' });
+        const res = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(runId)}/${verificationToken ? 'reverify' : 'resume'}`, {
+            method: 'POST', ...(verificationToken ? { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ token: verificationToken, verifierModelId }) } : {})
+        });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '断点续跑失败');
-        showToast(data.run?.id === runId ? '已请求继续任务' : '已从上次执行位置创建续跑任务', 'success');
+        showToast(verificationToken ? '已请求重新核验' : data.run?.id === runId ? '已请求继续任务' : '已从上次执行位置创建续跑任务', 'success');
         if (typeof loadAgentRuns === 'function') await loadAgentRuns(1);
         if (data.run?.id) await window.Pivot.legacy.openAgentRun(data.run.id);
     }, '断点续跑失败');
@@ -309,6 +311,10 @@ window.Pivot.legacy.steerAgentRun = async function(runId) {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) throw new Error(data.error || '发送执行方向失败');
+        if (typeof currentRunDetailRecord !== 'undefined' && currentRunDetailRecord?.id === runId && currentRunDetailRecord.recovery?.action === 'supplement') {
+            await window.Pivot.legacy.resumeAgentRun(runId);
+            return data;
+        }
         showToast('已发送新指令，任务将在下一轮调整方向。', 'success');
         await window.Pivot.legacy.openAgentRun(runId, { silent: true });
         return data;

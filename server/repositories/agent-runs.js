@@ -97,7 +97,7 @@ async function getRunById(runId, { includeDeleted = false } = {}) {
 
 async function getRunForUser(runId, userId, { includeDeleted = false } = {}) {
     const row = await queryOne(`
-        SELECT r.*,
+        SELECT r.*, ${require('./agent-delivery-receipts').deliveryRecoverySql} AS recovery_snapshot,
                COALESCE(cm.name, m.name) AS model_name
         FROM agent_runs r
         LEFT JOIN models m ON m.id = r.model_id
@@ -180,6 +180,7 @@ async function listRuns(userId, options = {}) {
                    r.max_token_budget, r.export_count, r.template_id, r.schedule_id, r.context_config, r.resume_from_step,
                    r.started_at, r.last_heartbeat_at, r.input_tokens, r.output_tokens, r.total_tokens,
                    r.cancelled_at, r.created_at, r.updated_at, r.completed_at, r.metadata,
+                   ${require('./agent-delivery-receipts').deliveryRecoverySql} AS recovery_snapshot,
                    COALESCE(cm.name, m.name) AS model_name
             FROM agent_runs r
             LEFT JOIN models m ON m.id = r.model_id

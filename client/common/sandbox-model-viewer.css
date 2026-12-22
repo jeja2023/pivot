@@ -1,83 +1,1057 @@
-/* 隔离页只补充画布和参数区布局，控件复用全站主题。 */
+/* 隔离页布局与视觉样式，全部复用全站主题变量与基础控件语义。 */
 body {
     display: grid;
-    grid-template-rows: minmax(0, 1fr) auto;
+    grid-template-rows: auto minmax(0, 1fr) auto;
+    grid-template-columns: minmax(0, 1fr);
     height: 100vh;
     font-family: var(--font-sans);
     font-size: 13px;
     line-height: 1.45;
     color: var(--text-main);
+    background: var(--bg-side);
     -webkit-font-smoothing: antialiased;
 }
-button, input, select {
+button, input, select, textarea {
     font-family: inherit;
-    font-size: 0.8125rem;
-    line-height: 1.4;
+    font-size: 0.78rem;
+    line-height: 1.35;
 }
-main {
-    display: grid;
-    grid-template-columns: minmax(0, 1fr) 296px;
-    min-height: 0;
+.ui-icon {
+    width: 14px;
+    height: 14px;
+    flex: 0 0 auto;
+    fill: none;
+    stroke: currentColor;
+    stroke-width: 1.85;
+    stroke-linecap: round;
+    stroke-linejoin: round;
 }
-section {
-    display: grid;
-    grid-template-rows: auto minmax(0, 1fr) auto;
-    min-height: 0;
-    min-width: 0;
-    background: var(--bg-side);
+button {
+    gap: 5px;
+    white-space: nowrap;
 }
-.view-actions, .view-details, .download {
+button:disabled {
+    opacity: 0.5;
+    cursor: default;
+}
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible {
+    outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent);
+    outline-offset: 1px;
+}
+[hidden] { display: none !important; }
+
+/* 滚动条统一复用全站细轨道风格 */
+.settings,
+#conversation {
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
+}
+.settings::-webkit-scrollbar,
+#conversation::-webkit-scrollbar {
+    width: 6px;
+    height: 6px;
+}
+.settings::-webkit-scrollbar-track,
+#conversation::-webkit-scrollbar-track {
+    background: var(--scrollbar-track);
+}
+.settings::-webkit-scrollbar-thumb,
+#conversation::-webkit-scrollbar-thumb {
+    background: var(--scrollbar-thumb);
+    border-radius: 999px;
+}
+.settings::-webkit-scrollbar-thumb:hover,
+#conversation::-webkit-scrollbar-thumb:hover {
+    background: var(--scrollbar-thumb-hover);
+}
+
+/* 顶部项目工具栏 */
+header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 14px;
+    padding: 7px 14px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    flex-wrap: wrap;
+}
+.header-group {
     display: flex;
     align-items: center;
     gap: 8px;
-    flex-wrap: wrap;
+    min-width: 0;
 }
-.view-actions, .view-details { padding: 12px 16px; }
-.view-details { justify-content: space-between; overflow-wrap: anywhere; }
-.view-details strong { max-width: 100%; font-size: 0.84rem; font-weight: 600; color: var(--text-main); text-overflow: ellipsis; white-space: nowrap; overflow: hidden; }
-button[aria-pressed="true"] { color: var(--primary); border-color: var(--primary); }
-button:disabled { opacity: .6; cursor: default; }
-#viewport { min-width: 0; min-height: 0; }
-canvas { display: block; width: 100%; height: 100%; cursor: grab; }
-canvas:active { cursor: grabbing; }
-aside {
+.project-bar {
+    flex: 0 1 auto;
+    min-width: 0;
+}
+.export-dropdown {
+    position: relative;
+    flex: 0 0 auto;
+}
+.export-menu {
+    position: absolute;
+    top: calc(100% + 6px);
+    right: 0;
+    z-index: 20;
+    min-width: 132px;
+    padding: 4px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-md);
+}
+.export-menu[hidden] {
+    display: none;
+}
+.export-menu .export-menu-item {
+    width: 100%;
+    height: 30px;
+    padding: 0 10px;
+    justify-content: flex-start;
+    border: 0;
+    background: transparent;
+    color: var(--text-main);
+    font-size: 0.78rem;
+    font-weight: 500;
+    border-radius: var(--radius-sm);
+}
+.export-menu .export-menu-item:hover {
+    background: var(--bg-hover);
+    color: var(--primary);
+}
+header button[aria-pressed="true"] {
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+    border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+}
+.header-sep {
+    width: 1px;
+    height: 18px;
+    background: var(--border);
+    flex: 0 0 auto;
+}
+header button {
+    height: 30px;
+    padding: 0 11px;
+    font-size: 0.78rem;
+    border-radius: var(--radius-sm);
+}
+.status-bar {
+    flex: 0 1 auto;
+    flex-wrap: wrap;
+    margin-left: auto;
+}
+header #connection {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    background: var(--surface-subtle);
+    border-color: var(--border);
+}
+header #connection.online {
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 9%, var(--surface));
+    border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+}
+header #connection.online::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--primary);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent);
+    flex: 0 0 auto;
+}
+
+/* 全宽沉浸式三维舞台 + 右侧悬浮抽屉 */
+main {
+    position: relative;
+    display: block;
+    min-height: 0;
+    overflow: hidden;
+    background: var(--surface-subtle);
+}
+.viewport-stage {
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+    height: 100%;
+    min-height: 0;
+    min-width: 0;
+    background: var(--surface-subtle);
+}
+.viewport-frame {
+    position: relative;
     display: grid;
     grid-template-rows: minmax(0, 1fr) auto;
+    flex: 1 1 auto;
     min-height: 0;
-    border-left: 1px solid var(--border);
+    min-width: 0;
+    background: radial-gradient(ellipse 75% 68% at 50% 42%, var(--surface) 0%, var(--surface-subtle) 60%, color-mix(in srgb, var(--border) 34%, var(--surface-subtle)) 100%);
+}
+.inspector {
+    position: absolute;
+    top: 10px;
+    right: 10px;
+    bottom: 36px;
+    z-index: 6;
+    width: min(376px, calc(100% - 20px));
+    display: grid;
+    grid-template-rows: auto minmax(0, 1fr);
+    min-height: 0;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: 0 14px 34px color-mix(in srgb, var(--text-main) 14%, transparent);
+    overflow: hidden;
+    transform: translateX(calc(100% + 20px));
+    opacity: 0;
+    pointer-events: none;
+    transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+.inspector[data-open="true"] {
+    transform: translateX(0);
+    opacity: 1;
+    pointer-events: auto;
+}
+@media (min-width: 691px) {
+    /* 抽屉打开时给画布保留实体宽度，避免右侧模型被属性面板完全遮挡。 */
+    .viewport-stage:has(+ .inspector[data-open="true"]) {
+        width: calc(100% - 396px);
+    }
+}
+.inspector-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    background: var(--bg-side);
+    border-bottom: 1px solid var(--border);
+}
+.inspector-head strong {
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+.inspector .settings {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding: 6px 9px 8px;
+    overflow-y: auto;
+    overflow-x: hidden;
+}
+.inspector .panel-section {
+    gap: 4px;
+    padding: 6px 9px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-subtle);
+}
+.inspector .settings > .panel-section + .panel-section {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 6px;
+}
+.inspector legend {
+    float: left;
+    width: 100%;
+    padding: 0 0 3px;
+    margin-bottom: 1px;
+    border-bottom: 1px solid var(--border-subtle);
+    font-size: 0.74rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+.inspector .field-group {
+    gap: 2px;
+}
+.inspector .triple {
+    gap: 4px;
+}
+.inspector .action-pair {
+    padding-top: 0;
+}
+.inspector .form-input,
+.inspector .settings button,
+.inspector .color-picker-wrap {
+    height: 25px;
+    font-size: 0.74rem;
+}
+.inspector #color {
+    flex: 0 0 17px;
+    width: 17px;
+    height: 17px;
+}
+.inspector .field-hint {
+    font-size: 0.67rem;
+    line-height: 1.25;
+}
+.project-title {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--text-main);
+    max-width: 280px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
 }
 .settings {
     display: flex;
     flex-direction: column;
-    gap: 8px;
-    padding: 14px;
+    gap: 12px;
+    padding: 12px;
     overflow-y: auto;
+    overflow-x: hidden;
 }
-.settings > button { flex-shrink: 0; }
-fieldset { display: grid; gap: 6px; min-width: 0; border: 0; }
-legend { padding: 4px 0; font-size: 0.8125rem; font-weight: 600; color: var(--text-main); }
-label { display: grid; min-width: 0; gap: 4px; font-size: 0.78rem; font-weight: 500; color: var(--text-muted); }
-[hidden] { display: none; }
-.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
-.form-input { min-width: 0; padding: 6px 10px; font-size: 0.8125rem; color: var(--text-main); }
-p, #stats { font-size: 0.75rem; line-height: 1.45; color: var(--text-muted); }
-.download {
-    padding: 10px 14px;
+.settings > * {
+    flex-shrink: 0;
+}
+.panel-section {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+    border: 0;
+    padding: 0;
+    margin: 0;
+}
+.settings > .panel-section + .panel-section {
+    border-top: 1px solid var(--border-subtle);
+    padding-top: 12px;
+}
+legend {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    width: 100%;
+    padding: 0 0 6px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--text-main);
+    letter-spacing: 0.01em;
+}
+.field-group {
+    display: grid;
+    gap: 4px;
+    min-width: 0;
+}
+.group-label {
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    line-height: 1.25;
+}
+label {
+    display: grid;
+    min-width: 0;
+    gap: 3px;
+    font-size: 0.72rem;
+    font-weight: 500;
+    color: var(--text-muted);
+}
+.inline-field {
+    grid-template-columns: 58px minmax(0, 1fr);
+    align-items: center;
+    gap: 8px;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+.inline-field > span {
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+/* 统一表单控件与自定义下拉箭头 */
+select, input, textarea {
+    width: 100%;
+    min-width: 0;
+}
+.form-input {
+    min-width: 0;
+    height: 30px;
+    padding: 0 8px;
+    font-size: 0.78rem;
+    color: var(--text-main);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    font-variant-numeric: tabular-nums;
+}
+.form-input:hover:not(:disabled):not(:focus) {
+    border-color: color-mix(in srgb, var(--text-muted) 45%, var(--border));
+}
+.form-input:disabled {
+    opacity: 0.65;
+    background: var(--surface-subtle);
+    cursor: default;
+}
+select.form-input {
+    appearance: none;
+    -webkit-appearance: none;
+    padding-right: 26px;
+    cursor: pointer;
+    background-image:
+        linear-gradient(45deg, transparent 50%, var(--text-muted) 50%),
+        linear-gradient(135deg, var(--text-muted) 50%, transparent 50%);
+    background-position:
+        calc(100% - 13px) 52%,
+        calc(100% - 8.5px) 52%;
+    background-size: 4.5px 4.5px, 4.5px 4.5px;
+    background-repeat: no-repeat;
+}
+.settings button {
+    height: 30px;
+    padding: 0 10px;
+    font-size: 0.77rem;
+}
+.pair {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 6px;
+}
+.triple {
+    display: grid;
+    gap: 6px;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+.triple input {
+    padding-inline: 6px;
+}
+.blender-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+    align-items: center;
+}
+.transform-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+    gap: 6px;
+    align-items: end;
+}
+.inspector .settings {
+    gap: 7px;
+    padding: 9px 12px;
+}
+.inspector .panel-section {
+    gap: 5px;
+}
+.inspector .settings > .panel-section + .panel-section {
+    padding-top: 7px;
+}
+.inspector legend {
+    padding-bottom: 2px;
+}
+.inspector .form-input,
+.inspector .settings button,
+.inspector .color-picker-wrap {
+    height: 28px;
+}
+.inspector #color {
+    flex: 0 0 20px;
+    width: 20px;
+    height: 20px;
+}
+.inspector .field-hint {
+    font-size: 0.69rem;
+    line-height: 1.32;
+}
+
+/* 三轴颜色标记 */
+.axis-field {
+    gap: 2px;
+}
+.axis-label {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+    font-size: 0.7rem;
+    font-weight: 600;
+    color: var(--text-muted);
+    line-height: 1.2;
+}
+.axis-label::before {
+    content: '';
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    background: var(--text-muted);
+    flex: 0 0 auto;
+}
+.axis-label[data-axis="x"]::before { background: var(--danger); }
+.axis-label[data-axis="y"]::before { background: var(--success); }
+.axis-label[data-axis="z"]::before { background: var(--chart-blue); }
+
+/* 材质与颜色选择器 */
+.material-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 6px;
+    align-items: end;
+}
+.color-picker-wrap {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 7px 0 4px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    transition: border-color 0.15s ease;
+}
+.color-picker-wrap:focus-within {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+#color {
+    flex: 0 0 22px;
+    width: 22px;
+    height: 22px;
+    padding: 0;
+    border: 1px solid var(--border-subtle);
+    border-radius: 4px;
+    background: transparent;
+    cursor: pointer;
+    overflow: hidden;
+}
+#color::-webkit-color-swatch-wrapper {
+    padding: 0;
+}
+#color::-webkit-color-swatch {
+    border: 0;
+    border-radius: 3px;
+}
+#color::-moz-color-swatch {
+    border: 0;
+    border-radius: 3px;
+}
+.color-hex {
+    font-size: 0.72rem;
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-main);
+    letter-spacing: 0.02em;
+    overflow: hidden;
+    text-overflow: ellipsis;
+}
+
+.tool-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px;
+    padding: 8px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-subtle);
+    border-radius: var(--radius-sm);
+}
+.tool-row .triple {
+    grid-column: 1 / -1;
+}
+.field-hint,
+p,
+#stats {
+    font-size: 0.72rem;
+    line-height: 1.45;
+    color: var(--text-muted);
+}
+
+/* 视图工具栏 */
+.view-actions {
+    position: absolute;
+    top: 12px;
+    left: 12px;
+    z-index: 3;
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 4px;
+    max-width: calc(100% - 24px);
+    flex-wrap: wrap;
+    background: color-mix(in srgb, var(--surface) 86%, transparent);
+    backdrop-filter: blur(10px);
+    -webkit-backdrop-filter: blur(10px);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: var(--shadow-sm);
+}
+.view-actions button {
+    height: 28px;
+    padding: 0 9px;
+    font-size: 0.76rem;
+    font-weight: 500;
+    border: 1px solid transparent;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--text-main);
+}
+.view-actions button:hover:not(:disabled) {
+    background: var(--bg-hover);
+    border-color: transparent;
+}
+.view-actions button[aria-pressed="true"] {
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    border-color: color-mix(in srgb, var(--primary) 28%, transparent);
+}
+.toolbar-sep {
+    width: 1px;
+    height: 16px;
+    margin: 0 3px;
+    background: var(--border);
+    flex: 0 0 auto;
+}
+#viewport {
+    min-width: 0;
+    min-height: 0;
+    position: relative;
+}
+canvas {
+    display: block;
+    width: 100%;
+    height: 100%;
+    cursor: grab;
+}
+canvas:active {
+    cursor: grabbing;
+}
+.view-details {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px 14px;
+    flex-wrap: wrap;
+    padding: 6px 14px;
+    background: color-mix(in srgb, var(--surface) 82%, transparent);
+    border-top: 1px solid var(--border-subtle);
+    font-variant-numeric: tabular-nums;
+}
+.view-details strong {
+    max-width: 100%;
+    font-size: 0.79rem;
+    font-weight: 600;
+    color: var(--text-main);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    overflow: hidden;
+}
+#stats {
+    font-size: 0.73rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+
+/* AI 建模助手悬浮弹窗（按需弹出，不挤占三维画布高度） */
+#assistant.assistant-popover {
+    position: absolute;
+    left: 16px;
+    bottom: 24px;
+    z-index: 5;
+    width: min(560px, calc(100% - 32px));
+    display: grid;
+    gap: 10px;
+    padding: 16px 18px;
+    background: color-mix(in srgb, var(--surface) 95%, transparent);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    box-shadow: 0 14px 36px color-mix(in srgb, var(--text-main) 14%, transparent);
+}
+#assistant.assistant-popover #conversation {
+    max-height: min(44vh, 380px);
+}
+#assistant.assistant-popover #instruction {
+    min-height: 88px;
+    max-height: 180px;
+    font-size: 0.86rem;
+    padding: 8px 6px;
+}
+#assistant.assistant-popover[hidden] {
+    display: none;
+}
+.assistant-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+.assistant-meta {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+    flex-wrap: wrap;
+}
+/* 模型选择与四档思考滑块样式已统一提升至 client/common/styles/theme.css。 */
+#model-select.app-model-combo-select {
+    background: transparent;
+    background-image: none;
+}
+.assistant-title {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-main);
+}
+.assistant-title .ui-icon {
+    color: var(--primary);
+}
+#conversation {
+    display: grid;
+    gap: 4px;
+    overflow-y: auto;
+    max-height: min(16vh, 148px);
+    padding-right: 2px;
+}
+#conversation:empty {
+    display: none;
+}
+#conversation p,
+#job-text {
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+    color: var(--text-main);
+    font-size: 0.76rem;
+    line-height: 1.5;
+}
+#conversation p {
+    padding: 5px 9px;
+    border-radius: var(--radius-sm);
+    background: var(--surface-subtle);
+    border: 1px solid var(--border-subtle);
+}
+#conversation p.user {
+    background: var(--bg-side);
+}
+#conversation strong {
+    margin-right: 6px;
+    font-weight: 600;
+    color: var(--primary);
+}
+#conversation .user strong {
+    color: var(--text-muted);
+}
+#ask {
+    display: flex;
+    align-items: flex-end;
+    gap: 6px;
+    padding: 4px 4px 4px 10px;
+    background: var(--surface-subtle);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease, background 0.16s ease;
+}
+#ask:focus-within {
+    background: var(--surface);
+    border-color: var(--primary);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+#instruction {
+    flex: 1 1 auto;
+    min-height: 34px;
+    max-height: 104px;
+    height: auto;
+    padding: 7px 4px;
+    border: 0;
+    background: transparent;
+    resize: none;
+    line-height: 1.45;
+    font-size: 0.8rem;
+}
+#instruction:focus,
+#instruction:focus-visible {
+    outline: none;
+    box-shadow: none;
+}
+#ask button {
+    flex: 0 0 auto;
+    height: 30px;
+    padding: 0 12px;
+    font-size: 0.78rem;
+    border-radius: 7px;
+    margin-bottom: 2px;
+}
+.assistant-hint {
+    font-size: 0.7rem;
+    color: var(--text-muted);
+    line-height: 1.35;
+}
+
+/* 本机 Blender 执行任务卡 */
+#job {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    padding: 10px;
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--primary) 7%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+}
+#job-text {
+    flex-basis: 100%;
+    font-weight: 500;
+}
+
+/* 最底部状态条 */
+footer {
+    max-height: 20vh;
+    overflow-y: auto;
+    padding: 5px 14px;
     background: var(--surface);
     border-top: 1px solid var(--border);
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    overflow-wrap: anywhere;
 }
-.download select { flex: 1; }
-footer { border-top: 1px solid var(--border); padding: 7px 16px; font-size: 0.75rem; color: var(--text-muted); overflow-wrap: anywhere; }
-footer[data-error] { color: var(--danger); }
+footer[data-error] {
+    color: var(--danger);
+    font-weight: 500;
+}
+
+/* 内嵌聊天预览模式 */
+.preview-only {
+    grid-template-rows: minmax(0, 1fr) auto;
+}
+.preview-only header,
+.preview-only aside,
+.preview-only #assistant,
+.preview-only #undo,
+.preview-only #redo,
+.preview-only .toolbar-sep {
+    display: none;
+}
+/* 移动端窄屏适配（含 360px 宽度回归） */
 @media (max-width: 690px) {
-    main { grid-template-columns: 100%; grid-template-rows: 48% minmax(0, 1fr); }
-    aside { border-left: 0; border-top: 1px solid var(--border); }
-    .settings { padding: 10px; }
-    .view-actions, .view-details { gap: 4px 8px; padding: 6px 10px; }
-    .view-actions button { padding: 6px 10px; }
-    footer { padding: 6px 10px; }
+    html,
+    body {
+        width: 100%;
+        max-width: 100%;
+        overflow-x: hidden;
+    }
+    body:not(.preview-only) {
+        display: block;
+        overflow-y: auto;
+        height: auto;
+        min-height: 100vh;
+    }
+    header {
+        padding: 8px 10px;
+        gap: 6px;
+        width: 100%;
+        min-width: 0;
+    }
+    .project-bar {
+        flex: 1 1 100%;
+        max-width: none;
+        flex-wrap: wrap;
+    }
+    .status-bar {
+        margin-left: 0;
+        width: 100%;
+        min-width: 0;
+        justify-content: space-between;
+    }
+    .status-bar .header-sep {
+        display: none;
+    }
+    .status-bar > button,
+    .status-bar > .export-dropdown {
+        flex: 0 1 auto;
+        min-width: 0;
+    }
+    .status-bar > button span,
+    .status-bar > .export-dropdown span {
+        overflow: hidden;
+        text-overflow: ellipsis;
+    }
+    main,
+    .viewport-stage,
+    .viewport-frame,
+    #viewport {
+        width: 100%;
+        min-width: 0;
+        max-width: 100%;
+        overflow: hidden;
+    }
+    header button {
+        padding: 0 9px;
+    }
+    main {
+        display: flex;
+        flex-direction: column;
+    }
+    .viewport-stage {
+        order: -1;
+    }
+    #viewport {
+        height: clamp(200px, 36vh, 360px);
+    }
+    .view-actions {
+        top: 8px;
+        left: 8px;
+        max-width: calc(100% - 16px);
+        padding: 3px;
+    }
+    .view-actions button {
+        height: 26px;
+        padding: 0 7px;
+        font-size: 0.72rem;
+    }
+    .view-actions .ui-icon {
+        width: 12px;
+        height: 12px;
+    }
+    .toolbar-sep {
+        margin: 0 1px;
+    }
+    .view-details {
+        padding: 6px 10px;
+    }
+    .preview-only main,
+    .preview-only .viewport-stage,
+    .preview-only .viewport-frame {
+        height: 100%;
+    }
+    .preview-only #viewport {
+        height: auto;
+    }
+    .inspector[data-open="true"] {
+        position: static;
+        width: 100%;
+        border-inline: 0;
+        box-shadow: none;
+    }
+    #assistant {
+        padding: 8px 10px;
+    }
+    .assistant-meta {
+        width: 100%;
+    }
+    #model-select {
+        flex: 1 1 130px;
+        max-width: none;
+    }
+    #instruction {
+        min-height: 38px;
+    }
+    footer {
+        position: sticky;
+        bottom: 0;
+        padding: 6px 10px;
+    }
 }
-@media (max-height: 370px) {
-    body { min-height: 300px; }
-    main { grid-template-columns: minmax(0, 1fr) min(46%, 260px); grid-template-rows: 100%; }
+@media (max-height: 520px) and (min-width: 691px) {
+    body:not(.preview-only) {
+        min-height: 520px;
+    }
+}
+
+/* 三态对象属性：空白引导与可折叠 Blender 面板 */
+.empty-inspector {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    padding: 14px 12px;
+}
+.empty-inspector[hidden],
+.panel-section[hidden] { display: none; }
+.empty-inspector-title {
+    margin: 0;
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+.empty-inspector-actions {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 6px;
+}
+.empty-inspector-actions > button {
+    padding: 6px 8px;
+    font-size: 0.78rem;
+}
+.blender-details {
+    padding: 0;
+    overflow: hidden;
+    border-radius: var(--radius-md);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    transition: border-color 0.16s ease;
+}
+.blender-details:hover {
+    border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+}
+.blender-details > summary {
+    list-style: none;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 9px 12px;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-main);
+    background: var(--surface-subtle);
+    cursor: pointer;
+    user-select: none;
+    transition: background 0.16s ease, color 0.16s ease;
+}
+.blender-details > summary::-webkit-details-marker {
+    display: none;
+}
+.blender-details > summary:hover {
+    background: var(--bg-hover);
+}
+.blender-details > summary::after {
+    content: '';
+    width: 6px;
+    height: 6px;
+    flex: 0 0 auto;
+    border-right: 1.5px solid var(--text-muted);
+    border-bottom: 1.5px solid var(--text-muted);
+    transform: rotate(-45deg);
+    transition: transform 0.16s ease, border-color 0.16s ease;
+}
+.blender-details > summary:hover::after {
+    border-color: var(--text-main);
+}
+.blender-details[open] > summary {
+    border-bottom: 1px solid var(--border-subtle);
+    background: var(--surface);
+}
+.blender-details[open] > summary::after {
+    transform: rotate(45deg);
+    border-color: var(--primary);
+}
+#project-history > .blender-row {
+    padding: 10px 12px 0;
+}
+#project-history > .field-hint {
+    margin: 0;
+    padding: 6px 12px 12px;
+}
+.blender-inner {
+    margin: 0;
+    padding: 10px 12px 12px;
+    border: 0;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
 }

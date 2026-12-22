@@ -28,7 +28,8 @@ async function decideAutomaticChatExecution(options = {}, deps = {}) {
     const intentDiagnostics = {};
     try {
         const decision = await budget.run('total', () => decideWithinIntentBudget({ ...options, intentDiagnostics, signal: budget.signal, deadlineAt: budget.deadlineAt }, { ...deps, budget }));
-        return { ...decision, timing: { ...decision.timing, contextMs: Math.max(budget.timings.history || 0, 0) + Math.max(budget.timings.tasks || 0, budget.timings.memories || 0, budget.timings.availability || 0),
+        const routed = require('./agent-verification-policy').routeChatExecution(decision, options, deps.env);
+        return { ...routed, timing: { ...decision.timing, contextMs: Math.max(budget.timings.history || 0, 0) + Math.max(budget.timings.tasks || 0, budget.timings.memories || 0, budget.timings.availability || 0),
             semanticMs: budget.timings.semantic || 0, totalMs: Date.now() - startedAt, stages: { ...budget.timings } } };
     } catch (error) {
         if (options.signal?.aborted) throw options.signal.reason instanceof Error ? options.signal.reason : error;

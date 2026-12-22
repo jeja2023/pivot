@@ -87,6 +87,7 @@ async function getModelQualityProfiles(user, taskType = 'general', options = {})
             JOIN models m ON m.id = COALESCE(r.chosen_model_id, r.model_id)
             WHERE v.user_id = ? AND v.created_at >= ?::timestamptz AND v.created_at <= ?::timestamptz
                 AND COALESCE(v.report->>'executionModelIdentity', v.report->'semanticVerification'->>'modelIdentity') = encode(sha256(convert_to(m.url || chr(10) || COALESCE(NULLIF(m.model_name, ''), m.name, ''), 'UTF8')), 'hex')
+                AND COALESCE(v.report->'recovery'->>'waiting','') NOT IN ('service','authorization','environment','receipt','budget','business')
                 AND r.deleted_at IS NULL AND r.status IN ('completed', 'completed_with_errors', 'partial', 'needs_input', 'failed', 'error')
         )
         SELECT model_id, task_type, COUNT(*) AS sample_count,

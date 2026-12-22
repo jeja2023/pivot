@@ -98,6 +98,7 @@ function safeWorktreeName(value) {
 function normalizeWorkspaceGrant(value = {}) {
     const source = value && typeof value === 'object' ? value : {};
     const provider = String(source.provider || 'desktop').slice(0, 40);
+    const normalizedAuto = source.autoVersion === 1 && require('./workspace-auto-authorization').normalizeGrant(source.automaticAuthorization);
     return {
         label: String(source.label || '').replace(/[\r\n]/g, ' ').slice(0, 160),
         pathHint: String(source.pathHint || '').replace(/[\r\n]/g, ' ').slice(0, 180),
@@ -109,7 +110,9 @@ function normalizeWorkspaceGrant(value = {}) {
             ? { projectId: source.projectId, activationId: source.activationId } : {}),
         deviceName: String(source.deviceName || '').slice(0, 120),
         gitProvider: ['github_cli', 'gitlab_cli', 'none'].includes(String(source.gitProvider || source.git_provider || 'none'))
-            ? String(source.gitProvider || source.git_provider || 'none') : 'none'
+            ? String(source.gitProvider || source.git_provider || 'none') : 'none',
+        ...(source.autoVersion === 1 ? { autoVersion: 1 } : {}),
+        ...(normalizedAuto ? { automaticAuthorization: normalizedAuto } : {})
     };
 }
 

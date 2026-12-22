@@ -154,8 +154,7 @@ async function withAgentDailyQuota(model, messages, payload, maxTokens, options,
         if (settled) return;
         settled = true;
         const estimated = estimateProviderUsage(messages, output);
-        const input = usage?.input_tokens ?? usage?.prompt_tokens ?? usage?.inputTokens ?? estimated.inputTokens;
-        const completion = usage?.output_tokens ?? usage?.completion_tokens ?? usage?.outputTokens ?? estimated.outputTokens;
+        const { inputTokens: input, outputTokens: completion } = require('./token-accounting').resolveGenerationUsage({ usage }, estimated);
         await recordModelTokenUsage(user.id, model.id, Number(input) + Number(completion), options.source || 'agent', input, completion, extractPromptCacheUsage(usage));
         if (options.usageRef && typeof options.usageRef === 'object') quotaCharges.add(options.usageRef);
     }
@@ -164,7 +163,7 @@ async function withAgentDailyQuota(model, messages, payload, maxTokens, options,
 
 async function callModelJson(modelCfg, messages, options = {}) {
     return withAgentModelConcurrency(modelCfg, async (requestState, options) => {
-        if (options.refreshMemoryMessages) messages = await options.refreshMemoryMessages(messages);
+        if (options.refreshMemoryMessages) messages = await options.refreshMemoryMessages(messages, modelCfg);
         const providerMessages = toProviderInput(await require('./agent-tool-vision').resolveToolVisionMessages(messages, modelCfg, options.user));
         assertProviderSafe(providerMessages);
         let targetUrl = buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
@@ -195,6 +194,8 @@ async function callModelJson(modelCfg, messages, options = {}) {
                 headers: buildModelHeaders(modelCfg, { acceptJson: true }),
                 data,
                 signal: options.signal || null,
+                onProviderAttempt: options.onProviderAttempt,
+                allowCompatibilityRetry: options.allowCompatibilityRetry,
                 beforeProviderRequest: () => requestState.beforeRequest(providerMessages)
             });
             requestState.pending = false;
@@ -273,7 +274,7 @@ async function callModelStreamingWithTools(modelCfg, messages, tools = [], optio
             try { options.onProgress?.({ phase, timing: snapshotTiming() }); } catch (_) {}
         };
         try {
-            if (options.refreshMemoryMessages) messages = await options.refreshMemoryMessages(messages);
+            if (options.refreshMemoryMessages) messages = await options.refreshMemoryMessages(messages, modelCfg);
             const visionMessages = await require('./agent-tool-vision').resolveToolVisionMessages(messages, modelCfg, options.user);
             const providerMessages = toProviderInput(visionMessages);
             assertProviderSafe(providerMessages);
@@ -295,32 +296,31 @@ async function callModelStreamingWithTools(modelCfg, messages, tools = [], optio
                 if (options.toolChoice) payload.tool_choice = toolProtocol.toolChoice(options.toolChoice);
             }
             applyAgentThinkingControls(payload, modelCfg, options);
-            const sseParser = createSseEventParser({
-                onData(payload) {
-                    if (!payload) return;
-                    let frame = null;
+            const acceptFrame = payload => {
+                if (!payload) return;
+                let frame = null;
+                try {
+                    frame = JSON.parse(payload);
+                } catch (e) {
+                    return; // 非 JSON 帧忽略，避免被注释/心跳行污染
+                }
+                if (frame && typeof frame === 'object') {
+                    if (!timing.firstFrameAt) {
+                        timing.firstFrameAt = Date.now();
+                        publishProgress('first_frame');
+                    }
+                    accumulator.ingest(frame);
+                }
+                if (frame && typeof frame === 'object') providerState.ingest(frame);
+                if (typeof options.onDelta === 'function') {
                     try {
-                        frame = JSON.parse(payload);
-                    } catch (e) {
-                        return; // 非 JSON 帧忽略，避免被注释/心跳行污染
-                    }
-                    if (frame && typeof frame === 'object') {
-                        if (!timing.firstFrameAt) {
-                            timing.firstFrameAt = Date.now();
-                            publishProgress('first_frame');
-                        }
-                        accumulator.ingest(frame);
-                    }
-                    if (frame && typeof frame === 'object') providerState.ingest(frame);
-                    if (typeof options.onDelta === 'function') {
-                        try {
-                            options.onDelta(accumulator.snapshot());
-                        } catch (cbErr) {
-                            // 回调失败不影响主流程
-                        }
+                        options.onDelta(accumulator.snapshot());
+                    } catch (cbErr) {
+                        // 回调失败不影响主流程
                     }
                 }
-            });
+            };
+            const sseParser = createSseEventParser({ onData: acceptFrame });
             const targetUrl = responses?.url || buildChatCompletionsUrl(modelCfg.url, { appendV1ForLocal: false });
             const requestPayload = responses?.data || payload;
             return await withAgentDailyQuota(modelCfg, providerMessages, requestPayload, payload.max_tokens, options, async settle => {
@@ -331,10 +331,14 @@ async function callModelStreamingWithTools(modelCfg, messages, tools = [], optio
                     url: targetUrl,
                     headers: { ...buildModelHeaders(modelCfg, { acceptJson: false }), Accept: 'text/event-stream' },
                     data: requestPayload,
+                    allowCompatibilityRetry: options.allowCompatibilityRetry,
                     beforeProviderRequest: () => requestState.beforeRequest(providerMessages)
                 });
                 try {
                     // 流可长时间等待首帧或下一帧。取消沿用同一请求信号，提前关闭由可读流报告。
+                    // 部分兼容端点即使收到流式请求也返回单个完整 JSON。只接纳完整帧，不从残缺文本猜测工具参数。
+                    let whole = null;
+                    const chunks = [];
                     for await (const chunk of response.data) {
                         modelDataReceived(options.signal);
                         if (!timing.firstByteAt) {
@@ -342,9 +346,18 @@ async function callModelStreamingWithTools(modelCfg, messages, tools = [], optio
                             publishProgress('first_byte');
                         }
                         timing.bytesReceived += Buffer.isBuffer(chunk) ? chunk.length : Buffer.byteLength(String(chunk || ''), 'utf8');
-                        sseParser.write(chunk);
+                        if (whole == null) {
+                            const start = chunk.toString('utf8').trimStart();
+                            if (!start) continue;
+                            whole = !responses && start.startsWith('{');
+                        }
+                        if (whole) {
+                            if (timing.bytesReceived > 8 * 1024 * 1024) throw Object.assign(new Error('模型响应超过读取限制，请缩小任务范围。'), { code: 'AGENT_MODEL_RESPONSE_LIMIT' });
+                            chunks.push(Buffer.from(chunk));
+                        } else sseParser.write(chunk);
                     }
-                    sseParser.end();
+                    if (whole) acceptFrame(Buffer.concat(chunks).toString('utf8').trim());
+                    else sseParser.end();
                 } catch (error) {
                     const snapshot = accumulator.snapshot();
                     if (timing.firstFrameAt) await settle?.(snapshot.content || '', snapshot.usage);
@@ -370,20 +383,16 @@ async function callModelStreamingWithTools(modelCfg, messages, tools = [], optio
 
 async function recordAgentModelUsage(user, modelCfg, messages, output, source = 'agent', runId = '', options = {}) {
     const usage = options.usage || options.usageRef?.usage || null;
-    const usageInput = usage?.input_tokens ?? usage?.prompt_tokens ?? usage?.inputTokens;
-    const usageOutput = usage?.output_tokens ?? usage?.completion_tokens ?? usage?.outputTokens;
     const estimated = options.estimatedUsage || estimateProviderUsage(messages, output);
-    const valid = value => value !== undefined && value !== null && Number.isFinite(Number(value)) && Number(value) >= 0;
-    const pptUsage = ['ppt_master_engine', 'ppt_master_preflight'].includes(source)
-        ? require('./token-accounting').resolveGenerationUsage({ ...options.usageRef, usage }, estimated) : null;
-    const inputTokens = pptUsage ? pptUsage.inputTokens : valid(usageInput) ? Number(usageInput) : estimated.inputTokens;
-    const outputTokens = pptUsage ? pptUsage.outputTokens : valid(usageOutput) ? Number(usageOutput) : estimated.outputTokens;
+    const measured = require('./token-accounting').resolveGenerationUsage({ ...options.usageRef, usage }, estimated);
+    const { inputTokens, outputTokens } = measured;
+    if (options.usageRef) options.usageRef.estimated = measured.inputEstimated || measured.outputEstimated;
     const promptCache = options.promptCache || options.usageRef?.promptCache || extractPromptCacheUsage(usage);
     if (!quotaCharges.delete(options.usageRef)) {
         await recordModelTokenUsage(user.id, modelCfg.id, inputTokens + outputTokens, source, inputTokens, outputTokens, promptCache);
     }
     let calibration = null;
-    if (usage && !pptUsage?.zeroReport) {
+    if (usage && !measured.zeroReport) {
         try {
             const calibrationPayload = {
                 modelId: modelCfg.id,

@@ -186,6 +186,8 @@ async function createChatAgentHandoff({
     metadata.chatBridge.executionProfile = taskBudget.profile;
     if (application) metadata.chatBridge.application = automaticExecution.application;
     metadata.chatBridge.selectedTools = selection.names;
+    if (selection.names.length) metadata.chatBridge.selectedExecutionTools = selection.executionNames || selection.names;
+    if (selectedPresentation) metadata.chatBridge.application = 'presentations';
     if (selection.names.length) metadata.chatHistory.push({ role: 'user', content: `本次已选择工具：${selection.names.join('、')}。使用真实目录中的工具引用，工具权限与审批仍由服务端核验。` });
     if (automaticExecution?.completedWork) metadata.chatHistory.push({ role: 'assistant', content: `上一任务已结束。本次仅处理用户新要求，已完成操作不重放。\n${JSON.stringify(automaticExecution.completedWork).slice(0, 10000)}` });
     if (automatic && !application?.fileJob && modelContent.length > 12000) metadata.chatHistory.push({ role: 'assistant', content: '本轮原始资料超过内联上限。必须通过 chat.read_source 从 offset=0 开始分页读取完整来源，不得把截断片段当作完整附件。' });

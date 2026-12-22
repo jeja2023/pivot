@@ -90,4 +90,20 @@ async function resolveVerificationObservations(observations, user, deps = {}) {
     return verificationObservations(resolved, { fullOutput: true });
 }
 
-module.exports = { verificationObservations, resolveVerificationObservations };
+// 只压缩相同工具逐字相同的大段回执。时间、状态、操作标识、失败和每次调用的顺序都保留。
+function referenceRepeatedOutputs(items) {
+    const first = new Map();
+    return items.map((item, index) => {
+        if (!item.tool || item.error || item.output == null) return item;
+        const value = JSON.stringify(item.output);
+        if (value.length < 512) return item;
+        const key = JSON.stringify([item.tool, value]);
+        if (!first.has(key)) {
+            first.set(key, index + 1);
+            return item;
+        }
+        return { ...item, output: { identicalOutputAt: first.get(key), message: '本次完整输出与该序号的输出完全相同，序号从 1 开始。' } };
+    });
+}
+
+module.exports = { workspaceEvidence, referenceRepeatedOutputs, verificationObservations, resolveVerificationObservations };

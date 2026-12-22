@@ -20,7 +20,7 @@ async function assertAgentKnowledgeCurrent({ run = {}, user, observations = [] }
     await require('./agent-skill-resources').assertSkillResourceEvidence(run,user);
     const oldRevision = knowledgeScopeRevision(run);
     let metadata = require('./agent-validators').parseJsonObject(run.metadata) || {};
-    if (run.id && user?.id && metadata.chatBridge && metadata.capabilityConstraints) {
+    if (run.id && user?.id && metadata.chatBridge && (metadata.capabilityConstraints || metadata.verificationPolicy)) {
         const fresh = await (deps.currentExecutionScope || require('../repositories/chat-conversation-turns').currentExecutionScope)(run.id, user.id);
         if (!fresh || fresh.source_active === false) throw unavailable();
         metadata = require('./agent-validators').parseJsonObject(fresh.metadata) || {};

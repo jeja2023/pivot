@@ -269,3 +269,24 @@ test('只有任务所有者能看到模型排队提示，状态读取不包含�
         await value.cleanup();
     }
 });
+
+test('复测编号按本轮真实命令和数据库选项持久化，跨页不依赖本地计数', async () => {
+    const value = await fixture();
+    try {
+        const save = (postgres, exitCode) => {
+            const task = { tool_name: 'workspace.test', user_id: value.user.id, attempt_count: 1, id: crypto.randomUUID() };
+            const params = { command: 'node_test', args: ['cart.test.js'], postgres };
+            const input = { ...params, runId: value.runId, workspaceTurnRevision: 1, worktreeName: 'orders' };
+            const result = { action: task.tool_name, result: { ...params, version: 2, sourceDigest: 'a'.repeat(64),
+                durationMs: 80, exitCode, passed: exitCode === 0 } };
+            return transaction(trx => require('../server/services/workspace-progress').recordReceipt(trx, task, input, result));
+        };
+        await save(false, 1);
+        await save(true, 0);
+        await save(false, 0);
+        const feed = await getChatTaskFeed(value.runId, value.user, { limit: 1 });
+        assert.equal(feed.events.at(-1).commandAttempt, 2);
+        const all = await getChatTaskFeed(value.runId, value.user);
+        assert.deepEqual(all.events.map(row => [row.commandAttempt, row.status]), [[1, 'failed'], [1, 'completed'], [2, 'completed']]);
+    } finally { await value.cleanup(); }
+});

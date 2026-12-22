@@ -41,6 +41,19 @@ test('extracted Agent routes retain authentication, ownership and mutation guard
     const request = (path, token, options = {}) => fetch(`${base}${path}`, { ...options, headers: { ...headers(token), ...options.headers } });
     try {
         assert.equal((await fetch(`${base}/agents/runs/${runId}/transactions`)).status, 401);
+        const projectPath = '/apps/code-workspace/turns';
+        const projectRequest = { method: 'POST', body: JSON.stringify({ sessionId: runId, requestId: runId, mode: 'ask',
+            activationId: 'a'.repeat(32), message: '查看差异' }) };
+        assert.equal((await fetch(base + projectPath, projectRequest)).status, 401);
+        assert.equal((await request(projectPath, ownerSession.accessToken, { ...projectRequest, headers: { 'x-test-block': 'yes' } })).status, 429);
+        assert.equal((await request(projectPath, otherSession.accessToken, projectRequest)).status, 404);
+        assert.equal((await request(projectPath, ownerSession.accessToken, { method: 'POST', body: '{}' })).status, 400);
+        const verifyPath = `/agents/runs/${runId}/reverify`;
+        const retry = { method: 'POST', body: JSON.stringify({ token: '0'.repeat(36) }) };
+        assert.equal((await fetch(base + verifyPath, retry)).status, 401);
+        assert.equal((await request(verifyPath, ownerSession.accessToken, { method: 'POST', body: '{}' })).status, 400);
+        assert.equal((await request(verifyPath, otherSession.accessToken, retry)).status, 404);
+        assert.equal((await request(verifyPath, ownerSession.accessToken, retry)).status, 409);
         const exportPath = `/agents/runs/${workflowRunId}/dag/nodes/result/download?format=csv`;
         assert.equal((await fetch(base + exportPath)).status, 401);
         assert.equal((await request(exportPath, otherSession.accessToken)).status, 404);

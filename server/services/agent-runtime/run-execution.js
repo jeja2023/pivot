@@ -1,9 +1,10 @@
 const { sanitizeUserVisibleText } = require('../../llm');
 const { requeueAgentRunAfterLeaseLoss } = require('./lease-loss');
-const { buildToolTraceContext } = require('../tool-trace-context');
+const { runOperation, checkOperationApproval } = require('./run-operation');
 const { resolveRunLongTermMemory } = require('./run-memory');
 const { continueRunFromCheckpoint: continueRunFromCheckpointHelper } = require('./run-continuation');
-const { verifyTaskOutcome, taskVerificationFailureMessage } = require('../agent-verification');
+const { finalizeDelivery, finishLimitedDelivery, summarizeLimitedRun, resumeVerification } = require('./run-delivery');
+const { verifyTaskOutcome } = require('../agent-verification');
 const { inferTaskType } = require('../agent-model-quality');
 const { plannerCoreSection } = require('../agent-prompt-registry');
 const { createAgentRunErrorHandler } = require('./run-error-handler');
@@ -13,7 +14,6 @@ const { createRunFinalizer } = require('./run-finalizer');
 const { createFinalAnswerEscalator } = require('./model-escalation');
 const { executeAutomaticModelFailover } = require('./model-failover');
 const { recordPlannerModelEvent } = require('./planning-lifecycle');
-const { resolveApprovalKey } = require('../agent-approval-grants');
 const { prepareExecutionBudget, beginPlanningRound } = require('./execution-budget');
 const { knowledgeScopeRevision } = require('../chat-knowledge-revision');
 const { PLANNING_CAPABILITIES, assertModelCapabilities, modelGateEnabled, missingModelCapabilities, isPlanningModelEligible } = require('../model-capability-gates');
@@ -26,7 +26,6 @@ const {
     assertRunUserActive,
     isRunCancelled,
     AGENT_DEFAULT_TIMEOUT_MS,
-    AGENT_TOOL_TIMEOUT_MS,
     AGENT_ANSWER_MIN_MAX_TOKENS,
     getRunForUser,
     getRunUser,
@@ -59,10 +58,6 @@ const {
     insertStep,
     listSteps,
     getRunMetadata = require('./metadata').getRunMetadata,
-    getAgentRunTitle,
-    formatToolList,
-    listToolReliability,
-    selectToolOrder,
     normalizeMaxSteps,
     normalizeRunMode,
     normalizePositiveInt,
@@ -82,8 +77,6 @@ const {
     buildPlannerMessages,
     synthesizeFinalAnswer,
     withTimeout,
-    buildVisionHistory,
-    limitVisionImages,
     diagnoseError,
     buildAgentResumeContext,
     acknowledgeAppliedAgentControlMessages = async () => [],
@@ -91,9 +84,6 @@ const {
     claimAgentControlMessages,
     listAppliedAgentControlMessages = async () => [],
     approvalInputHash,
-    maybePauseForApproval,
-    isApprovalGranted,
-    waitForWorkflowDelay,
     stableWorkflowDelayKey,
     setRunMetadata,
     recordRunRetryReason,
@@ -114,9 +104,10 @@ const {
         updateRun, getRunStatus, isRunCancelled, continueRunFromCheckpoint, withTimeout, synthesizeFinalAnswer,
         getRunMetadata, normalizePositiveInt, buildAgentResumeContext, calculateAgentRetryDelayMs,
         setRunMetadata, recordRunRetryReason, listSteps, insertStep, getRunUser, createAgentNotification,
-        loadRetryRow, TERMINAL_STATUSES, verifyAgentOutcome, assertRunNotCancelled
+        onVerificationFinalized: deps.onVerificationFinalized, assertRunUserActive, getAgentRunTitle: deps.getAgentRunTitle,
+        loadRetryRow, TERMINAL_STATUSES, verifyAgentOutcome, assertRunNotCancelled, publishAgentRunEvent: deps.publishAgentRunEvent, updateRunCas: deps.updateRunCas
     });
-    const preparation = createRunPreparation({ formatToolList, listToolReliability, selectToolOrder, setRunMetadata, logger, verifyAgentOutcome });
+    const preparation = createRunPreparation({ ...deps, verifyAgentOutcome });
     const { finalize: finalizeRun } = createRunFinalizer({ activeRunControllers, updateRun, getBeijingTimestamp, syncAgentTraceFromRun });
     async function runAgent(runId, user, execution = {}) {
     const runController = new AbortController();
@@ -140,7 +131,7 @@ const {
         if (workspaceTarget) await require('../workspace-project-bindings').requireTarget(user, workspaceTarget);
         await assertRunNotCancelled(runId);
         await require('../agent-knowledge-boundary').prepareAgentKnowledgeBoundary(run, user, deps);
-        if (await require('../agent-child-wait').waitBeforePlanning({ run, user }, deps)) return;
+        if (getRunMetadata(run).recovery?.phase !== 'queued' && await require('../agent-child-wait').waitBeforePlanning({ run, user }, deps)) return;
         // 恢复路径先确认已持久化的控制应用；不会重放其指令。
         try { await acknowledgeAppliedAgentControlMessages(runId, user); } catch (error) {
             logger.warn({ runId, err: error.message }, '控制消息确认恢复失败，将在后续轮询重试');
@@ -161,26 +152,10 @@ const {
         deadlineTimer = createRunDeadlineTimer({ deadline, runController });
         const dagRun = normalizeRunMode(run.run_mode) === 'dag';
         let runtimeMetadata = getRunMetadata(run);
-        let plannerChatHistory = Array.isArray(runtimeMetadata.chatHistory) ? runtimeMetadata.chatHistory : [];
-        let plannerCurrentMessage = runtimeMetadata.chatBridge?.currentMessage || null;
-        if (runtimeMetadata.chatBridge && !['ocr', 'pdf-tools'].includes(runtimeMetadata.chatBridge.application) && run.session_id && user?.id) {
-            try {
-                const sourceMessages = [
-                    ...plannerChatHistory,
-                    ...(plannerCurrentMessage ? [plannerCurrentMessage] : [])
-                ];
-                const visionMessages = limitVisionImages(await buildVisionHistory(
-                    sourceMessages,
-                    'http://pivot-agent.local',
-                    user.id,
-                    run.session_id
-                ));
-                if (plannerCurrentMessage) plannerCurrentMessage = visionMessages.pop() || plannerCurrentMessage;
-                plannerChatHistory = visionMessages;
-            } catch (error) {
-                logger.warn({ runId, err: error.message }, '普通聊天 Agent 图片上下文转换失败，已使用文本上下文');
-            }
-        }
+        if (!dagRun && (runtimeMetadata.verificationPolicy || runtimeMetadata.recovery) &&
+            await resumeVerification({ run, user, runtimeMetadata, taskBudget, runController }, deps)) return;
+        const blenderChat = !dagRun && require('../chat-blender').isBlenderChat(runtimeMetadata.chatBridge);
+        let { plannerChatHistory, plannerCurrentMessage } = await preparation.prepareChatMessages(run, user, runtimeMetadata);
         const initialModelCfg = await getRunnableModelForUserAsync(run.model_id, user);
         const planningGate = !dagRun && modelGateEnabled('planning');
         const isEligible = model => !planningGate || isPlanningModelEligible(model);
@@ -257,6 +232,11 @@ const {
             run.executionModelIdentity = require('../agent-model-quality').modelQualityIdentity(modelCfg);
         }
         modelCfgForSummary = modelCfg;
+        if (blenderChat) {
+            return await require('../blender-engine').runBlenderTurn({
+                run, user, modelCfg, taskBudget, signal: runController.signal, remainingModelRequestMs, assertRunWithinBudget, deadline
+            }, deps);
+        }
         if (runtimeMetadata.chatBridge?.executionProfile === 'knowledge_qa') {
             modelCfg = { ...modelCfg, max_input_tokens: Math.min(Number(modelCfg.max_input_tokens) > 0 ? Number(modelCfg.max_input_tokens) : Infinity, 24576) };
             modelCfgForSummary = modelCfg;
@@ -264,7 +244,7 @@ const {
         const {
             longTermMemoryContext,
             recordPlannerMemoryUsage,
-            refreshMemoryMessages
+            refreshMemoryMessages: refreshMemory
         } = await resolveRunLongTermMemory({
             run,
             user,
@@ -272,6 +252,7 @@ const {
             contextConfig: parseJsonObject(run.context_config) || {},
             logger
         });
+        const refreshMemoryMessages = require('../workspace-attachments').providerRefresh(run, user, refreshMemory, () => observations);
         runtimeMetadata = getRunMetadata(run);
         const resumeContext = await require('./resume-observations').resolveResumeObservations(run, runtimeMetadata, buildAgentResumeContext);
         observations = [
@@ -342,8 +323,12 @@ const {
             0
         );
         let stopReason = '';
-        const resumeWorkspace = runtimeMetadata.taskDraft?.source === 'chat_task_draft' && runtimeMetadata.resumeContext?.approvedWorkspaceInput;
-        if (!resumeWorkspace && isStreamingToolsEnabled(modelCfg) && (!planningGate || !missingModelCapabilities(modelCfg, ['tool_arguments']).length)) {
+        const resumeWorkspace = (runtimeMetadata.workspaceTurn || runtimeMetadata.taskDraft?.source === 'chat_task_draft') && runtimeMetadata.resumeContext?.approvedWorkspaceInput;
+        const recoveryPlan = runtimeMetadata.workspaceTurn && require('../workspace-context').nextStep(runtimeMetadata, observations);
+        const nativeEnabled = !(runtimeMetadata.verificationPolicy && runtimeMetadata.agentProtocolFallback === 'empty_native')
+            && !(runtimeMetadata.workspaceTurn && runtimeMetadata.workspaceProtocolFallback === 'empty_native')
+            && isStreamingToolsEnabled(modelCfg) && (!planningGate || !missingModelCapabilities(modelCfg, ['tool_arguments']).length);
+        const runNative = async () => {
             const streamingDeps = getAgentRuntimeDeps(runController.signal, taskBudget);
             if (chatBridge || longTermMemoryContext || plannerChatContext.goalContext || plannerChatContext.projectContextPack || plannerChatContext.skillInstructions || plannerChatContext.skillInputMessage) {
                 streamingDeps.synthesizeFinalAnswer = (streamModelCfg, streamGoal, streamObservations, streamUser, streamRunId, options = {}) => (
@@ -373,24 +358,28 @@ const {
                 chatContext: plannerChatContext,
                 escalateAnswer
             }, streamingDeps);
-            if (streamingResult?.completed) return;
+            if (streamingResult?.completed) return true;
             roundsUsed = Math.max(Number(streamingResult?.roundsUsed || 0), roundsUsed, 0);
             if (streamingResult?.stepLimitReached) {
                 const stepLimitError = Object.assign(new Error(`当前时间片已执行 ${maxSteps} 轮`), { code: 'AGENT_STEP_LIMIT' });
-                if (await continueRunFromCheckpoint({ run, runId, user, taskBudget, error: stepLimitError, reason: 'step_limit' })) return;
+                if (await continueRunFromCheckpoint({ run, runId, user, taskBudget, error: stepLimitError, reason: 'step_limit' })) return true;
                 stopReason = stepLimitError.message;
             }
             // 流式调用已产生部分工作但未完成，继续走 JSON 规划器路径。
-        }
+            return false;
+        };
+        if (!resumeWorkspace && !recoveryPlan && nativeEnabled && await runNative()) return;
+        const approvalStep = resumeWorkspace ? roundsUsed + 1 : 0;
 
         let previousWorldState = null;
         const sliceEndStep = stopReason ? roundsUsed : roundsUsed + taskBudget.remainingSegmentRounds();
         let lastExecutedStep = roundsUsed;
         let planningKnowledgeRevision = 0;
+        let invalidPlans = 0;
         for (let step = roundsUsed + 1; step <= sliceEndStep; step += 1) {
             lastExecutedStep = step;
             // 已在暂停前记过规划轮。续行只执行一次已批准的调用，执行预算和工具调用次数仍照常核算。
-            const continuingApproval = resumeWorkspace && step === roundsUsed + 1;
+            const continuingApproval = step === approvalStep;
             if (runtimeMetadata.workspaceTarget) await require('../workspace-project-bindings').requireTarget(user, runtimeMetadata.workspaceTarget);
             if (!continuingApproval) await beginPlanningRound(taskBudget);
             await updateRun(runId, { status: 'planning', updated_at: getBeijingTimestamp() });
@@ -420,6 +409,11 @@ const {
                 freshMessages.forEach(message => observedControlMessageIds.add(String(message.message_id || '')));
                 taskWorkingState = freshMessages.at(-1)?.workingState || taskWorkingState;
                 taskContract = freshMessages.at(-1)?.taskContract || taskContract;
+                if (runtimeMetadata.verificationPolicy) {
+                    runtimeMetadata = run.metadata = getRunMetadata(await getRunForUser(runId, user));
+                    plannerChatContext.executionGuidance = require('../agent-verification-policy').executionGuidance(runtimeMetadata);
+                    plannerChatContext.taskWorkingState = taskWorkingState;
+                }
                 observations.push(...freshMessages.map(message => ({
                     type: 'agent_control',
                     messageId: message.message_id,
@@ -470,18 +464,20 @@ const {
             const plannerStartedAt = Date.now();
             let plannedTextUsageRef = null;
             let plannedUsageResult = null;
-            let plan = null;
+            let plan = step === roundsUsed + 1 && !continuingApproval && !controlMessages.length && recoveryPlan || null;
             if (continuingApproval) {
                 plan = await require('./workspace-approval').consumeApprovedPlan(runId, setRunMetadata, runtimeMetadata.resumeContext,
                     claimedControlMessages.length || controlMessages.length,
                     { run, user, resume: resumeContext, toolList, state: toolDiscoveryState, signal: runController.signal, budget: taskBudget });
-                if (plan) observations = observations.filter(item => item.tool !== 'task.workspace_resume');
+                if (plan && !runtimeMetadata.workspaceTurn) observations = observations.filter(item => item.tool !== 'task.workspace_resume');
                 if (!plan) await beginPlanningRound(taskBudget);
             }
             if (!plan) {
                 const plannerContextConfig = {
                     ...(parseJsonObject(run.context_config) || {}),
                     ...plannerChatContext,
+                    workspaceTurn: getRunMetadata(run).workspaceTurn,
+                    workspacePrompt: runtimeMetadata.workspaceTurn && require('../workspace-turn-policy').guidance(getRunMetadata(run)),
                     workspaceAvailable: toolList.some(tool => tool.localWorkspaceConnector === true),
                     agentProfileContext: getRunMetadata(run).agentProfileContext || '',
                     feedbackSignals: getRunMetadata(run).feedbackSignals || null,
@@ -552,7 +548,12 @@ const {
                 } catch (promptAuditError) {
                     logger.warn({ runId, step, err: promptAuditError.message }, 'Agent Prompt Section 审计写入失败');
                 }
-                plannerMessages.push({ role: 'system', content: taskBudget.planningHint() });
+                const hint = taskBudget.planningHint();
+                if (runtimeMetadata.workspaceTurn) {
+                    const permitted = require('../workspace-turn-policy').allowedTools(getRunMetadata(run).workspaceTurn);
+                    const names = plannerToolList.map(tool => tool.name).filter(name => permitted.includes(name));
+                    plannerMessages.splice(-1, 0, { role: 'system', content: hint + '\n仅能原样使用下列工具名：' + names.join('、') + '。只输出一个 JSON 对象。下一步直接调用工具用 {"action":"tool","tool":"完整工具名","input":{}}。已获得足够证据再用 {"action":"final","answer":"中文结论"}。' });
+                } else plannerMessages.push({ role: 'system', content: hint });
                 const plannerSpanId = await startAgentTraceSpan(runId, {
                     type: 'model',
                     name: `规划模型调用 #${step}`,
@@ -572,8 +573,8 @@ const {
                         user,
                         signal,
                         usageRef, taskId: runId, source: 'agent_planner',
-                        ...(runtimeMetadata.taskDraft?.source === 'chat_task_draft' && plannerContextConfig.workspaceAvailable
-                            && modelCfg.tool_call_mode === 'disabled' ? { responseFormat: { type: 'json_object' } } : {}),
+                        ...((runtimeMetadata.workspaceTurn || runtimeMetadata.taskDraft?.source === 'chat_task_draft'
+                            && plannerContextConfig.workspaceAvailable && modelCfg.tool_call_mode === 'disabled') ? { responseFormat: { type: 'json_object' } } : {}),
                         onProviderMessages: recordPlannerMemoryUsage,
                         refreshMemoryMessages,
                         minMaxTokens: AGENT_ANSWER_MIN_MAX_TOKENS,
@@ -603,7 +604,7 @@ const {
                         durationMs: Date.now() - plannerStartedAt,
                         contextHash: stepContext.contextHash
                     });
-                    if (plannerError.code === 'MODEL_ADMIN_STOPPED') throw plannerError;
+                    if (runtimeMetadata.workspaceTurn?.attachments?.length || plannerError.code === 'MODEL_ADMIN_STOPPED') throw plannerError;
                     // 固定模型与非可恢复错误不能降级；可恢复的供应方故障最多只切换一次。
                     const failover = await executeAutomaticModelFailover({
                         routerStrategy,
@@ -661,17 +662,34 @@ const {
                 await assertRunNotCancelled(runId);
                 await require('../agent-knowledge-boundary').assertAgentKnowledgeCurrent({ run, user, observations }, deps);
                 if (knowledgeScopeRevision(run) !== plannedKnowledgeRevision) continue;
+                if (runtimeMetadata.workspaceTurn && await require('../workspace-turn-policy').pendingInput(run, user)) continue;
                 plan = parseJsonObject(plannedText) || {};
+                if ((runtimeMetadata.workspaceTurn || runtimeMetadata.verificationPolicy) && !plannedUsageResult?.budgetExceeded) {
+                    // 不把空响应或非契约文本当作完成信号。重试只消耗规划轮次，不重放工具。
+                    if (plannedTextUsageRef?.truncated || !require('../agent-validators').validTurnPlan(plan)) {
+                        const message = '未收到完整的规划 JSON，本轮未执行工具。请按契约只返回一个下一步调用或最终答复。';
+                        observations.push({ step, tool: 'task.invalid_plan', output: { executed: false, message } });
+                        await insertStep(runId, step, { type: 'plan', title: message, status: 'error', contextHash: stepContext.contextHash });
+                        if (++invalidPlans >= 3) throw Object.assign(new Error(message), { code: 'AGENT_NO_PROGRESS' });
+                        continue;
+                    }
+                    invalidPlans = 0;
+                }
             }
             await insertStep(runId, step, {
                 type: 'plan',
                 title: plan.thought || '智能体规划',
                 input: { goal: run.goal },
-                output: plan,
+                output: runtimeMetadata.verificationPolicy && (plan.action === 'final' || !plan.tool) ? { action: 'final' } : plan,
                 durationMs: Date.now() - plannerStartedAt,
                 contextHash: stepContext.contextHash
             });
 
+            if (plannedUsageResult?.budgetExceeded && runtimeMetadata.verificationPolicy) {
+                await finishLimitedDelivery({ run, user, observations, answer: sanitizeUserVisibleText(plan.answer),
+                    warning: '已达到总 Token 预算，任务已停止继续调用工具。', signal: runController.signal, budget: taskBudget, protocol: 'json' }, deps);
+                return;
+            }
             if (plannedUsageResult?.budgetExceeded) {
                 const answer = sanitizeUserVisibleText(plan.answer) || (observations.length
                     ? `已保留 ${observations.length} 项工具执行记录，可在任务详情查看；当前额度不足以继续生成总结。`
@@ -701,56 +719,32 @@ const {
                 await updateRun(runId, { status: 'verifying', updated_at: getBeijingTimestamp() });
                 const upgraded = await escalateAnswer?.({ answer, finishReason: plannedTextUsageRef?.finishReason, modelCfg, observations, context: plannerChatContext, plannedKnowledgeRevision });
                 answer = upgraded?.answer || answer;
-                const verification = await verifyOutcome(answer, false, '', { allowed: true, remainingSteps: sliceEndStep - step }, upgraded?.model);
-                answer = require('../knowledge-output-guard').safeFinalAnswer(answer, verification);
-                await assertRunNotCancelled(runId);
-                await require('../agent-knowledge-boundary').assertAgentKnowledgeCurrent({ run, user, observations }, deps);
-                if (knowledgeScopeRevision(run) !== plannedKnowledgeRevision) { taskBudget.phase = 'execution'; continue; }
-                if (verification.repair?.allowed) {
+                const delivery = await finalizeDelivery({ run, user, answer, observations, taskContract, step,
+                    remainingSteps: sliceEndStep - step, model: upgraded?.model, signal: runController.signal,
+                    budget: taskBudget, plannedKnowledgeRevision }, deps);
+                if (delivery.retry) {
                     taskBudget.phase = 'execution';
-                    taskContract = verification.taskContract;
-                    run.metadata = { ...getRunMetadata(run), taskContract };
-                    observations.push({ type: 'verification_repair', step, tool: 'task.verification', output: {
-                        executed: false, message: require('../agent-verification-repair').buildVerificationRepairMessage(verification)
-                    } });
+                    taskContract = delivery.taskContract || taskContract;
                     continue;
                 }
-                const awaitingCommit = verification.taskTransaction?.status === 'awaiting_commit';
-                answer = require('../workspace-verification').workspaceDelivery(answer, verification, observations);
-                const finalStatus = awaitingCommit
-                    ? 'awaiting_commit'
-                    : verification.outcomeStatus === 'verified'
-                        ? 'completed'
-                    : verification.outcomeStatus === 'partial' ? 'partial' : 'needs_input';
-                const verified = finalStatus === 'completed';
-                const verificationError = verified
-                    ? ''
-                    : awaitingCommit
-                        ? '任务结果已验证，仍有外部副作用等待提交。'
-                    : taskVerificationFailureMessage(verification);
-                await updateRun(runId, {
-                    status: finalStatus,
-                    final_answer: answer,
-                    ...(upgraded ? { chosen_model_id: upgraded.model.id } : {}),
-                    error_message: verificationError,
-                    ...(['needs_input', 'awaiting_commit'].includes(finalStatus) ? {} : { completed_at: getBeijingTimestamp() }),
-                    last_heartbeat_at: getBeijingTimestamp(),
-                    updated_at: getBeijingTimestamp()
-                });
-                await createAgentNotification(user.id, runId, verified ? 'completed' : 'warning', verified ? '任务运行完成' : awaitingCommit ? '任务等待提交' : '任务结果有待处理事项', getAgentRunTitle(run));
                 return;
             }
 
             const startedAt = Date.now();
             let effectivePlanInput = plan.input || {};
             let progressiveExecution; try {
-                effectivePlanInput = normalizeToolInput(plan.tool, effectivePlanInput, {
-                    ...run, model_id: run.model_id ?? modelCfg?.id, chosen_model_id: run.chosen_model_id ?? modelCfg?.id
+                progressiveExecution = await require('../agent-progressive-execution').resolveProgressiveExecution({
+                    toolName: plan.tool, input: effectivePlanInput, user, toolList, state: toolDiscoveryState, run, modelCfg, normalize: normalizeToolInput
                 });
-                progressiveExecution = await require('../agent-progressive-execution').resolveProgressiveExecution({ toolName: plan.tool, input: effectivePlanInput, user, toolList, state: toolDiscoveryState, run });
+                effectivePlanInput = progressiveExecution.normalizedInput;
             } catch (toolResolutionError) {
                 if (require('../agent-execution-control').isExecutionControlError(toolResolutionError)) throw toolResolutionError;
                 toolResolutionError = require('../tool-input-validation').inputErrorForNormalization(toolResolutionError, findAgentToolByName(plan.tool, toolList));
+                if (runtimeMetadata.verificationPolicy) {
+                    taskBudget.consumeTool({ name: plan.tool });
+                    taskBudget.recordOperationFailure(plan.tool, effectivePlanInput, toolResolutionError);
+                    await taskBudget.persistUsageSnapshot();
+                }
                 const feedback = require('../tool-input-validation').toolInputFeedback(toolResolutionError);
                 observations.push({ step, tool: plan.tool, input: effectivePlanInput, error: toolResolutionError.message, ...(feedback ? { output: feedback } : {}) });
                 await insertStep(runId, step, { type: 'tool', title: `工具发现未完成：${plan.tool}`, toolName: plan.tool, input: effectivePlanInput, ...(feedback ? { output: feedback } : {}), errorMessage: toolResolutionError.message, status: 'error', contextHash: stepContext.contextHash });
@@ -764,38 +758,14 @@ const {
                 if (knowledgeScopeRevision(run) !== plannedKnowledgeRevision) continue;
                 assertRunWithinBudget();
                 await updateRun(runId, { last_heartbeat_at: getBeijingTimestamp(), updated_at: getBeijingTimestamp() });
-                const selectedTool = progressiveExecution.approvalTool;
-                const approvalKey = resolveApprovalKey(run, progressiveExecution.approvalToolName, progressiveExecution.approvalInput, `${runId}:${step}:${progressiveExecution.approvalToolName}`);
-                if (await maybePauseForApproval(run, selectedTool, progressiveExecution.approvalInput, approvalKey)) return;
-                const toolContext = {
-                    run,
-                    modelCfg,
-                    autonomous: true,
-                    stepId: `${runId}:${step}`,
-                    stepIndex: step,
-                    stepContext,
-                    contextHash: stepContext.contextHash,
-                    traceContext: buildToolTraceContext({ runId, spanId: `${runId}:${step}`, requestId: stepContext?.requestId || '' }),
-                    budget: taskBudget,
-                    taskTransactionId,
-                    approvalGranted: isApprovalGranted(run, progressiveExecution.approvalToolName, approvalKey, progressiveExecution.approvalInput),
-                    approvalKey,
-                    allowApproval: isApprovalGranted(run, progressiveExecution.approvalToolName, approvalKey, progressiveExecution.approvalInput),
-                    toolDiscoveryState,
-                    discoveryRequired: progressiveExecution.discoveryRequired,
-                    plannerToolNames: progressivePlannerToolNames,
-                    waitForWorkflowDelay,
-                    delayKey: plan.tool === 'workflow.delay'
-                        ? stableWorkflowDelayKey(plan.tool, step, effectivePlanInput)
-                        : ''
-                };
-                const output = await withTimeout(
-                        signal => executeToolByName(plan.tool, effectivePlanInput, user, toolList, { ...toolContext, signal }),
-                    Math.min(require('../agent-dag-utils').toolExecutionTimeoutMs(progressiveExecution.approvalToolName || plan.tool, run, AGENT_TOOL_TIMEOUT_MS), Math.max(deadline - Date.now(), 1000)),
-                    `执行工具：${plan.tool}`,
-                    { signal: runController.signal }
-                );
-                await assertRunNotCancelled(runId);
+                const approvalKey = await checkOperationApproval(run, progressiveExecution, deps, `${runId}:${step}:${progressiveExecution.approvalToolName}`);
+                if (!approvalKey) return;
+                const output = await runOperation({ run, user, modelCfg, toolList, toolDiscoveryState,
+                    plannerToolNames: progressivePlannerToolNames, taskTransactionId, step, stepId: `${runId}:${step}`, stepContext,
+                    resolved: progressiveExecution, name: plan.tool, input: effectivePlanInput, approvalKey, observations,
+                    plannedKnowledgeRevision, deadline, assertRunWithinBudget, budget: taskBudget, signal: runController.signal,
+                    execute: executeToolByName, delayKey: plan.tool === 'workflow.delay' ? stableWorkflowDelayKey(plan.tool, step, effectivePlanInput) : ''
+                }, deps);
                 assertRunWithinBudget();
                 const compactOutput = await require('../agent-tool-observation').prepareToolObservation({ run, user,
                     tool: progressiveExecution.approvalToolName || plan.tool, output, modelCfg, compact: compactToolOutputForModel });
@@ -845,6 +815,7 @@ const {
                 if (await require('../agent-child-wait').deferAfterChildTool({ run, user, budget: taskBudget,
                     toolName: progressiveExecution.approvalToolName || plan.tool, output }, deps)) return;
             } catch (toolErr) {
+                if (toolErr.code === 'CHAT_KNOWLEDGE_SCOPE_CHANGED') continue;
                 if (require('../agent-execution-control').isExecutionControlError(toolErr) || isRunCancelled(runId)) throw toolErr;
                 if (runtimeMetadata.workspaceTarget && require('../workspace-project-bindings').workspaceInterrupted(toolErr)) throw toolErr;
                 if (toolErr.code === 'AGENT_RECOVERY_REQUIRES_APPROVAL') {
@@ -875,6 +846,7 @@ const {
                 });
                 const diagnosis = diagnoseError(toolErr, { tool: plan.tool, step });
                 // 执行前参数修正占用正常规划轮次，不挤占业务工具连续失败额度。
+                if (runtimeMetadata.verificationPolicy) taskBudget.recordOperationFailure(plan.tool, effectivePlanInput, toolErr);
                 if (!inputFeedback) taskBudget.recordError();
                 await insertStep(runId, step, {
                     type: 'tool',
@@ -915,6 +887,15 @@ const {
                 }
                 if (step < sliceEndStep) await updateRun(runId, { status: 'replanning', updated_at: getBeijingTimestamp() });
             }
+            if ((continuingApproval || plan === recoveryPlan) && nativeEnabled && runtimeMetadata.workspaceTurn) {
+                // 精确续行只消费已批准的操作。后续规划仍优先使用通过能力检查的原生协议。
+                run.resume_from_step = step;
+                roundsUsed = step;
+                if (await runNative()) return;
+                step = lastExecutedStep = roundsUsed;
+                taskContract = getRunMetadata(run).taskContract;
+                if (stopReason) break;
+            }
         }
 
         await assertRunNotCancelled(runId);
@@ -935,38 +916,15 @@ const {
             errorMessage: limitMessage,
             status: 'error'
         });
-        const summaryStartedAt = Date.now();
-        const summarySpanId = await startAgentTraceSpan(runId, {
-            type: 'model',
-            name: '生成最终总结',
-            input: { observationCount: observations.length, model: modelCfg.name || modelCfg.model_name || modelCfg.id },
-            details: { purpose: 'agent_final_summary' }
-        });
-        let answer;
-        try {
-            const finalSummaryTimeoutMs = remainingModelRequestMs();
-            answer = await withTimeout(signal => synthesizeFinalAnswer(modelCfg, run.goal, observations, user, runId, {
-                signal,
-                budget: taskBudget,
-                allowBudgetExceeded: true,
-                timeoutMs: finalSummaryTimeoutMs,
-                ...plannerChatContext
-            }), finalSummaryTimeoutMs, 'final summary', { signal: runController.signal });
-            await finishAgentTraceSpan(summarySpanId, {
-                output: { responseLength: String(answer || '').length },
-                durationMs: Date.now() - summaryStartedAt
-            });
-        } catch (summaryError) {
-            await finishAgentTraceSpan(summarySpanId, {
-                status: 'error',
-                errorMessage: summaryError.message,
-                durationMs: Date.now() - summaryStartedAt
-            });
-            throw summaryError;
-        }
+        let answer = await summarizeLimitedRun({ run, user, modelCfg, observations, taskBudget, remainingModelRequestMs, plannerChatContext, runController }, deps);
         const upgraded = await escalateAnswer?.({ answer, modelCfg, observations, context: plannerChatContext, plannedKnowledgeRevision: knowledgeScopeRevision(run) });
         answer = upgraded?.answer || answer;
         await assertRunNotCancelled(runId);
+        if (getRunMetadata(run).verificationPolicy) {
+            await finishLimitedDelivery({ run, user, observations, answer, warning: limitMessage,
+                signal: runController.signal, budget: taskBudget, protocol: 'json', model: upgraded?.model }, deps);
+            return;
+        }
         answer = `注意：${limitMessage}\n\n${answer}`;
         const partialVerification = await verifyOutcome(answer, true, limitMessage, null, upgraded?.model);
         answer = require('../knowledge-output-guard').safeFinalAnswer(answer, partialVerification);

@@ -48,6 +48,7 @@
             const label = state.split ? number : (item.old || ' ') + ' ' + (item.next || ' ');
             const type = item.line[0] === '+' ? 'added' : item.line[0] === '-' ? 'removed' : 'same';
             const sideLabel = side === 'old' ? '原' : '新';
+            if (info.historical) return `<span class="cw-line ${type}"><code>${esc(label)}  ${esc(item.line)}</code></span>`;
             return `<span class="cw-line ${type}">${button('line', label + mark, false,
                 `data-line="${number}" data-side="${side}" aria-label="${sideLabel}文件第 ${number} 行添加评论"`)}<code>${esc(item.line)}</code></span>`;
         };
@@ -69,7 +70,61 @@
                 ${button('remoteFix', '带入修复要求', pr.sha !== info.head || note.resolved, `data-index="${i}"`)}</p>`).join('')}`;
     }
 
-    async function show(root, { task, name, provider, active, invoke, feedback, refresh }) {
+    async function showRound(root, options) {
+        const { name, file, invoke, active } = options;
+        const info = await invoke({ action: 'round' });
+        if (!active()) return;
+        const panel = document.createElement('section');
+        panel.className = 'cw-review';
+        root.replaceChildren(panel);
+        const title = info.undone ? '本轮已撤销，请重新复测和审查' : info.externalEdits ? '含外部修改，按助手实际写入分段显示' : '本轮变更';
+        const preview = info.paths.map(path => '<li>' + esc(path) + '</li>').join('');
+        PivotSafeHtml.setHtml(panel, `<h4 tabindex="-1">${esc(title)} · ${esc(name)}</h4>
+            <div data-changes></div><h5>撤销预览</h5><ul>${preview}</ul>
+            <p>${esc(info.blocked || '将使原测试、独立审查和交付资格失效，需重新复测。')}</p>
+            <div class="cw-toolbar">${button('total', '查看累计差异与讨论')}
+            ${button('copy', '恢复到副本')}${info.partial ? button('finishUndo', '继续撤销剩余文件') + button('cancelUndo', '还原到撤销前') : info.interrupted ? button('reconcile', '核对中断结果') : ''}
+            ${!info.blocked ? '<button type="button" class="btn-danger" data-review="undo">撤销本轮</button>' : ''}</div>
+            <p role="status" data-result></p>`);
+        const state = { index: Math.max(0, info.patches.findIndex(p => p.newFileName === file)), page: 0, split: false };
+        const draw = () => renderDiff(panel.querySelector('[data-changes]'), { ...info, threads: [], historical: true }, state);
+        draw();
+        panel.querySelector('h4').focus();
+        panel.onchange = event => {
+            if (!event.target.matches('[data-file]')) return;
+            state.index = Number(event.target.value);
+            state.page = 0;
+            draw();
+            panel.querySelector('[data-file]').focus();
+        };
+        let busy = false;
+        panel.onclick = async event => {
+            const item = event.target.closest('[data-review]');
+            if (!item || busy || !active()) return;
+            const action = item.dataset.review;
+            busy = true;
+            try {
+                if (action === 'total') return await show(root, { ...options, round: false });
+                if (['layout','previous','next'].includes(action)) {
+                    if (action === 'layout') { state.split = !state.split; state.page = 0; }
+                    else state.page += action === 'next' ? 1 : -1;
+                    draw();
+                    panel.querySelector('[data-review="' + action + '"]:not(:disabled)')?.focus();
+                    return;
+                }
+                const result = await invoke({ action, preview: info.preview });
+                if (!active() || !panel.isConnected || result.canceled) return;
+                if (result.directory) panel.querySelector('[data-result]').textContent = '副本保存在 ' + result.directory;
+                else await showRound(root, options);
+            } catch (error) {
+                if (active()) panel.querySelector('[data-result]').textContent = error.message || '请重新核对本机结果。';
+            } finally { busy = false; }
+        };
+    }
+
+    async function show(root, options) {
+        if (options.round) return showRound(root, options);
+        const { task, name, provider, active, invoke, feedback, refresh } = options;
         const panel = document.createElement('section');
         root.replaceChildren(panel);
         panel.className = 'cw-review';
@@ -192,7 +247,7 @@
                     if (!valid() || live.sourceDigest !== info.sourceDigest || live.diffDigest !== info.diffDigest) throw new Error('差异已变化，请重新核对。');
                     const location = selection ? lineInfo(selection.path, selection.line) : '';
                     return await feedback(`在原工作树 ${name} 核对当前差异。${key === 'repair' ? location + ' 修复要求为 ' + text : '核对外部保存或提交后的内容，不修改代码。'}
-                        重新执行原检查和必测命令，再次查看 git_diff 并独立审查。不得自动推送或合并。`);
+                        重新执行原检查和必测命令，再次查看 git_diff 并独立审查。不得自动推送或合并。`, key);
                 }
                 if (key === 'remote') {
                     const result = await call(key);

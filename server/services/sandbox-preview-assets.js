@@ -11,6 +11,8 @@ const MODEL_ASSETS = Object.freeze({
     'model/theme.css': 'common/styles/theme.css',
     'model/viewer.css': 'common/sandbox-model-viewer.css',
     'model/viewer.mjs': 'common/sandbox-model-viewer.mjs',
+    'model/studio.mjs': 'common/sandbox-model-studio.mjs',
+    'model/geometry.mjs': 'common/sandbox-model-geometry.mjs',
     'model/sandbox-model-formats.mjs': 'common/sandbox-model-formats.mjs'
 });
 

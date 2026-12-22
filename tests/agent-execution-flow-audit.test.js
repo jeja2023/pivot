@@ -98,3 +98,19 @@ test('a discovered business invocation consumes one tool budget rather than char
     assert.equal(budget.counts.tool_calls, 1);
     assert.equal(budget.counts.risk, target.risk_level);
 });
+
+test('高影响通知只授权当前参数和修订，目录准备不能扩大下一步权限', () => {
+    const { approvalInputHash, findApprovalGrant } = require('../server/services/agent-approval-grants');
+    const tool = { name: 'workflow.notify', source: 'builtin', input_schema: { type: 'object' } };
+    const input = { bindingId: 'fixture', subject: '本月清单' };
+    const grant = { tool: tool.name, inputHash: approvalInputHash(input), key: 'only-once', binding: {}, revision: 1, singleUse: true };
+    const run = { metadata: { verificationPolicy: { version: 1 }, taskContract: { revision: 1 }, approvalGrants: [grant] } };
+    assert.equal(evaluateToolPolicy({ run, tool, input }).decision, 'require_approval');
+    assert.equal(findApprovalGrant(run, tool.name, grant.key, input), grant);
+    assert.equal(findApprovalGrant(run, tool.name, grant.key, { ...input, bindingId: 'other' }), null);
+    grant.rememberForRun = true;
+    assert.equal(findApprovalGrant(run, tool.name, grant.key, input), null);
+    grant.rememberForRun = false;
+    run.metadata.taskContract.revision = 2;
+    assert.equal(findApprovalGrant(run, tool.name, grant.key, input), null);
+});

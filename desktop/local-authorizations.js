@@ -43,7 +43,7 @@ function sanitizeLocalGrant(type, grant) {
     if (!grant || typeof grant !== 'object') return { type, authorized: false };
     if (type === 'local_blender') {
         const metadata = [1, 2].includes(grant.adapterVersion) &&
-            require('../server/services/local-blender-tools').blenderGrant({ ...grant, adapterVersion: 2 });
+            require('../server/services/local-blender-tools').blenderGrant({ ...grant, adapterVersion: 2, booleanVersion: 1 });
         return { type, authorized: !!metadata, ...metadata, label: 'Blender', grantedAt: grant.grantedAt };
     }
     if (type === 'local_browser') {
@@ -56,7 +56,8 @@ function sanitizeLocalGrant(type, grant) {
             label: grant.label || localPathHint(grant.path) || '已授权 Git 工作区', pathHint: localPathHint(grant.path),
             provider: grant.provider || 'desktop', deviceName: grant.deviceName || os.hostname(),
             gitProvider: ['github_cli', 'gitlab_cli'].includes(grant.gitProvider) ? grant.gitProvider : 'none',
-            grantedAt: grant.grantedAt || '', updatedAt: grant.updatedAt || grant.grantedAt || ''
+            grantedAt: grant.grantedAt || '', updatedAt: grant.updatedAt || grant.grantedAt || '',
+            autoVersion: 1
         };
     }
     if (type === 'local_desktop_control') {
@@ -97,6 +98,18 @@ function createLocalAuthorizationManager(options = {}) {
     let browserSessions;
     let blenderController;
     let desktopController;
+    const timed = require('../server/services/workspace-auto-authorization');
+    let automatic;
+    let timedRevision = 0;
+    let expiry;
+    const timedControllers = new Set();
+    function revokeTimed() {
+        timedRevision++;
+        automatic = null;
+        clearTimeout(expiry);
+        for (const controller of timedControllers) controller.abort();
+        timedControllers.clear();
+    }
     let browserController = new AbortController();
     function endBrowsing() {
         browserController.abort();
@@ -104,6 +117,7 @@ function createLocalAuthorizationManager(options = {}) {
         return browserSessions?.closeAll();
     }
     function closeSessions() {
+        revokeTimed();
         blenderController?.abort();
         desktopController?.abort();
         return endBrowsing();
@@ -173,7 +187,8 @@ function createLocalAuthorizationManager(options = {}) {
                 local_report_dir: sanitizeLocalGrant('local_report_dir', store.grants.local_report_dir),
                 local_blender: sanitizeLocalGrant('local_blender', store.grants.local_blender),
                 local_browser: sanitizeLocalGrant('local_browser', store.grants.local_browser),
-                local_workspace: sanitizeLocalGrant('local_workspace', store.grants.local_workspace),
+                local_workspace: { ...sanitizeLocalGrant('local_workspace', store.grants.local_workspace),
+                    ...(!includeProjects && timed.normalizeGrant(automatic) ? { automaticAuthorization: automatic } : {}) },
                 local_desktop_control: sanitizeLocalGrant('local_desktop_control', store.grants.local_desktop_control),
                 local_ocr_watch_dir: sanitizeLocalGrant('local_ocr_watch_dir', store.grants.local_ocr_watch_dir)
             },
@@ -188,7 +203,7 @@ function createLocalAuthorizationManager(options = {}) {
         const changed = () => new Error('授权或任务已变化，请同步本机项目后重试。');
         if (!grant?.path || !activationId || grant.projectId !== projectId || grant.activationId !== activationId
             || !/^[a-f0-9]{32}$/.test(projectId) || !/^[a-f0-9]{32}$/.test(activationId)) throw changed();
-        if (action !== 'overview' && (!/^[\w-]{1,128}$/.test(runId || '') || !/^[\w][\w.-]{0,63}$/.test(worktreeName || ''))) throw changed();
+        if (!['overview','receipt'].includes(action) && (!/^[\w-]{1,128}$/.test(runId || '') || !/^[\w][\w.-]{0,63}$/.test(worktreeName || ''))) throw changed();
         const scope = item => JSON.stringify([item?.path, item?.activationId, item?.projectId, item?.image, item?.gitProvider,
             item?.requiredTest, worktreeName ? item?.managedWorktrees?.[worktreeName] : item?.managedWorktrees]);
         const current = () => { if (scope(readLocalAuthorizations().grants.local_workspace) !== scope(grant)) throw changed(); };
@@ -203,7 +218,17 @@ function createLocalAuthorizationManager(options = {}) {
             return data;
         };
         const panel = require('./workspace-project-dashboard');
-        if (action === 'overview') return panel.buildWorkspaceProjectDashboard(grant, await request(), current);
+        if (action === 'overview') {
+            const revision = timedRevision;
+            const data = await request();
+            const live = revision === timedRevision && timed.normalizeGrant(automatic);
+            if (live && (!data.trial || live.userId !== data.actor || data.grantEpoch !== live.epoch ||
+                live.sessionId === input.sessionId && data.activeGrant !== live.id)) revokeTimed();
+            if (automatic && live && data.trial && live.userId === data.actor && live.sessionId === input.sessionId && live.activationId === activationId) {
+                data.authorization = { expires: live.expires, worktreeName: live.worktreeName, paths: live.paths, commands: live.commands };
+            }
+            return panel.buildWorkspaceProjectDashboard(grant, data, current);
+        }
         const recheck = async () => {
             const task = (await request()).tasks.find(item => item.id === runId);
             if (!task) throw changed();
@@ -213,14 +238,84 @@ function createLocalAuthorizationManager(options = {}) {
             const response = await options.workspaceRequest({ path: route + '/actions', method: 'POST', body: { runId, action: operation, state } });
             if (response.status !== 200) throw new Error('交付审计无法确认，请先核对本机和远程结果。');
         };
+        if (action === 'receipt') {
+            if (typeof runId !== 'string' || !/^[\w-]{1,128}$/.test(runId)) throw changed();
+            const task = await recheck();
+            const operation = task.pendingOperation;
+            if (!operation?.id || !task.sameActivation) throw new Error('未找到待核对操作，请刷新任务或查看原始检查点。');
+            const entry = operation.saved ? {} : await require('./workspace-operation-receipts').journal().find(operation.id, task, grant);
+            if (!entry) throw new Error('未找到完整的本机回执，请从任务详情人工核对。');
+            current();
+            const reply = await options.workspaceRequest({ method: 'POST', path: '/api/apps/code-workspace/turns/' + runId + '/receipt',
+                body: { ...entry, id: operation.id } });
+            if (reply.status !== 200) throw new Error('暂时无法确认回执，已保留工作树，请稍后刷新或人工核对。');
+            return { recovered: true };
+        }
+        if (action === 'revoke') {
+            const previous = automatic;
+            revokeTimed();
+            try {
+                await options.syncWorkspace?.();
+                await audit('revoke', 'completed');
+            } catch (_) {
+                throw new Error('本机已停用自动授权，服务端未确认，请同步设备并核对在途操作。');
+            }
+            return { revoked: Boolean(previous) };
+        }
+        if (action === 'authorize') {
+            // 其他窗口撤销、重新申请或退出后，旧对话框的确认不得重新激活授权。
+            const revision = ++timedRevision;
+            const assertPending = () => { current(); if (revision !== timedRevision) throw changed(); };
+            const before = await request();
+            assertPending();
+            const task = before.tasks.find(t => t.id === runId && t.mode && t.sameActivation);
+            if (!before.trial || !task || task.sessionId !== input.sessionId || !task.owner ||
+                grant.managedWorktrees?.[worktreeName]?.owner !== task.owner || ![10, 30, 60].includes(input.minutes)) throw changed();
+            const next = timed.normalizeGrant({ version: 1, epoch: before.grantEpoch ?? 0, id: crypto.randomBytes(16).toString('hex'), userId: before.actor,
+                projectId, deviceId: before.deviceId, activationId, sessionId: task.sessionId, owner: task.owner, worktreeName,
+                paths: input.paths, commands: input.commands, create: input.create, expires: Date.now() + input.minutes * 60000 });
+            if (!next) throw new Error('请填写确切文件路径或受控测试命令及参数。');
+            const accepted = await confirmLocal('允许在此对话中限时执行？', [
+                grant.label + ' · ' + worktreeName + ' · ' + task.sessionTitle, '有效至 ' + new Date(next.expires).toLocaleTimeString(),
+                '源码片段、差异和诊断可能发给所选模型。可随时在输入框撤销。',
+                (next.create ? '允许新建和修改' : '允许修改已有文件') + '（不含删除和改名）', ...next.paths,
+                '离线测试', ...next.commands.map(cmd => JSON.stringify(cmd))].join('\n'));
+            if (!accepted) return { canceled: true };
+            assertPending();
+            const latest = await request();
+            assertPending();
+            if (!latest.trial || latest.grantEpoch !== before.grantEpoch || latest.actor !== before.actor || !latest.tasks.some(item => item.id === runId && item.sameActivation && item.mode &&
+                item.sessionId === next.sessionId && item.owner === next.owner) || !timed.normalizeGrant(next)) throw changed();
+            await audit('authorize', 'confirmed');
+            assertPending();
+            revokeTimed();
+            automatic = next;
+            expiry = setTimeout(revokeTimed, Math.max(0, next.expires - Date.now()));
+            expiry.unref?.();
+            try { await options.syncWorkspace(); if (automatic !== next) throw changed(); }
+            catch (_) { if (automatic === next) revokeTimed(); throw changed(); }
+            return { expires: next.expires };
+        }
         const remove = async () => {
             current();
             const store = readLocalAuthorizations();
             delete store.grants.local_workspace.managedWorktrees[worktreeName];
             writeLocalAuthorizations(store);
         };
-        return panel.workspaceAction(input, { grant, task: await recheck(), current, recheck, audit, remove,
+        const task = await recheck();
+        const result = await panel.workspaceAction(input, { grant, task, current, recheck, audit, remove,
             editor, confirm: confirmLocal, folder: getUserDataPath() });
+        if (action !== 'readiness' || !task.sameActivation || !result.summary) return result;
+        const deviceId = options.deviceId();
+        const response = await options.workspaceRequest({ method: 'POST', path: '/api/agents/local-devices/challenge',
+            body: { purpose: 'connector', deviceId } });
+        const nonce = response.data?.nonce;
+        if (!nonce) throw changed();
+        current();
+        const summary = result.summary.slice(0, 1400);
+        const payload = JSON.stringify(['workspace-readiness-v1', nonce, deviceId, projectId, activationId, task.sessionId, worktreeName, runId, summary]);
+        const signature = require('./delivery/device-identity').signPayload(payload);
+        return { proof: { nonce, signature, runId, summary } };
     }
 
     function showLocalAuthorizationDialog(dialogOptions) {
@@ -313,6 +408,7 @@ function createLocalAuthorizationManager(options = {}) {
         const store = readLocalAuthorizations();
         if (type === 'local_workspace') {
             if (before !== projectScope(store)) throw new Error('项目授权已变化，请刷新后重试。');
+            revokeTimed();
             saveProject(store, grant);
         } else store.grants[type] = grant;
         writeLocalAuthorizations(store);
@@ -327,7 +423,7 @@ function createLocalAuthorizationManager(options = {}) {
         assertLocalAuthorizationType(type);
         const store = readLocalAuthorizations();
         delete store.grants[type];
-        if (type === 'local_workspace') delete store.workspaceProjects;
+        if (type === 'local_workspace') { revokeTimed(); delete store.workspaceProjects; }
         writeLocalAuthorizations(store);
         if (type === 'local_browser') void endBrowsing();
         if (type === 'local_blender') blenderController?.abort();
@@ -401,7 +497,7 @@ function createLocalAuthorizationManager(options = {}) {
                 blenderController = new AbortController();
                 const signal = payload.signal ? AbortSignal.any([payload.signal, blenderController.signal]) : blenderController.signal;
                 try {
-                    return await require('./local-blender').runBlender({ ...options, grant: { ...grant, adapterVersion: 2 }, signal, confirm: (message, detail) => confirmLocal(message, detail, signal), tempRoot: getUserDataPath() });
+                    return await require('./local-blender').runBlender({ ...options, grant: { ...grant, adapterVersion: 2, booleanVersion: 1 }, signal, confirm: (message, detail) => confirmLocal(message, detail, signal), tempRoot: getUserDataPath() });
                 } catch (error) {
                     if (!error.code && /^[\u4e00-\u9fff]/.test(error.message)) throw error;
                     throw new Error('Blender 操作未完成，请核对版本、授权和文件后重试。');
@@ -452,19 +548,32 @@ function createLocalAuthorizationManager(options = {}) {
             // 另一棵工作树的登记不改变当前权限，但授权和本次目标在确认前后必须一致。
             const target = payload.input?.worktreeName || payload.input?.name || payload.input?.delivery?.worktreeName;
             const scope = value => JSON.stringify([value?.projectId, value?.activationId, value?.path, value?.image, value?.requiredTest, value?.grantedAt, value?.gitProvider, value?.managedWorktrees?.[target]]);
+            const input = payload.input;
+            const automaticId = input.automaticId;
+            const validateTimed = () => {
+                if (automaticId && (!payload.check || !input.workspaceTurnRevision || !input.workspaceOperation || automatic?.id !== automaticId ||
+                    !timed.matches(automatic, { userId: input.workspaceActor, deviceId: options.deviceId(), sessionId: input.workspaceSession,
+                        projectId: grant.projectId, activationId: grant.activationId, owner: input.workspaceOwner, worktreeName: target }, toolName, input))) {
+                    throw new Error('自动授权已失效，请在原项目重新确认。');
+                }
+            };
             const assertAuthorization = () => {
+                validateTimed();
                 if (scope(readLocalAuthorizations().grants.local_workspace) !== scope(grant)) {
                     throw new Error('代码工作区授权已变化，请重新核对授权和当前工作树。');
                 }
             };
             await payload.check?.();
             assertAuthorization();
+            const controller = automaticId ? new AbortController() : null;
+            if (controller) timedControllers.add(controller);
             const result = await runLocalWorkspaceTask({
                 toolName,
                 input: payload.input && typeof payload.input === 'object' ? payload.input : {},
                 grant,
                 env: projectEnvironment(grant, app?.isPackaged),
-                signal: payload.signal instanceof AbortSignal ? payload.signal : undefined,
+                signal: controller ? AbortSignal.any([controller.signal, ...(payload.signal ? [payload.signal] : [])]) : payload.signal,
+                recheckOperation: input.workspaceTurnRevision ? payload.check : null,
                 assertAuthorization,
                 onManagedWorktreeCreated: async record => {
                     assertAuthorization();
@@ -491,6 +600,11 @@ function createLocalAuthorizationManager(options = {}) {
                     writeLocalAuthorizations(store);
                 },
                 confirmAction: async details => {
+                    if (automaticId) {
+                        await payload.check();
+                        assertAuthorization();
+                        return true;
+                    }
                     const response = await dialog.showMessageBox(mainWindow || undefined, {
                         type: 'warning', title: String(details.title || '确认本机代码工作区操作'),
                         message: String(details.message || '确认继续？'),
@@ -501,7 +615,11 @@ function createLocalAuthorizationManager(options = {}) {
                     if (response.response === 0) { await payload.check?.(); assertAuthorization(); }
                     return response.response === 0;
                 }
-            });
+            }).finally(() => timedControllers.delete(controller));
+            if (options.signWorkspaceReceipt && input.workspaceCheckpoint) {
+                try { await require('./workspace-operation-receipts').journal().save(input, result, options.signWorkspaceReceipt); }
+                catch (_) { /* 本机归档失败仍须向主服务报告真实执行结果。 */ }
+            }
             if (readLocalAuthorizations().grants.local_workspace?.activationId !== grant.activationId) {
                 throw new Error('项目授权已变化，请先核对原工作区的执行结果。');
             }
@@ -565,6 +683,7 @@ function createLocalAuthorizationManager(options = {}) {
     return {
         LOCAL_AUTH_TYPES,
         closeSessions,
+        rejectTimed: id => { if (automatic?.id === id) revokeTimed(); },
         requireInspection: (input, result) => browserSessions?.requireInspection(input, result),
         sessionList: () => browserSessions?.list() || [],
         endSession: id => browserSessions?.close(id),

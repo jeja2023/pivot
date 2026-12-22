@@ -135,18 +135,19 @@ test('普通上传失去租约后通知解析器停止，不继续写入下一�
     assert.equal(writes, 0);
 });
 
-test('暂存图谱每批不重算全量证据，独立建图仍立即刷新', async () => {
-    let refreshes = 0;
+test('暂存图谱每批不重算全量证据，独立建图立即刷新且只汇总一次', async () => {
+    const refreshes = [];
     const deps = {
         getDocumentName: async () => ({ name: '材料.txt' }),
-        execute: async sql => { if (sql.includes('WITH target_entities')) refreshes += 1; return 0; },
+        execute: async sql => { if (sql.includes('WITH target_entities')) refreshes.push(sql); return 0; },
         query: async () => []
     };
     const payload = { docId: 1, userId: 1, chunks: [{ chunkId: 2, content: '材料' }], deps };
     for (let i = 0; i < 3; i++) await indexKnowledgeGraphForChunks({ ...payload, deferGraphRefresh: true });
-    assert.equal(refreshes, 0);
+    assert.equal(refreshes.length, 0);
     await indexKnowledgeGraphForChunks(payload);
-    assert.equal(refreshes, 1);
+    assert.equal(refreshes.length, 1);
+    assert.match(refreshes[0], /\bstats\s+AS\s+MATERIALIZED\b/i, '实体数被低估时也应复用同一份证据汇总');
 });
 
 test('百份资料一次批量入队，保留原顺序和独立任务，活动摘要不读历史', async t => {

@@ -97,6 +97,22 @@ async function executeArtifactTool(name, input = {}, user, context = {}) {
         }
         return { renditions: rows, count: rows.length, text: `已有 ${rows.length} 个渲染结果。` };
     }
+    const repair = require('./agent-runtime/metadata').getRunMetadata(context.run).recovery;
+    if (name === 'artifact.render' && repair?.version === 1 && repair.phase === 'repair' && repair.reason === 'artifact_format_missing') {
+        const { getRenditionForUser, readRenditionIr } = require('./agent-artifact-renditions');
+        const originals = [];
+        for (const file of repair.retainedFiles || []) {
+            const original = await getRenditionForUser(file.id, user);
+            if (!original || original.run_id !== context.run.id || original.status !== 'ready' || original.content_digest !== file.contentDigest) {
+                throw new Error('原文件已变化，请先核对原始版本。');
+            }
+            if (!input.artifactId || String(input.artifactId) === String(original.artifact_id)) originals.push(original);
+        }
+        if (!repair.missingFormats?.includes(input.format) || new Set(originals.map(item => item.ir_digest)).size !== 1) {
+            throw new Error('请指定原文件和缺失的导出格式。');
+        }
+        input = { ...input, artifactId: originals[0].artifact_id, ir: await readRenditionIr(originals[0], user) };
+    }
     const toolCallId = resolveToolCallId(context);
     let artifactId = Number.parseInt(input.artifactId, 10);
     const { getAgentArtifactForUser, createOrUpdateRunArtifact, createStandaloneArtifact } = require('./agent-artifacts');

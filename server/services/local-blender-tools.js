@@ -16,11 +16,19 @@ const surface = {
     roughness: { type: 'number', minimum: 0, maximum: 1, description: '表面粗糙度。' },
     metallic: { type: 'number', minimum: 0, maximum: 1, description: '金属度。' }
 };
-const part = { type: 'object', properties: { ...geometry, ...surface }, required: ['shape', 'dimensions'], additionalProperties: false };
-const assembly = {
-    ...surface,
-    parts: { type: 'array', minItems: 1, maxItems: 15, items: part, description: '最多附加十五个物体，均使用场景坐标。' }
-};
+const cutters = { type: 'array', minItems: 1, maxItems: 4, description: '沿物体局部 Z 轴依次加工的圆柱工具。x、y 为相对中心的偏移。',
+    items: { type: 'object', additionalProperties: false, required: ['operation', 'diameter'], properties: {
+        operation: { type: 'string', enum: ['subtract', 'add', 'intersect'] },
+        diameter: { type: 'number', minimum: 0.001, maximum: 1000 },
+        x: { type: 'number', minimum: -1000, maximum: 1000 },
+        y: { type: 'number', minimum: -1000, maximum: 1000 }
+    } } };
+function modelProperties(version, booleanTools) {
+    if (version !== 2) return { ...geometry };
+    const fields = { ...geometry, ...surface, ...(booleanTools ? { cutters } : {}) };
+    const part = { type: 'object', properties: fields, required: ['shape', 'dimensions'], additionalProperties: false };
+    return { ...fields, parts: { type: 'array', minItems: 1, maxItems: 15, items: part, description: '最多附加十五个物体，均使用场景坐标。' } };
+}
 const environment = {
     view: { type: 'string', enum: ['perspective', 'front', 'top', 'side'], description: '预览视角。' },
     lighting: { type: 'string', enum: ['studio', 'soft', 'contrast'], description: '主光和补光方案。' }
@@ -38,9 +46,9 @@ const operations = {
     export: ['导出 Blender 模型', '按相同参数导出单个 GLB、OBJ 或 STL 文件。']
 };
 
-function blenderDefinitions(version = 2) {
+function blenderDefinitions(version = 2, booleanTools = false) {
     return Object.entries(operations).filter(([action]) => action !== 'revise' || version === 2).map(([action, [title, description]]) => {
-        const properties = { ...geometry, ...(version === 2 ? assembly : {}) };
+        const properties = modelProperties(version, booleanTools);
         if (action === 'export') properties.format = { type: 'string', enum: formats };
         if (version === 2 && action === 'render') Object.assign(properties, environment);
         return {
@@ -57,7 +65,8 @@ function blenderDefinitions(version = 2) {
 
 function blenderGrant(grant = {}) {
     if (![1, 2].includes(grant?.adapterVersion) || typeof grant.activationId !== 'string' || !/^[a-f0-9]{32}$/.test(grant.activationId)) return null;
-    return { adapterVersion: grant.adapterVersion, activationId: grant.activationId };
+    return { adapterVersion: grant.adapterVersion, activationId: grant.activationId,
+        ...(grant.adapterVersion === 2 && grant.booleanVersion === 1 ? { booleanVersion: 1 } : {}) };
 }
 
 function invalidParameters() {
@@ -82,15 +91,33 @@ function validateField(value, spec) {
         || /[\u0000-\u001f]/.test(value) || spec.pattern && !new RegExp(spec.pattern).test(value)) invalidParameters();
 }
 
+function validateModelParameters(parameters, render = true) {
+    validateField(parameters, { type: 'object', required: ['shape', 'dimensions'],
+        properties: { ...modelProperties(2, true), ...(render ? environment : {}) } });
+    let count = 0;
+    for (const object of [parameters, ...(parameters.parts || [])]) {
+        const [width, depth] = object.dimensions;
+        for (const tool of object.cutters || []) {
+            if (++count > 16 || Math.abs(tool.x || 0) * 2 + tool.diameter >= width
+                || Math.abs(tool.y || 0) * 2 + tool.diameter >= depth) invalidParameters();
+        }
+    }
+    return parameters;
+}
+
 function normalizeBlenderTask(name, input, grant) {
     const current = blenderGrant(grant);
-    const definition = current && blenderDefinitions(current.adapterVersion).find(tool => tool.name === name);
+    const definition = current && blenderDefinitions(current.adapterVersion, current.booleanVersion === 1).find(tool => tool.name === name);
     if (!definition || !input || typeof input !== 'object' || Array.isArray(input)) invalidParameters();
     const { deviceId: _deviceId, ...parameters } = input;
     const schema = definition.inputSchema;
     validateField(parameters, { ...schema, required: schema.required.filter(key => key !== 'deviceId') });
+    if (['blender.create', 'blender.render', 'blender.export'].includes(name)) {
+        const { format: _format, ...model } = parameters;
+        validateModelParameters(model);
+    }
     if (name === 'blender.revise' && Object.keys(parameters).length < 3) invalidParameters();
     return { ...parameters, ...current };
 }
 
-module.exports = { blenderDefinitions, blenderGrant, normalizeBlenderTask };
+module.exports = { blenderDefinitions, blenderGrant, normalizeBlenderTask, validateModelParameters };

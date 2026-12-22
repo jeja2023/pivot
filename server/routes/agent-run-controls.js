@@ -17,6 +17,7 @@ function registerAgentRunControlRoutes(router, { authMiddleware, automationGuard
             inputHash: req.body.inputHash,
             key: req.body.key,
             requestedAt: req.body.requestedAt,
+            ...(req.body?.allowProjectReads === true ? { allowProjectReads: true } : {}),
             rememberForRun: req.body?.rememberForRun === true || req.body?.remember_for_run === true
         };
         const run = await approveAgentTool(req.params.id, req.user, req.body.approve, binding);
@@ -30,6 +31,23 @@ function registerAgentRunControlRoutes(router, { authMiddleware, automationGuard
         if (!run) return res.status(404).json({ error: '智能体任务不存在。' });
         logAction(req, '撤销尚未执行的智能体工具审批', `任务ID: ${run.id}`);
         res.json({ success: true, run, steps: await listSteps(run.id) });
+    }));
+
+    router.post('/agents/runs/:id/review-receipt', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
+        const result = await require('../services/agent-verification-recovery').reviewOperation(req.params.id, req.user, req.body);
+        logAction(req, '核对外部操作回执', `任务ID: ${req.params.id}，结论: ${result.conclusion}`);
+        res.json({ success: true, ...result });
+    }));
+
+    router.post('/agents/runs/:id/reverify', authMiddleware, asyncHandler(async (req, res) => {
+        if (typeof req.body?.token !== 'string' || !/^[a-f0-9-]{36}$/.test(req.body.token)) return res.status(400).json({ error: '核验请求无效，请刷新任务。' });
+        if (req.body.verifierModelId !== undefined && (!Number.isSafeInteger(req.body.verifierModelId) || req.body.verifierModelId <= 0)) {
+            return res.status(400).json({ error: '核验模型标识无效，请重新选择。' });
+        }
+        const run = await resumeAgentRun(req.params.id, req.user, undefined, req.body.token, req.body.verifierModelId);
+        if (!run) return res.status(404).json({ error: '智能体任务不存在。' });
+        logAction(req, '重新核验任务结果', `任务ID: ${run.id}`);
+        res.status(202).json({ success: true, run: { id: run.id, status: run.status } });
     }));
 
     router.post('/agents/runs/:id/resume', authMiddleware, asyncHandler(async (req, res) => {

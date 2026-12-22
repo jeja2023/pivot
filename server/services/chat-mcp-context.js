@@ -154,6 +154,12 @@ function buildMcpTraceMessage(actionName, serverName, fallback = '工具服务',
 }
 
 async function executeChatMcpTool(tool, input, user, options = {}) {
+    if (options.executionScope?.singleRead) {
+        if (options.executionScope.invoked || !options.executionScope.toolNames?.includes(tool.fullName || tool.name)) {
+            throw Object.assign(new Error('单项只读委托已使用或目标不可用，请核对本轮结果。'), { code: 'CHAT_READ_SCOPE_EXHAUSTED' });
+        }
+        options.executionScope.invoked = true;
+    }
     const executableTool = isLocalBrowserMcpTool(tool) ? { ...tool, source: 'mcp' } : tool;
     if (/^mcp\.0\.(?:blender\.|browser\.(?!(?:open|inspect|screenshot)$))/.test(executableTool.fullName || executableTool.name) || input?.sessionId && isLocalBrowserMcpTool(tool)) {
         throw Object.assign(new Error('请通过显式任务确认本机操作。'), { code: 'AGENT_APPROVAL_REQUIRED', status: 409 });
@@ -304,6 +310,7 @@ function extractMcpResultText(result, writeSse) {
 }
 
 async function maybeBuildChartAfterDataTool({ selected, result, intentTools, userPrompt, user, writeSse, executionScope = null }) {
+    if (executionScope?.singleRead) return '';
     const intent = getMcpToolIntent(userPrompt);
     if (!intent.wantsChart || String(selected?.name || '').startsWith('viz.')) return null;
     const rows = extractRowsFromMcpResult(result);

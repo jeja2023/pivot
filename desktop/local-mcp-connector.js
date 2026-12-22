@@ -12,7 +12,7 @@ function withRetryJitter(delayMs, random = Math.random) {
     return Math.round(base * (0.8 + sample * 0.4));
 }
 
-function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus, executeLocalTool, closeSessions, sessionList, endSession, requireInspection, identity: customIdentity, ensureRegistered: customEnsureRegistered, logger = console, random = Math.random } = {}) {
+function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus, executeLocalTool, rejectTimed, closeSessions, sessionList, endSession, requireInspection, identity: customIdentity, ensureRegistered: customEnsureRegistered, logger = console, random = Math.random } = {}) {
     if (typeof request !== 'function' || typeof getLocalAuthorizationStatus !== 'function' || typeof executeLocalTool !== 'function') {
         throw new Error('本机连接器缺少受控依赖。');
     }
@@ -67,18 +67,28 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
         })();
         return registeringPromise;
     }
-    async function heartbeat() {
+    // 撤销和定时心跳按发起顺序送达，每次发送前重新读取授权。
+    let heartbeatChain = Promise.resolve();
+    function heartbeat() {
         const expected = generation;
-        const status = getLocalAuthorizationStatus();
+        const active = heartbeatChain.then(() => publishGrants(expected));
+        heartbeatChain = active.catch(() => {});
+        return active;
+    }
+    async function publishGrants(expected) {
+        assertCurrent(expected);
         const deviceId = identity.getDeviceId();
         await ensureRegistered(deviceId);
         assertCurrent(expected);
         const nonce = await challenge(deviceId);
         assertCurrent(expected);
-        await call('POST', '/api/mcp/local-device/connector/heartbeat', {
+        const status = getLocalAuthorizationStatus();
+        const timed = status.grants?.local_workspace?.automaticAuthorization;
+        const reply = await call('POST', '/api/mcp/local-device/connector/heartbeat', {
             deviceId, grants: status.grants || {}, nonce,
-            signature: identity.signPayload(`connector:${nonce}:${deviceId}`)
+            signature: identity.signPayload(`connector:${nonce}:${deviceId}` + (timed ? ':' + JSON.stringify(timed) : ''))
         });
+        if (timed && reply.connector?.automaticAccepted !== true) rejectTimed?.(timed.id);
         assertCurrent(expected);
         lastHeartbeatAt = Date.now();
         return { deviceId, active: Object.values(status.grants || {}).some(grant => grant?.authorized === true) };
@@ -184,6 +194,16 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
             } catch (error) {
                 // 本机动作可能已生效，回执丢失后阻止同一会话继续写入，并显式标记为结果不确定。
                 if (claimed.task.toolName.startsWith('browser.')) requireInspection?.(claimed.task.input || {}, result);
+                if (claimed.task.input?.workspaceCheckpoint) {
+                    // 只补传同一次领取的结果，不再次调用本机操作。
+                    assertCurrent(expected);
+                    try {
+                        await complete(claimed.task, claimed.claimToken, { success: true, result });
+                        return { status: 'completed', taskId: claimed.task.id, active: true };
+                    } catch (_) {
+                        throw Object.assign(new Error('本机回执未确认，请从项目对话核对结果。'), { code: 'LOCAL_CONNECTOR_EXECUTION_UNCERTAIN' });
+                    }
+                }
                 if (/^(browser|blender|desktop)\./.test(claimed.task.toolName)) {
                     assertCurrent(expected);
                     const uncertain = Object.assign(

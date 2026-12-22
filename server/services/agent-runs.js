@@ -12,6 +12,16 @@ const { listAgentBrowserSessionsForRun } = require('./agent-browser-sessions');
 const runRepository = require('../repositories/agent-runs');
 const { taskDisplayTitle } = require('./task-display-title');
 
+function attachRecovery(run) {
+    const metadata = require('./agent-runtime/metadata').getRunMetadata(run);
+    const recovery = require('./agent-verification-policy').recoveryView(run.status, run.recovery_snapshot || metadata.recovery, metadata.taskTransactionStatus);
+    delete run.recovery_snapshot;
+    if (recovery) {
+        run.recovery = recovery;
+        if (run.status === 'awaiting_commit') run.final_answer = '';
+    }
+}
+
 async function getRunForUser(runId, user, options = {}) {
     const run = await runRepository.getRunForUser(runId, user?.id, {
         includeDeleted: Boolean(options.includeDeleted)
@@ -28,6 +38,7 @@ async function listRuns(user, options = {}) {
         for (let index = 0; index < rows.length; index++) {
             const row = rows[index];
             row.title = taskDisplayTitle(row.title);
+            attachRecovery(row);
             const access = checks.get(String(row.id));
             if (!access.current) rows[index] = { ...blockedRunDetail(row, access).run, knowledgeAccess: access };
         }
@@ -392,6 +403,13 @@ async function getRunDetailForUser(runId, user, options = {}) {
         && require('./model-request-monitor').taskQueueMessage(user, run.id);
     if (waiting) run.modelQueueMessage = waiting;
     if (progressOnly) return { detailLevel: 'progress', run };
+    attachRecovery(run);
+    const projectMetadata = require('./agent-runtime/metadata').getRunMetadata(run);
+    if (projectMetadata.workspaceTurn) {
+        const { view } = await require('./workspace-actions').state(user.id, run.session_id, run.workspace_project_binding, projectMetadata.workspaceTarget?.activationId, run.id);
+        run.workspaceAction = view;
+        if (view.action !== 'review_receipt' || !run.recovery?.checkpointId) run.recovery = view;
+    }
     if (options.view === 'overview') return require('./agent-run-overview').getRunOverview(run, user);
     const parts = await require('./agent-run-detail-parts').readRunDetailParts([
         () => listSteps(run.id),

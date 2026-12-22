@@ -41,6 +41,9 @@ function createAgentDelegateExecutor(deps = {}) {
             { role: 'user', content: [`委派任务：\n${task}`, contextText ? `可用上下文：\n${contextText}` : '', '请给出可直接交给 Supervisor 审核的结果，并指出关键依据、风险和仍待确认的问题。'].filter(Boolean).join('\n\n') }
         ];
         const temperature = Math.max(0, Math.min(Number(input.temperature ?? 0.2), 2));
+        const rawEffort = String(input.thinkingEffort || input.thinking_effort || '').trim().toLowerCase();
+        const thinkingEffort = ['off', 'low', 'high', 'xhigh'].includes(rawEffort) ? rawEffort : '';
+        const effortOption = thinkingEffort ? { thinkingEffort } : {};
         const maxTokens = resolveWorkflowMaxTokens(input, modelCfg);
         const fitted = fitMessagesToContextBudget(messages, modelCfg, { maxOutputTokens: maxTokens });
         const usageRef = {};
@@ -50,12 +53,12 @@ function createAgentDelegateExecutor(deps = {}) {
         let initialUsageRecorded = false;
         if (responseFormat === 'json') {
             try {
-                const result = await requestStructuredOutput({ modelCfg, messages: fitted.messages, user, temperature, maxTokens, schema: outputSchema, schemaName: `${context.node?.id || 'delegate'}_result`, signal: context.signal || null, budget: context.budget, usageRef });
+                const result = await requestStructuredOutput({ modelCfg, messages: fitted.messages, user, temperature, maxTokens, schema: outputSchema, schemaName: `${context.node?.id || 'delegate'}_result`, signal: context.signal || null, budget: context.budget, usageRef, ...effortOption });
                 content = result.content;
                 nativeStructured = result.native;
             } catch (error) {
                 if (error.code === 'INSUFFICIENT_QUOTA' || require('./agent-execution-control').isExecutionControlError(error) || !isNativeStructuredOutputUnsupported(error)) throw error;
-                content = await callModelText(modelCfg, fitted.messages, { user, temperature, maxTokens, signal: context.signal || null, budget: context.budget, usageRef });
+                content = await callModelText(modelCfg, fitted.messages, { user, temperature, maxTokens, signal: context.signal || null, budget: context.budget, usageRef, ...effortOption });
             }
             validation = validateStructuredOutput(content, outputSchema);
             if (validation.issues.length) {
@@ -68,7 +71,7 @@ function createAgentDelegateExecutor(deps = {}) {
                     { role: 'user', content: `原始结果：\n${String(content || '').slice(0, 16000)}\n\n校验问题：\n${validation.issues.join('\n')}` }
                 ];
                 const repairUsageRef = {};
-                content = await callModelText(modelCfg, repairMessages, { user, temperature: 0, maxTokens, signal: context.signal || null, budget: context.budget, usageRef: repairUsageRef });
+                content = await callModelText(modelCfg, repairMessages, { user, temperature: 0, maxTokens, signal: context.signal || null, budget: context.budget, usageRef: repairUsageRef, ...effortOption });
                 await recordAgentModelUsage(user, modelCfg, repairMessages, content, 'agent_delegate_json_repair', context.run?.id || context.runId || '', { usageRef: repairUsageRef, budget: context.budget });
                 validation = validateStructuredOutput(content, outputSchema);
                 if (validation.issues.length) {
@@ -79,7 +82,7 @@ function createAgentDelegateExecutor(deps = {}) {
                 }
             }
         } else {
-            content = await callModelText(modelCfg, fitted.messages, { user, temperature, maxTokens, signal: context.signal || null, budget: context.budget, usageRef });
+            content = await callModelText(modelCfg, fitted.messages, { user, temperature, maxTokens, signal: context.signal || null, budget: context.budget, usageRef, ...effortOption });
         }
         if (!initialUsageRecorded) await recordAgentModelUsage(user, modelCfg, fitted.messages, content, 'agent_delegate', context.run?.id || context.runId || '', { usageRef, budget: context.budget });
         return {

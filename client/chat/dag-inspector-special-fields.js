@@ -165,3 +165,300 @@ function bindDagInspectorVariablePickerTriggers({ inspector, node, ctx, currentT
         });
     });
 }
+
+const dagInputNodeReferences = (value, refs = new Set()) => {
+    if (typeof value === 'string') {
+        const pattern = /\{\{\s*(?:nodes|node)\.([A-Za-z0-9_-]+)\./g;
+        let match;
+        while ((match = pattern.exec(value)) !== null) refs.add(match[1]);
+    } else if (Array.isArray(value)) value.forEach(item => dagInputNodeReferences(item, refs));
+    else if (value && typeof value === 'object') Object.values(value).forEach(item => dagInputNodeReferences(item, refs));
+    return refs;
+};
+
+function bindDagWizardModelEvidence(modelSelect, node, initialInput, fieldsByName) {
+    const definition = window.Pivot?.moduleApi?.('agent.dagDefinition');
+    const baseLabels = new WeakMap();
+    const stops = ['off', 'low', 'high', 'xhigh'];
+    const labels = { off: '无', low: '低', high: '高', xhigh: '极高' };
+    let combo = modelSelect?.parentElement?.classList?.contains('app-model-combo') ? modelSelect.parentElement : null;
+    if (modelSelect && !combo && modelSelect.parentElement) {
+        combo = document.createElement('div');
+        combo.className = 'app-model-combo';
+        modelSelect.parentElement.insertBefore(combo, modelSelect);
+        combo.appendChild(modelSelect);
+        modelSelect.classList.add('app-model-combo-select');
+    }
+    const resolveSelectedModel = () => {
+        const models = workflowModelOptions();
+        const configured = String(modelSelect?.value || initialInput.model || initialInput.modelId || initialInput.model_id || '').trim();
+        return models.find(model => [String(model.id), model.model_name].includes(configured)) || null;
+    };
+    const modelSupportsThinking = model => Number(model?.supports_reasoning || 0) === 1
+        && String(model?.thinking_control_mode || 'auto').trim().toLowerCase() !== 'none';
+    const defaultEffortFor = model => {
+        if (!modelSupportsThinking(model)) return '';
+        if (Number(model?.chat_thinking_enabled || 0) !== 1) return 'off';
+        const configured = String(model?.thinking_effort || '').trim().toLowerCase();
+        return ['low', 'high', 'xhigh'].includes(configured) ? configured : 'high';
+    };
+    const initialRaw = String(initialInput.thinkingEffort || initialInput.thinking_effort || '').trim().toLowerCase();
+    if (modelSelect?.dataset) modelSelect.dataset.wizardThinkingEffort = stops.includes(initialRaw) ? initialRaw : '';
+    let thinkingWrap = combo?.querySelector('[data-pivot-dag-wizard-thinking-wrap]') || null;
+    const syncThinking = () => {
+        if (!combo || !modelSelect) return;
+        const model = resolveSelectedModel();
+        const supported = modelSupportsThinking(model);
+        combo.classList.toggle('has-thinking', supported);
+        if (!supported) {
+            thinkingWrap?.remove();
+            thinkingWrap = null;
+            if (modelSelect.dataset) modelSelect.dataset.wizardThinkingEffort = '';
+            return;
+        }
+        const defaultEffort = defaultEffortFor(model);
+        const currentRaw = String(modelSelect.dataset?.wizardThinkingEffort || '').trim().toLowerCase();
+        const activeEffort = stops.includes(currentRaw) ? currentRaw : defaultEffort;
+        const activeIndex = Math.max(0, stops.indexOf(activeEffort));
+        const activeLabel = labels[activeEffort] || '高';
+        const modelTitle = String(model?.name || model?.model_name || model?.id || '');
+        if (!thinkingWrap) {
+            thinkingWrap = document.createElement('div');
+            thinkingWrap.className = 'thinking-chip-wrap';
+            thinkingWrap.dataset.pivotDagWizardThinkingWrap = '1';
+            const markup = `
+                <button type="button" class="btn-secondary app-thinking-chip" data-wizard-thinking-chip aria-haspopup="dialog" aria-expanded="false" aria-label="思考程度：${activeLabel}" title="点击调节思考程度">
+                    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6M10 22h4M15 14c.2-1 .7-1.7 1.5-2.5A5 5 0 1 0 7.5 11.5C8.3 12.3 8.8 13 9 14"/></svg>
+                    <span data-wizard-thinking-text>${activeLabel}</span>
+                </button>
+                <div class="thinking-popover" data-wizard-thinking-popover role="dialog" aria-label="调节思考程度" hidden>
+                    <div class="thinking-popover-head">
+                        <div class="thinking-popover-titles">
+                            <strong data-wizard-thinking-title>思考 · ${activeLabel}</strong>
+                            <span class="thinking-popover-model" data-wizard-thinking-model></span>
+                        </div>
+                        <button type="button" class="btn-secondary thinking-reset-icon" data-wizard-thinking-reset title="恢复模型默认档位" aria-label="恢复模型默认档位">
+                            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                        </button>
+                    </div>
+                    <div class="thinking-slider" data-wizard-thinking-slider data-effort-index="${activeIndex}" role="radiogroup" aria-label="思考程度滑块">
+                        <div class="thinking-track" aria-hidden="true"><div class="thinking-fill"></div></div>
+                        <div class="thinking-stops">
+                            ${stops.map((stop, idx) => `<button type="button" class="btn-secondary thinking-stop" role="radio" data-wizard-thinking-stop="${stop}" data-effort-index="${idx}" aria-label="${labels[stop]}档思考"><span class="thinking-dot" aria-hidden="true"></span></button>`).join('')}
+                        </div>
+                        <span class="thinking-thumb" aria-hidden="true"></span>
+                    </div>
+                    <div class="thinking-scale" aria-hidden="true">
+                        ${stops.map(stop => `<span data-effort-scale="${stop}">${labels[stop]}</span>`).join('')}
+                    </div>
+                </div>
+            `;
+            const safeHtml = window.Pivot?.safeHtml || window.Pivot?.legacy?.PivotSafeHtml || (typeof PivotSafeHtml !== 'undefined' ? PivotSafeHtml : null);
+            safeHtml?.setHtml?.(thinkingWrap, markup);
+            combo.appendChild(thinkingWrap);
+            const chip = thinkingWrap.querySelector('[data-wizard-thinking-chip]');
+            const popover = thinkingWrap.querySelector('[data-wizard-thinking-popover]');
+            const setOpen = open => {
+                if (popover) popover.hidden = !open;
+                if (chip) chip.setAttribute('aria-expanded', String(Boolean(open)));
+            };
+            chip?.addEventListener('click', event => {
+                event.preventDefault();
+                event.stopPropagation();
+                if (popover) setOpen(popover.hidden);
+            });
+            thinkingWrap.querySelectorAll('[data-wizard-thinking-stop]').forEach(btn => {
+                btn.addEventListener('click', event => {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    modelSelect.dataset.wizardThinkingEffort = btn.dataset.wizardThinkingStop;
+                    syncThinking();
+                });
+            });
+            thinkingWrap.querySelector('[data-wizard-thinking-reset]')?.addEventListener('click', event => {
+                event.preventDefault();
+                event.stopPropagation();
+                modelSelect.dataset.wizardThinkingEffort = '';
+                syncThinking();
+            });
+            popover?.addEventListener('click', event => event.stopPropagation());
+            document.addEventListener('click', event => {
+                if (thinkingWrap && !thinkingWrap.contains(event.target)) setOpen(false);
+            });
+        }
+        const chip = thinkingWrap.querySelector('[data-wizard-thinking-chip]');
+        chip?.classList.toggle('is-off', activeEffort === 'off');
+        chip?.setAttribute('aria-label', `思考程度：${activeLabel}`);
+        const textEl = thinkingWrap.querySelector('[data-wizard-thinking-text]');
+        if (textEl) textEl.textContent = activeLabel;
+        const titleEl = thinkingWrap.querySelector('[data-wizard-thinking-title]');
+        if (titleEl) {
+            titleEl.textContent = `思考 · ${activeLabel}`;
+            titleEl.classList.toggle('is-off', activeEffort === 'off');
+        }
+        const modelEl = thinkingWrap.querySelector('[data-wizard-thinking-model]');
+        if (modelEl) modelEl.textContent = modelTitle;
+        const slider = thinkingWrap.querySelector('[data-wizard-thinking-slider]');
+        if (slider) {
+            slider.dataset.effortIndex = String(activeIndex);
+            slider.classList.toggle('is-off', activeEffort === 'off');
+        }
+        thinkingWrap.querySelectorAll('[data-wizard-thinking-stop]').forEach(btn => {
+            const active = btn.dataset.wizardThinkingStop === activeEffort;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-checked', String(active));
+        });
+        thinkingWrap.querySelectorAll('[data-effort-scale]').forEach(el => {
+            el.classList.toggle('is-active', el.dataset.effortScale === activeEffort);
+        });
+    };
+    const syncModelEvidence = () => {
+        if (!modelSelect || !definition) return;
+        const required = definition.workflowModelCapabilities(node.tool, {
+            responseFormat: fieldsByName.get('responseFormat')?.value ?? initialInput.responseFormat ?? initialInput.response_format,
+            outputSchema: fieldsByName.get('outputSchema')?.value ?? initialInput.outputSchema ?? initialInput.output_schema
+        });
+        const models = new Map(workflowModelOptions().map(model => [String(model.id), model]));
+        for (const option of modelSelect.options) {
+            const model = models.get(option.value);
+            if (!model) continue;
+            if (!baseLabels.has(option)) baseLabels.set(option, option.textContent);
+            const evidence = definition.modelEvidenceLabel(model.modelEvidence, required);
+            option.textContent = [baseLabels.get(option), evidence].filter(Boolean).join(' · ');
+        }
+        syncThinking();
+    };
+    modelSelect?.addEventListener?.('change', () => {
+        if (modelSelect.dataset) modelSelect.dataset.wizardThinkingEffort = '';
+        syncThinking();
+    });
+    for (const field of ['responseFormat', 'outputSchema']) {
+        const control = fieldsByName.get(field);
+        control?.addEventListener('input', syncModelEvidence);
+        control?.addEventListener('change', syncModelEvidence);
+    }
+    return syncModelEvidence;
+}
+
+function renderDagInspectorModelField(toolName, input, label, escape) {
+    const models = typeof workflowModelOptions === 'function' ? workflowModelOptions() : [];
+    const configured = String(input.model || input.modelId || input.model_id || '').trim();
+    const selectedModel = models.find(item => [String(item.id), item.model_name].includes(configured));
+    const supportsThinking = Number(selectedModel?.supports_reasoning || 0) === 1
+        && String(selectedModel?.thinking_control_mode || 'auto').trim().toLowerCase() !== 'none';
+    const thinkingStops = ['off', 'low', 'high', 'xhigh'];
+    const thinkingLabels = { off: '无', low: '低', high: '高', xhigh: '极高' };
+    const modelDefault = !supportsThinking ? ''
+        : (Number(selectedModel?.chat_thinking_enabled || 0) !== 1 ? 'off'
+            : (['low', 'high', 'xhigh'].includes(String(selectedModel?.thinking_effort || '').toLowerCase())
+                ? String(selectedModel.thinking_effort).toLowerCase() : 'high'));
+    const rawEffort = String(input.thinkingEffort || input.thinking_effort || '').trim().toLowerCase();
+    const activeEffort = thinkingStops.includes(rawEffort) ? rawEffort : modelDefault;
+    const activeIndex = Math.max(0, thinkingStops.indexOf(activeEffort));
+    const activeLabel = thinkingLabels[activeEffort] || '高';
+    const modelTitle = escape(selectedModel?.name || selectedModel?.model_name || configured || '未选择模型');
+    const thinkingHtml = supportsThinking ? `<div class="thinking-chip-wrap" data-pivot-dag-thinking-wrap>
+        <button type="button" class="btn-secondary app-thinking-chip${activeEffort === 'off' ? ' is-off' : ''}" data-pivot-dag-thinking-chip aria-haspopup="dialog" aria-expanded="false" aria-label="思考程度：${activeLabel}" title="当前思考程度：${activeLabel}，点击调节">
+            <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18h6M10 22h4M15 14c.2-1 .7-1.7 1.5-2.5A5 5 0 1 0 7.5 11.5C8.3 12.3 8.8 13 9 14"/></svg>
+            <span data-pivot-dag-thinking-text>${activeLabel}</span>
+        </button>
+        <div class="thinking-popover" data-pivot-dag-thinking-popover role="dialog" aria-label="调节思考程度" hidden>
+            <div class="thinking-popover-head">
+                <div class="thinking-popover-titles">
+                    <strong data-pivot-dag-thinking-title class="${activeEffort === 'off' ? 'is-off' : ''}">思考 · ${activeLabel}</strong>
+                    <span class="thinking-popover-model">${modelTitle}</span>
+                </div>
+                <button type="button" class="btn-secondary thinking-reset-icon" data-pivot-dag-thinking-reset data-default-effort="${modelDefault}" title="恢复模型默认档位" aria-label="恢复模型默认档位">
+                    <svg class="ui-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
+                </button>
+            </div>
+            <div class="thinking-slider${activeEffort === 'off' ? ' is-off' : ''}" data-pivot-dag-thinking-slider data-effort-index="${activeIndex}" role="radiogroup" aria-label="思考程度滑块">
+                <div class="thinking-track" aria-hidden="true"><div class="thinking-fill"></div></div>
+                <div class="thinking-stops">
+                    ${thinkingStops.map((stop, idx) => `<button type="button" class="btn-secondary thinking-stop${stop === activeEffort ? ' is-active' : ''}" role="radio" aria-checked="${stop === activeEffort}" data-pivot-dag-thinking-stop="${stop}" data-effort-index="${idx}" aria-label="${thinkingLabels[stop]}档思考"><span class="thinking-dot" aria-hidden="true"></span></button>`).join('')}
+                </div>
+                <span class="thinking-thumb" aria-hidden="true"></span>
+            </div>
+            <div class="thinking-scale" aria-hidden="true">
+                ${thinkingStops.map(stop => `<span data-effort-scale="${stop}" class="${stop === activeEffort ? 'is-active' : ''}">${thinkingLabels[stop]}</span>`).join('')}
+            </div>
+        </div>
+    </div>` : '';
+    return `<label class="pivot-dag-inline-field is-wide"><span>${label}</span><div class="app-model-combo${supportsThinking ? ' has-thinking' : ''}"><select class="form-input app-model-combo-select" data-pivot-dag-input-field="model">${renderDagInspectorModelOptions(toolName, input)}</select>${thinkingHtml}</div></label>`;
+}
+
+function bindDagInspectorThinking(inspector, node, ctx) {
+    const thinkingWrap = inspector.querySelector('[data-pivot-dag-thinking-wrap]');
+    if (thinkingWrap) {
+        const chip = thinkingWrap.querySelector('[data-pivot-dag-thinking-chip]');
+        const popover = thinkingWrap.querySelector('[data-pivot-dag-thinking-popover]');
+        const stops = ['off', 'low', 'high', 'xhigh'];
+        const labels = { off: '无', low: '低', high: '高', xhigh: '极高' };
+        const setOpen = open => {
+            if (popover) popover.hidden = !open;
+            if (chip) chip.setAttribute('aria-expanded', String(Boolean(open)));
+        };
+        const applyEffort = (effort, persist) => {
+            const normalized = Object.hasOwn(labels, effort) ? effort : 'high';
+            const label = labels[normalized];
+            const idx = Math.max(0, stops.indexOf(normalized));
+            if (persist) {
+                node.input = node.input && typeof node.input === 'object' ? node.input : {};
+                ctx.recordHistory?.();
+                if (effort) node.input.thinkingEffort = normalized;
+                else delete node.input.thinkingEffort;
+                delete node.input.thinking_effort;
+                ctx.flushOut?.();
+            }
+            if (chip) {
+                chip.classList.toggle('is-off', normalized === 'off');
+                chip.setAttribute('aria-label', `思考程度：${label}`);
+                chip.title = `当前思考程度：${label}，点击调节`;
+            }
+            const textEl = thinkingWrap.querySelector('[data-pivot-dag-thinking-text]');
+            if (textEl) textEl.textContent = label;
+            const titleEl = thinkingWrap.querySelector('[data-pivot-dag-thinking-title]');
+            if (titleEl) {
+                titleEl.textContent = `思考 · ${label}`;
+                titleEl.classList.toggle('is-off', normalized === 'off');
+            }
+            const slider = thinkingWrap.querySelector('[data-pivot-dag-thinking-slider]');
+            if (slider) {
+                slider.dataset.effortIndex = String(idx);
+                slider.classList.toggle('is-off', normalized === 'off');
+            }
+            thinkingWrap.querySelectorAll('[data-pivot-dag-thinking-stop]').forEach(btn => {
+                const active = btn.dataset.pivotDagThinkingStop === normalized;
+                btn.classList.toggle('is-active', active);
+                btn.setAttribute('aria-checked', String(active));
+            });
+            thinkingWrap.querySelectorAll('[data-effort-scale]').forEach(el => {
+                el.classList.toggle('is-active', el.dataset.effortScale === normalized);
+            });
+        };
+        chip?.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            if (popover) setOpen(popover.hidden);
+        });
+        thinkingWrap.querySelectorAll('[data-pivot-dag-thinking-stop]').forEach(btn => {
+            btn.addEventListener('click', event => {
+                event.preventDefault();
+                event.stopPropagation();
+                applyEffort(btn.dataset.pivotDagThinkingStop, true);
+            });
+        });
+        thinkingWrap.querySelector('[data-pivot-dag-thinking-reset]')?.addEventListener('click', event => {
+            event.preventDefault();
+            event.stopPropagation();
+            applyEffort(event.currentTarget.dataset.defaultEffort || 'high', false);
+            delete node.input.thinkingEffort;
+            delete node.input.thinking_effort;
+            ctx.flushOut?.();
+        });
+        popover?.addEventListener('click', event => event.stopPropagation());
+        inspector.addEventListener('click', event => {
+            if (!thinkingWrap.contains(event.target)) setOpen(false);
+        });
+    }
+}

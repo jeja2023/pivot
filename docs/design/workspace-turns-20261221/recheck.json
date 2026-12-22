@@ -1,0 +1,32 @@
+[
+  {
+    "trial": "native5",
+    "exit": 0,
+    "trusted": true,
+    "changed": [
+      "render.js",
+      "extra.test.js"
+    ],
+    "tests": 9,
+    "codeDigest": "9f1cba94853251596c3ab2e789abb4d2135bcd8ce2de86e33dc1f212e69d1647",
+    "owner": "6dd0c05e1992",
+    "assertionsPreserved": true,
+    "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+    "digest": "ad5ad0b84fe372c20d0462cc09ad7d7f718e3242065d1bab8115db13475ebb22"
+  },
+  {
+    "trial": "json3",
+    "exit": 0,
+    "trusted": true,
+    "changed": [
+      "render.js",
+      "extra.test.js"
+    ],
+    "tests": 9,
+    "codeDigest": "3c27cd1ab524ea07b896b993a6fad214bed277904263d308fde54b9a36c93025",
+    "owner": "f3e82616600c",
+    "assertionsPreserved": true,
+    "image": "sha256:653261357522752968c26248449e538ac9e718eff10d2e829dc9e33b2c652554",
+    "digest": "788232871181cd0b95282da06c6d35ac6523fd4f10e74dde00b2460e7c4a6dc0"
+  }
+]

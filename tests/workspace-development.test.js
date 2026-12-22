@@ -204,6 +204,7 @@ test('隔离数据库的 Agent 经授权账本、连接器队列和桌面执行�
         assert.equal(restored.worktreeName, worktreeName);
         assert.equal(restored.projectId, project.projectId);
         assert.equal(restored.lastTool, 'mcp.0.workspace.patch');
+        assert.ok(restored.completedPatches.some(hash => /^[a-f0-9]{64}$/.test(hash)));
         assert.equal(restored.plan.steps[0].status, 'changed');
         const transactions = require('../server/services/agent-task-transactions');
         await transactions.recordTaskTransactionVerification(tx.id, user, { outcomeStatus: 'needs_input' });

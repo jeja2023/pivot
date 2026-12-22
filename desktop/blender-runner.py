@@ -61,6 +61,25 @@ def make_material(spec):
     return material
 
 
+def apply_cutters(model, spec):
+    height = spec["dimensions"][2]
+    for tool in spec.get("cutters", []):
+        add = tool["operation"] == "add"
+        offset = Vector((tool.get("x", 0), tool.get("y", 0), height * 0.75 if add else 0))
+        bpy.ops.mesh.primitive_cylinder_add(vertices=48, radius=tool["diameter"] / 2,
+                                           depth=height if add else height * 2, location=model.location + offset)
+        cylinder = bpy.context.object
+        modifier = model.modifiers.new("Pivot", "BOOLEAN")
+        modifier.object = cylinder
+        modifier.solver = "EXACT"
+        modifier.operation = {"subtract": "DIFFERENCE", "add": "UNION", "intersect": "INTERSECT"}[tool["operation"]]
+        bpy.context.view_layer.objects.active = model
+        bpy.ops.object.modifier_apply(modifier=modifier.name)
+        bpy.data.objects.remove(cylinder, do_unlink=True)
+        if not model.data.polygons:
+            raise ValueError("布尔运算结果为空，请检查直径和位置。")
+
+
 def create_model(spec):
     operation = {
         "cube": bpy.ops.mesh.primitive_cube_add,
@@ -72,8 +91,13 @@ def create_model(spec):
     model.dimensions = spec["dimensions"]
     bpy.context.view_layer.update()
     bpy.ops.object.transform_apply(location=False, rotation=False, scale=True)
+    apply_cutters(model, spec)
     model.rotation_euler = [math.radians(value) for value in spec.get("rotation", [0, 0, 0])]
+    # 布尔修改器可能保留空材质槽。将原面与新切面统一指向本物体的材质。
+    model.data.materials.clear()
     model.data.materials.append(make_material(spec))
+    for face in model.data.polygons:
+        face.material_index = 0
     bpy.context.view_layer.update()
     return model
 

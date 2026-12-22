@@ -288,3 +288,220 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
     background: var(--pwa-update-action-bg-hover, var(--primary-hover, #0e8c6d));
 }
 @keyframes slideDown { from { transform: translateY(-20px); opacity: 0; } to { transform: translateY(0); opacity: 1; } }
+
+/* 全局统一融合式模型切换与四档思考程度滑块样式 */
+.app-model-combo {
+    display: inline-flex;
+    align-items: center;
+    height: 26px;
+    padding: 0 2px 0 0;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+.app-model-combo:focus-within {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+.app-model-combo-select {
+    flex: 1 1 auto;
+    width: auto;
+    min-width: 112px;
+    height: 24px;
+    padding: 0 10px;
+    font-size: 0.72rem;
+    font-weight: 500;
+    border: 0;
+    border-radius: 999px;
+    background: transparent;
+    background-image: none;
+    box-shadow: none;
+}
+.app-model-combo-select:focus,
+.app-model-combo-select:focus-visible {
+    outline: none;
+    box-shadow: none;
+}
+.thinking-chip-wrap {
+    position: relative;
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    padding-left: 2px;
+    border-left: 1px solid var(--border);
+}
+.app-thinking-chip {
+    height: 20px;
+    padding: 0 8px;
+    gap: 4px;
+    border: 0;
+    border-radius: 0 999px 999px 0;
+    font-size: 0.71rem;
+    font-weight: 600;
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+}
+.app-thinking-chip:hover {
+    background: color-mix(in srgb, var(--primary) 16%, var(--surface));
+}
+.app-thinking-chip.is-off {
+    color: var(--text-muted);
+    background: var(--surface-subtle);
+}
+.app-thinking-chip .ui-icon {
+    width: 12px;
+    height: 12px;
+}
+.thinking-popover {
+    position: absolute;
+    bottom: calc(100% + 8px);
+    right: -12px;
+    z-index: 25;
+    width: 240px;
+    padding: 12px 14px 10px;
+    display: grid;
+    gap: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    box-shadow: 0 12px 28px color-mix(in srgb, var(--text-main) 14%, transparent);
+}
+.thinking-popover[hidden] {
+    display: none;
+}
+.thinking-popover-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 8px;
+}
+.thinking-popover-titles {
+    flex: 1 1 auto;
+    display: grid;
+    gap: 2px;
+    text-align: center;
+    padding-left: 24px;
+}
+.thinking-popover-titles strong {
+    font-size: 0.96rem;
+    font-weight: 700;
+    color: var(--primary);
+    line-height: 1.25;
+}
+.thinking-popover-titles strong.is-off {
+    color: var(--text-muted);
+}
+.thinking-popover-model {
+    font-size: 0.72rem;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.thinking-reset-icon {
+    flex: 0 0 24px;
+    width: 24px;
+    height: 24px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    color: var(--text-muted);
+    border-radius: 999px;
+}
+.thinking-reset-icon:hover {
+    background: var(--bg-hover);
+    color: var(--text-main);
+}
+.thinking-slider {
+    position: relative;
+    height: 30px;
+    display: flex;
+    align-items: center;
+}
+.thinking-track {
+    position: relative;
+    width: 100%;
+    height: 26px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--border) 62%, var(--surface));
+    overflow: hidden;
+}
+.thinking-fill {
+    height: 100%;
+    border-radius: 999px;
+    background: var(--primary);
+    width: 70%;
+    transition: width 0.16s ease;
+}
+.thinking-slider[data-effort-index="0"] .thinking-fill { width: 0%; }
+.thinking-slider[data-effort-index="1"] .thinking-fill { width: 38%; }
+.thinking-slider[data-effort-index="2"] .thinking-fill { width: 70%; }
+.thinking-slider[data-effort-index="3"] .thinking-fill { width: 100%; }
+.thinking-stops {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    align-items: center;
+    z-index: 2;
+}
+.thinking-stop {
+    height: 30px;
+    padding: 0;
+    border: 0;
+    background: transparent;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+}
+.thinking-stop:hover {
+    background: transparent;
+}
+.thinking-dot {
+    width: 5px;
+    height: 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--surface) 75%, transparent);
+}
+.thinking-slider[data-effort-index="0"] .thinking-stop[data-effort-index="1"] .thinking-dot,
+.thinking-slider[data-effort-index="0"] .thinking-stop[data-effort-index="2"] .thinking-dot,
+.thinking-slider[data-effort-index="0"] .thinking-stop[data-effort-index="3"] .thinking-dot,
+.thinking-slider[data-effort-index="1"] .thinking-stop[data-effort-index="2"] .thinking-dot,
+.thinking-slider[data-effort-index="1"] .thinking-stop[data-effort-index="3"] .thinking-dot,
+.thinking-slider[data-effort-index="2"] .thinking-stop[data-effort-index="3"] .thinking-dot {
+    background: color-mix(in srgb, var(--text-muted) 65%, transparent);
+}
+.thinking-stop.is-active .thinking-dot {
+    opacity: 0;
+}
+.thinking-thumb {
+    position: absolute;
+    top: 50%;
+    z-index: 3;
+    width: 24px;
+    height: 24px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 2px solid var(--primary);
+    box-shadow: var(--shadow-sm);
+    transform: translate(-50%, -50%);
+    pointer-events: none;
+    transition: left 0.16s ease;
+}
+.thinking-slider[data-effort-index="0"] .thinking-thumb { left: 12.5%; border-color: var(--text-muted); }
+.thinking-slider[data-effort-index="1"] .thinking-thumb { left: 37.5%; }
+.thinking-slider[data-effort-index="2"] .thinking-thumb { left: 62.5%; }
+.thinking-slider[data-effort-index="3"] .thinking-thumb { left: 87.5%; }
+.thinking-scale {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    text-align: center;
+    font-size: 0.72rem;
+    color: var(--text-muted);
+}
+.thinking-scale .is-active {
+    color: var(--primary);
+    font-weight: 700;
+}

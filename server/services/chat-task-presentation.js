@@ -7,7 +7,8 @@ const EVENT_TYPES = Object.freeze([
     'tool.requested', 'tool.started', 'tool.completed', 'tool.failed', 'tool.denied', 'tool.replayed',
     'sandbox.denied', 'transaction.denied', 'transaction.effect_staged',
     'approval.requested', 'approval.granted', 'approval.rejected', 'approval.auto_reviewed',
-    'control.message_sent', 'control.message_acknowledged'
+    'control.message_sent', 'control.message_acknowledged',
+    'workspace.progress', 'workspace.change_summary', 'workspace.next'
 ]);
 const STATUS_LABELS = Object.freeze({
     queued: '等待执行', planning: '正在安排执行步骤', running: '正在处理任务', executing: '正在执行操作',
@@ -95,20 +96,32 @@ function approvalSummary(pending) {
         if (typeof input[key] === 'string') fields.push({ label: ({ action: '操作', command: '命令', filename: '文件', fileName: '文件', format: '格式', deviceId: '设备', url: '目标站点' })[key],
             value: key === 'command' && !/^[\w.-]{1,80}$/.test(input[key]) ? '完整命令请在任务详情中查看' : safeTaskText(input[key], 160) });
     }
-    const singleUse = /^mcp\.0\.(?:browser|blender)\./.test(value.tool);
+    const singleUse = value.singleUse === true || /^mcp\.0\.(?:browser|blender)\./.test(value.tool);
     if (singleUse) {
+        if (input.bindingId || input.binding_id) fields.push({ label: '通知渠道', value: safeTaskText(input.bindingId || input.binding_id, 120) });
+        if (input.method) fields.push({ label: '请求方法', value: safeTaskText(input.method, 16) });
+        if (input.subject) fields.push({ label: '通知主题', value: safeTaskText(input.subject, 120) });
         for (const [name, label] of Object.entries({ browserId: '浏览器', tabId: '标签', key: '按键', state: '目标状态', expectedText: '预期新提示',
             objectName: '网格', view: '视角', lighting: '灯光', metallic: '金属度', roughness: '粗糙度', shape: '形状', dimensions: '尺寸', location: '位置', rotation: '旋转角度', color: '颜色' })) {
             if (input[name] !== undefined) fields.push({ label, value: safeTaskText(String(input[name]), 160) });
         }
         if (Array.isArray(input.parts)) fields.push({ label: '物体数量', value: String(1 + input.parts.length) });
+        if (Array.isArray(input.cutters)) fields.push({ label: '圆柱布尔工具', value: safeTaskText(JSON.stringify(input.cutters), 360) });
         if (input.sourceDigest) fields.push({ label: '原场景摘要', value: safeTaskText(input.sourceDigest, 64) });
         if (input.target) fields.push({ label: '目标元素', value: safeTaskText(JSON.stringify(input.target), 240) });
         if (input.value !== undefined) fields.push({ label: '写入内容', value: String(input.value).length + ' 个字符，执行前请在本机核对' });
     }
-    if (input.path || input.filePath || input.cwd) fields.push({ label: '文件范围', value: '受控授权目录内，完整范围可在任务详情中查看' });
-    if (Array.isArray(input.args)) fields.push({ label: '命令参数', value: `共 ${input.args.length} 项，完整内容可在任务详情中查看` });
-    return { ...(singleUse ? { singleUse } : {}), title: value.tool !== 'terminal.runtime' && /[\u3400-\u9fff]/.test(String(value.title || '')) ? safeTaskText(value.title, 80) : toolLabel(value.tool, input), location: executionLocation(value.tool), fields,
+    if (/^mcp\.0\.workspace\./.test(value.tool)) {
+        if (input.worktreeName || input.name) fields.push({ label: '工作树', value: safeTaskText(input.worktreeName || input.name, 64) });
+        if (input.branch) fields.push({ label: '分支', value: safeTaskText(input.branch, 120) });
+        if (input.path) fields.push({ label: '项目路径', value: safeTaskText(input.path, 240) });
+        if (Array.isArray(input.args)) fields.push({ label: '检查参数', value: safeTaskText(JSON.stringify(input.args), 400) });
+        for (const change of (Array.isArray(input.changes) ? input.changes : []).slice(0, 32)) {
+            fields.push({ label: '拟修改文件', value: safeTaskText([change?.path, change?.to].filter(Boolean).join(' → '), 500) });
+        }
+    } else if (input.path || input.filePath || input.cwd) fields.push({ label: '文件范围', value: '受控授权目录内，完整范围可在任务详情中查看' });
+    if (!/^mcp\.0\.workspace\./.test(value.tool) && Array.isArray(input.args)) fields.push({ label: '命令参数', value: `共 ${input.args.length} 项，完整内容可在任务详情中查看` });
+    return { ...(value.projectRead ? { projectRead: true } : {}), ...(singleUse ? { singleUse } : {}), title: value.tool !== 'terminal.runtime' && /[\u3400-\u9fff]/.test(String(value.title || '')) ? safeTaskText(value.title, 80) : toolLabel(value.tool, input), location: executionLocation(value.tool), fields,
         requestedAt: value.requestedAt || null, expiresAt: value.expiresAt || null,
         binding: { inputHash: String(value.inputHash || require('./agent-approval-grants').approvalInputHash(input)), key: String(value.key || ''), requestedAt: value.requestedAt || '' } };
 }
@@ -120,6 +133,24 @@ function presentTaskEvent(row) {
     const tool = String(payload.tool || '');
     const base = { id: `event:${row.id}`, seq: Number(row.event_seq), type, step: Number(row.step_index || 0),
         at: row.created_at, title: '', status: 'completed' };
+    if (type === 'workspace.next') return { ...base, kind: 'workspace_next', title: safeTaskText(payload.plan, 360) };
+    if (type === 'workspace.progress') {
+        const stage = safeTaskText(payload.stage, 40);
+        const title = ({ investigate: '核对项目', modify: '修改文件', test: '运行测试', install: '检查依赖', read: '读取文件',
+            search: '搜索代码', tree: '创建工作树', review: '核对差异', material: '读取附件' })[stage];
+        if (typeof title !== 'string') return null;
+        const exit = Number.isInteger(payload.exit) ? '退出码 ' + payload.exit : '';
+        return { ...base, kind: 'workspace_progress', stage, title, tree: safeTaskText(payload.tree, 64), revision: payload.revision,
+            ...(Number.isSafeInteger(payload.commandAttempt) && payload.commandAttempt > 0 ? { commandAttempt: payload.commandAttempt } : {}),
+            groupId: safeTaskText(payload.groupId, 90), note: safeTaskText(payload.note, 480),
+            attempt: Math.max(1, Number(payload.attempt || 1)), operationId: safeTaskText(payload.receiptId || base.id, 96), files: (Array.isArray(payload.files) ? payload.files : []).map(p => safeTaskText(p, 240)),
+            operation: safeTaskText(payload.operation, 600), detail: [exit, safeTaskText(payload.hint, 220)].filter(Boolean).join(' · '),
+            status: ['failed','uncertain'].includes(payload.status) ? payload.status : 'completed',
+            durationMs: Number.isFinite(payload.durationMs) ? Math.max(0, payload.durationMs) : null,
+            location: ['test','install'].includes(stage) ? '本机断网容器' : stage === 'material' ? '服务器' : '我的电脑' };
+    }
+    if (type === 'workspace.change_summary') return { ...base, kind: 'workspace_change_summary',
+        title: '本轮已涉及 ' + Number(payload.count) + ' 个文件' + (payload.externalEdits ? '，含外部修改' : '') };
     if (/^(?:tool\.|sandbox\.denied|transaction\.)/.test(type)) {
         const statuses = { 'tool.requested': 'preparing', 'tool.started': 'running', 'tool.completed': 'completed',
             'tool.replayed': 'reused', 'transaction.effect_staged': 'staged', 'tool.denied': 'denied', 'sandbox.denied': 'denied', 'transaction.denied': 'denied' };
@@ -136,8 +167,8 @@ function presentTaskEvent(row) {
     if (type.startsWith('approval.')) return { ...base, kind: 'approval',
         title: ({ 'approval.requested': '已请求操作授权', 'approval.granted': '操作授权已确认', 'approval.rejected': '用户拒绝了操作', 'approval.auto_reviewed': '已通过受控操作检查' })[type],
         status: type === 'approval.requested' ? 'waiting' : type === 'approval.rejected' ? 'rejected' : 'completed' };
-    if (type.startsWith('control.')) return { ...base, kind: 'control',
-        title: type === 'control.message_sent' ? (payload.messageType === 'steer' ? '已收到补充要求，将在下一次规划前处理' : '已收到任务控制指令') : '任务补充或控制指令已处理' };
+    if (type.startsWith('control.')) return { ...base, kind: 'control', detail: safeTaskText(payload.publicInstruction, 500),
+        title: type === 'control.message_sent' ? (payload.messageType === 'steer' ? '已收到补充要求，将在下一次规划前处理' : '已收到任务控制指令') : payload.mode === 'applied' ? '已应用补充要求' : '任务补充或控制指令已处理' };
     if (type === 'run.status_changed' && payload.from && payload.to === payload.from) return null;
     const status = String(payload.to || '');
     return { ...base, kind: 'phase', title: PHASE_TITLES[status] || STATUS_LABELS[status] || '任务状态已更新',

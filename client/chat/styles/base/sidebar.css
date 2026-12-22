@@ -259,6 +259,16 @@ body.pivot-desktop-runtime .desktop-app-menu {
     border-color: color-mix(in srgb, var(--primary) 42%, transparent);
     color: var(--primary);
 }
+.desktop-app-menu-theme-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0 7px;
+}
+.desktop-app-menu-theme-btn svg {
+    display: block;
+    flex: 0 0 auto;
+}
 .desktop-app-menu-item[disabled] {
     color: #94a3b8;
     cursor: default;

@@ -17,6 +17,9 @@ test('质量面板显示样本和成功分母，窄屏可访问且工具名称�
         window.renderFixture = () => {
             const escape = value => String(value ?? '').replace(/[&<>"']/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#039;'}[char]));
             document.getElementById('result').innerHTML = window.metrics.render({
+                verification: { groups: [{ policy: '1', scene: 'workspace_read_only', protocol: 'native', tasks: 3, model_id: 8,
+                    complexity: 'L2', completionRate: 2 / 3, manualHandlingRate: 1 / 3, approvals: 1, business_input: 0,
+                    service_failures: 0, autoRecoveryRate: null, tokens_p50_p95: [100, 141], seconds_p50_p95: [1, 5] }] },
                 promptCache: { observationRate: 0.86, observedCalls: 2, cacheReadTokens: 120, cacheCreationTokens: 30 },
                 toolChain: {
                     deliveryStages: [{ stage: 'download_responded', samples: 10 }],
@@ -42,14 +45,19 @@ test('质量面板显示样本和成功分母，窄屏可访问且工具名称�
         assert.match(await page.locator('#result').innerText(), /检索可用工具 \/ 智能体任务/);
         assert.equal(await page.locator('#result img').count(), 0);
         assert.equal(await page.getByRole('columnheader', { name: '序号', exact: true }).count(), 1);
-        assert.equal(await page.locator('#result tbody tr').first().locator('td').first().innerText(), '1');
-        assert.equal(await page.locator('#result tbody tr').nth(1).locator('td').first().innerText(), '2');
+        assert.equal(await page.getByRole('table', { name: '我的工具调用质量' }).locator('tbody tr').first().locator('td').first().innerText(), '1');
+        assert.equal(await page.getByRole('table', { name: '我的工具调用质量' }).locator('tbody tr').nth(1).locator('td').first().innerText(), '2');
         assert.equal(await page.locator('.agent-quality-table-head').evaluate(el => window.getComputedStyle(el).textAlign), 'left');
         assert.ok(await page.locator('.agent-quality-stage-chip').evaluate(el => Number.parseFloat(window.getComputedStyle(el).fontSize)) <= 13);
-        assert.ok(await page.locator('.agent-quality-footnote').evaluate(el => Number.parseFloat(window.getComputedStyle(el).fontSize)) <= 13);
+        assert.ok(await page.locator('.agent-quality-footnote').last().evaluate(el => Number.parseFloat(window.getComputedStyle(el).fontSize)) <= 13);
         await page.setViewportSize({ width: 390, height: 844 });
         assert.ok((await page.getByRole('table').boundingBox()).height > 0);
         assert.equal(await page.getByRole('cell', { name: '2 / 1 / 3', exact: true }).count(), 1);
+        await page.locator('summary').filter({ hasText: '任务交付与恢复' }).click();
+        const recovery = page.getByRole('table', { name: '任务交付与恢复' });
+        assert.match(await recovery.innerText(), /只读代码/);
+        assert.equal(await recovery.getByRole('cell', { name: '67%' }).count(), 1);
+        assert.equal(await recovery.getByRole('cell', { name: '—' }).count(), 1);
     } finally {
         await browser?.close(); service.closeAllConnections?.();
         await new Promise(resolve => service.close(resolve));

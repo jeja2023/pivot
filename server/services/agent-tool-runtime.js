@@ -262,7 +262,7 @@ async function executeToolByName(name, input, user, toolList = [], context = {})
                 status: 'error', reasonCodes: error.details?.reasonCodes || [], retryable: Boolean(executionPlan.retry?.retryable), ...policyEvaluation.trace
             });
         },
-        execute: async ({ input: effectiveInput, executionGrant = null }) => {
+        execute: async ({ input: effectiveInput, executionGrant = null, operationKey }) => {
             if (context.autonomous === true && ['agent.code', 'workflow.foreach'].includes(safeName) && !executionGrant) {
                 const error = new Error('自主 Agent 禁止在服务端进程内执行动态代码；请使用桌面 Worker 沙箱。');
                 error.code = 'AGENT_SANDBOX_REQUIRED';
@@ -271,6 +271,7 @@ async function executeToolByName(name, input, user, toolList = [], context = {})
             }
             const output = await executeCatalogTool(safeName, effectiveInput, user, policyEvaluation, {
                 ...context,
+                workspaceCheckpoint: operationKey,
                 source: context.source || 'agent',
                 networkPolicy: executionPlan.network?.policy || policyRun.network_policy || policyRun.networkPolicy || null,
                 requireNetworkPolicy: context.autonomous === true,

@@ -42,6 +42,42 @@ async function fixture(run, { models = false, viewport = { width: 1280, height: 
         ] }));
         app.get('/api/agents/workflows', (_req, res) => res.json({ data: [] }));
         app.post('/api/apps/modeling-3d/visits', (_req, res) => { calls.push({ route: 'model-visit' }); res.json({ success: true }); });
+        const modelProjects = new Map();
+        app.get('/api/apps/modeling-3d/projects', (_req, res) => {
+            const rows = Array.from(modelProjects.values()).map(item => ({
+                id: item.id, name: item.name, updated: item.updated,
+                revision: item.revision, versionCount: item.versions.length,
+                objectCount: item.versions.at(-1)?.parameters?.empty ? 0 : 1 + (item.versions.at(-1)?.parameters?.parts?.length || 0)
+            })).sort((a, b) => b.updated - a.updated);
+            res.json({ rows });
+        });
+        app.get('/api/apps/modeling-3d/projects/:id', (req, res) => {
+            const row = modelProjects.get(req.params.id);
+            if (!row) return res.status(404).json({ error: '项目不存在。' });
+            res.json(row);
+        });
+        app.post('/api/apps/modeling-3d/projects/import', (_req, res) => res.json({ imported: 0, skipped: 0 }));
+        app.post('/api/apps/modeling-3d/projects', (req, res) => {
+            const { id, name, revision, parameters } = req.body || {};
+            const now = Date.now();
+            if (id && modelProjects.has(id)) {
+                const existing = modelProjects.get(id);
+                if (existing.revision !== revision) return res.status(409).json({ error: '版本冲突。' });
+                const nextRev = existing.revision + 1;
+                const versions = [...existing.versions, { revision: nextRev, updated: now, parameters }].slice(-30);
+                const updated = { id, name, revision: nextRev, updated: now, versions };
+                modelProjects.set(id, updated);
+                return res.json(updated);
+            }
+            const newId = id || ('proj-' + (modelProjects.size + 1));
+            const created = { id: newId, name, revision: 1, updated: now, versions: [{ revision: 1, updated: now, parameters }] };
+            modelProjects.set(newId, created);
+            res.json(created);
+        });
+        app.delete('/api/apps/modeling-3d/projects/:id', (req, res) => {
+            modelProjects.delete(req.params.id);
+            res.json({ deleted: true, id: req.params.id });
+        });
     }
     app.use('/common', express.static(path.resolve('client/common'))); app.use('/chat', express.static(path.resolve('client/chat')));
     app.get('/fixture.js', (_req, res) => res.type('js').send(`
@@ -940,15 +976,41 @@ test('动画库模块共享 GSAP 实例，p5 支持构造器模式', { timeout: 
     });
 }));
 
+async function createModelProject(page, name, shape = 'cube') {
+    await page.locator('#m3d-new-project').click();
+    await page.locator('#m3d-create-name').fill(name);
+    await page.locator('#m3d-create-shape').selectOption(shape);
+    await page.locator('#m3d-create-submit').click();
+    await page.locator('.m3d-projects-table tbody tr').filter({ hasText: name }).locator('[data-m3d-open]').click();
+    return page.frameLocator('#modeling-3d-view iframe');
+}
+
+async function chooseModels(page, frame, files) {
+    const [chooser] = await Promise.all([
+        page.waitForEvent('filechooser', { timeout: 10000 }),
+        frame.locator('#open:enabled').click({ timeout: 10000 })
+    ]);
+    assert.ok(chooser.isMultiple());
+    await chooser.setFiles(files);
+}
+
+function triangleObj(name) {
+    return { name, mimeType: 'model/obj', buffer: Buffer.from('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n') };
+}
+
 test('三维建模从应用中心卡片打开，六种格式均经确认导出，五种可重新打开', { timeout: 110000 }, async () => fixture(async ({ page, calls }) => {
     const errors = [];
     const external = [];
+    const projectWrites = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('request', req => {
-        if ((req.method() !== 'GET' && new URL(req.url()).pathname !== '/api/apps/modeling-3d/visits') || (/^https?:/.test(req.url()) && new URL(req.url()).origin !== new URL(page.url()).origin)) external.push(req.url());
+        const requestPath = new URL(req.url()).pathname;
+        if (requestPath === '/api/apps/modeling-3d/projects' && req.method() === 'POST') projectWrites.push(req.postDataJSON());
+        const localApi = req.method() === 'POST' && ['/api/apps/modeling-3d/visits', '/api/apps/modeling-3d/projects'].includes(requestPath);
+        if ((req.method() !== 'GET' && !localApi) || (/^https?:/.test(req.url()) && new URL(req.url()).origin !== new URL(page.url()).origin)) external.push(req.url());
     });
     await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
-    const frame = page.frameLocator('#modeling-3d-view iframe');
+    const frame = await createModelProject(page, '浏览器导出回归');
     const status = frame.locator('#status');
     const save = frame.locator('#save');
     const { validFile } = require('../client/common/sandbox-delivery');
@@ -961,6 +1023,7 @@ test('三维建模从应用中心卡片打开，六种格式均经确认导出�
         assert.equal(await page.locator('#apps-workspace-title').textContent(), '三维建模');
         assert.equal(calls.filter(item => item.route === 'model-visit').length, 1);
         assert.match(await frame.locator('#stats').textContent(), /80 × 16 × 48/);
+        await frame.locator('#toggle-inspector').click();
         await frame.locator('#width').fill('72');
         await frame.locator('#diameter').fill('80');
         await frame.locator('#generate').click();
@@ -976,8 +1039,8 @@ test('三维建模从应用中心卡片打开，六种格式均经确认导出�
         assert.equal(await frame.locator('#wire').getAttribute('aria-pressed'), 'true');
         const results = {};
         for (const [ext,type] of Object.entries(types)) {
-            await frame.locator('#format').selectOption(ext);
             await save.click();
+            await frame.locator(`[data-export-format="${ext}"]`).click();
             await page.locator('#confirm-ok-btn').waitFor({ timeout: 9000 }).catch(async () => {
                 throw new Error(ext + ' 导出没有确认框，' + await page.locator('#notice').textContent());
             });
@@ -1002,17 +1065,31 @@ test('三维建模从应用中心卡片打开，六种格式均经确认导出�
             results[ext] = { name: '本机零件.' + ext, mimeType: type, buffer: bytes };
             await page.waitForTimeout(1050);
         }
-        for (const [ext,file] of Object.entries(results)) {
+        for (const [ext, file] of Object.entries(results)) {
             if (ext === 'usdz') continue;
-            await frame.locator('#file').setInputFiles(file);
-            await frame.getByText(file.name, { exact: true }).waitFor({ timeout: 5000 });
+            if (ext === 'glb') {
+                await frame.locator('#open').click();
+                await page.locator('#confirm-message').filter({ hasText: '替换当前画布' }).waitFor({ timeout: 5000 });
+                const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: 5000 }), page.locator('#confirm-ok-btn').click()]);
+                await chooser.setFiles(file);
+            } else {
+                await frame.locator('#remove-import').click();
+                assert.ok(await save.isDisabled());
+                await chooseModels(page, frame, [file]);
+            }
+            await frame.locator('#model-name').filter({ hasText: file.name }).waitFor({ timeout: 5000 });
             assert.match(await frame.locator('#stats').textContent(), /96 × 32 × 144/);
         }
-        await frame.locator('#file').setInputFiles({ name: '坏文件.glb', mimeType: types.glb, buffer: Buffer.from('glTF') });
-        await frame.locator('#status[data-error]').waitFor({ timeout: 3000 });
-        assert.equal(await frame.locator('#model-name').textContent(), '本机零件.ply');
+        await chooseModels(page, frame, [{ name: '坏文件.glb', mimeType: types.glb, buffer: Buffer.from('glTF') }]);
+        await frame.locator('#status[data-error]').filter({ hasText: '坏文件.glb' }).waitFor({ timeout: 3000 });
+        assert.equal(await frame.locator('#model-name').textContent(), results.ply.name);
+        assert.equal(projectWrites.length, 1);
+        assert.equal(projectWrites[0].parameters.shape, 'cube');
         assert.deepEqual(external, []);
         assert.deepEqual(errors, []);
+        await frame.locator('#back-projects').click();
+        await page.locator('#confirm-ok-btn').waitFor({ timeout: 5000 });
+        await page.locator('#confirm-ok-btn').click();
         await page.locator('#apps-back-btn').click();
         await page.locator('#apps-home-view').waitFor({ state: 'visible' });
         assert.equal(await page.locator('#modeling-3d-view iframe').count(), 0);
@@ -1022,12 +1099,210 @@ test('三维建模从应用中心卡片打开，六种格式均经确认导出�
     }
 }, { models: true }));
 
+test('三维建模多模型导入支持批量、独立变换、合并导出和离开提醒', { timeout: 70000 }, async () => fixture(async ({ page }) => {
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const frame = await createModelProject(page, '多模型导入回归', 'empty');
+    const stl = { name: '第二个.stl', mimeType: 'model/stl', buffer: Buffer.from('solid test\nfacet normal 0 0 1\nouter loop\nvertex 0 0 0\nvertex 1 0 0\nvertex 0 1 0\nendloop\nendfacet\nendsolid test\n') };
+    await chooseModels(page, frame, [triangleObj('第一个.obj'), stl]);
+    await frame.locator('#import-select option').nth(1).waitFor({ state: 'attached', timeout: 12000 });
+    assert.equal(await frame.locator('#import-select option').count(), 2);
+    assert.match(await frame.locator('#model-name').textContent(), /组合导入模型（2 个）/);
+    assert.match(await frame.locator('#stats').textContent(), /2 个三角面/);
+    await frame.locator('#import-select').selectOption({ index: 1 });
+    const canvas = await frame.locator('canvas').boundingBox();
+    const drawer = await frame.locator('#inspector-drawer').boundingBox();
+    assert.ok(canvas.width > 300 && canvas.x + canvas.width <= drawer.x);
+    await frame.locator('#import-scale').fill('2');
+    await frame.locator('#apply-import').click();
+    await frame.locator('#import-select').selectOption({ index: 0 });
+    assert.equal(await frame.locator('#import-scale').inputValue(), '1');
+    await frame.locator('#import-select').selectOption({ index: 1 });
+    assert.equal(await frame.locator('#import-scale').inputValue(), '2');
+    await frame.locator('#undo').click();
+    assert.equal(await frame.locator('#import-scale').inputValue(), '1');
+    await frame.locator('#redo').click();
+    assert.equal(await frame.locator('#import-scale').inputValue(), '2');
+    await frame.locator('#save').click();
+    await frame.locator('[data-export-format="glb"]').click();
+    await page.locator('#confirm-ok-btn').waitFor({ timeout: 8000 });
+    const [download] = await Promise.all([
+        page.waitForEvent('download', { timeout: 8000 }),
+        page.locator('#confirm-ok-btn').click()
+    ]);
+    const bytes = await fs.readFile(await download.path());
+    const { validFile } = require('../client/common/sandbox-delivery');
+    assert.equal(await validFile(new Blob([bytes], { type: 'model/gltf-binary' })), true);
+    const jsonLength = bytes.readUInt32LE(12);
+    const gltf = JSON.parse(bytes.toString('utf8', 20, 20 + jsonLength));
+    assert.equal(gltf.nodes.filter(node => node.mesh !== undefined).length, 2);
+    await frame.locator('#remove-import').click();
+    assert.equal(await frame.locator('#import-select option').count(), 1);
+    assert.match(await frame.locator('#model-name').textContent(), /第一个\.obj/);
+    assert.equal(await frame.locator('#project-title').textContent(), '第一个.obj');
+    await page.locator('#apps-back-btn').click();
+    await page.locator('#confirm-message').filter({ hasText: '只保存在当前三维视图' }).waitFor({ timeout: 5000 });
+    await page.locator('#modal-confirm-cancel').click();
+    assert.equal(await frame.locator('#model-name').textContent(), '第一个.obj');
+    await page.locator('#apps-back-btn').click();
+    await page.locator('#confirm-ok-btn').click({ timeout: 5000 });
+    await page.locator('#apps-home-view').waitFor({ timeout: 5000 });
+}, { models: true, viewport: { width: 930, height: 900 } }));
+
+test('三维建模依次处理重叠的导入批次，保留有效文件并展示失败原因', { timeout: 40000 }, async () => fixture(async ({ page }) => {
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const loader = /OBJLoader\.(?:js|mjs)$/;
+    let releaseLoader;
+    const gate = new Promise(resolve => { releaseLoader = resolve; });
+    await page.route(loader, async route => { await gate; await route.continue(); });
+    const frame = await createModelProject(page, '导入队列回归', 'empty');
+    try {
+        const requested = page.waitForRequest(loader, { timeout: 10000 });
+        await chooseModels(page, frame, [triangleObj('队列A.obj'), triangleObj('队列B.obj')]);
+        await requested;
+        const invalid = { ...triangleObj('外部材质.obj'), buffer: Buffer.from('mtllib test.mtl\n') };
+        await chooseModels(page, frame, [invalid, triangleObj('队列C.obj')]);
+    } finally { releaseLoader(); }
+    await frame.locator('#status[data-error]').filter({ hasText: '外部材质.obj' }).waitFor({ timeout: 10000 });
+    assert.deepEqual(await frame.locator('#import-select option').allTextContents(), ['1. 队列A.obj', '2. 队列B.obj', '3. 队列C.obj']);
+}, { models: true }));
+
+test('三维建模项目详情加载期间禁止导入，完成后允许选择文件', { timeout: 40000 }, async () => fixture(async ({ page }) => {
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const detail = /\/api\/apps\/modeling-3d\/projects\/proj-1$/;
+    let releaseDetail;
+    const gate = new Promise(resolve => { releaseDetail = resolve; });
+    await page.route(detail, async route => { await gate; await route.continue(); });
+    const requested = page.waitForRequest(detail, { timeout: 10000 });
+    const frame = await createModelProject(page, '详情加载回归');
+    try {
+        await requested;
+        assert.ok(await frame.locator('#open').isDisabled());
+        assert.ok(await frame.locator('#save').isDisabled());
+    } finally { releaseDetail(); }
+    await frame.locator('#open:enabled').waitFor({ timeout: 10000 });
+    assert.equal(await frame.locator('#project-title').textContent(), '详情加载回归');
+}, { models: true }));
+
+test('三维工作台按选中对象连续编辑，保存重开后恢复历史版本并逐次审批 Blender 操作', { timeout: 80000 }, async () => fixture(async ({ page }) => {
+    const errors = [], turns = [], submissions = [], approvals = [];
+    page.on('pageerror', error => errors.push(error.message));
+    const shape = { shape: 'cube', dimensions: [2, 3, 4], color: [0, 0, 1] };
+    await page.route('**/api/apps/modeling-3d/capabilities', route => route.fulfill({ json: { enabled: true, online: 1 } }));
+    await page.route('**/api/apps/modeling-3d/scenes/*', route => route.fulfill({ json: { parameters: shape, sessionId: 'studio-session' } }));
+    await page.route('**/api/apps/modeling-3d/assistant', route => {
+        const body = route.request().postDataJSON();
+        turns.push(body);
+        const model = body.parameters;
+        const target = model.parts[0];
+        if (turns.length === 1) target.color = [1, 0, 0];
+        else target.metallic = 0.9;
+        return route.fulfill({ json: { parameters: model, selected: 1, answer: '已修改选中的长方体。' } });
+    });
+    await page.route('**/api/chat', route => {
+        submissions.push(route.request().postDataJSON());
+        return route.fulfill({ contentType: 'text/event-stream', body: 'data: {"type":"agent_handoff","runId":"studio-operation"}\n\ndata: [DONE]\n\n' });
+    });
+    const binding = { key: 'bound', inputHash: 'a'.repeat(64), requestedAt: '2026-12-21' };
+    await page.route('**/api/agents/runs/studio-operation/chat-feed*', route => route.fulfill({ json: {
+        run: { session_id: 'studio-session', application: 'blender', terminal: !!approvals.length, statusText: '执行中',
+            final_answer: approvals.length ? '已保存到本机：Pivot-cube.glb' : '' },
+        approval: approvals.length ? null : { title: '导出模型', fields: [{ label: '格式', value: 'glb' }], binding }
+    } }));
+    await page.route('**/api/agents/runs/studio-operation/approval', route => {
+        approvals.push(route.request().postDataJSON());
+        return route.fulfill({ json: { success: true } });
+    });
+    await page.addScriptTag({ url: '/chat/engine-streaming.js' });
+    await page.evaluate(() => {
+        window.Pivot.legacy.loadSelectableModels = async () => ({
+            defaultModelId: '101',
+            models: [
+                { id: 101, name: '通用大模型' },
+                { id: 202, name: '精调建模模型', user_id: 1 }
+            ]
+        });
+        return window.Pivot.moduleApi('workspaces.implementations').openAppsWorkbench({ app: 'modeling-3d', runId: 'source-run' });
+    });
+    const frame = page.frameLocator('#modeling-3d-view iframe');
+    const click = id => frame.locator('#' + id).click({ timeout: 5000 });
+    await frame.locator('#save:enabled').waitFor({ timeout: 14000 });
+    await click('toggle-ai');
+    await frame.locator('#model-select:enabled').waitFor({ timeout: 5000 });
+    assert.equal(await frame.locator('#model-select').inputValue(), '101');
+    await frame.locator('#model-select').selectOption('202');
+    assert.match(await frame.locator('#stats').textContent(), /2 × 4 × 3/);
+    await click('toggle-inspector');
+    await click('add-part');
+    const parts = frame.locator('#part-select');
+    assert.equal(await parts.locator('option').count(), 2);
+    await parts.selectOption('0');
+    await frame.locator('#width').fill('3');
+    await parts.selectOption('1');
+    assert.equal(await parts.inputValue(), '1');
+    assert.equal(await frame.locator('#width').inputValue(), '2');
+    for (const prompt of ['改成红色', '改成金属材质']) {
+        await frame.locator('#instruction').fill(prompt);
+        await click('submit-ai');
+        await frame.locator('#submit-ai:enabled').waitFor({ timeout: 5000 });
+    }
+    assert.equal(turns.length, 2);
+    assert.equal(turns[0].modelId, '202');
+    assert.equal(turns[1].modelId, '202');
+    assert.deepEqual(turns.map(turn => turn.selected), [1, 1]);
+    assert.equal(turns[0].parameters.dimensions[0], 3);
+    assert.equal(turns[0].parameters.parts[0].dimensions[0], 2);
+    assert.deepEqual(turns[1].parameters.parts[0].color, [1, 0, 0]);
+    assert.equal(turns[1].history.length, 2);
+    await click('undo');
+    assert.equal(await frame.locator('#metallic').inputValue(), '0');
+    await click('redo');
+    assert.equal(await frame.locator('#metallic').inputValue(), '0.9');
+    await click('save-project');
+    await frame.locator('#status').filter({ hasText: '已保存第 1 版' }).waitFor({ timeout: 5000 });
+    await click('remove-part');
+    await click('save-project');
+    await frame.locator('#status').filter({ hasText: '已保存第 2 版' }).waitFor({ timeout: 5000 });
+    await page.locator('#apps-back-btn').click();
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const row = page.locator('.m3d-projects-table tbody tr').filter({ hasText: '对话模型' });
+    await row.getByText('v2', { exact: true }).waitFor({ timeout: 5000 });
+    await row.locator('[data-m3d-open]').click();
+    await frame.locator('#save:enabled').waitFor({ timeout: 12000 });
+    await click('toggle-inspector');
+    assert.equal(await parts.locator('option').count(), 1);
+    await frame.locator('#project-history summary').click();
+    await frame.getByLabel('选择历史版本').selectOption('1');
+    await click('restore-revision');
+    assert.equal(await parts.locator('option').count(), 2);
+    await frame.locator('#blender-section summary').click();
+    await page.evaluate(() => window.Pivot.exposeModule('chat.sessions', { createSession: async () => ({ id: 'studio-session' }) }));
+    await frame.locator('#blender-format').selectOption('glb');
+    await click('run-blender');
+    await click('approve');
+    await page.locator('#confirm-message').filter({ hasText: 'glb' }).waitFor({ timeout: 3000 });
+    assert.equal(approvals.length, 0);
+    await page.locator('#confirm-ok-btn').click({ timeout: 3000 });
+    await frame.locator('#job-text').filter({ hasText: '已保存到本机' }).waitFor({ timeout: 5000 });
+    assert.deepEqual(approvals, [{ ...binding, approve: true }]);
+    assert.equal(submissions[0].modelingScene.parameters.parts[0].metallic, 0.9);
+    assert.equal(submissions[0].modelingScene.output, 'glb');
+    assert.equal(submissions[0].modelId, '202');
+    await click('back-projects');
+    await page.locator('#confirm-ok-btn').click({ timeout: 3000 });
+    await row.waitFor({ timeout: 5000 });
+    await page.locator('[data-m3d-delete]').first().click();
+    await page.locator('#confirm-ok-btn').click({ timeout: 3000 });
+    await page.locator('.m3d-projects-empty').waitFor({ timeout: 5000 });
+    assert.deepEqual(errors, []);
+}, { models: true }));
+
 test('三维模型窄屏可操作，账号切换后无法继续下载', { timeout: 50000 }, async () => fixture(async ({ page }) => {
     const downloads = [];
     page.on('download', file => downloads.push(file.suggestedFilename()));
     await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
-    const frame = page.frameLocator('#modeling-3d-view iframe');
+    const frame = await createModelProject(page, '窄屏回归');
     await frame.locator('#save:enabled').waitFor({ timeout: 12000 });
+    await frame.locator('#toggle-inspector').click();
     assert.equal(await frame.locator('body').evaluate(el => el.scrollWidth <= el.clientWidth), true);
     const iframeBox = await page.locator('#modeling-3d-view iframe').boundingBox();
     assert.ok(iframeBox.height > 500 && iframeBox.x + iframeBox.width <= 360);
@@ -1037,6 +1312,7 @@ test('三维模型窄屏可操作，账号切换后无法继续下载', { timeou
     await frame.locator('#generate').click();
     assert.match(await frame.locator('#stats').textContent(), /80 × 28 × 80/);
     await frame.locator('#save').click();
+    await frame.locator('[data-export-format="glb"]').click();
     await page.locator('#confirm-ok-btn').waitFor({ timeout: 8000 });
     await page.evaluate(() => {
         window.Pivot.legacy.currentUser = { id: 7 };
@@ -1079,22 +1355,29 @@ test('三维经典脚本按顺序加载核心及空间索引，布尔工具可�
     });
 }));
 
-test('三维模型拒绝伪造下载，确认取消后不保存，画布可用键盘关闭', { timeout: 40000 }, async () => fixture(async ({ page }) => {
+test('三维工作台拒绝伪造模型，导出菜单支持键盘收起，取消宿主确认后不下载', { timeout: 40000 }, async () => fixture(async ({ page }) => {
     const downloads = [];
     page.on('download', result => downloads.push(result.suggestedFilename()));
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
-    const view = page.frameLocator('#modeling-3d-view iframe');
+    const view = await createModelProject(page, '伪造下载回归');
     await view.locator('#save:enabled').waitFor({ timeout: 12000 });
     await view.locator('canvas').evaluate(() => window.PivotExport.save('纯文本不能作为模型下载', '错误.obj'));
     await page.getByText(/三维导出未通过检查/).waitFor({ timeout: 5000 });
     assert.equal(await page.locator('#confirm-ok-btn').isVisible(), false);
     await page.waitForTimeout(1050);
     await view.locator('#save').click();
-    await page.locator('#modal-confirm-cancel').click({ timeout: 7000 });
+    await view.locator('#save').press('Escape');
+    assert.equal(await view.locator('#export-menu').isVisible(), false);
+    await view.locator('#save').click();
+    await view.getByRole('menuitem', { name: 'GLB 模型' }).click();
+    await page.locator('#confirm-message').filter({ hasText: '.glb' }).waitFor({ timeout: 7000 });
+    await page.locator('#modal-confirm-cancel').click();
+    await page.locator('#confirm-container').waitFor({ state: 'hidden' });
     await view.locator('canvas').press('ArrowRight');
     await view.locator('canvas').press('Escape');
-    await page.locator('#modeling-3d-view').waitFor({ state: 'hidden', timeout: 4000 });
+    await page.locator('#m3d-new-project').waitFor({ timeout: 4000 });
+    assert.equal(await page.locator('#modeling-3d-view iframe').count(), 0);
     assert.deepEqual(downloads, []);
 }, { models: true }));
 
@@ -1111,7 +1394,8 @@ test('三维建模支持应用搜索和常用入口直达，关闭应用后卸�
     assert.equal(await page.locator('.apps-category[aria-label="办公创作"] [data-app-id="modeling-3d"]').count(), 1);
     const openDirect = () => page.evaluate(() => window.Pivot.moduleApi('workspaces.implementations').openAppsWorkbench({ app: 'modeling-3d' }));
     await openDirect();
-    await page.frameLocator('#modeling-3d-view iframe').locator('#save:enabled').waitFor({ timeout: 13000 });
+    const frame = await createModelProject(page, '应用搜索回归');
+    await frame.locator('#save:enabled').waitFor({ timeout: 13000 });
     assert.equal(await page.evaluate(() => window.Pivot.moduleApi('workspaces.apps').getStoredAppsActiveApp()), 'modeling-3d');
     await page.evaluate(() => window.Pivot.moduleApi('apps.availability').refresh());
     assert.equal(calls.filter(item => item.route === 'model-visit').length, 1);

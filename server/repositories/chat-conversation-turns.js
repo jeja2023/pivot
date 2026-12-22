@@ -30,13 +30,16 @@ async function latestKnowledgeScope(sessionId, userId, beforeMessageId) {
 
 function decisionAudit(value = {}) {
     const keys = ['version','action','intent','nextAction','reasonCode','failureCode','requiredCapabilities','evidenceRefs','confidence','continuationOf','conversationTaskId','durationMs','modelId','modelCalls','policyVersion','structuredOutput','providerAction','contractAdjustments','providerRetries','inputContext','failureStage','intentModelId','routingModelSource','timing','usage','shadow','projectId'];
+    if (/^L[0-3]$/.test(value.recommendedLevel || '')) keys.push('recommendedLevel');
+    if (['direct','single_read','collaboration','delivery'].includes(value.executionPath)) keys.push('executionPath');
     if (value.knowledgeScope) keys.push('knowledgeScope');
     return Object.fromEntries(keys.filter(key => value[key] !== undefined).map(key => [key, value[key]]));
 }
 
 async function claimTurn({ userId, sessionId, requestKey, inputHash, content, modelId, existingUserMessageId = null, editMessageId = null,
-    usageRecordedSeparately = false, resumable = false }) {
-    return transaction(async trx => {
+    usageRecordedSeparately = false, resumable = false }, executor = null) {
+    const within = executor ? operation => operation(executor) : transaction;
+    return within(async trx => {
         // 会话锁使消息落库与幂等认领原子化；服务进程重启后仍只保留一条用户消息。
         const session = await trx.queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [sessionId, userId]);
         if (!session) throw Object.assign(new Error('会话不存在或无权访问。'), { code: 'FORBIDDEN' });
@@ -208,7 +211,8 @@ async function findTaskContinuation(runId, userId) {
 
 async function requeueWaitingTask(runId, userId, resumeFromStep = 0) {
     // 只续接等待输入的同一运行；终态和审批边界不能被改写成新执行。
-    return execute(`UPDATE agent_runs SET status = 'queued', error_message = '', resume_from_step = GREATEST(COALESCE(resume_from_step,0),?), updated_at = NOW() WHERE id = ? AND user_id = ? AND status = 'needs_input' AND deleted_at IS NULL`, [resumeFromStep, runId, userId]);
+    return execute(`UPDATE agent_runs SET status = 'queued', error_message = '', resume_from_step = GREATEST(COALESCE(resume_from_step,0),?), updated_at = NOW() WHERE id = ? AND user_id = ? AND status = 'needs_input' AND deleted_at IS NULL
+            AND (metadata->>'recovery' IS NULL OR metadata->'recovery'->>'phase' = 'repair')`, [resumeFromStep, runId, userId]);
 }
 
 async function recordRunOutcome(runId, outcome) {
@@ -219,12 +223,24 @@ async function recordRunOutcome(runId, outcome) {
 
 async function readyRunArtifacts(runId, userId) {
     return query(`SELECT a.title, d.id, d.format, d.tenant_id, d.content_digest, d.storage_ref FROM agent_artifact_renditions d
-        JOIN agent_artifacts a ON a.id = d.artifact_id WHERE d.run_id = ? AND a.user_id = ? AND d.status = 'ready'
+        JOIN agent_artifacts a ON a.id = d.artifact_id WHERE d.run_id = ? AND a.user_id = ? AND d.created_by = a.user_id AND d.status = 'ready'
           AND (d.expires_at IS NULL OR d.expires_at > NOW())`, [runId, userId]);
 }
 
 async function currentExecutionScope(runId, userId) {
-    const row = await queryOne(`SELECT r.status,r.metadata,r.tool_policy,r.tool_allowlist,r.network_policy, CASE WHEN r.metadata->'chatBridge' IS NULL THEN TRUE ELSE EXISTS (
+    const row = await queryOne(`SELECT r.status,r.metadata,r.tool_policy,r.tool_allowlist,r.network_policy,
+        r.locked_by,r.realtime_lease_epoch,r.lock_expires_at > clock_timestamp() AS lease_current,
+        EXISTS(SELECT 1 FROM agent_control_messages c WHERE c.to_run_id=r.id AND c.user_id=r.user_id
+            AND c.status IN ('pending','claimed','delivered') AND (c.expires_at IS NULL OR c.expires_at > NOW())) AS pending_control,
+        CASE WHEN r.metadata->'chatBridge' IS NULL THEN TRUE
+        WHEN r.metadata->'taskDraft'->>'source' = 'chat_task_draft' AND r.metadata->'chatBridge'->>'userMessageId' IS NULL
+        THEN EXISTS (SELECT 1 FROM agent_task_drafts d JOIN sessions s ON s.id=d.session_id AND s.user_id=d.user_id
+            WHERE d.id=r.metadata->'taskDraft'->>'id' AND d.user_id=r.user_id AND d.session_id=r.session_id AND s.deleted_at IS NULL
+              AND d.revision::text=r.metadata->'taskDraft'->>'revision' AND d.plan_digest=r.metadata->'taskDraft'->>'planDigest'
+              AND d.policy_digest=r.metadata->'taskDraft'->>'policyDigest' AND d.approved_at IS NOT NULL
+              AND ((d.status='run_created' AND (d.run_id=r.id OR d.run_id=r.parent_run_id))
+                  OR (d.status='starting' AND d.run_id IS NULL AND d.goal=r.goal)))
+        ELSE EXISTS (
         SELECT 1 FROM messages m JOIN sessions s ON s.id = m.session_id WHERE m.id::text = r.metadata->'chatBridge'->>'userMessageId'
             AND m.user_id = r.user_id AND m.session_id = r.session_id AND m.deleted_at IS NULL AND s.deleted_at IS NULL
     ) END AS source_active FROM agent_runs r WHERE r.id = ? AND r.user_id = ? AND r.deleted_at IS NULL`, [runId, userId]);

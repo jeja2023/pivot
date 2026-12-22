@@ -1,0 +1,14 @@
+diff --git a/price.js b/price.js
+index 7073b1f..264bd39 100644
+--- a/price.js
++++ b/price.js
+@@ -1 +1 @@
+-exports.total = (price, count) => price;
++exports.total = (price, count) => price * count;
+diff --git a/render.js b/render.js
+index 048e679..c9f880a 100644
+--- a/render.js
++++ b/render.js
+@@ -1 +1 @@
+-exports.display = order => String(order.price);
++exports.display = order => String(order.total);

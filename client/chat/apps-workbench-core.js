@@ -28,10 +28,10 @@ const PIVOT_APP_REGISTRY = [
         id: 'modeling-3d',
         name: '三维建模',
         category: '办公创作',
-        description: '在本机预览三维模型，按尺寸制作零件，调整大小和方向后导出。',
+        description: '用 AI 和参数编辑三维场景，管理本机项目及版本，连接 Blender 渲染和导出。',
         icon: 'modeling-3d',
         tags: ['参数建模', '3D 预览', '模型导出'],
-        keywords: ['GLB', 'glTF', 'STL', 'OBJ', 'PLY', 'USDZ'],
+        keywords: ['GLB', 'glTF', 'STL', 'OBJ', 'PLY', 'USDZ', 'Blender', '布尔运算'],
         status: 'available',
         openMode: 'inline'
     },
@@ -699,7 +699,7 @@ async function showPdfToolsAppFromRegistry() {
     await window.Pivot.legacy.showPdfToolsApp?.();
 }
 
-async function showModeling3dAppFromRegistry(isCurrent) {
+async function showModeling3dAppFromRegistry(isCurrent, options = {}) {
     const availability = window.Pivot.moduleApi('apps.availability');
     const owner = window.Pivot.legacy.currentUser?.id;
     const active = () => isCurrent() && owner && owner === window.Pivot.legacy.currentUser?.id
@@ -707,10 +707,11 @@ async function showModeling3dAppFromRegistry(isCurrent) {
     if (!active()) return;
     await availability.ensureEnabled('modeling-3d');
     if (!active()) return;
-    await window.Pivot.loadScriptOnce('/chat/apps-workbench-modeling-3d.js');
+    await Promise.all(['modeling-3d-projects', 'modeling-3d-bridge', 'apps-workbench-modeling-3d']
+        .map(name => window.Pivot.loadScriptOnce('/chat/' + name + '.js')));
     if (!active()) return;
     if (!availability.isEnabled('modeling-3d')) throw new Error('三维建模已关闭，请返回应用中心。');
-    window.Pivot.moduleApi('apps.modeling3d').show();
+    window.Pivot.moduleApi('apps.modeling3d').show(options);
 }
 
 async function showTranscriptionAppFromRegistry(options = {}, isCurrent = () => true) {

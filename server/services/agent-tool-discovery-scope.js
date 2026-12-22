@@ -18,7 +18,7 @@ function filterRunToolCatalog(tools = [], run = {}, user = null) {
     const allowlists = [normalizeAllowlist(run.tool_allowlist || run.toolAllowlist), ...(skill.present ? [skill.tools] : [])];
     return tools.map(tool => {
         if (runToolIssue(tool, run, metadata)) return null;
-        if (isDiscoveryMetaTool(tool)) return tool;
+        if (isDiscoveryMetaTool(tool)) return metadata.workspaceTurn ? null : tool;
         tool = narrowDatabaseConnections(tool, allowlists);
         if (!tool) return null;
         if (bridge?.mcpEnabled === true && Array.isArray(bridge.mcpToolAllowlist) && tool.source === 'mcp') {

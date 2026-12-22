@@ -102,8 +102,10 @@ async function afterPack(context) {
             'server/services/file-magic.js', 'server/services/local-blender-tools.js',
             'server/services/local-interactive-tools.js', 'server/services/local-connector-catalog.js',
             'desktop/workspace-templates/App.csproj.txt', 'desktop/workspace-starters.js', 'client/chat/mcp-workbench-projects.js',
-            'desktop/load-workspace.js', 'desktop/workspace-project-dashboard.js', 'desktop/workspace-review-notes.js', 'desktop/workspace-remote.js',
-            'client/chat/workspace-review-panel.js', 'client/chat/apps-workbench-code-workspace.js', 'client/chat/chat-workspace-status.js'
+            'desktop/load-workspace.js', 'desktop/workspace-turn-history.js', 'desktop/workspace-operation-receipts.js',
+            'server/services/workspace-auto-authorization.js', 'server/services/workspace-turn-policy.js',
+            'client/chat/chat-workspace-timeline.js', 'client/chat/chat-workspace-grants.js', 'desktop/workspace-project-dashboard.js', 'desktop/workspace-review-notes.js', 'desktop/workspace-remote.js',
+            'client/chat/workspace-review-panel.js', 'client/chat/apps-workbench-code-workspace.js', 'client/chat/chat-workspace-status.js', 'client/chat/chat-workspace-turns.js'
         ]);
         console.log(`[afterPack] 桌面归档校验通过，共 ${count} 个内嵌文件。`);
         // Windows 开发构建也会写入可执行文件资源。资源写完后再打开主程序，避免引起文件占用。

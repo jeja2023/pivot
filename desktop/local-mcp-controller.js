@@ -6,6 +6,7 @@ function createLocalMcpController(options = {}) {
         canPoll: options.canPoll,
         getLocalAuthorizationStatus: options.getLocalAuthorizationStatus,
         executeLocalTool: options.executeLocalTool,
+        rejectTimed: options.rejectTimed,
         closeSessions: options.closeSessions,
         sessionList: options.sessionList,
         endSession: options.endSession,

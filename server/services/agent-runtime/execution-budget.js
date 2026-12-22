@@ -45,6 +45,7 @@ async function prepareExecutionBudget(run, { updateRun, listSteps, assertRunNotC
             run.usage_stats = serialized;
         } });
     const segmentDeadline = Date.now() + segmentMs;
+    budget.deadline = segmentDeadline;
     const reserveMs = Math.min(30000, Math.floor(segmentMs / 4));
     return { taskBudget: budget, deadline: segmentDeadline, executionDeadline: segmentDeadline - reserveMs };
 }

@@ -850,3 +850,84 @@ test('历史消息在虚拟列表中按普通对话展示，不重新挂载旧�
         expect(feedRequests).toBe(0);
     } finally { await execute('DELETE FROM agent_runs WHERE id = ?', [id]); }
 });
+
+test('核验异常在桌面与窄屏只显示原任务的重新核验，键盘操作保留已有结果', async ({ page }) => {
+    const { session } = await loginAndSession(page, '报告核验恢复');
+    const id = 'reverify-same-run';
+    const token = 'a'.repeat(36);
+    let stage = 'needs_input';
+    const submitted = [];
+    const run = () => ({ id, session_id: session.id, status: stage, title: '差旅制度对照报告',
+        statusText: stage === 'needs_input' ? '待重新核验' : '正在核验已有结果', terminal: false, waiting: stage === 'needs_input',
+        ...(stage === 'needs_input' ? { recovery: { action: 'reverify', token } } : {}) });
+    await page.route(/\/api\/agents\/runs\/chat-active(?:\?.*)?$/, route => route.fulfill({ json: { runs: [run()] } }));
+    await page.route('**/api/agents/runs/' + id + '/chat-feed?*', route => route.fulfill({ json: {
+        run: run(), events: [], legacySteps: [], artifacts: [], verification: { status: 'unavailable',
+            label: '报告已生成，尚未通过核验。', needsBusinessInput: false, missing: [] },
+        older: { hasMore: false }, cursor: { eventSeq: 2 }, nextAfter: 2, pollAfterMs: null
+    } }));
+    await page.route('**/api/agents/runs/' + id + '/reverify', route => {
+        submitted.push(route.request().postDataJSON());
+        stage = 'verifying';
+        return route.fulfill({ status: 202, json: { success: true, run: run() } });
+    });
+    await openSession(page, session.id);
+    const card = page.locator('[data-chat-agent-run-id="' + id + '"]');
+    const dock = page.locator('#chat-task-control-dock');
+    const button = dock.locator('[data-task-action="reverify"]');
+    await expect(card).toContainText('报告已生成，尚未通过核验');
+    await expect(card).not.toContainText('请补充');
+    for (const width of [1280, 375]) {
+        await page.setViewportSize({ width, height: 780 });
+        await expect(button).toBeVisible();
+        await expect(dock.locator('[data-task-action="resume"]')).toHaveCount(0);
+        await expect.poll(() => dock.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    }
+    await button.focus();
+    await page.keyboard.press('Enter');
+    await expect(button).toHaveCount(0);
+    expect(submitted).toEqual([{ token }]);
+    await expect(card).toContainText('正在核验已有结果');
+});
+
+test('混合版本任务刷新时保留工作流审批、原任务核验和待提交入口', async ({ page }) => {
+    const { session } = await loginAndSession(page, '混合策略恢复');
+    const binding = { inputHash: 'b'.repeat(64), key: 'workflow-operation', requestedAt: '2026-10-20T08:00:00+08:00' };
+    const tasks = [
+        { id: 'mixed-legacy', title: '历史任务', status: 'needs_input', statusText: '等待补充月份' },
+        { id: 'mixed-workflow', run_mode: 'dag', title: '固定工作流', status: 'approval_required', statusText: '待审批' },
+        { id: 'mixed-commit', title: '已核验报告', status: 'awaiting_commit', statusText: '待提交' },
+        { id: 'mixed-new', title: '新任务', status: 'needs_input', statusText: '待重新核验', recovery: { action: 'reverify', token: 'c'.repeat(36) } }
+    ].map(item => ({ ...item, session_id: session.id, waiting: true, terminal: false }));
+    const writes = [];
+    await page.route(/\/api\/agents\/runs\/chat-active(?:\?.*)?$/, route => route.fulfill({ json: { runs: tasks } }));
+    await page.route(/\/api\/agents\/runs\/mixed-.*\//, route => {
+        if (route.request().method() !== 'GET') {
+            writes.push(route.request().url());
+            return route.fulfill({ status: 409, json: {} });
+        }
+        const id = new URL(route.request().url()).pathname.split('/')[4];
+        const run = tasks.find(task => task.id === id);
+        return route.fulfill({ json: {
+            run, events: [], legacySteps: [], artifacts: [], older: { hasMore: false },
+            cursor: { eventSeq: 1 }, nextAfter: 1, pollAfterMs: null,
+            approval: id === 'mixed-workflow' ? { title: '修改订单', location: '本地服务', binding, expiresAt: '2099-01-01T08:00:00+08:00',
+                fields: [{ label: '允许范围', value: '本次订单' }] } : null,
+            verification: { status: 'unknown', label: '等待确认', missing: [] }
+        } });
+    });
+    for (const width of [1280, 375]) {
+        await page.setViewportSize({ width, height: 780 });
+        await openSession(page, session.id);
+        for (const task of tasks) {
+            const card = page.locator('[data-chat-agent-run-id="' + task.id + '"]');
+            await expect(card).toHaveCount(1);
+            await expect(card).toContainText(task.statusText);
+        }
+        await expect(page.locator('#chat-task-approval-dock')).toContainText('本次订单');
+        await expect(page.locator('[data-chat-agent-run-id="mixed-commit"],[data-task-control-run-id="mixed-commit"]').getByText('查看提交决定', { exact: true })).toBeVisible();
+        await expect(page.locator('[data-chat-agent-run-id="mixed-new"],[data-task-control-run-id="mixed-new"]').locator('[data-task-action="reverify"]')).toBeVisible();
+        await expect(page.locator('[data-chat-agent-run-id="mixed-legacy"] [data-task-action="reverify"]')).toHaveCount(0);
+    }
+    expect(writes).toEqual([]);
+});

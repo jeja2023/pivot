@@ -41,6 +41,12 @@ test('目录仅展示原任务工作树，行级回复持久化、解决前拦�
     assert.ok(gate(task, info, { ...grant, requiredTest: 'cargo_test' }, []));
     const saved = await call('comment', { ...snapshot, path: 'api.js', line: 1, side: 'new', text: '补测空值' });
     const threadId = saved.threads[0].id;
+    const readiness = await call('readiness');
+    assert.match(readiness.summary, /同版测试 通过[\s\S]*独立审查 通过[\s\S]*未解决讨论 1 条/);
+    const before = grant.activationId;
+    grant.activationId = 'c'.repeat(32);
+    assert.match((await call('readiness')).summary, /同版测试 需复测/);
+    grant.activationId = before;
     await assert.rejects(call('commit', { ...snapshot, message: '修改' }), /审查意见/);
     await call('comment', { ...snapshot, threadId, text: '已补测' });
     await call('resolveThread', { ...snapshot, threadId });

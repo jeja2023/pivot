@@ -442,7 +442,7 @@ async function loadAgentRuns(page = agentRunsPage, options = {}) {
                 <td>${tokenTotal ? agentEscape(formatAgentCompactCount(tokenTotal)) : '-'}</td>
                 <td>${agentEscape(formatDateToCN(run.created_at))}</td>
                 <td>
-                    <span class="agent-run-status ${agentEscape(run.status)}">${agentStatusLabel(run.status)}</span>
+                    <span class="agent-run-status ${agentEscape(run.status)}">${agentEscape(run.recovery?.label || agentStatusLabel(run.status))}</span>
                 </td>
                 <td class="text-center">
                     <div class="agent-run-table-actions">

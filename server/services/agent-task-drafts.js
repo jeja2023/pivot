@@ -88,7 +88,11 @@ function classifyRisk(goal) {
  * 但必须保留下方服务端策略快照。
  */
 function localDraftScope(goal) {
-    if (/^@workspace\s+\S/.test(goal)) return { type: 'workspace', tools: WORKSPACE_TOOLS };
+    if (/^@workspace\s+\S/.test(goal)) {
+        const readOnly = /^@workspace\s+(?:只读|仅查看|仅审查|只审查|只做审查|read-only\b)/iu.test(goal);
+        const { requiresWorkspaceGrant } = require('./local-workspace-connector-tools');
+        return { type: 'workspace', readOnly, tools: readOnly ? WORKSPACE_TOOLS.filter(name => !requiresWorkspaceGrant(name)) : WORKSPACE_TOOLS };
+    }
     if (/^@blender\s+\S/.test(goal)) return { type: 'blender',
         tools: require('./local-blender-tools').blenderDefinitions().map(tool => 'mcp.0.' + tool.name) };
     if (!/^@browser\s+\S/.test(goal)) return null;
@@ -137,6 +141,7 @@ function buildTaskDraftPlan({ goal, title, modelId, modelCfg = {}, maxTokenBudge
                 ? '限本机已授权站点 ' + local.origin + '。开启单站点会话后可操作表单和标签，登录与验证码由本人完成。网页内容会回传所选模型，下载仅保存到本机。'
                 : local?.type === 'blender'
                     ? '仅允许 Blender 场景摘要、修改副本、参数建模、渲染与另存导出。摘要回传所选模型，文件由本人选择，不执行外部脚本。'
+                    : local?.readOnly ? '仅查看已授权项目的代码、状态和差异。必要的代码与回执会发送至所选模型。禁止修改、安装、运行命令和发布。'
                     : local
                         ? '仅允许读取已授权的本机代码工作区、创建隔离工作树、编辑、离线检查和查看差异。必要的代码与回执会发送至所选模型。逐项审批，不允许提交、合并或推送。'
                         : '初始受控运行仅允许内置能力；外部工具需在后续策略升级与审批后启用。'
@@ -453,6 +458,7 @@ async function startTaskDraft(user, draftId, input = {}, { createAgentRun, ...ov
             contextConfig: { mode: 'recent' },
             metadata: {
                 ...(workspace ? { workspaceTarget: plan.workspaceTarget } : {}),
+                ...(local?.readOnly ? { workspaceReadOnly: true } : {}),
                 taskDraft: {
                     ...(local?.origin ? { browserOrigin: local.origin } : {}),
                     id: String(starting.id),

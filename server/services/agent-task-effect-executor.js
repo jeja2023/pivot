@@ -101,7 +101,13 @@ async function stageDeferredToolEffect({ transactionId, user, run = {}, tool = {
         }
         return null;
     }
+    const managed = require('./agent-runtime/metadata').getRunMetadata(run).verificationPolicy;
+    const channel = managed && tool.name === 'workflow.notify' ? await require('../repositories/agent-delivery-receipts')
+        .channelVersion(String(input.bindingId || input.binding_id || '').trim(), user.id) : null;
+    if (managed && tool.name === 'workflow.notify' && !channel) throw Object.assign(new Error('通知渠道不可用，请重新确认目标。'), { status: 409 });
     const effect = await stageTaskEffect(transactionId, user, plan, {
+        ...(managed ? { intentDigest: require('./agent-verification-policy').digest([tool.name, input, managed.revision, channel]),
+            revision: managed.revision, ...(channel ? { bindingId: channel.id, bindingVersion: channel.version } : {}) } : {}),
         toolName: tool.name,
         input,
         runId: run.id || context.runId || '',
@@ -183,7 +189,7 @@ async function executeEffect(effect, user, transaction, run) {
         const { executeAgentHttp } = require('./agent-http-tool');
         const request = effect.request || {};
         return await executeAgentHttp(request.input || {}, user, {
-            run: { id: transaction.runId, network_policy: request.networkPolicy || {} },
+            run: { id: transaction.runId, network_policy: run.network_policy || request.networkPolicy || {} },
             autonomous: true
         });
     }
@@ -265,6 +271,10 @@ async function executeAndCommitTaskTransaction(transactionId, user, commitEviden
     // 必须在执行任何待提交外部效果之前检查预览，避免先发送通知或写入远端，
     // 随后才发现影子工作区状态登记失败而无法提交事务。
     assertPreviewEffectsReady(transaction.effects);
+    if (metadata?.verificationPolicy && transaction.effects.some(item => item.commitMode !== 'preview' && !['staged','committed'].includes(item.status))) {
+        throw Object.assign(new Error('仍有外部操作待核对，已停止提交后续动作。'), { status: 409, code: 'AGENT_TASK_EFFECT_NOT_READY' });
+    }
+    const evidence = { ...commitEvidence, kind: commitEvidence.kind || 'task_effect_commit', committedEffectCount: transaction.effects.length };
     for (const effect of transaction.effects) {
         if (effect.status === 'committed' || effect.commitMode === 'preview') continue;
         if (effect.status !== 'staged') {
@@ -273,10 +283,42 @@ async function executeAndCommitTaskTransaction(transactionId, user, commitEviden
             error.status = 409;
             throw error;
         }
+        await require('./agent-verification-recovery').assertDeliveryCurrent(run, user);
+        if (metadata?.verificationPolicy) {
+            const { request } = effect;
+            const channel = effect.effectType === 'workflow.notify' ? await require('../repositories/agent-delivery-receipts')
+                .channelVersion(request.bindingId, user.id) : null;
+            if (request.intentDigest !== require('./agent-verification-policy').digest([request.toolName, request.input, metadata.taskContract.revision, channel])) {
+                throw Object.assign(new Error('目标、参数或审批范围已改变，请重新核对本次操作。'), { status: 409, code: 'AGENT_APPROVAL_STALE' });
+            }
+            if (channel) {
+                await require('../db/client').transaction(async executor => {
+                    await updateTaskEffect(effect.id, user, 'executing', { requireRunAwaitingCommit: true, executor });
+                    const locked = await require('../repositories/agent-delivery-receipts').deliveryRun(effect.id, user.id, executor);
+                    if (!locked) throw require('./agent-verification-recovery').invalid();
+                    await require('./agent-verification-recovery').assertDeliveryCurrent(locked, user, executor);
+                    const queued = await require('./agent-tools-workflow-nodes').executeWorkflowNotify(request.input, user, {
+                        taskEffectId: effect.id, bindingVersion: channel.version, deliveryExecutor: executor, runId: run.id
+                    });
+                    if (!queued?.queued || !queued.deliveryId) throw new Error('通知未能登记，请检查渠道。');
+                });
+                return getTaskTransactionForUser(transactionId, user);
+            }
+        }
         await updateTaskEffect(effect.id, user, 'executing', { requireRunAwaitingCommit: true });
         try {
             const result = await (deps.executeEffect || executeEffect)(effect, user, transaction, run);
-            await updateTaskEffect(effect.id, user, 'committed', { result, requireRunAwaitingCommit: true });
+            if (metadata?.verificationPolicy && (result?.isError || result?.executed === false || result?.ok === false ||
+                (effect.effectType === 'agent.http' && (result?.ok !== true || result.statusCode === 202)))) {
+                throw Object.assign(new Error('外部系统尚未确认操作成功，请核对回执。'), { status: 409, code: 'AGENT_RECEIPT_REVIEW_REQUIRED' });
+            }
+            if (metadata?.verificationPolicy) {
+                await require('./agent-verification-recovery').assertDeliveryCurrent(run, user);
+                transaction = await require('../db/client').transaction(executor => require('./agent-delivery-receipts')
+                    .recordDeliveryReceipt(run, user, transactionId, effect.id, result, evidence, executor));
+            } else {
+                await updateTaskEffect(effect.id, user, 'committed', { result, requireRunAwaitingCommit: true });
+            }
         } catch (error) {
             try {
                 await updateTaskEffect(effect.id, user, 'failed', { errorInfo: { code: error.code || '', message: String(error.message || '').slice(0, 2000), outcomeUncertain: true, phase: 'commit' } });
@@ -288,13 +330,11 @@ async function executeAndCommitTaskTransaction(transactionId, user, commitEviden
             }
             throw error;
         }
-        transaction = await getTaskTransactionForUser(transactionId, user);
+        if (!metadata?.verificationPolicy) transaction = await getTaskTransactionForUser(transactionId, user);
     }
-    const committed = await commitTaskTransaction(transactionId, user, {
-        ...commitEvidence,
-        kind: commitEvidence.kind || 'task_effect_commit',
-        committedEffectCount: transaction.effects.length
-    }, { requireRunAwaitingCommit: true });
+    await require('./agent-verification-recovery').assertDeliveryCurrent(run, user);
+    const committed = transaction.status === 'committed' ? transaction
+        : await commitTaskTransaction(transactionId, user, evidence, { requireRunAwaitingCommit: true });
     await dispatchPostLifecycleHook({
         eventType: 'transaction.committed',
         user,

@@ -570,7 +570,14 @@ function normalizeAgentTitle(title, goal) {
     return cleanTitle.slice(0, 80);
 }
 
+function validTurnPlan(plan) {
+    if (plan?.action === 'final') return typeof plan.answer === 'string' && Boolean(plan.answer.trim()) && !plan.tool;
+    return plan?.action === 'tool' && typeof plan.tool === 'string' && Boolean(plan.tool.trim()) &&
+        plan.input != null && typeof plan.input === 'object' && !Array.isArray(plan.input);
+}
+
 module.exports = {
+    validTurnPlan,
     MAX_STEPS,
     DEFAULT_STEPS,
     AUTO_STEPS_BY_RUN_MODE,

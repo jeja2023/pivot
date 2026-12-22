@@ -23,6 +23,7 @@ async function expireIdleChatTasks({ query, publishAgentRunEvent, recordAgentEve
             WHERE candidate.status = 'needs_input' AND candidate.deleted_at IS NULL
               AND candidate.session_id IS NOT NULL AND candidate.schedule_id IS NULL
               AND candidate.metadata->'chatBridge' IS NOT NULL
+              AND COALESCE(candidate.metadata->'recovery'->>'waiting', 'business') = 'business'
               AND COALESCE(candidate.error_message, '') <> '智能体运行已由用户暂停，可从安全检查点续跑。'
               AND candidate.updated_at < NOW() - (? * INTERVAL '1 day')
               AND NOT EXISTS (SELECT 1 FROM agent_task_transactions t WHERE t.run_id = candidate.id AND t.status IN ('awaiting_commit', 'compensating'))

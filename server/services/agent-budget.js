@@ -273,6 +273,19 @@ class TaskBudget {
         }
     }
 
+    // 参数纠错可以继续。没有新证据时，连续相同的失败按同一累计预算收敛。
+    recordOperationFailure(tool, input, error) {
+        if (!this.enabled) return;
+        const { digest } = require('./agent-verification-policy');
+        const key = digest([tool, input, error?.code || '', error?.message || '', this.progress.revision, this.progress.count]);
+        const previous = this.progress.repeatedFailure;
+        const count = previous?.key === key ? Number(previous.count) + 1 : 1;
+        this.progress.repeatedFailure = { key, count };
+        if (count >= Math.min(this.limits.max_consecutive_errors || 1, 3)) {
+            throw Object.assign(new Error('相同操作和参数连续失败，已停止重复调用。'), { code: 'AGENT_NO_PROGRESS', category: 'capability' });
+        }
+    }
+
     recordError() {
         if (!this.enabled) return this.snapshot();
         this.counts.consecutive_errors += 1;
@@ -281,6 +294,7 @@ class TaskBudget {
     }
 
     recordSuccess() {
+        delete this.progress.repeatedFailure;
         this.counts.consecutive_errors = 0;
         return this.snapshot();
     }

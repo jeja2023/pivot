@@ -59,7 +59,9 @@ async function cancelAgentRun(runId, user) {
         cancelled_at: now,
         completed_at: now,
         updated_at: now
-    });
+    }, getRunMetadata?.(run)?.verificationPolicy ? {
+        onTransition: trx => require('../agent-verification-recovery').cancelRecovery(trx, runId, user)
+    } : {});
     if (!changed) {
         const current = await getRunForUser(runId, user);
         if (!current || !ACTIVE_STATUSES.has(current.status)) return current;
@@ -113,14 +115,18 @@ async function pauseAgentRun(runId, user) {
     const pauseError = new Error('智能体运行已由用户暂停，可从安全检查点续跑。');
     pauseError.code = 'AGENT_RUN_PAUSED';
     const now = getBeijingTimestamp();
-    const changed = await updateRunCas(runId, [...PAUSABLE_STATUSES], {
-        status: 'needs_input',
-        error_message: '智能体运行已由用户暂停，可从安全检查点续跑。',
-        updated_at: now,
-        last_heartbeat_at: now
-    });
+    const managed = getRunMetadata?.(run)?.verificationPolicy;
+    const changed = managed
+        ? await require('../agent-verification-recovery').suspendRecovery(run, null, { pause: true })
+        : await updateRunCas(runId, [...PAUSABLE_STATUSES], {
+            status: 'needs_input',
+            error_message: '智能体运行已由用户暂停，可从安全检查点续跑。',
+            updated_at: now,
+            last_heartbeat_at: now
+        });
     if (!changed) return await getRunForUser(runId, user);
     activeRunControllers.get(runId)?.abort(pauseError);
+    if (managed) await publishAgentRunEvent?.(runId, 'updated');
     const childRuns = await query(`
         SELECT id
         FROM agent_runs
@@ -143,7 +149,7 @@ async function createChildRunFromExisting(run, user, { dedupeKey = null } = {}) 
     const metadata = { ...getRunMetadata(run) };
     // 整项重跑只继承配置与来源，不继承局部重跑的节点结果或断点进度。
     for (const key of ['reusedDagNodes', 'rerunNodeIds', 'rerunFromRunId', 'rerunFromNodeId',
-        'sourceReadProgress', 'resumeContext', 'resumedFromRunId', 'failedSteps', 'autoContinuation']) delete metadata[key];
+        'sourceReadProgress', 'resumeContext', 'resumedFromRunId', 'failedSteps', 'autoContinuation', 'recovery', 'verificationPolicy']) delete metadata[key];
     if (run.run_mode === 'dag') metadata.fullRerunFromRunId = run.id;
     const contract = metadata.taskContract || metadata.task_contract || {};
     const goal = run.next_run_goal || run.goal;
@@ -200,6 +206,11 @@ async function rerunAgentRun(runId, user, { requestKey = '', expectedNextRunGoal
         throw Object.assign(new Error('重跑目标已变化，请刷新详情并核对后重新运行。'), { status: 409, code: 'AGENT_RUN_EDIT_CONFLICT' });
     }
     const metadata = getRunMetadata(run);
+    if (metadata.verificationPolicy && (metadata.recovery?.action === 'review_receipt' ||
+        await require('../../repositories/agent-verification-candidates').unresolvedOperation(run.id))) {
+        throw require('../agent-verification-recovery').invalid('receipt_unknown');
+    }
+    if (metadata.workspaceTurn) throw Object.assign(new Error('请在原项目对话发送新要求，选择继续使用或新建工作树。'), { status: 409 });
     const formats = metadata.taskContract?.acceptance?.requiredFormats;
     const presentationTask = isChatAgentRun(run) && Array.isArray(formats) && formats.includes('pptx');
     if (presentationTask) {
@@ -360,11 +371,40 @@ async function rerunAgentDagFromNode(runId, user, nodeId = '') {
     });
 }
 
-async function resumeAgentRun(runId, user, workspaceInstruction) {
+async function resumeAgentRun(runId, user, workspaceInstruction, verificationToken, verifierModelId) {
     let run = await getRunForUser(runId, user);
     if (!run) return null;
-    const boundTarget = getRunMetadata(run).workspaceTarget;
+    const initialMetadata = getRunMetadata(run);
+    if (initialMetadata.verificationPolicy || initialMetadata.recovery) require('../agent-verification-recovery').assertVersion(initialMetadata);
+    const boundTarget = initialMetadata.workspaceTarget;
     const activeTarget = boundTarget && await require('../workspace-project-bindings').requireTarget(user, boundTarget);
+    if (getRunMetadata(run).workspaceTurn && run.status === 'needs_input') {
+        const { view } = await require('../workspace-actions').state(user.id, run.session_id, run.workspace_project_binding, boundTarget.activationId, run.id);
+        const valid = verificationToken !== undefined ? ['reverify','reauthorize','select_verifier'].includes(view.action) && view.token === verificationToken
+            : ['resume','repair','supplement'].includes(view.action);
+        if (!valid) throw require('../agent-verification-recovery').invalid(view.action === 'review_receipt' ? 'receipt_unknown' : 'candidate_changed');
+        await assertRunKnowledgeAccess(run.id, user, { fresh: true });
+        await require('../workspace-attachments').assertCurrent(run, user);
+    }
+    if (verificationToken !== undefined) {
+        await require('../agent-verification-recovery').requestVerification(run, user, verificationToken, verifierModelId);
+        deps.enqueueAgentRun(runId, user);
+        await publishAgentRunEvent?.(runId, 'updated');
+        return getRunForUser(runId, user);
+    }
+    const recovery = getRunMetadata(run).recovery;
+    if (getRunMetadata(run).verificationPolicy && await require('../../repositories/agent-verification-candidates').unresolvedOperation(run.id)) {
+        throw require('../agent-verification-recovery').invalid('receipt_unknown');
+    }
+    if (recovery && (recovery.version !== 1 || ['review_receipt', 'reverify', 'select_verifier', 'reauthorize'].includes(recovery.action) ||
+        ['checking', 'queued'].includes(recovery.phase))) {
+        throw Object.assign(new Error('请刷新任务，使用重新核验或回执核对入口。'), { status: 409 });
+    }
+    if (run.status === 'needs_input' && getRunMetadata(run).verificationPolicy && !isChatAgentRun(run) && workspaceInstruction === undefined) {
+        await assertRunKnowledgeAccess(run.id, user, { fresh: true });
+        await (deps.resumeWaitingConversationTask || require('../chat-task-continuation').resumeWaitingConversationTask)(run, user);
+        return getRunForUser(run.id, user);
+    }
     if (workspaceInstruction !== undefined) {
         if (!boundTarget || typeof workspaceInstruction !== 'string' || !workspaceInstruction.trim() || workspaceInstruction.length > 1600
             || !['completed', 'partial', 'needs_input'].includes(run.status)) {
@@ -394,6 +434,7 @@ async function resumeAgentRun(runId, user, workspaceInstruction) {
         }
         if (seen.size > 1 || ['queued', 'planning', 'running', 'executing', 'observing', 'diagnosing', 'replanning', 'verifying', 'resuming'].includes(run.status)) return run;
     }
+    if (getRunMetadata(run).workspaceTurn) throw Object.assign(new Error('请在原项目对话发送新要求，并核对本次工作树。'), { status: 409 });
     if ((ACTIVE_STATUSES.has(run.status) && run.status !== 'needs_input') || run.status === 'approval_required') {
         const err = new Error('当前任务仍在执行中，无需断点续跑。');
         err.status = 400;

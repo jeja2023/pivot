@@ -11,6 +11,11 @@ async function approvedWorkspacePlan({ run, user, resume, toolList, state, signa
     const grant = findApprovalGrant(run, name, key, input);
     if (!grant?.binding || grant.key !== key || grant.inputHash !== approvalInputHash(input)
         || grant.binding.runId !== run.id || grant.binding.actorId !== Number(user.id)) return null;
+    const metadata = require('./metadata').getRunMetadata(run);
+    if (metadata.workspaceTurn) {
+        if (!require('../workspace-turn-policy').permitted(metadata, name, input)) return null;
+        return { action: 'tool', tool: name, input, thought: '按已批准的本机操作参数继续执行' };
+    }
     // 规划目录对审批字段有展示归一化。绑定必须由 resolveProgressiveExecution 后的
     // maybePauseForApproval 与工具入口用同一份实时业务契约校验，变化时重新审批。
     budget?.consumeTool?.({ name: 'tools.describe', risk_level: 1 });

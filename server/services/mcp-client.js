@@ -712,6 +712,7 @@ async function executeMcpTool(fullName, input, user, options = {}) {
             const result = hasDirectLocalTool
                 ? await executeLocalDeviceMcpTool(toolName, input || {}, user)
                 : await executeConnectorTool(toolName, input || {}, user, {
+                    workspaceCheckpoint: options.workspaceCheckpoint,
                     workspaceRunId: options.run?.id || options.runId,
                     localActivations: options.localActivations,
                     signal: options.signal,

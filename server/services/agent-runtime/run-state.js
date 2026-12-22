@@ -251,7 +251,11 @@ async function updateRunCas(runId, expectedStatuses = [], fields = {}, options =
     if (lease) parameters.push(String(lease.owner || ''), String(lease.epoch || '0'));
     const staleWhere = options.staleBefore ? ' AND (last_heartbeat_at IS NULL OR last_heartbeat_at < ?)' : '';
     if (options.staleBefore) parameters.push(options.staleBefore);
-    const sql = `UPDATE agent_runs SET ${set} WHERE id = ? AND status IN (${placeholders})${approvalWhere}${leaseWhere}${staleWhere}`;
+    const live = lease && options.requireLiveLease ? ' AND lock_expires_at > clock_timestamp()' : '';
+    const safe = options.requireClearOperations ? ` AND deleted_at IS NULL
+        AND NOT EXISTS(SELECT 1 FROM agent_run_checkpoints c WHERE c.run_id=agent_runs.id
+            AND c.checkpoint_type='tool' AND c.status IN ('pending','uncertain'))` : '';
+    const sql = `UPDATE agent_runs SET ${set} WHERE id = ? AND status IN (${placeholders})${approvalWhere}${leaseWhere}${staleWhere}${live}${safe}`;
     // 审批或延时请求和运行必须一起提交。提交之后再发布状态事件和触发终态处理。
     const changes = options.onTransition ? await require('../../db/client').transaction(async trx => {
         const count = await trx.execute(sql, parameters);
@@ -279,8 +283,9 @@ async function updateRunCas(runId, expectedStatuses = [], fields = {}, options =
 
 async function publishAgentRunEvent(runId, reason = 'updated', extra = {}) {
     const run = await queryOne(`
-        SELECT id, user_id, title, goal, status, updated_at, started_at, completed_at, last_heartbeat_at, error_message
-        FROM agent_runs
+        SELECT id, user_id, title, goal, status, updated_at, started_at, completed_at, last_heartbeat_at, error_message,
+               ${require('../../repositories/agent-delivery-receipts').deliveryRecoverySql} AS recovery, metadata->>'taskTransactionStatus' AS transaction_status
+        FROM agent_runs r
         WHERE id = ?
     `, [runId]);
     if (!run) return 0;
@@ -291,6 +296,7 @@ async function publishAgentRunEvent(runId, reason = 'updated', extra = {}) {
             title: getAgentRunTitle(run),
             goal: run.goal,
             status: run.status,
+            ...(run.recovery ? { recovery: require('../agent-verification-policy').recoveryView(run.status, run.recovery, run.transaction_status) } : {}),
             updated_at: run.updated_at,
             started_at: run.started_at,
             completed_at: run.completed_at,

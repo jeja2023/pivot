@@ -60,6 +60,7 @@ function parseChatAgentStepPayload(value) {
 
 function chatAgentProgressText(detail = {}, status = '') {
     const normalizedStatus = String(status || detail?.run?.status || '').toLowerCase();
+    if (normalizedStatus === 'needs_input' && detail?.run?.recovery?.label) return detail.run.recovery.label;
     if (normalizedStatus === 'needs_input') return `连续 Agent 等待补充信息${detail?.run?.error_message ? `：${String(detail.run.error_message).slice(0, 240)}` : '，请补充要求后继续'}`;
     if (normalizedStatus === 'verifying') return '连续 Agent 正在核验答案和资料来源';
     const metadata = typeof detail?.run?.metadata === 'string'
@@ -96,6 +97,7 @@ function chatAgentResultText(run = {}) {
     const answer = String(run.final_answer || '').trim();
     const error = String(run.error_message || '').trim();
     if (String(run.status).toLowerCase() === 'needs_input') {
+        if (run.recovery) return [answer, run.recovery.label, error].filter(Boolean).join('\n\n');
         return [answer, `任务等待补充：${error || '请通过“补充要求”补充资料或要求后继续。'}`].filter(Boolean).join('\n\n');
     }
     return answer || (error ? `任务执行失败：${error}` : '任务未生成可用结果。');
@@ -311,6 +313,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
             if (!canSubmit()) return;
             currentSessionId = data.id;
             generation.sessionId = String(data.id);
+            window.Pivot.moduleApi('chat.autoRoute')?.bindNewSession?.();
             window.Pivot.moduleApi('chat.continuity')?.activate?.();
             window.Pivot.legacy.persistActiveChatSession?.(data.id);
             window.Pivot.legacy.markActiveSessionInList?.(data.id);
@@ -638,7 +641,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
                             window.Pivot.legacy.refreshCurrentContextUsage?.(requestSessionId);
                             window.Pivot.moduleApi('chat.scroll')?.followBottomIfPinned?.(80);
                         } else {
-                            showToast(status === 'needs_input' ? '原会话的 Agent 任务需要补充信息，可切回查看。' : '原会话的 Agent 任务已完成，可切回查看。', 'info');
+                            showToast(status === 'needs_input' ? '原会话的任务有待处理事项，可切回查看。' : '原会话的 Agent 任务已完成，可切回查看。', 'info');
                         }
                         if (window.Pivot.legacy.loadSessions) window.Pivot.legacy.loadSessions();
                         return;
@@ -668,6 +671,9 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
                     return;
                 }
                 if (data.type === 'agent_handoff') {
+                    if (data.executionReason === 'explicit_blender' && isViewingRequestSession()) {
+                        window.Pivot.moduleApi('chat.autoRoute')?.consumeScene?.(snapshot.modelingScene);
+                    }
                     sendState.acknowledge(generation);
                     agentRunId = String(data.runId || '').trim();
                     myController.pivotAgentRunId = agentRunId;

@@ -89,7 +89,7 @@ function inspectWorkspaceChecks(env = process.env) {
     }
 }
 
-async function runWorkspaceCheck(root, task, { git, env = process.env, signal, assertAuthorization, resources, runWorker = runCapabilityWorker } = {}) {
+async function runWorkspaceCheck(root, task, { git, env = process.env, signal, assertAuthorization, recheckOperation, resources, runWorker = runCapabilityWorker } = {}) {
     const worker = workspaceWorkerDefinition(env);
     if (!worker) throw workspaceError('请在桌面设备上配置已认证的离线开发镜像。', 'LOCAL_WORKSPACE_WORKER_REQUIRED', 503);
     const request = { version: 2, action: task.action, ...normalizeCheckCommand(task.action, task) };
@@ -98,6 +98,7 @@ async function runWorkspaceCheck(root, task, { git, env = process.env, signal, a
         const source = path.join(temporary, 'project');
         await fs.mkdir(source, { mode: 0o755 });
         const sourceDigest = await workspaceSourceDigest(root, git, source);
+        await recheckOperation?.();
         assertAuthorization?.();
         signal?.throwIfAborted();
         const result = await runWorker(worker, request, {

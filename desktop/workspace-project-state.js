@@ -120,11 +120,12 @@ async function commitWorkspace(root, task, git, confirm, summary) {
         sourceDigest: await workspaceSourceDigest(root, git) };
 }
 
-async function mergeReviewed({ root, source, task, delivery, git, summary, extensions, confirm }) {
+async function mergeReviewed({ root, source, task, delivery, git, summary, extensions, confirm, epoch }) {
     const { head, primaryHead, primaryBranch, worktreeName, sourceDigest, diffDigest } = delivery;
     const validate = async () => {
         const current = await summary(root), tree = await summary(source);
-        if (!primaryBranch || current.branch !== primaryBranch || current.head !== primaryHead || current.dirty || tree.dirty
+        const currentEpoch = epoch();
+        if (currentEpoch === 'pending' || currentEpoch !== (delivery.undoEpoch || '') || !primaryBranch || current.branch !== primaryBranch || current.head !== primaryHead || current.dirty || tree.dirty
             || tree.branch !== task.branch || tree.head !== head || (await git(source, ['merge-base', primaryHead, head])).trim() !== primaryHead
             || sourceDigest !== await workspaceSourceDigest(source, git)
             || digest(await workspaceDiff(source, { worktreeName, baseline: primaryHead }, git, extensions)) !== diffDigest) throw stale();

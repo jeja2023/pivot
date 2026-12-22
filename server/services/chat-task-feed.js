@@ -70,6 +70,19 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
     if (normalized.after > highWater) throw Object.assign(new Error('任务记录已变化，请重新加载执行过程。'), { status: 409, code: 'CHAT_TASK_CURSOR_AHEAD' });
     const tenant = await (dependencies.resolveTenantContext || resolveTenantContext)(user);
     const status = String(row.status || 'queued');
+    const recovery = require('./agent-verification-policy').recoveryView(status, row.recovery && parseObject(row.recovery), row.transaction_status);
+    const verification = presentVerification(row);
+    if (recovery && status === 'needs_input') {
+        verification.needsBusinessInput = recovery.action === 'supplement';
+        if (recovery.message) verification.label = recovery.message;
+        if (recovery.action === 'reverify') {
+            verification.status = 'unavailable';
+            const files = parseObject(row.verification_report).semanticVerification?.verifiedArtifacts;
+            verification.label = (files?.length ? '文件已生成，尚未通过核验。' : '已有结果尚未通过核验。') + recovery.message;
+        }
+    } else if (row.semantic_required === 'false' && verification.status === 'verified') {
+        verification.label = '程序检查已通过，无需独立语义核验';
+    }
     const includeActive = normalized.before === undefined && !normalized.beforeStep && (normalized.after === undefined || normalized.after < highWater)
         && !TERMINAL.has(status);
     let artifactReadFailed = false;
@@ -84,6 +97,21 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
         includeActive && highWater > 0 && row.has_tool_events ? store.listActiveTaskOperations(runId, user.id, highWater) : [],
         ['ocr', 'pdf-tools'].includes(row.chat_application) ? require('./chat-document-apps').listChatDocumentJobs(runId, user.id) : []
     ]);
+    let workspaceProgress, workspaceAction, turnChanges, workspaceTiming;
+    if (row.workspace_turn) {
+        const items = await require('../repositories/workspace-turns').receipts(user.id, row.session_id, row.workspace_project_binding, row.workspace_activation, runId);
+        const { row: source, view } = await require('./workspace-actions').state(user.id, row.session_id, row.workspace_project_binding, row.workspace_activation, runId);
+        workspaceAction = view;
+        const duration = value => value == null || !Number.isFinite(Number(value)) ? null : Math.max(0, Math.round(Number(value)));
+        workspaceTiming = {
+            queue: row.started_at && row.created_at ? duration(Date.parse(row.started_at) - Date.parse(row.created_at)) : null,
+            planning: duration(source?.planning_ms), local: duration(source?.local_ms), approval: duration(source?.approval_ms)
+        };
+        turnChanges = require('./workspace-progress').changeSummary(source?.changes, runId);
+        workspaceProgress = require('./workspace-turns').summarizeReceipts(items).slice(0, 6);
+        if (status === 'completed') verification.label = row.workspace_turn.check ? '本轮检查完成，交付前需复核版本和讨论'
+            : row.workspace_turn.mode === 'plan' ? '已提供计划，本轮只读' : '已答复，本轮只读';
+    }
     const forward = normalized.after !== undefined;
     const hasExtra = eventRows.length > normalized.limit;
     const selected = eventRows.slice(0, normalized.limit);
@@ -95,12 +123,18 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
         version: 1,
         progress: require('./agent-round-progress').buildRunProgress(row),
         run: {
+            ...(row.workspace_turn ? { workspaceMode: row.workspace_turn.mode, workspaceProgress, workspaceAction, turnChanges, workspaceTiming, workspaceSource: row.workspace_turn.sourceRunId,
+                workspaceImages: row.workspace_turn.attachments?.filter(ref => ref.image).map(ref => ref.id) } : {}),
             modelQueueMessage: TERMINAL.has(status) || WAITING.has(status) ? '' : require('./model-request-monitor').taskQueueMessage(user, row.id),
             id: String(row.id), run_mode: row.run_mode || 'standard', session_id: row.session_id || null, conversationTaskId: row.conversation_task_id || String(row.id),
             ...(row.presentation_task || row.chat_application ? { application: row.chat_application || 'presentations' } : {}),
-            title: safeTaskText(taskDisplayTitle(row.title), 160), status, statusText: status === 'completed' && applicationJobs.length
-                ? '已提交应用处理' : STATUS_LABELS[status] || '正在确认任务状态',
-            final_answer: sanitizeUserVisibleText(row.final_answer || ''), error_message: safeTaskText(row.error_message, 500),
+            ...(row.chat_application === 'blender' && status === 'completed'
+                && parseObject(row.verification_report || row.legacy_verification).semanticVerification?.verifier === 'blender_receipts'
+                && ['cube', 'sphere', 'cylinder'].includes(row.modeling_shape) ? { modelingScene: true } : {}),
+            title: safeTaskText(taskDisplayTitle(row.title), 160), status, ...(recovery ? { recovery } : {}),
+            statusText: recovery?.label || (status === 'completed' && applicationJobs.length
+                ? '已提交应用处理' : STATUS_LABELS[status] || '正在确认任务状态'),
+            final_answer: recovery && status === 'awaiting_commit' ? '' : sanitizeUserVisibleText(row.final_answer || ''), error_message: safeTaskText(row.error_message, 500),
             created_at: row.created_at, updated_at: row.updated_at, started_at: row.started_at, completed_at: row.completed_at,
             last_heartbeat_at: row.last_heartbeat_at, model_name: safeTaskText(row.model_name, 80),
             input_tokens: Math.max(0, Number(row.input_tokens || 0)), output_tokens: Math.max(0, Number(row.output_tokens || 0)),
@@ -109,7 +143,7 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
             terminal: TERMINAL.has(status), waiting: WAITING.has(status)
         },
         approval: status === 'approval_required' ? approvalSummary(row.pending_approval) : null,
-        verification: presentVerification(row), artifacts: artifactRows.map(presentArtifact),
+        verification, artifacts: artifactRows.map(presentArtifact),
         applicationJobs,
         warnings: artifactReadFailed ? [{ code: 'ARTIFACTS_UNAVAILABLE', message: '结果文件暂时无法读取，执行记录和任务控制仍可使用。' }] : [],
         events: selected.map(presentTaskEvent).filter(Boolean), legacySteps: legacy.map(presentLegacyStep),

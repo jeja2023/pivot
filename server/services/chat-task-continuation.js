@@ -23,7 +23,7 @@ async function getConversationTasks(sessionId, userId, { activeOnly = false, inc
     });
 }
 
-async function resumeWaitingConversationTask(run, user, deps = {}) {
+async function assertRemainingTaskBudget(run, user, deps = {}) {
     const resources = await (deps.getAgentRunResources || getAgentRunResources)(run.id, user.id);
     const budget = normalizeTaskBudget(parseConversationRunMetadata(run.budget_config));
     const limit = Math.min(budget.max_tokens_total, Number(run.max_token_budget) > 0 ? Number(run.max_token_budget) : Infinity);
@@ -35,6 +35,10 @@ async function resumeWaitingConversationTask(run, user, deps = {}) {
             code: 'AGENT_BUDGET_EXCEEDED', category: 'resource', status: 409
         });
     }
+}
+
+async function resumeWaitingConversationTask(run, user, deps = {}) {
+    await assertRemainingTaskBudget(run, user, deps);
     const controls = await (deps.claimAgentControlMessages || claimAgentControlMessages)(run.id, user);
     if (controls.length) {
         const applied = await (deps.applyAgentControlMessages || applyAgentControlMessages)(run.id, user, controls);
@@ -43,19 +47,27 @@ async function resumeWaitingConversationTask(run, user, deps = {}) {
     const fresh = await (deps.currentExecutionScope || turns.currentExecutionScope)(run.id, user.id);
     if (!fresh || fresh.status !== 'needs_input') return false;
     const revisedMetadata = parseConversationRunMetadata(fresh.metadata);
+    if (revisedMetadata.recovery && (revisedMetadata.recovery.version !== 1 || !['resume', 'repair'].includes(revisedMetadata.recovery.action))) {
+        throw Object.assign(new Error('请使用任务详情中的核验或回执核对入口。'), { status: 409 });
+    }
     const workspaceTarget = revisedMetadata.workspaceTarget &&
         await require('./workspace-project-bindings').requireTarget(user, revisedMetadata.workspaceTarget);
-    if (revisedMetadata.taskTransactionId) {
-        await (deps.resumeTaskTransactionAfterInput || require('./agent-task-transactions').resumeTaskTransactionAfterInput)(revisedMetadata.taskTransactionId, user, revisedMetadata.taskContract);
-    }
     const resumeContext = await (deps.buildAgentResumeContext || buildAgentResumeContext)(run.id);
-    await (deps.updateMetadata || updateAgentRunMetadataWithRetry)(run.id, current => ({
-        ...current,
-        ...(workspaceTarget ? { workspaceTarget, approvalGrants: [], approvedTools: [], approvedApprovalKeys: [] } : {}),
-        resumeContext: { ...resumeContext, previousStatus: run.status, previousAnswer: String(run.final_answer || '').slice(0, 4000), previousError: run.error_message || '' }
-    }), { userId: user.id });
-    // 同一运行只认领一次队列位置；重复点击不创建子任务，也不重新预留整份余额。
-    const changed = await (deps.requeueWaitingTask || turns.requeueWaitingTask)(run.id, user.id, Number(resumeContext.latestStepIndex || 0));
+    const context = { ...resumeContext, previousStatus: run.status, previousAnswer: String(run.final_answer || '').slice(0, 4000), previousError: run.error_message || '' };
+    let changed;
+    if (revisedMetadata.verificationPolicy) {
+        changed = await require('./agent-verification-recovery').resumeExecutionAfterInput(run, user, revisedMetadata, context, workspaceTarget, deps.recordWorkspaceResume);
+    } else {
+        if (revisedMetadata.taskTransactionId) {
+            await (deps.resumeTaskTransactionAfterInput || require('./agent-task-transactions').resumeTaskTransactionAfterInput)(revisedMetadata.taskTransactionId, user, revisedMetadata.taskContract);
+        }
+        await (deps.updateMetadata || updateAgentRunMetadataWithRetry)(run.id, current => ({
+            ...current,
+            ...(workspaceTarget ? { workspaceTarget, approvalGrants: [], approvedTools: [], approvedApprovalKeys: [] } : {}),
+            resumeContext: context
+        }), { userId: user.id });
+        changed = await (deps.requeueWaitingTask || turns.requeueWaitingTask)(run.id, user.id, Number(resumeContext.latestStepIndex || 0));
+    }
     if (changed) {
         if (deps.enqueueAgentRun) deps.enqueueAgentRun(run.id, user);
         else require('./agent-runtime').monitoring.getAgentQueue().enqueueRun(run.id);
@@ -98,7 +110,7 @@ async function continueConversationTask({ decision, user, sessionId, userMessage
         ...current,
         conversationTaskId: current.conversationTaskId || run.id,
         ...(reviseScope ? {
-            chatBridge: { ...current.chatBridge, selectedTools: selection.names, mcpToolAllowlist, mcpEnabled: !excluded },
+            chatBridge: { ...current.chatBridge, selectedTools: selection.names, selectedExecutionTools: selection.executionNames || selection.names, mcpToolAllowlist, mcpEnabled: !excluded },
             routeCorrection: { kind: 'tool_selection', sourceMessageId: userMessageId, routeOverrides },
             chatToolScope: { sourceMessageId: userMessageId, toolPolicy: excluded ? 'builtin_only' : 'all',
                 toolAllowlist: excluded ? ['chat.read_source'] : [...(selection.executionNames || selection.names), 'chat.read_source'],
@@ -115,7 +127,7 @@ async function continueConversationTask({ decision, user, sessionId, userMessage
             ...(requestScope.excludeData ? { excludeData: true } : {}),
             ...(requestScope.sourceOnly ? { sourceOnly: true } : {}),
             authorizationRef: `user_message:${userMessageId}`, sourceMessageId: userMessageId } } : {}),
-        ...(requestScope.excludeKnowledge ? { chatBridge: { ...(reviseScope ? { ...current.chatBridge, selectedTools: selection.names, mcpToolAllowlist, mcpEnabled: !excluded } : current.chatBridge), ragEnabled: false, ragContext: '' } } : {}),
+        ...(requestScope.excludeKnowledge ? { chatBridge: { ...(reviseScope ? { ...current.chatBridge, selectedTools: selection.names, selectedExecutionTools: selection.executionNames || selection.names, mcpToolAllowlist, mcpEnabled: !excluded } : current.chatBridge), ragEnabled: false, ragContext: '' } } : {}),
         conversationMessageIds: [...new Set([...(current.conversationMessageIds || []), userMessageId])].slice(-100)
         };
         return applyContinuationKnowledgeScope(revised, knowledgeSelection, { run, userMessageId });
@@ -129,4 +141,4 @@ async function continueConversationTask({ decision, user, sessionId, userMessage
     return { continued: true, run, conversationTaskId: metadata.conversationTaskId || run.id, pendingApproval: /approval|commit/.test(run.status) };
 }
 
-module.exports = { getConversationTasks, continueConversationTask, resumeWaitingConversationTask };
+module.exports = { assertRemainingTaskBudget, getConversationTasks, continueConversationTask, resumeWaitingConversationTask };

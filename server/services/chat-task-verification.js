@@ -5,15 +5,59 @@ const { getRunnableModelForUserAsync } = require('./models');
 const { hasReadRequiredSources } = require('./chat-source-progress');
 const { getModelContextBudget, estimateMessagesTokens } = require('./context-budget');
 
-async function verifyAutomaticTaskWithModel({ run, user, contract, answer, observations = [], signal, budget }, deps = {}) {
+async function assertArtifactsCurrent(runId, user, artifacts) {
+    const rows = artifacts || await require('../repositories/chat-conversation-turns').readyRunArtifacts(runId, user.id);
+    for (const artifact of rows) {
+        const current = await require('./agent-artifact-renditions').getRenditionForUser(artifact.id, user);
+        if (!current || current.run_id !== runId || current.status !== 'ready' || current.storage_ref !== artifact.storage_ref ||
+            current.content_digest !== artifact.content_digest) throw Object.assign(new Error('文件已变化或无权访问。'), { code: 'CHAT_SOURCE_REVOKED' });
+        const checked = await require('./agent-artifact-cas').openReadStream({ ref: artifact.storage_ref, tenantId: artifact.tenant_id, userId: user.id, tenantScoped: true });
+        checked.stream.destroy();
+        if (!artifact.content_digest || checked.object.content_digest !== artifact.content_digest) throw new Error('文件版本已变化，请核对原始文件。');
+    }
+}
+
+function verifierFailure(error) {
+    if (['AGENT_RUN_CANCELLED','AGENT_RUN_LEASE_LOST','AGENT_RUN_PAUSED','AGENT_BUDGET_PERSIST_FAILED','MODEL_ADMIN_STOPPED'].includes(error.code)) throw error;
+    const status = Number(error.response?.status || error.status);
+    if ([401, 403].includes(status) || /UNAUTHORIZED|FORBIDDEN|CREDENTIAL|API_KEY|SECRET/.test(error.code || '')) return 'authorization_required';
+    if (['AGENT_BUDGET_EXCEEDED', 'INSUFFICIENT_QUOTA'].includes(error.code)) return 'budget_exceeded';
+    if (error.code === 'CHAT_SOURCE_REVOKED') return 'source_revoked';
+    if (['VERIFICATION_CONTEXT_LIMIT','CONTEXT_LENGTH_EXCEEDED'].includes(error.code)) return 'verification_context_limit';
+    if (error.code === 'VERIFICATION_EVIDENCE_INCOMPLETE') return 'verification_evidence_incomplete';
+    if (/TIMEOUT|ECONNABORTED|ETIMEDOUT/.test(error.code || '') || status === 408) return 'verifier_timeout';
+    return error instanceof SyntaxError ? 'verifier_invalid_response' : 'verifier_unavailable';
+}
+
+async function verifyAutomaticTaskWithModel({ run, user, contract, answer, observations = [], signal, budget, onProviderAttempt, allowCompatibilityRetry }, deps = {}) {
     signal?.throwIfAborted();
     const fresh = contract.authorizationRef || contract.acceptance?.requireCompleteSource
         ? await (deps.currentExecutionScope || require('../repositories/chat-conversation-turns').currentExecutionScope)(run.id, user.id) : null;
     if (contract.authorizationRef && (!fresh || fresh.source_active === false)) return { passed: false, reason: 'source_revoked' };
     const taskMetadata = require('./agent-validators').parseJsonObject(fresh?.metadata || run.metadata);
-    if (['ocr', 'pdf-tools'].includes(taskMetadata?.chatBridge?.application)) {
+    if (require('./chat-blender').isBlenderChat(taskMetadata?.chatBridge)) {
+        return require('./blender-engine').verifyBlenderReceipts(run.id, taskMetadata.chatBridge, observations);
+    }
+    const documentApp = taskMetadata?.chatBridge?.application;
+    const activeJob = taskMetadata?.verificationPolicy?.routing === 'active' && ['ocr', 'pdf-tools'].includes(documentApp);
+    const checkJob = async () => {
         const jobs = await require('./chat-document-apps').listChatDocumentJobs(run.id, user.id);
-        if (!jobs.length) return { passed: false, reason: 'application_job_missing', missing: ['文档处理作业尚未提交'] };
+        const current = jobs.filter(item => item.application === documentApp);
+        if (!current.length) return { passed: false, reason: 'application_job_missing', missing: ['文档处理作业尚未提交'] };
+        if (!activeJob) return null;
+        const expected = documentApp === 'ocr' ? 'chat_document.ocr' : 'chat_document.pdf';
+        const ids = new Set(observations.filter(item => item.sourceRunId === run.id && /^(?:step|checkpoint):.+/.test(item.evidenceId)
+            && item.tool === expected && !item.error && ['completed','success'].includes(item.status))
+            .map(item => String(item.output?.structuredContent?.jobId || item.output?.jobId || '')).filter(Boolean));
+        if (current.length !== ids.size || current.some(job => !ids.has(String(job.id)) ||
+            !['queued','processing','completed','succeeded'].includes(job.status) || job.failedPages || job.omittedPages)) {
+            return { passed: false, reason: 'application_job_incomplete', missing: ['处理作业与回执不一致或存在缺页，请在对应应用核对。'] };
+        }
+        return null;
+    };
+    if (['ocr', 'pdf-tools'].includes(documentApp)) {
+        const failure = await checkJob();
+        if (failure) return failure;
     }
     const knowledgeScope = taskMetadata?.chatKnowledgeScope;
     if (knowledgeScope) observations = observations.map(item => require('./chat-knowledge-revision').projectKnowledgeObservation(item, { ...run, metadata: fresh?.metadata || run.metadata }));
@@ -30,11 +74,14 @@ async function verifyAutomaticTaskWithModel({ run, user, contract, answer, obser
     if (contract.acceptance?.artifactRequired && !artifacts.length) return { passed: false, reason: 'artifact_not_materialized' };
     if (contract.acceptance?.artifactRequired && !deps.readyRunArtifacts) {
         try {
-            for (const artifact of artifacts) {
-                const checked = await require('./agent-artifact-cas').openReadStream({ ref: artifact.storage_ref, tenantId: artifact.tenant_id, userId: user.id, tenantScoped: true });
-                checked.stream.destroy();
+            await assertArtifactsCurrent(run.id, user, artifacts);
+        } catch (error) {
+            if (['CHAT_SOURCE_REVOKED', 'KNOWLEDGE_SOURCE_UNAVAILABLE'].includes(error.code) || [403, 404].includes(error.status)) {
+                // 保留已登记的文件数量和标识，不把失权文件的标题或正文带回历史。
+                return { passed: false, reason: 'source_revoked', verifiedArtifacts: artifacts.map(({ id, format }) => ({ id, format, accessible: false })) };
             }
-        } catch (_) { return { passed: false, reason: 'artifact_integrity_failed' }; }
+            return { passed: false, reason: 'artifact_integrity_failed' };
+        }
     }
     const verifiedArtifacts = artifacts.map(item => ({ id: item.id, title: item.title, format: item.format, contentDigest: item.content_digest }));
     let requiredFormats = contract.acceptance?.requiredFormats || [];
@@ -46,13 +93,20 @@ async function verifyAutomaticTaskWithModel({ run, user, contract, answer, obser
         requiredFormats = require('./task-display-title').requestedDeliveryFormats(source?.content || contract.goal || run.goal);
     }
     if (requiredFormats.some(format => !artifacts.some(artifact => String(artifact.format).toLowerCase() === format))) return { passed: false,
-        reason: 'artifact_format_missing', verifiedArtifacts, missing: requiredFormats.filter(format => !artifacts.some(artifact => String(artifact.format).toLowerCase() === format)).map(format => `尚未生成用户要求的 ${format.toUpperCase()} 文件`) };
+        reason: 'artifact_format_missing', verifiedArtifacts, requiredFormats, missing: requiredFormats.filter(format => !artifacts.some(artifact => String(artifact.format).toLowerCase() === format)).map(format => `尚未生成用户要求的 ${format.toUpperCase()} 文件`) };
     if (!await require('./knowledge-tool-results').revalidateKnowledgeToolEvidence(observations, user)) return { passed: false, reason: 'source_revoked', verifiedArtifacts };
     let memoryEvidence;
     try { memoryEvidence = await (deps.resolveMemoryEvidence || require('./agent-memory-evidence').resolveRunMemoryEvidence)(run, user); }
     catch (_) { return { passed: false, reason: 'verifier_unavailable', verifiedArtifacts }; }
     if (!memoryEvidence.current) return { passed: false, reason: 'source_revoked', verifiedArtifacts };
-    const model = await (deps.getModel || getRunnableModelForUserAsync)(run.chosen_model_id || run.model_id, user);
+    let model;
+    try { model = await (deps.getModel || getRunnableModelForUserAsync)(run.chosen_model_id || run.model_id, user); }
+    catch (error) { signal?.throwIfAborted(); return { passed: false, reason: verifierFailure(error), verifiedArtifacts }; }
+    if (taskMetadata?.verificationPolicy?.version === 1 && (!model ||
+        (run.executionModelIdentity && require('./agent-model-quality').modelQualityIdentity(model) !== run.executionModelIdentity))) {
+        return { passed: false, reason: 'authorization_required', verifiedArtifacts };
+    }
+    if (model?.secret_error) return { passed: false, reason: 'authorization_required', verifiedArtifacts };
     if (!model) return { passed: false, reason: 'verifier_unavailable', verifiedArtifacts };
     try {
         signal?.throwIfAborted();
@@ -73,11 +127,21 @@ async function verifyAutomaticTaskWithModel({ run, user, contract, answer, obser
         // 核验不能通过裁掉早期证据或答复来伪造完整性；超出模型容量时保留结果。
         let contextBudget = getModelContextBudget(model, { maxOutputTokens: 800 });
         if (contextBudget.unbounded) contextBudget = getModelContextBudget(model, { maxOutputTokens: 800, contextWindowTokens: 32768 });
-        if (estimateMessagesTokens(messages) > contextBudget.inputBudget) {
-            return { passed: false, reason: 'verification_context_limit', verifiedArtifacts, verifier: 'chat-deliverables-v1' };
+        let requiredInputTokens = estimateMessagesTokens(messages);
+        if (requiredInputTokens > contextBudget.inputBudget && taskMetadata?.verificationPolicy?.version === 1) {
+            const evidence = JSON.parse(messages[1].content);
+            evidence.observations = require('./agent-verification-context').referenceRepeatedOutputs(evidence.observations);
+            messages[1].content = JSON.stringify(evidence);
+            requiredInputTokens = estimateMessagesTokens(messages);
+        }
+        if (requiredInputTokens > contextBudget.inputBudget) {
+            return { passed: false, reason: 'verification_context_limit', requiredInputTokens, verifiedArtifacts, verifier: 'chat-deliverables-v1' };
         }
         const usageRef = {};
-        const output = await (deps.callModelJson || callModelJson)(model, messages, { user, budget, maxTokens: 800, temperature: 0, enableThinking: false, usageRef, source: 'chat_verification', signal: verificationSignal });
+        const output = await (deps.callModelJson || callModelJson)(model, messages, {
+            user, budget, maxTokens: 800, temperature: 0, enableThinking: false, usageRef, source: 'chat_verification',
+            signal: verificationSignal, onProviderAttempt, allowCompatibilityRetry
+        });
         const usage = !deps.callModelJson ? await recordAgentModelUsage(user, model, messages, output, 'chat_verification', run.id, { usageRef, budget, allowBudgetExceeded: true }) : null;
         signal?.throwIfAborted();
         if (usage?.budgetExceeded) return { passed: false, reason: 'budget_exceeded' };
@@ -87,7 +151,7 @@ async function verifyAutomaticTaskWithModel({ run, user, contract, answer, obser
         const reportedMissing = Array.isArray(result.missing) ? result.missing.map(String) : ['核验响应缺少缺口清单'];
         const expected = contract.deliverables || [];
         const uncovered = expected.map(String).filter(item => !covered.includes(item));
-        const missing = [...new Set([...reportedMissing, ...uncovered])].slice(0, 16);
+        const missing = [...new Set(result.needsInput === true && reportedMissing.length ? reportedMissing : [...reportedMissing, ...uncovered])].slice(0, 16);
         if (!await require('./knowledge-tool-results').revalidateKnowledgeToolEvidence(observations, user)) return { passed: false, reason: 'source_revoked', verifiedArtifacts };
         if (memoryEvidence.memories.length) {
             const currentMemory = await (deps.resolveMemoryEvidence || require('./agent-memory-evidence').resolveRunMemoryEvidence)(run, user);
@@ -95,8 +159,20 @@ async function verifyAutomaticTaskWithModel({ run, user, contract, answer, obser
         }
         const passed = result.needsInput !== true && result.passed === true && missing.length === 0 && expected.every(item => covered.includes(String(item)));
         await sourceImages.assertCurrent();
+        if (activeJob && passed) {
+            const failure = await checkJob();
+            if (failure) return failure;
+        }
         return { passed, ...(!passed ? { reason: result.needsInput === true ? 'user_input_required' : missing.length ? 'deliverables_missing' : 'verification_rejected' } : {}), missing: missing.slice(0, 16).map(String), coveredDeliverables: covered.slice(0, 16).map(String), artifactIds: artifacts.map(item => item.id), verifiedArtifacts, verifiedSourceImages: sourceImages.sources, verifier: 'chat-deliverables-v1' };
-    } catch (error) { signal?.throwIfAborted(); return { passed: false, reason: error.code === 'CHAT_SOURCE_REVOKED' ? 'source_revoked' : error.code === 'VERIFICATION_CONTEXT_LIMIT' ? 'verification_context_limit' : error.code === 'VERIFICATION_EVIDENCE_INCOMPLETE' ? 'verification_evidence_incomplete' : /TIMEOUT|ECONNABORTED/.test(error.code || '') ? 'verifier_timeout' : error instanceof SyntaxError ? 'verifier_invalid_response' : 'verifier_unavailable', verifiedArtifacts, missing: ['CHAT_SOURCE_REVOKED', 'VERIFICATION_CONTEXT_LIMIT', 'VERIFICATION_EVIDENCE_INCOMPLETE'].includes(error.code) ? [error.message] : [], verifier: 'chat-deliverables-v1' }; }
+    } catch (error) {
+        signal?.throwIfAborted();
+        const reason = verifierFailure(error);
+        const status = Number(error.response?.status || error.status);
+        return { passed: false, reason, verifiedArtifacts,
+            ...(status >= 400 && status < 500 && ![408, 429].includes(status) ? { retryable: false } : {}),
+            missing: ['CHAT_SOURCE_REVOKED', 'VERIFICATION_CONTEXT_LIMIT', 'VERIFICATION_EVIDENCE_INCOMPLETE'].includes(error.code) ? [error.message] : [],
+            verifier: 'chat-deliverables-v1' };
+    }
 }
 
 // 失败、缺口和核验异常也绑定同一模型身份，不能只给成功响应写身份而排除失败样本。
@@ -116,4 +192,4 @@ async function verifyAutomaticTask(input, deps = {}) {
     return identity ? { ...result, modelIdentity: identity } : result;
 }
 
-module.exports = { verifyAutomaticTask };
+module.exports = { verifyAutomaticTask, assertArtifactsCurrent };

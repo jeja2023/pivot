@@ -98,7 +98,10 @@ function createAgentQueue({
                 FROM agent_runs
                 WHERE status = 'queued'
                   AND deleted_at IS NULL
-                  AND (retry_after IS NULL OR retry_after <= ${currentTimeExpr})
+                  AND (retry_after IS NULL OR retry_after <= ${currentTimeExpr}
+                       OR (retry_after = 'infinity' AND metadata->'recovery'->>'phase' = 'queued'
+                           AND metadata->'recovery'->>'version' = '1'
+                           AND COALESCE((metadata->'recovery'->>'nextClaimAt')::timestamptz, '-infinity') <= ${currentTimeExpr}))
                   AND (
                       locked_by IS NULL
                       OR lock_expires_at IS NULL
@@ -113,7 +116,7 @@ function createAgentQueue({
             SET status = 'running',
                 locked_by = ?,
                 lock_expires_at = ?,
-                retry_after = NULL,
+                retry_after = CASE WHEN r.retry_after = 'infinity' THEN r.retry_after ELSE NULL END,
                 started_at = COALESCE(r.started_at, ?),
                 last_heartbeat_at = ?,
                 updated_at = ?
@@ -224,7 +227,8 @@ function createAgentQueue({
         const changes = await dbRunner.execute(`
             UPDATE agent_runs
             SET status = 'queued', locked_by = NULL, lock_expires_at = NULL,
-                retry_after = ?, updated_at = ?
+                metadata = CASE WHEN retry_after = 'infinity' THEN jsonb_set(metadata, '{recovery,nextClaimAt}', to_jsonb(NOW() + INTERVAL '5 seconds')) ELSE metadata END,
+                retry_after = CASE WHEN retry_after = 'infinity' THEN retry_after ELSE ? END, updated_at = ?
             WHERE id = ? AND status = 'running' AND locked_by = ?
         `, [retryAfter, getTimestamp(), runId, instanceId]);
         if (changes === 1) {
@@ -242,7 +246,8 @@ function createAgentQueue({
             SET status = 'queued',
                 locked_by = NULL,
                 lock_expires_at = NULL,
-                retry_after = ?,
+                metadata = CASE WHEN retry_after = 'infinity' THEN jsonb_set(metadata, '{recovery,nextClaimAt}', to_jsonb(NOW() + INTERVAL '5 seconds')) ELSE metadata END,
+                retry_after = CASE WHEN retry_after = 'infinity' THEN retry_after ELSE ? END,
                 updated_at = ?
             WHERE id = ? AND status = 'running' AND locked_by = ?
         `, [retryAfter, getTimestamp(), runId, instanceId]);

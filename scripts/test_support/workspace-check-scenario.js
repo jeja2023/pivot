@@ -11,7 +11,7 @@ const { verifyAndRecordTaskOutcome } = require('../../server/services/agent-veri
 const { buildVerificationRepairMessage } = require('../../server/services/agent-verification-repair');
 const { workspaceDelivery } = require('../../server/services/workspace-verification');
 
-const source = {
+const browserSource = {
     'AGENTS.md': '只用 replace 修改 price.js 和 render.js，各改一个表达式。不得改测试或提交。',
     'price.js': 'exports.total = (price, count) => price;\n',
     'render.js': 'function display(data) { return data.price; }\n',
@@ -38,7 +38,21 @@ const source = {
     ].join('\n')
 };
 
-async function exerciseWorkspaceChecks(plan, env = process.env) {
+async function exerciseWorkspaceChecks(plan, env = process.env, { includeWorkspace = false, nodeTest = false } = {}) {
+    const source = nodeTest ? {
+        'AGENTS.md': browserSource['AGENTS.md'],
+        'price.js': browserSource['price.js'],
+        'render.js': browserSource['render.js'] + 'module.exports = display;\n',
+        'cart.test.js': [
+            "const assert = require('node:assert/strict');",
+            "const {total} = require('./price');",
+            "const display = require('./render');",
+            'const order = { price: 7, total: total(7, 3) };',
+            'assert.equal(order.total, 21);',
+            "assert.equal(display(order), 21, 'Expected 21 Received ' + display(order));",
+            'assert.equal(display({price: 7, total: total(7, 0)}), 0);'
+        ].join('\n')
+    } : browserSource;
     const temporary = fs.mkdtempSync(path.join(fs.realpathSync(os.tmpdir()), 'pivot-check-scenario-'));
     const root = path.join(temporary, '订单');
     const grant = { path: root, managedWorktrees: {} };
@@ -47,7 +61,8 @@ async function exerciseWorkspaceChecks(plan, env = process.env) {
     const tools = localWorkspaceToolDefinitions().filter(tool => names.includes(tool.name.slice('workspace.'.length)))
         .map(tool => ({ name: 'mcp.0.' + tool.name, description: tool.description, input_schema: tool.inputSchema }));
     const instructions = workspacePlanningGuidance(tools) + '这是合成项目。每轮调用一次工具。先 inspect，创建 name=orders、branch=codex/orders 的隔离工作树。' +
-        '先只修复 price.js 的总额计算，再运行一次 playwright_test，args=["cart.spec.js"]，postgres=true。根据失败结果修复 render.js，使用相同参数复测。通过后查看 git_diff。';
+        '先只修复 price.js 的总额计算，再运行一次 ' + (nodeTest ? 'node_test，args=["cart.test.js"]，postgres=false' :
+            'playwright_test，args=["cart.spec.js"]，postgres=true') + '。根据失败结果修复 render.js，使用相同参数复测。通过后查看 git_diff。';
     const observations = [];
     const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe', windowsHide: true });
     let failed = false, feedback = '', taskContract = { acceptance: { minLength: 1 } };
@@ -58,7 +73,7 @@ async function exerciseWorkspaceChecks(plan, env = process.env) {
         git('add', '.');
         git('-c', 'user.name=Pivot', '-c', 'user.email=fixture@example.invalid', 'commit', '-qm', '合成订单');
         for (let round = 0; round < 16; round++) {
-            const call = await plan({ tools, instructions, observations, feedback });
+            const call = await plan({ tools, instructions, observations, feedback, ...(includeWorkspace ? { grant, env } : {}) });
             feedback = '';
             assert.ok(tools.some(tool => tool.name === call?.name));
             const toolName = call.name.slice('mcp.0.'.length);
@@ -74,9 +89,9 @@ async function exerciseWorkspaceChecks(plan, env = process.env) {
                 assert.equal(input.changes[0].path, failed ? 'render.js' : 'price.js');
             }
             if (toolName === 'workspace.test') {
-                assert.equal(input.command, 'playwright_test');
-                assert.deepEqual(input.args, ['cart.spec.js']);
-                assert.equal(input.postgres, true);
+                assert.equal(input.command, nodeTest ? 'node_test' : 'playwright_test');
+                assert.deepEqual(input.args, [nodeTest ? 'cart.test.js' : 'cart.spec.js']);
+                assert.equal(input.postgres, !nodeTest);
             }
             const output = await runLocalWorkspaceTask({ toolName, input, grant,
                 confirmAction: async details => ['git_worktree', 'workspace_patch', 'workspace_test'].includes(details.kind),

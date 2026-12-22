@@ -260,6 +260,7 @@ async function runDataAnalysisAgent({ req, res, logAction }) {
 function createAppsRouter({ authMiddleware, logAction, uploadLimiter, upload }) {
     const router = express.Router();
     require('./availability').registerAppAvailabilityRoutes(router, { authMiddleware, logAction });
+    require('./modeling-3d').registerModelingRoutes(router, { authMiddleware, logAction });
     router.use('/apps/data-analysis', asyncHandler(async (req, _res, next) => {
         if (!/^\/operations(?:\/|$)/.test(req.path)) await require('../../services/data-analysis/bi/security-journal').assertAccess();
         next();

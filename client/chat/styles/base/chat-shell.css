@@ -116,7 +116,14 @@ body.is-main-workspace-full .chat-container {
 .chat-header { padding: 0.5rem 20px; border-bottom: 1px solid var(--border); display: flex; justify-content: space-between; align-items: center; }
 .chat-project-status-inline[hidden], .chat-project-header-badge[hidden], .chat-project-status-inline select[hidden], .chat-project-status-inline button[hidden] { display:none !important; }
 .chat-project-header-badge { display:inline-flex; align-items:center; gap:6px; height:22px; max-width:260px; padding:0 9px; border-radius:999px; border:1px solid var(--border); background:var(--bg-side); color:var(--text-muted); font-size:.72rem; line-height:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; flex:0 1 auto; }
-.chat-project-header-badge strong { display:none; color:var(--text-main); font-weight:600; }
+.chat-workspace-composer[hidden], .chat-workspace-composer [hidden] { display:none !important; }
+.chat-workspace-composer { display:flex; flex-wrap:wrap; align-items:center; gap:6px; min-width:0; max-width:100%; margin-bottom:6px; }
+.chat-workspace-composer .form-input { width:auto; max-width:min(48%, 240px); min-width:0; }
+.chat-workspace-composer [data-workspace-hint] { flex:1 1 140px; color:var(--text-muted); overflow-wrap:anywhere; }
+.input-area:has(.chat-workspace-composer:not([hidden])) .chat-scene-shortcuts { display:none; }
+@media (max-width:1100px) { .chat-project-status-inline [data-editor] { display:none; } }
+@media (max-width:720px) { .chat-workspace-composer [data-workspace-hint] { flex-basis:100%; } }
+.chat-project-header-badge strong { overflow:hidden; text-overflow:ellipsis; color:var(--text-main); font-weight:600; }
 .chat-project-header-badge small { font-size:.72rem; color:var(--text-muted); overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .chat-project-status-inline { display:flex; align-items:center; gap:6px; min-width:0; flex:0 0 auto; }
 .chat-project-status-inline .btn-secondary { height:28px; min-height:28px; padding:0 10px; font-size:.75rem; line-height:1; border-radius:7px; background:var(--surface); white-space:nowrap; }
@@ -1735,35 +1742,38 @@ body.dark-mode .knowledge-wiki-space-card .space-config-btn,
     .reply-skeleton i, .reply-progress .workspace-style-gate-spinner { animation: none; }
 }
 
-/* 应用中心及工作台模型选择器内的融合思考程度徽章与滑块浮层（与对话输入框统一风格） */
-/* 当所选模型不支持思考程度调节时，包裹器保持无边框透明，完全不改变原 select 的高度、边框与网格对齐 */
+/* 应用中心及工作台模型选择器内的融合思考程度徽章与滑块浮层（全局统一胶囊规范） */
 .app-model-combo:not(.has-thinking) {
-    display: inline-block;
+    display: inline-flex;
+    align-items: center;
     min-width: 0;
     max-width: 100%;
 }
 .modal-form-field > .app-model-combo:not(.has-thinking) {
-    display: block;
+    display: flex;
     width: 100%;
 }
 .app-model-combo.has-thinking {
     display: inline-flex;
     align-items: center;
+    justify-content: space-between;
     min-width: 0;
     max-width: 100%;
-    height: 36px;
+    height: 32px;
+    padding: 0 2px 0 0;
     border: 1px solid var(--border);
-    border-radius: var(--radius-md);
-    background: var(--bg-main);
+    border-radius: 999px;
+    background: var(--surface);
     transition: border-color 0.16s ease, box-shadow 0.16s ease;
 }
 .modal-form-field > .app-model-combo.has-thinking {
     display: flex;
     width: 100%;
-    height: 40px;
+    height: 36px;
 }
 .app-model-combo.has-thinking:focus-within {
     border-color: var(--primary);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 12%, transparent);
 }
 .app-model-combo.has-thinking > .app-model-combo-select {
     flex: 1 1 auto;
@@ -1771,10 +1781,14 @@ body.dark-mode .knowledge-wiki-space-card .space-config-btn,
     width: auto !important;
     height: 100% !important;
     margin: 0 !important;
+    padding: 0 12px !important;
     border: 0 !important;
-    border-radius: var(--radius-md) 0 0 var(--radius-md) !important;
+    border-radius: 999px 0 0 999px !important;
     background: transparent !important;
+    background-image: none !important;
     box-shadow: none !important;
+    appearance: none;
+    -webkit-appearance: none;
 }
 .app-thinking-chip {
     display: inline-flex;
@@ -1782,13 +1796,13 @@ body.dark-mode .knowledge-wiki-space-card .space-config-btn,
     justify-content: center;
     gap: 4px;
     flex: 0 0 auto;
-    height: calc(100% - 8px);
-    margin: 4px 4px 4px 0;
-    padding: 0 8px;
+    height: calc(100% - 6px);
+    margin: 3px 2px 3px 0;
+    padding: 0 9px;
     border: 0;
     border-left: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
-    border-radius: 0 calc(var(--radius-md) - 3px) calc(var(--radius-md) - 3px) 0;
-    background: color-mix(in srgb, var(--primary) 9%, transparent);
+    border-radius: 0 999px 999px 0;
+    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
     color: var(--primary);
     font-size: 0.74rem;
     font-weight: 650;
@@ -1799,11 +1813,11 @@ body.dark-mode .knowledge-wiki-space-card .space-config-btn,
 }
 .app-thinking-chip:hover:not(:disabled),
 .app-thinking-chip.is-open {
-    background: color-mix(in srgb, var(--primary) 16%, transparent);
+    background: color-mix(in srgb, var(--primary) 16%, var(--surface));
 }
 .app-thinking-chip.is-off {
     color: var(--text-muted);
-    background: color-mix(in srgb, var(--bg-side) 75%, transparent);
+    background: var(--surface-subtle);
 }
 .app-thinking-chip.is-off:hover:not(:disabled),
 .app-thinking-chip.is-off.is-open {
@@ -1817,24 +1831,47 @@ body.dark-mode .knowledge-wiki-space-card .space-config-btn,
 .app-thinking-chip svg {
     flex: 0 0 auto;
 }
+.agent-model-picker > .agent-model-trigger > #agent-selected-model-caps {
+    display: none;
+}
 .agent-model-picker.has-thinking-slot {
-    display: flex;
+    display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 0;
+    width: 100%;
+    padding-right: 4px;
+    border: 1px solid var(--border);
+    border-radius: 999px;
+    background: var(--surface);
+    transition: border-color 0.16s ease, box-shadow 0.16s ease;
+}
+.agent-model-picker.has-thinking-slot:hover,
+.agent-model-picker.has-thinking-slot:focus-within {
+    border-color: color-mix(in srgb, var(--primary) 48%, var(--border));
 }
 .agent-model-picker.has-thinking-slot > .agent-model-trigger {
     flex: 1 1 auto;
     min-width: 0;
+    border: 0;
+    border-radius: 999px 0 0 999px;
+    background: transparent;
+    box-shadow: none;
+    padding-right: 8px;
+}
+.agent-model-picker.has-thinking-slot > .agent-model-trigger:hover {
+    border-color: transparent;
 }
 .agent-model-picker.has-thinking-slot > .app-thinking-chip {
-    height: 36px;
+    flex: 0 0 auto;
+    height: 28px;
     margin: 0;
-    padding: 0 10px;
-    border: 1px solid color-mix(in srgb, var(--primary) 28%, var(--border));
-    border-radius: var(--radius-md);
+    padding: 0 10px 0 12px;
+    border: 0;
+    border-left: 1px solid color-mix(in srgb, var(--border) 78%, transparent);
+    border-radius: 0 999px 999px 0;
 }
 .agent-model-picker.has-thinking-slot > .app-thinking-chip.is-off {
-    border-color: var(--border);
+    border-left-color: color-mix(in srgb, var(--border) 78%, transparent);
 }
 .app-thinking-popover {
     position: fixed;
@@ -1843,7 +1880,8 @@ body.dark-mode .knowledge-wiki-space-card .space-config-btn,
     bottom: auto;
     right: auto;
     z-index: 6500;
-    width: 228px;
+    width: 240px;
+    border-radius: 14px;
 }
 .app-thinking-popover-model {
     font-size: 0.72rem;
@@ -1853,3 +1891,15 @@ body.dark-mode .knowledge-wiki-space-card .space-config-btn,
     text-overflow: ellipsis;
     white-space: nowrap;
 }
+
+dialog.workspace-permissions { margin:auto; padding:0; width:min(480px,94vw); max-height:90dvh; overflow:auto; background:var(--surface); color:var(--text-main); border:1px solid var(--border); }
+dialog.workspace-permissions::backdrop { background:var(--modal-backdrop); }
+.workspace-permissions .workspace-modal-body { display:grid; gap:12px; padding:16px; }
+.workspace-permissions .workspace-modal-footer { display:flex; justify-content:flex-end; gap:8px; padding:12px; }
+.workspace-permissions > img { display:block; max-width:100%; height:auto; }
+
+dialog.workspace-permissions { height:auto; overflow-wrap:anywhere; }
+dialog.workspace-permissions:not([open]) { display:none; }
+.workspace-permissions ul { margin:0; padding-inline-start:20px; }
+.workspace-permissions ul > li { padding-block:10px; border-bottom:1px solid var(--border); }
+.workspace-permissions summary { cursor:pointer; }

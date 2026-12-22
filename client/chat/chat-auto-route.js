@@ -14,6 +14,46 @@
     let pendingRagOverride = null;
 
     const input = () => document.getElementById('user-input');
+    // 模式属于当前页签中的账号和会话，发送后清空单次引用时仍保留。未创建会话时只在内存中暂存。
+    const blenderModes = new Map();
+    const sceneDrafts = new Map();
+    const blenderKey = (sessionId = window.Pivot.legacy.currentSessionId) =>
+        'pivot_blender:' + window.Pivot.legacy.currentUser?.id + ':' + (sessionId || '');
+    const blenderActive = () => {
+        if (!window.Pivot.legacy.currentUser?.id) return false;
+        const key = blenderKey();
+        if (blenderModes.has(key)) return blenderModes.get(key);
+        try { return Boolean(window.Pivot.legacy.currentSessionId) && sessionStorage.getItem(key) === '1'; }
+        catch (_) { return false; }
+    };
+    const sceneDraft = () => sceneDrafts.get(blenderKey());
+    const consumeScene = scene => {
+        if (scene && JSON.stringify(sceneDraft()) === JSON.stringify(scene)) {
+            sceneDrafts.delete(blenderKey());
+            window.Pivot.moduleApi('chat.uxInteractions')?.syncMentionChips?.();
+        }
+    };
+    const setBlenderActive = (enabled, scene) => {
+        if (!window.Pivot.legacy.currentUser?.id) return;
+        const key = blenderKey();
+        blenderModes.set(key, enabled);
+        if (!enabled || scene === null) sceneDrafts.delete(key);
+        else if (scene) sceneDrafts.set(key, scene);
+        if (window.Pivot.legacy.currentSessionId) {
+            try {
+                if (enabled) sessionStorage.setItem(key, '1');
+                else sessionStorage.removeItem(key);
+            } catch (_) { /* 存储受限时保留当前页面内的选择。 */ }
+        }
+        window.Pivot.moduleApi('chat.uxInteractions')?.syncMentionChips?.();
+        window.Pivot.moduleApi('chat.uxComposer')?.syncComposerState?.();
+    };
+    const bindNewSession = () => {
+        const pending = blenderKey('');
+        if (blenderModes.get(pending)) setBlenderActive(true);
+        blenderModes.delete(pending);
+    };
+    document.addEventListener('pivot:chat-session-changing', () => blenderModes.delete(blenderKey('')));
     // 输入区不再提供开关：在服务端能力开关允许时，普通会话始终采用自适应路由。
     // 这也使旧版本存下的“关闭智能自适应”状态不会让升级后的会话静默降级。
     const getAutoRouteEnabled = () => true;
@@ -67,6 +107,7 @@
     const getSelections = prompt => {
         const current = String(prompt ?? input()?.value ?? '');
         const items = selections.filter(selection => current.includes(selection.token)).map(selection => ({ ...selection }));
+        if (blenderActive()) items.unshift({ kind: 'mode', label: sceneDraft() ? 'Blender · 已带入场景' : 'Blender 建模', token: '__blender_mode__' });
         if (pendingRagOverride) {
             const label = pendingRagOverride.docIds?.length
                 ? `已选 ${pendingRagOverride.docIds.length} 份资料`
@@ -78,6 +119,11 @@
     const removeSelection = token => {
         const target = String(token || '').trim();
         if (!target) return;
+        if (target === '__blender_mode__') {
+            setBlenderActive(false);
+            input()?.focus();
+            return;
+        }
         if (target === '__pending_rag_override__') {
             pendingRagOverride = null;
             window.Pivot?.moduleApi?.('chat.uxInteractions')?.syncMentionChips?.();
@@ -209,11 +255,12 @@
         if (mentionScope === 'wiki') ensureMentionWikiSpaces().catch(() => {});
         renderMentionMenu({ focusSearch: true });
     };
-    const appendScopeOption = (menu, scope, label, description) => {
+    const appendScopeOption = (menu, scope, label, description, action) => {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'chat-route-mention-scope';
-        button.dataset.routeMentionScope = scope;
+        if (action) button.dataset.chatMode = scope;
+        else button.dataset.routeMentionScope = scope;
         button.setAttribute('role', 'option');
         const text = document.createElement('span');
         const title = document.createElement('strong');
@@ -224,9 +271,9 @@
         const arrow = document.createElement('span');
         arrow.className = 'chat-route-mention-scope-arrow';
         arrow.setAttribute('aria-hidden', 'true');
-        arrow.textContent = '›';
+        arrow.textContent = action ? '' : '›';
         button.append(text, arrow);
-        const select = event => { event.preventDefault(); setMentionScope(scope); };
+        const select = event => { event.preventDefault(); if (action) action(); else setMentionScope(scope); };
         button.addEventListener('mousedown', select);
         button.addEventListener('click', event => { if (event.detail === 0) select(event); });
         menu.appendChild(button);
@@ -238,6 +285,7 @@
             ? `已输入“${typedQuery}”，请选择要搜索的类型`
             : '选择要引用的能力';
         menu.appendChild(hint);
+        // 建模与 Blender 执行已统一归口到「三维建模」应用，对话 @ 菜单不再提供主动建模模式开关。
         appendScopeOption(menu, 'collection', '知识库', '搜索有权访问的资料库');
         appendScopeOption(menu, 'wiki', 'Wiki 综合', '搜索已发布综合页所属 Space');
         appendScopeOption(menu, 'tool', '工具', '搜索当前允许使用的工具');
@@ -413,6 +461,8 @@
     };
     const setAvailable = value => { available = value !== false; syncState(); };
     const resetAccountCache = () => {
+        blenderModes.clear();
+        sceneDrafts.clear();
         tools = [];
         wikiSpaces = [];
         toolsLoading = null;
@@ -452,6 +502,11 @@
         closeMentionMenu();
     });
     window.Pivot.exposeModule('chat.autoRoute', {
+        blenderActive,
+        sceneDraft,
+        consumeScene,
+        setBlenderActive,
+        bindNewSession,
         clearOverrides,
         closeMentionMenu,
         enableMcpFromRouteTrace,

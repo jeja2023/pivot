@@ -195,7 +195,9 @@ function createToolOrchestrator(overrides = {}) {
                 throw error;
             }
         }
+        const managed = require('./agent-runtime/metadata').getRunMetadata(run).verificationPolicy;
         await event('tool.requested', requestWithKey, {
+            ...(managed ? { scene: managed.scene, recommendedLevel: require('./agent-verification-policy').operationLevel(tool, effectiveInput, managed.recommendedLevel) } : {}),
             policyDecision: policy?.decision || 'allow',
             riskLevel: Number(tool.risk_level || tool.riskLevel || 0) || 0,
             executionPlan: summarizeToolExecutionPlan(executionPlan || {})
@@ -206,6 +208,7 @@ function createToolOrchestrator(overrides = {}) {
             if (operationKey) {
                 checkpoint = await beginCheckpoint(run.id, {
                     operationKey,
+                    ...(managed ? { policyRevision: managed.revision, leaseOwner: run.realtimeLeaseOwner, leaseEpoch: run.realtimeLeaseEpoch } : {}),
                     stepIndex: context.stepIndex || context.step || 0,
                     toolName: tool.name,
                     input: effectiveInput,
@@ -365,6 +368,10 @@ function createToolOrchestrator(overrides = {}) {
                 durationMs: Math.max(0, Date.now() - executionStartedAt),
                 outcomeMayBeUncertain: executionStarted && tool.idempotent !== true
             });
+            if (executionStarted && tool.idempotent !== true && managed
+                && !require('./agent-execution-control').isExecutionControlError(error)) {
+                throw require('./agent-verification-recovery').invalid('receipt_unknown');
+            }
             throw error;
         }
     }

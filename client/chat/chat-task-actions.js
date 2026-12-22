@@ -320,7 +320,7 @@
 
     async function perform(entry, action, button) {
         if (entry.disposed || entry.state.connection === 'forbidden') return;
-        const mutation = ['pause', 'resume', 'cancel', 'approve', 'reject', 'renew-approval', 'steer', 'rerun', 'retry-direct', 'cancel-app-job'].includes(action);
+        const mutation = ['pause', 'resume', 'reverify', 'cancel', 'approve', 'reject', 'renew-approval', 'steer', 'rerun', 'retry-direct', 'cancel-app-job'].includes(action);
         if (mutation && entry.actionInFlight) return;
         if (mutation) entry.actionInFlight = true;
         entry.busyAction = action;
@@ -328,6 +328,24 @@
         const tasks = window.Pivot.moduleApi('chat.tasks');
         tasks.renderEntry?.(entry);
         try {
+            if (action.startsWith('workspace-') && entry.state.run.workspaceMode) {
+                await window.Pivot.moduleApi('chat.workspaceTurns').taskAction(entry.state.run, action, button?.dataset.fileIndex);
+                if (['workspace-receipt','workspace-replace'].includes(action) && !entry.disposed) await tasks.refresh(entry);
+                return;
+            }
+            if (action.startsWith('model-') && entry.state.run.modelingScene === true) {
+                const options = { app: 'modeling-3d', runId: entry.runId, sessionId: entry.state.sessionId };
+                if (action !== 'model-preview') {
+                    options.output = { 'model-render': 'png', 'model-glb': 'glb' }[action];
+                    return await window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench(options);
+                }
+                const owner = window.Pivot.legacy.currentUser?.id;
+                await window.Pivot.loadScriptOnce('/chat/apps-workbench-modeling-3d.js');
+                if (!entry.disposed && entry.element?.isConnected && owner === window.Pivot.legacy.currentUser?.id) {
+                    await window.Pivot.moduleApi('apps.modeling3d').preview(entry.element.querySelector('.chat-task-artifacts'), options);
+                }
+                return;
+            }
             if (action === 'details') {
                 if (typeof window.Pivot.legacy.openChatAgentRunDetail !== 'function') throw new Error('任务详情模块尚未就绪，请刷新页面后重试。');
                 return await window.Pivot.legacy.openChatAgentRunDetail(entry.runId);
@@ -390,7 +408,11 @@
                 return await fn(entry.runId, entry.state.run);
             }
             if (action === 'steer') {
-                await window.Pivot.legacy.steerChatAgentRun?.(entry.runId);
+                const sent = await window.Pivot.legacy.steerChatAgentRun?.(entry.runId);
+                if (sent && entry.state.run.recovery?.action === 'supplement') {
+                    const resumed = await request(entry.runId, '/resume');
+                    tasks.applyControlResult?.(entry, resumed, '已补充信息，正在继续原任务。');
+                }
                 return await tasks.refresh(entry);
             }
             let result;
@@ -403,10 +425,10 @@
                 result = await request(entry.runId, action === 'renew-approval' ? '/approval/refresh' : '/approval', {
                     approve: action === 'approve',
                     ...binding,
-                    ...(rememberForRun ? { rememberForRun: true } : {})
+                    ...(rememberForRun ? entry.state.approval?.projectRead ? { allowProjectReads: true } : { rememberForRun: true } : {})
                 });
-            } else if (['pause', 'resume', 'cancel'].includes(action)) {
-                result = await request(entry.runId, `/${action}`);
+            } else if (['pause', 'resume', 'reverify', 'cancel'].includes(action)) {
+                result = await request(entry.runId, `/${action}`, action === 'reverify' ? { token: entry.state.run.recovery?.token } : {});
                 if (entry.disposed || entry.state.connection === 'forbidden') return;
                 const nextRun = result?.run;
                 if (action === 'resume' && nextRun?.id && String(nextRun.id) !== String(entry.runId) && typeof appendMessage === 'function') {
@@ -431,11 +453,11 @@
                 }
                 const feedback = action === 'cancel' && result.run?.status !== 'cancelled'
                     ? `当前状态：${window.Pivot.moduleApi('chat.taskState').labels[result.run?.status] || '已更新'}。`
-                    : ({ pause: '已暂停任务，可以随后继续。', resume: '已请求继续任务。', cancel: '已停止后续处理，已完成操作保留记录。' })[action];
+                    : ({ pause: '已暂停任务，可以随后继续。', resume: '已请求继续任务。', reverify: '已请求重新核验，保留原有结果。', cancel: '已停止后续处理，已完成操作保留记录。' })[action];
                 tasks.applyControlResult?.(entry, result, feedback);
                 showToast(feedback, 'info');
             } else return;
-            if (!['pause', 'resume', 'cancel'].includes(action)) {
+            if (!['pause', 'resume', 'reverify', 'cancel'].includes(action)) {
                 const approvalFeedback = action === 'renew-approval' ? '已重新发起授权请求。' : '操作决定已保存。';
                 tasks.applyControlResult?.(entry, result, approvalFeedback);
             }

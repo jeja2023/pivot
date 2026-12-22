@@ -201,18 +201,43 @@
                 const actions = document.createElement('div');
                 actions.className = 'desktop-app-menu-zoom-actions';
                 [
-                    { text: '浅', mode: 'light', title: '浅色主题' },
-                    { text: '深', mode: 'dark', title: '深色主题' }
+                    { mode: 'light', title: '浅色主题' },
+                    { mode: 'dark', title: '深色主题' }
                 ].forEach(control => {
                     const btn = document.createElement('button');
                     btn.type = 'button';
-                    btn.className = 'desktop-app-menu-zoom-btn' + (currentTheme === control.mode ? ' is-active' : '');
+                    btn.className = 'desktop-app-menu-zoom-btn desktop-app-menu-theme-btn' + (currentTheme === control.mode ? ' is-active' : '');
                     btn.dataset.desktopAction = 'theme:' + control.mode;
                     btn.title = control.title;
                     btn.setAttribute('role', 'menuitem');
                     btn.setAttribute('aria-label', control.title);
                     btn.setAttribute('aria-pressed', String(currentTheme === control.mode));
-                    btn.textContent = control.text;
+                    const svgNs = 'http://www.w3.org/2000/svg';
+                    const svg = document.createElementNS(svgNs, 'svg');
+                    svg.setAttribute('viewBox', '0 0 24 24');
+                    svg.setAttribute('width', '13');
+                    svg.setAttribute('height', '13');
+                    svg.setAttribute('fill', 'none');
+                    svg.setAttribute('stroke', 'currentColor');
+                    svg.setAttribute('stroke-width', '2');
+                    svg.setAttribute('stroke-linecap', 'round');
+                    svg.setAttribute('stroke-linejoin', 'round');
+                    svg.setAttribute('aria-hidden', 'true');
+                    if (control.mode === 'light') {
+                        const sun = document.createElementNS(svgNs, 'circle');
+                        sun.setAttribute('cx', '12');
+                        sun.setAttribute('cy', '12');
+                        sun.setAttribute('r', '4');
+                        svg.appendChild(sun);
+                        const rays = document.createElementNS(svgNs, 'path');
+                        rays.setAttribute('d', 'M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41');
+                        svg.appendChild(rays);
+                    } else {
+                        const moon = document.createElementNS(svgNs, 'path');
+                        moon.setAttribute('d', 'M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z');
+                        svg.appendChild(moon);
+                    }
+                    btn.appendChild(svg);
                     actions.appendChild(btn);
                 });
                 row.appendChild(actions);

@@ -1,32 +1,6 @@
 /* Agent DAG 参数与预设工作流向导（拆自 agents-dag-editor.js） */
 /* global createDagWizardSpecialFieldControls, createDagWizardReportAssist */
-/* global partitionWizardFields, isWizardFieldRelevant */
-function bindDagWizardModelEvidence(modelSelect, node, initialInput, fieldsByName) {
-    const definition = window.Pivot?.moduleApi?.('agent.dagDefinition');
-    const baseLabels = new WeakMap();
-    const syncModelEvidence = () => {
-        if (!modelSelect || !definition) return;
-        const required = definition.workflowModelCapabilities(node.tool, {
-            responseFormat: fieldsByName.get('responseFormat')?.value ?? initialInput.responseFormat ?? initialInput.response_format,
-            outputSchema: fieldsByName.get('outputSchema')?.value ?? initialInput.outputSchema ?? initialInput.output_schema
-        });
-        const models = new Map(workflowModelOptions().map(model => [String(model.id), model]));
-        for (const option of modelSelect.options) {
-            const model = models.get(option.value);
-            if (!model) continue;
-            if (!baseLabels.has(option)) baseLabels.set(option, option.textContent);
-            const evidence = definition.modelEvidenceLabel(model.modelEvidence, required);
-            option.textContent = [baseLabels.get(option), evidence].filter(Boolean).join(' · ');
-        }
-    };
-    for (const field of ['responseFormat', 'outputSchema']) {
-        const control = fieldsByName.get(field);
-        control?.addEventListener('input', syncModelEvidence);
-        control?.addEventListener('change', syncModelEvidence);
-    }
-    return syncModelEvidence;
-}
-
+/* global bindDagWizardModelEvidence, partitionWizardFields, isWizardFieldRelevant */
 function createDagWizardController(ctx) {
         const currentTools = () => typeof ctx.currentTools === 'function' ? (ctx.currentTools() || []) : [];
         const openNodeInputWizard = (nodeId) => {
@@ -39,7 +13,10 @@ function createDagWizardController(ctx) {
             const required = new Set(Array.isArray(schema.required) ? schema.required : []);
             const isVisualSqlQuery = isVisualSqlQueryTool(tool);
             const isRuntimeParameterDeclaration = toolShortName(tool) === 'workflow.input';
-            const fieldEntries = Object.entries(properties).filter(([name]) => !isVisualSqlQuery || !['sql', 'limit'].includes(name));
+            const hasModelField = Boolean(properties.model);
+            // 思考程度已合并到「节点模型」胶囊中，不再在「更多设置」里重复渲染独立输入框。
+            const fieldEntries = Object.entries(properties).filter(([name]) => (!isVisualSqlQuery || !['sql', 'limit'].includes(name))
+                && (!hasModelField || !['thinkingEffort', 'thinking_effort'].includes(name)));
             const fieldGroups = partitionWizardFields(fieldEntries, required, tool);
             const fields = fieldGroups.all;
             const nodeTestOutputs = typeof ctx.getNodeTestOutputSnapshots === 'function'
@@ -654,6 +631,12 @@ function createDagWizardController(ctx) {
                 if (!next) return;
                 ctx.recordHistory?.();
                 if (tool && toolValue(tool)) node.tool = toolValue(tool);
+                const wizardModel = fieldsByName.get('model');
+                if (wizardModel?.dataset?.wizardThinkingEffort) next.input.thinkingEffort = wizardModel.dataset.wizardThinkingEffort;
+                else if (wizardModel && 'wizardThinkingEffort' in wizardModel.dataset) {
+                    delete next.input.thinkingEffort;
+                    delete next.input.thinking_effort;
+                }
                 node.input = next.input;
                 if (Object.keys(next.ui).length) node.ui = next.ui;
                 else delete node.ui;

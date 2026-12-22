@@ -429,6 +429,15 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
     }).filter(item => item.file);
     if (selectedFiles.length === 0) return { acceptedCount: 0 };
     const supportedExtension = /\.(png|jpe?g|gif|webp|bmp|pdf|txt|md|csv|docx?|xlsx?|mp4|mkv|webm|mov|m4v|avi)$/i;
+    const project = window.Pivot.moduleApi?.('chat.workspaceStatus')?.hasBinding?.();
+    if (project) {
+        for (const item of selectedFiles) {
+            if (/\.log$/i.test(item.file.name) && item.file.size <= 32768) {
+                item.file = new File([item.file], item.file.name + '.txt', { type: 'text/plain' });
+                item.relativePath = '';
+            }
+        }
+    }
     let files = selectedFiles.filter(item => supportedExtension.test(String(item.file.name || '')));
     const unsupportedCount = selectedFiles.length - files.length;
     const TOAST_WARN = 'warning';
@@ -459,7 +468,7 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
     const ocrAppAvailable = typeof inputMenuApi?.isStandaloneApplicationEnabled === 'function'
         ? inputMenuApi.isStandaloneApplicationEnabled('ocr') !== false
         : inputMenuApi?.isChatApplicationEnabled?.('ocr') !== false;
-    if (!hasVision) {
+    if (!hasVision && !project) {
         const nonImageFiles = files.filter(item => !isChatImageAttachment(item.file));
         const imageCount = files.length - nonImageFiles.length;
         if (imageCount > 0 && !ocrAppAvailable) {

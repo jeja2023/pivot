@@ -57,10 +57,23 @@ test('仅 admin 可在椭圆按钮开关全局应用，覆盖其他管理员、�
         }
         await modelingCard.click();
         await expect(page.locator('#apps-workspace-title')).toHaveText('三维建模');
-        await expect(page.locator('#modeling-3d-view iframe')).toBeVisible();
-        await page.locator('#apps-back-btn').click();
-        await expect(modelingCard).toBeFocused();
-        await expect(page.locator('#modeling-3d-view iframe')).toHaveCount(0);
+        await expect(page.locator('#m3d-new-project')).toBeVisible();
+        await page.locator('#m3d-new-project').click();
+        const name = '三维入口验收-' + Date.now();
+        await page.locator('#m3d-create-name').fill(name);
+        await page.locator('#m3d-create-submit').click();
+        const open = page.locator('.m3d-projects-table tbody tr').filter({ hasText: name }).locator('[data-m3d-open]');
+        await expect(open).toBeVisible();
+        const id = await open.getAttribute('data-m3d-open');
+        try {
+            await open.click();
+            await expect(page.frameLocator('#modeling-3d-view iframe').locator('#project-title')).toHaveText(name);
+            await page.locator('#apps-back-btn').click();
+            await expect(modelingCard).toBeFocused();
+            await expect(page.locator('#modeling-3d-view iframe')).toHaveCount(0);
+        } finally {
+            await api(page, '/api/apps/modeling-3d/projects/' + encodeURIComponent(id), 'DELETE');
+        }
         await page.locator('[data-app-id="mindmaps"]').focus();
         await page.evaluate(() => window.Pivot.moduleApi('apps.availability').refresh());
         await expect(page.locator('[data-app-id="mindmaps"]')).toBeFocused();
@@ -116,7 +129,7 @@ test('仅 admin 可在椭圆按钮开关全局应用，覆盖其他管理员、�
         await expect(page.locator('#apps-empty')).toContainText('加载失败');
         await page.unroute('**/api/apps/catalog');
         await page.locator('[data-app-catalog-retry]').click();
-        await expect(page.locator('[data-app-toggle]')).toHaveCount(11);
+        await expect(page.locator('[data-app-toggle]')).toHaveCount(isDesktop ? 11 : 10);
         expect(errors).toEqual([]);
     } finally {
         await page.unroute('**/api/apps/catalog');

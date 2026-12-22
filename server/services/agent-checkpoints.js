@@ -137,7 +137,12 @@ async function beginAgentToolCheckpoint(runId, data = {}) {
             changes: Array.isArray(input.changes) ? input.changes.map(({ path, to, op, expectedDigest }) => ({ path, to, op, expectedDigest })) : undefined };
     }
     const result = await transaction(async trx => {
-        const run = await trx.queryOne('SELECT id, user_id, tenant_id, status, deleted_at FROM agent_runs WHERE id = ? FOR UPDATE', [runId]);
+        const run = await trx.queryOne(`SELECT id, user_id, tenant_id, status, deleted_at,
+            locked_by, realtime_lease_epoch, lock_expires_at > clock_timestamp() AS lease_current,
+            metadata->'verificationPolicy' AS verification_policy, metadata->'recovery'->>'phase' AS recovery_phase,
+            EXISTS(SELECT 1 FROM agent_control_messages m WHERE m.to_run_id=agent_runs.id AND m.user_id=agent_runs.user_id
+                AND m.status IN ('pending','claimed','delivered') AND (m.expires_at IS NULL OR m.expires_at>clock_timestamp())) AS pending_control
+            FROM agent_runs WHERE id = ? FOR UPDATE`, [runId]);
         if (!run || (data.user?.id && Number(data.user.id) !== Number(run.user_id))) {
             const error = new Error('无权访问该任务的工具检查点。');
             error.code = 'AGENT_CHECKPOINT_SCOPE_DENIED'; error.status = 403; throw error;
@@ -145,6 +150,20 @@ async function beginAgentToolCheckpoint(runId, data = {}) {
         if (run.deleted_at || ['cancelled', 'deleted', 'completed', 'completed_with_errors', 'error', 'failed', 'partial'].includes(String(run.status || ''))) {
             const error = new Error('任务已停止、完成或隐藏，不能开始工具检查点。');
             error.code = 'AGENT_CHECKPOINT_RUN_INACTIVE'; error.status = 409; throw error;
+        }
+        if (run.verification_policy || data.policyRevision) {
+            if (run.verification_policy?.version !== 1 || (data.policyRevision && data.policyRevision !== run.verification_policy.revision) ||
+                run.pending_control || ['checking','queued','waiting','resolved','stopped'].includes(run.recovery_phase)) {
+                throw require('./agent-verification-recovery').invalid('requirement_changed');
+            }
+            if (run.locked_by !== (data.leaseOwner || null) || (data.leaseOwner &&
+                (!run.lease_current || String(run.realtime_lease_epoch) !== String(data.leaseEpoch)))) {
+                throw Object.assign(new Error('任务执行权已失效，不能继续调用工具。'), { code: 'AGENT_RUN_LEASE_LOST' });
+            }
+            if (!['running','planning','executing','observing','replanning'].includes(run.status)) throw Object.assign(new Error('任务已暂停或正在核验。'), { code: 'AGENT_RUN_PAUSED' });
+            if (await require('../repositories/agent-verification-candidates').unresolvedOperation(runId, trx)) {
+                throw require('./agent-verification-recovery').invalid('receipt_unknown');
+            }
         }
         const existing = await trx.queryOne('SELECT * FROM agent_run_checkpoints WHERE operation_key = ? FOR UPDATE', [operationKey]);
         if (existing) {
@@ -161,6 +180,9 @@ async function beginAgentToolCheckpoint(runId, data = {}) {
             }
             if (String(existing.status) === 'completed') {
                 return { created: false, replay: true, state, owner: { id: Number(run.user_id), tenant_id: run.tenant_id || null }, checkpointId: existing.checkpoint_id, attempt: Number(existing.attempt || 1) };
+            }
+            if (String(existing.status) === 'reviewed') {
+                throw recoveryOutputError('该外部操作已人工核对，不能重放。');
             }
             if (String(existing.status) === 'uncertain') {
                 throw recoveryOutputError('工具调用结果不确定或完整输出不可用，必须人工核对外部状态后才能继续。');
@@ -194,9 +216,26 @@ async function beginAgentToolCheckpoint(runId, data = {}) {
     return { created: false, replay: true, output: hydrated.output, checkpointId: result.checkpointId, attempt: result.attempt };
 }
 
+function readToolCheckpoint(operationKey) {
+    return queryOne(`SELECT c.run_id, c.state, c.idempotent, r.user_id
+        FROM agent_run_checkpoints c JOIN agent_runs r ON r.id = c.run_id
+        WHERE c.operation_key = ?`, [String(operationKey)]);
+}
+
+// 非幂等操作的最终回执与暂停、取消使用相同的运行锁，避免界面一直要求核对已落库的结果。
+async function settleToolCheckpoint(row, operationKey, change) {
+    if (!row || row.idempotent === true) return change({ execute });
+    return transaction(async trx => {
+        const locked = await require('../repositories/agent-verification-candidates').lockRun(trx, row.run_id, row.user_id);
+        const changed = await change(trx);
+        if (changed) await require('./agent-verification-recovery').advanceReceiptReview(trx, row.run_id, locked, operationKey);
+        return changed;
+    });
+}
+
 async function completeAgentToolCheckpoint(operationKey, output, options = {}) {
     if (!operationKey) return false;
-    const row = await queryOne('SELECT run_id, state FROM agent_run_checkpoints WHERE operation_key = ?', [String(operationKey)]);
+    const row = await readToolCheckpoint(operationKey);
     const current = parseCheckpointState(row?.state);
     let persisted;
     try {
@@ -221,18 +260,18 @@ async function completeAgentToolCheckpoint(operationKey, output, options = {}) {
         `, [serializeCheckpointState(uncertain), options.committedAt || getBeijingTimestamp(), options.createdAt || getBeijingTimestamp(), String(operationKey)]);
         throw recoveryOutputError('工具已返回但完整结果无法安全持久化，任务已停止自动恢复。');
     }
-    const changed = await execute(`
+    const changed = await settleToolCheckpoint(row, operationKey, db => db.execute(`
         UPDATE agent_run_checkpoints
         SET status = 'completed', state = ?, committed_at = ?, created_at = COALESCE(created_at, ?)
         WHERE operation_key = ? AND status = 'pending'
-    `, [persisted.serialized, options.committedAt || getBeijingTimestamp(), options.createdAt || getBeijingTimestamp(), String(operationKey)]);
+    `, [persisted.serialized, options.committedAt || getBeijingTimestamp(), options.createdAt || getBeijingTimestamp(), String(operationKey)]));
     if (changed > 0 && persisted.outputRef) await retainCheckpointOutput(persisted.outputRef);
     return changed > 0;
 }
 
 async function failAgentToolCheckpoint(operationKey, error, options = {}) {
     if (!operationKey) return false;
-    const row = await queryOne('SELECT state, idempotent FROM agent_run_checkpoints WHERE operation_key = ?', [String(operationKey)]);
+    const row = await readToolCheckpoint(operationKey);
     const current = parseCheckpointState(row?.state);
     const outcomeUncertain = options.executionMayHaveOccurred === true && row?.idempotent !== true;
     const next = {
@@ -243,11 +282,11 @@ async function failAgentToolCheckpoint(operationKey, error, options = {}) {
         ...(outcomeUncertain ? { outcomeUncertain: true } : {}),
         failedAt: getBeijingTimestamp()
     };
-    const changed = await execute(`
+    const changed = await settleToolCheckpoint(outcomeUncertain ? null : row, operationKey, db => db.execute(`
         UPDATE agent_run_checkpoints
         SET status = ?, state = ?, created_at = COALESCE(created_at, ?)
         WHERE operation_key = ? AND status = 'pending'
-    `, [outcomeUncertain ? 'uncertain' : 'error', serializeCheckpointState(next), options.createdAt || getBeijingTimestamp(), String(operationKey)]);
+    `, [outcomeUncertain ? 'uncertain' : 'error', serializeCheckpointState(next), options.createdAt || getBeijingTimestamp(), String(operationKey)]));
     return changed > 0;
 }
 
@@ -317,6 +356,15 @@ async function buildAgentResumeContext(runId) {
         const key = JSON.stringify([deviceId, projectId, name]);
         if (state.toolName.endsWith('.git_worktree_remove') && result?.removed) { workspace.delete(key); continue; }
         const tree = workspace.get(key) || { worktreeName: name, deviceId, ...(projectId ? { projectId } : {}), checks: {} };
+        if (state.toolName.endsWith('.patch') && result?.changed?.length && status === 'completed') {
+            tree.changed = [...new Set([...(tree.changed || []), ...result.changed.map(file => file.path)])].slice(-64);
+            tree.sourceDigest = result.sourceDigest;
+            if (Array.isArray(state.input?.changes)) {
+                tree.completedPatches ||= [];
+                tree.completedPatches.push(checkpointInputHash(state.input.changes));
+            }
+            tree.next = '先核对同树 git_diff，已确认的补丁不要重写，补齐缺失的检查。';
+        }
         tree.lastTool = state.toolName;
         tree.lastStatus = status;
         const plan = result?.plan || result?.project?.plan;
@@ -327,6 +375,7 @@ async function buildAgentResumeContext(runId) {
             const { command, args, postgres } = state.input;
             tree.checks[checkpointInputHash({ command, args, postgres })] = {
                 command, args, postgres, passed: status === 'completed' && result?.result?.passed === true,
+                sourceDigest: result?.result?.sourceDigest, exitCode: result?.result?.exitCode,
                 kind: result?.result?.diagnostic?.kind, locations: result?.result?.diagnostic?.locations
             };
         }

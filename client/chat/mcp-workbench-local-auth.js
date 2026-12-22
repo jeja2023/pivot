@@ -35,7 +35,7 @@ const MCP_LOCAL_AUTH_TYPES = [
     {
         type: 'local_blender',
         title: '授权 Blender',
-        description: '选择可信的 Blender 程序。在聊天中输入 /task @blender 和建模要求，可检查场景、修改网格副本、组合建模、渲染预览或导出新文件。',
+        description: '选择可信的 Blender 程序。在聊天输入框点击「@ → Blender 建模」，本次对话就能直接输入建模要求。检查场景、修改副本、建模、渲染或导出前会逐项确认。',
         grantLabel: '选择 Blender 程序',
         revokeTitle: '撤销 Blender 授权',
         revokeMessage: '撤销后将停止后续本机建模和交付，已保存文件会保留。'

@@ -96,7 +96,7 @@ function hasEvidence(observations = []) {
     });
 }
 
-function verifyTaskOutcome({ runId, taskContract, goal = '', answer = '', observations = [], evidence = [], partial = false, reason = '', semanticVerification = null } = {}) {
+function verifyTaskOutcome({ runId, taskContract, workspaceTurn, workspaceTarget, goal = '', answer = '', observations = [], evidence = [], partial = false, reason = '', semanticVerification = null } = {}) {
     const contract = normalizeTaskContract(taskContract, goal);
     const output = text(answer, 2_000_000);
     const acceptance = contract.acceptance;
@@ -112,13 +112,29 @@ function verifyTaskOutcome({ runId, taskContract, goal = '', answer = '', observ
         const issues = parsed === null ? ['结果不是合法 JSON。'] : validateValueAgainstSchema(parsed, acceptance.outputSchema, { allowTemplates: false }, '结果', []);
         add('output_schema', issues.length === 0, issues[0] || 'valid');
     }
-    const verifiedArtifacts = acceptance.requireSemanticVerification ? (semanticVerification?.verifiedArtifacts || []) : [];
+    const verifiedArtifacts = acceptance.requireSemanticVerification ? (semanticVerification?.verifiedArtifacts || []).filter(item => item.accessible !== false) : [];
     const artifactNames = acceptance.requireSemanticVerification ? verifiedArtifacts.map(item => text(item.title, 300)).filter(Boolean) : findArtifactNames(observations);
     const hasArtifact = acceptance.requireSemanticVerification ? verifiedArtifacts.length > 0 : artifactNames.length > 0;
     if (acceptance.artifactRequired) add('artifact_required', hasArtifact, hasArtifact ? (artifactNames.join('、') || '已生成受控文件') : '尚未生成要求的文件');
     if (acceptance.requireSemanticVerification) add('deliverables_verified', semanticVerification?.passed === true, semanticVerification?.reason || (semanticVerification?.missing || []).join('；'));
     acceptance.requiredArtifacts.forEach(required => add('required_artifact', artifactNames.includes(required), required));
-    const workspaceChecks = require('./workspace-verification').verifyWorkspaceChecks(observations, runId);
+    const workspaceChecks = require('./workspace-verification').verifyWorkspaceChecks(observations, runId, workspaceTurn && workspaceTarget);
+    if (workspaceTurn?.check) {
+        const trees = workspaceChecks.filter(tree => !workspaceTurn.worktreeName || tree.worktreeName === workspaceTurn.worktreeName);
+        if (workspaceTurn.write && !workspaceTurn.confirmedSource && !observations.some(item => {
+            const value = item.output?.structuredContent || item.output;
+            return item.sourceRunId === runId && item.tool === 'mcp.0.workspace.patch' && !item.error && value?.changed?.length &&
+                value.workspaceDeviceId === workspaceTarget.deviceId && value.workspaceProjectId === workspaceTarget.projectId &&
+                value.workspaceActivationId === workspaceTarget.activationId && trees.some(tree => tree.worktreeName === value.worktreeName);
+        })) add('workspace_checks', false, '本轮没有可确认的修改回执，请核对是否需要修改或补充范围');
+        for (const command of workspaceTurn.previousChecks || []) {
+            const hash = require('./agent-verification-policy').digest;
+            if (!trees.some(tree => tree.checks.some(check => hash(check.request) === hash(command)))) {
+                add('workspace_checks', false, '请原样复测 ' + JSON.stringify(command));
+            }
+        }
+        if (!trees.some(tree => tree.checks.length && tree.diff)) add('workspace_checks', false, '尚缺同一工作树的本轮检查和完整差异');
+    }
     for (const tree of workspaceChecks) add('workspace_checks', tree.passed, tree.worktreeName + '，' + (tree.gaps.join('；') || '检查通过'));
     const evidenceFound = semanticVerification?.reason !== 'source_revoked' && (workspaceChecks.some(tree => tree.passed && tree.checks.length)
         || hasEvidence(observations) || semanticVerification?.verifiedSourceImages?.length > 0 || (Array.isArray(evidence) && evidence.length > 0));
@@ -145,7 +161,7 @@ function verifyTaskOutcome({ runId, taskContract, goal = '', answer = '', observ
 
 function taskVerificationFailureMessage(report = {}) {
     const labels = {
-        workspace_checks: '工作区修改、测试或代码差异尚未通过核验', verification_evidence: '核验证据不完整',
+        operation_receipt: '缺少真实执行回执', workspace_checks: '工作区修改、测试或代码差异尚未通过核验', verification_evidence: '核验证据不完整',
         final_answer_non_empty: '未生成有效答案', evidence: '缺少可核验的资料来源',
         required_phrase: '缺少要求的内容', forbidden_phrase: '包含禁止的内容', min_length: '答复内容不完整',
         valid_json: '结果格式不符合要求', output_schema: '结果结构不符合要求',
@@ -162,12 +178,15 @@ function taskVerificationFailureMessage(report = {}) {
     return `任务尚未完成：${details.filter(Boolean).join('；') || '请查看详情中的验收结果'}。`;
 }
 
-async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContract = null, answer, observations, partial = false, reason = '', setRunMetadata, signal, budget, repairOptions = null, buildFinalState = null, beforeFinalize = null } = {}, deps = {}) {
+async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContract = null, answer, observations, partial = false, reason = '', setRunMetadata, signal, budget, repairOptions = null, buildFinalState = null, beforeFinalize = null, limitedReason = '', resume = false, protocol = 'json' } = {}, deps = {}) {
     signal?.throwIfAborted();
     let metadata = run?.metadata;
     if (typeof metadata === 'string') {
         try { metadata = JSON.parse(metadata); } catch (_) { metadata = {}; }
     }
+    const managed = Boolean(buildFinalState && run?.run_mode !== 'dag' && (metadata?.verificationPolicy || metadata?.recovery));
+    const recoveryService = managed && require('./agent-verification-recovery');
+    const window = Array.isArray(observations) ? observations : [];
     const chatBridge = metadata?.chatBridge;
     const ragEvidence = buildChatRagEvidenceObservation(chatBridge);
     const attachmentEvidence = buildChatAttachmentEvidenceObservation(chatBridge);
@@ -177,6 +196,7 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
         ...(ragEvidence ? [ragEvidence] : []),
         ...(attachmentEvidence ? [attachmentEvidence] : [])
     ];
+    const evidenceWindow = observations;
     let evidenceFailure = null;
     if (runId && run?.user_id) {
         try { observations = await require('./agent-verification-evidence').loadVerificationEvidence(runId, user || { id: run.user_id }, observations, deps); }
@@ -195,9 +215,16 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
             evidence = [];
         }
     }
-    const contract = normalizeTaskContract(taskContract || metadata?.taskContract || metadata?.task_contract || run?.taskContract, run?.goal || '', { verifyByDefault: run?.run_mode !== 'dag' });
-    let semanticVerification = evidenceFailure || (contract.acceptance.requireSemanticVerification && !partial
-        ? await require('./chat-task-verification').verifyAutomaticTask({ run, user: user || { id: run?.user_id }, contract, answer, observations, signal, budget }) : null);
+    const contract = normalizeTaskContract(taskContract || metadata?.taskContract || metadata?.task_contract || run?.taskContract, run?.goal || '', { verifyByDefault: run?.run_mode !== 'dag' && !metadata?.workspaceTurn });
+    const input = { run, user: user || { id: run?.user_id }, contract, answer, observations, signal, budget, beforeAttempt: managed ? beforeFinalize : null };
+    if (managed && !partial && !evidenceFailure) await beforeFinalize?.();
+    const candidate = managed && !partial && !evidenceFailure
+        ? await recoveryService.prepareCandidate({ ...input, window, resume, protocol }) : null;
+    let semanticVerification = evidenceFailure || (partial && managed && limitedReason ? { passed: false, reason: limitedReason } : null);
+    if (!evidenceFailure && contract.acceptance.requireSemanticVerification && !partial) {
+        const verify = require('./chat-task-verification').verifyAutomaticTask;
+        semanticVerification = candidate ? await recoveryService.verifyCandidate(input, candidate, verify, deps) : await verify(input);
+    }
     if (!semanticVerification && observations.some(item => item.knowledgeEvidence || item.output?.knowledgeEvidence || item.output?.knowledgeSourceVersion === 1)) {
         const current = await require('./knowledge-tool-results').revalidateKnowledgeToolEvidence(observations, user || { id: run?.user_id });
         if (!current) semanticVerification = { passed: false, reason: 'source_revoked' };
@@ -205,7 +232,7 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
     signal?.throwIfAborted();
     const report = verifyTaskOutcome({
         runId,
-        taskContract: contract,
+        taskContract: contract, workspaceTurn: metadata?.workspaceTurn, workspaceTarget: metadata?.workspaceTarget,
         goal: run?.goal || '',
         answer,
         observations,
@@ -215,23 +242,50 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
         semanticVerification
     });
     if (semanticVerification) report.semanticVerification = semanticVerification;
-    if (runId && run?.user_id && !partial && !evidenceFailure && semanticVerification?.reason !== 'source_revoked'
+    if (managed && !partial && metadata.verificationPolicy.routing === 'active') {
+        require('./agent-verification-policy').checkExecutionEvidence(report, metadata, observations, runId);
+    }
+    if ((!metadata?.workspaceTurn || metadata.workspaceTurn.check && !report.hardFailures.length)
+        && runId && run?.user_id && !partial && !evidenceFailure && semanticVerification?.reason !== 'source_revoked'
+        && (!managed || !semanticVerification || semanticVerification.passed)
         && (report.workspaceChecks?.length || observations.some(item => item.tool === 'mcp.0.workspace.git_merge'))) {
         await require('./workspace-review').reviewWorkspaceChanges(report, {
-            run, user: user || { id: run.user_id }, observations, signal, budget
+            run, user: user || { id: run.user_id }, observations, signal, budget,
+            ...(metadata.workspaceTurn && candidate ? { candidate, beforeAttempt: beforeFinalize } : {})
         }, deps.workspaceReview);
     }
     if (/^[a-f0-9]{64}$/.test(String(run?.executionModelIdentity || ''))) report.executionModelIdentity = run.executionModelIdentity;
-    if (canAttemptVerificationRepair(report, { ...repairOptions, budget })) {
+    if ((!metadata?.workspaceTurn || metadata.workspaceTurn.write) && canAttemptVerificationRepair(report, { ...repairOptions, budget })) {
         const key = workspaceRepairKey(report);
         if (key) report.taskContract.workspaceRepairHistory = [...(report.taskContract.workspaceRepairHistory || []), key].slice(-MAX_WORKSPACE_REPAIRS);
         report.taskContract.repairAttempts += 1;
         report.repair = { allowed: true, attempt: report.taskContract.repairAttempts, maxAttempts: key ? MAX_WORKSPACE_REPAIRS : 2 };
     }
-    // DAG 的验收报告、事务和终态在同一行锁内写入，暂停与换租约共享这道边界。
+    // 核验报告、任务事务和终态共享行锁，外部调用在加锁之前完成。
     const persist = async executor => {
         signal?.throwIfAborted();
-        if (executor) {
+        if (managed) {
+            await recoveryService.checkCandidate(run, candidate, executor);
+            const effects = metadata.taskTransactionId ? await require('./agent-task-transactions')
+                .getTaskTransactionForUser(metadata.taskTransactionId, user, executor, { forUpdate: true }) : null;
+            if (metadata.taskTransactionId && (!effects || effects.runId !== runId || !['executing', 'verifying'].includes(effects.status))) {
+                throw recoveryService.invalid('external_review');
+            }
+            if (effects?.effects.some(effect => effect.errorInfo?.outcomeUncertain ||
+                ['executing', 'failed'].includes(effect.status))) {
+                report.outcomeStatus = 'needs_input';
+                report.hardFailures.push('receipt_unknown');
+                delete report.repair;
+            }
+            if (report.repair?.allowed && effects?.effects.some(effect => effect.commitMode !== 'preview' &&
+                !['cancelled', 'compensated'].includes(effect.status))) {
+                delete report.repair;
+                report.taskContract = contract;
+            }
+            const { token: _token, ...decision } = await recoveryService.finishRecovery(executor, run, report, candidate, effects?.effects || []);
+            report.recovery = decision;
+            report.verificationMode = metadata.verificationPolicy.semantic ? 'semantic' : 'programmatic';
+        } else if (executor) {
             const current = await executor.queryOne(`SELECT status, locked_by, realtime_lease_epoch, deleted_at,
                 lock_expires_at > clock_timestamp() AS lease_current FROM agent_runs WHERE id = ? AND user_id = ? FOR UPDATE`, [runId, run.user_id]);
             signal?.throwIfAborted();
@@ -319,21 +373,36 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
                     });
             }
         }
-        if (executor) {
+        if (executor && !report.repair?.allowed) {
             signal?.throwIfAborted();
             const final = buildFinalState(report);
+            require('./agent-runtime/state-machine').assertAgentRunStatusTransition('verifying', final.status);
             const now = getBeijingTimestamp();
+            if (managed) {
+                await require('../repositories/agent-verification-candidates').updateDeliveryModel(executor, runId,
+                    run.chosen_model_id || null, budget?.snapshot?.());
+            }
             const updated = await executor.execute(`UPDATE agent_runs SET status = ?, final_answer = ?, error_message = ?, completed_at = ?,
                 last_heartbeat_at = ?, updated_at = ? WHERE id = ? AND (NOT ?::boolean OR lock_expires_at > clock_timestamp())`,
             [final.status, final.final_answer, final.error_message, final.completed_at || null, now, now, runId, Boolean(run.realtimeLeaseOwner)]);
+            signal?.throwIfAborted();
             if (!updated) throw Object.assign(new Error('任务核验执行权已失效。'), { code: 'AGENT_RUN_LEASE_LOST' });
             return final.status;
         }
         return null;
     };
+    if (metadata?.workspaceTurn) await require('./workspace-project-bindings').requireTarget(user, metadata.workspaceTarget);
     if (beforeFinalize) await beforeFinalize();
+    if (candidate && report.outcomeStatus === 'verified') {
+        const current = await require('./agent-verification-evidence').loadVerificationEvidence(runId, user, evidenceWindow, deps);
+        if (require('./agent-verification-policy').digest(current) !== candidate.evidenceVersion) throw recoveryService.invalid();
+        if (contract.acceptance.artifactRequired) await require('./chat-task-verification').assertArtifactsCurrent(runId, user);
+    }
     const finalizedStatus = buildFinalState ? await transaction(persist) : await persist(null);
-    if (finalizedStatus) report.finalizedStatus = finalizedStatus;
+    if (finalizedStatus) {
+        report.finalizedStatus = finalizedStatus;
+        if (managed && budget) budget.deliveryPersisted = true;
+    }
     if (runId && run?.user_id) {
         try {
             const { recordModelQualityOutcome } = require('./agent-model-quality');
@@ -351,9 +420,11 @@ async function getTaskVerificationForUser(runId, user) {
         SELECT v.id, v.run_id, v.contract, v.outcome_status, v.report, v.created_at, v.updated_at
         FROM agent_verifications v
         JOIN agent_runs r ON r.id = v.run_id
-        WHERE v.run_id = ? AND r.user_id = ? AND r.deleted_at IS NULL
+        WHERE v.run_id = ? AND r.user_id = ? AND v.user_id = r.user_id AND r.deleted_at IS NULL
+          AND (r.metadata->'verificationPolicy' IS NULL OR v.contract->>'revision'=r.metadata->'taskContract'->>'revision')
     `, [runId, user.id]);
     if (!row) return null;
+    await require('./knowledge-run-access').assertRunKnowledgeAccess(runId, user, { fresh: true });
     const parse = value => {
         if (value && typeof value === 'object') return value;
         try { return JSON.parse(String(value || '{}')); } catch (_) { return {}; }

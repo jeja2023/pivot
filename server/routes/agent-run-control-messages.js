@@ -19,12 +19,16 @@ function registerAgentRunControlMessageRoutes(router, { authMiddleware, logActio
     }));
 
     router.post('/agents/runs/:id/control-messages', authMiddleware, asyncHandler(async (req, res) => {
+        const payload = req.body?.payload ?? req.body?.message ?? {};
+        if (payload && typeof payload === 'object' && ['verificationPolicy', 'recovery', 'taskContractPatch', 'knowledgeScope'].some(key => Object.hasOwn(payload, key))) {
+            return res.status(400).json({ error: '请通过任务补充入口调整要求，不能直接改写系统核验记录。' });
+        }
         const message = await sendAgentControlMessage({
             user: req.user,
             fromRunId: req.body?.fromRunId || req.body?.from_run_id || '',
             toRunId: req.params.id,
             type: req.body?.type || req.body?.messageType || req.body?.message_type,
-            payload: req.body?.payload ?? req.body?.message ?? {},
+            payload,
             expiresAt: req.body?.expiresAt || req.body?.expires_at || null,
             idempotencyKey: req.get('Idempotency-Key') || req.body?.idempotencyKey || req.body?.idempotency_key || ''
         });

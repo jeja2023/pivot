@@ -90,6 +90,30 @@
         return ENTRYPOINT_LABEL_MAP[key] || '其他入口';
     }
 
+    function recoveryMetrics(groups, rate, escape) {
+        if (!Array.isArray(groups) || !groups.some(row => row.policy === '1')) return '';
+        const scenes = { chat: '聊天委托', agent: '自主任务', workspace: '代码工作区', workspace_read_only: '只读代码',
+            application: '专业应用', automation: '自动化' };
+        const pair = values => Array.isArray(values) ? values.map(item => Number(item).toFixed(1)).join(' / ') : '—';
+        const rows = groups.map(row => {
+            const label = scenes[row.scene] || '其他';
+            const protocol = ({ json: 'JSON', native: '原生' })[row.protocol] || '未记录';
+            const version = row.policy === 'legacy' ? '历史' : '版本 ' + row.policy;
+            const mode = ({ active: ' · 主动分级', observe: ' · 观察' })[row.routing] || '';
+            const cells = [label + ' · ' + version + mode, row.model_id || '—', protocol, row.complexity === 'unknown' ? '—' : row.complexity,
+                row.tasks, rate(row.completionRate), rate(row.manualHandlingRate), row.approvals, row.business_input, row.service_failures,
+                rate(row.autoRecoveryRate), pair(row.tokens_p50_p95), pair(row.seconds_p50_p95)];
+            return '<tr>' + cells.map(value => '<td>' + escape(String(value ?? '—')) + '</td>').join('') + '</tr>';
+        }).join('');
+        return `<details class="agent-quality-table-section"><summary>任务交付与恢复（${groups.length} 组）</summary>
+            <div class="table-container agent-quality-table-wrap" tabindex="0" aria-label="左右滚动查看任务指标">
+            <table class="data-table compact-table" aria-label="任务交付与恢复"><thead><tr>
+            <th>场景与策略</th><th>模型编号</th><th>协议</th><th>建议等级</th><th>任务数</th><th>完成率</th><th>人工处理率</th>
+            <th>审批</th><th>补充信息</th><th>核验故障</th><th>自动恢复率</th><th>Token 中位数 / P95</th><th>耗时中位数 / P95（秒）</th>
+            </tr></thead><tbody>${rows}</tbody></table></div>
+            <p class="agent-quality-footnote">每个顶层委托只计一次。人工处理原因可能重叠。自动恢复率仅统计发生核验服务故障的任务，缺少样本时显示横线。</p></details>`;
+    }
+
     function render(q, escape, escapeAttr) {
         const rate = value => value === null || value === undefined ? '—' : `${Math.round(Number(value) * 100)}%`;
         const cache = q.promptCache || {};
@@ -110,6 +134,7 @@
             AGENT_NO_PROGRESS: '没有新结果', AGENT_SEGMENT_LIMIT: '单段结束未续跑', AGENT_TIMEOUT: '执行超时', AGENT_FINALIZATION_REQUIRED: '进入预留收尾', AGENT_BUDGET_PERSIST_FAILED: '用量记录失败' };
         const budgetStops = (q.roundBudgetStops || []).map(row => `${stops[row.code] || '其他预算边界'} ${Number(row.samples)} 项（后续完成 ${Number(row.later_completed)} 项）`).join(' · ');
         if (budgetStops) summary += `<p class="agent-quality-note">任务预算停止记录：${escape(budgetStops)}</p>`;
+        summary += recoveryMetrics(q.verification?.groups, rate, escape);
         if (!groups.length) return summary + '<p class="agent-quality-empty-note">暂无工具链路样本。</p>';
         const tableRows = groups.slice(0, 30).map((row, index) => {
             const displayTool = toolLabel(row.tool);

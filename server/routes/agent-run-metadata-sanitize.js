@@ -1,7 +1,8 @@
 'use strict';
 
 const INTERNAL_RUN_METADATA_KEYS = [
-    'workspaceTarget',
+    'workspaceTarget', 'workspaceReadOnly', 'workspaceTurn', 'workspaceReadConsent', 'workspaceProtocolFallback', 'workspaceMaterials',
+    'verificationPolicy', 'verification_policy', 'recovery', 'agentProtocolFallback', 'task_transaction_id', 'task_verification', 'hadBusinessInput', 'taskVerification', 'taskTransactionId', 'taskTransactionStatus',
     'taskDraft',
     'resumedFromRunId',
     'goalKind',

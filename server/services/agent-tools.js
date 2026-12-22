@@ -124,6 +124,7 @@ function getBuiltInToolDefinitions(user) {
             description: '在工作流中调用指定大模型，对上游结果进行分析、改写、抽取或生成内容。',
             input_schema: asJsonSchema({
                 prompt: { type: 'string', description: '用户提示词，支持引用 {{goal}}、{{inputs.*}} 和 {{nodes.*.output}}。' },
+                thinkingEffort: { type: 'string', description: '可选思考程度：off、low、high、xhigh；留空沿用模型默认设置。' },
                 systemPrompt: { type: 'string', description: '可选系统提示词，用于限定角色、边界和输出口径。' },
                 model: { type: 'string', description: '必填模型 ID 或 model_name；工作流运行会从 LLM 节点读取模型。' },
                 maxSteps: { type: 'integer', minimum: 1, maximum: 80, default: 20, description: '本工作流运行允许的最大步骤数。' },
@@ -141,6 +142,7 @@ function getBuiltInToolDefinitions(user) {
                 rows: { description: '待校对记录数组（records 别名）。' },
                 data: { description: '待校对记录数组（records 别名）。' },
                 model: { type: 'string', description: '模型 ID 或 model_name；留空时使用当前任务模型。' },
+                thinkingEffort: { type: 'string', description: '可选思考程度：off、low、high、xhigh；留空沿用模型默认设置。' },
                 idField: { type: 'string', default: 'id', maxLength: 128, description: '记录唯一标识字段。' },
                 titleField: { type: 'string', default: 'title', maxLength: 128, description: '记录标题字段。' },
                 contentField: { type: 'string', default: 'content', maxLength: 128, description: '包含 HTML、富文本或普通正文的字段。' },
@@ -165,6 +167,7 @@ function getBuiltInToolDefinitions(user) {
                 role: { type: 'string', enum: ['researcher', 'analyst', 'reviewer', 'writer', 'custom'], default: 'analyst' },
                 instructions: { type: 'string', description: '角色边界、判断标准和禁止事项。' },
                 model: { type: 'string', description: '模型 ID 或 model_name。' },
+                thinkingEffort: { type: 'string', description: '可选思考程度：off、low、high、xhigh；留空沿用模型默认设置。' },
                 temperature: { type: 'number', minimum: 0, maximum: 2, default: 0.2 },
                 maxTokens: { type: 'integer', minimum: 1, maximum: 32768, default: 1200 },
                 responseFormat: { type: 'string', enum: ['markdown', 'text', 'json'], default: 'markdown' },
@@ -712,7 +715,7 @@ function validateStructuredOutput(content, schema = {}) {
     return { value: parsed, issues };
 }
 
-async function requestStructuredOutput({ modelCfg, messages, user, temperature, maxTokens, schema, schemaName, signal, usageRef, budget, requestModel }) {
+async function requestStructuredOutput({ modelCfg, messages, user, temperature, maxTokens, schema, schemaName, signal, usageRef, budget, requestModel, thinkingEffort }) {
     const responseFormat = schemaHasRules(schema)
         ? {
             type: 'json_schema',
@@ -728,6 +731,7 @@ async function requestStructuredOutput({ modelCfg, messages, user, temperature, 
         temperature,
         maxTokens,
         signal,
+        ...(thinkingEffort ? { thinkingEffort } : {}),
         usageRef,
         ...(responseFormat ? { responseFormat } : {})
     });
@@ -754,6 +758,8 @@ async function executeAgentLlmNode(input = {}, user, context = {}) {
         { role: 'user', content: prompt }
     ];
     const temperature = Math.max(0, Math.min(Number(input.temperature ?? 0.2), 2));
+    const rawEffort = String(input.thinkingEffort || input.thinking_effort || '').trim().toLowerCase();
+    const thinkingEffort = ['off', 'low', 'high', 'xhigh'].includes(rawEffort) ? rawEffort : '';
     const maxTokens = resolveWorkflowMaxTokens(input, modelCfg);
     const fitted = fitMessagesToContextBudget(messages, modelCfg, { maxOutputTokens: maxTokens });
     const modelMessages = fitted.messages;
@@ -765,7 +771,7 @@ async function executeAgentLlmNode(input = {}, user, context = {}) {
             (options.responseFormat ? require('./context-budget').estimateContentTokens(JSON.stringify(options.responseFormat)) : 0);
         const admission = await budget?.reserveModelRequest?.(inputTokens, options.maxTokens, options.signal);
         try {
-            const answer = await callModelText(modelCfg, fit, { ...options, user, source, taskId: context.run?.id || context.runId, maxTokens: admission?.maxTokens ?? options.maxTokens });
+            const answer = await callModelText(modelCfg, fit, { ...options, user, source, taskId: context.run?.id || context.runId, maxTokens: admission?.maxTokens ?? options.maxTokens, ...(thinkingEffort ? { thinkingEffort } : {}) });
             await recordAgentModelUsage(user, modelCfg, fit, answer, source, context.run?.id || context.runId || '', { usageRef: options.usageRef, budget });
             if (context.node?.optionalCommentary && (options.usageRef?.truncated || !String(answer ?? '').trim())) {
                 throw Object.assign(new Error('简评为空或超过输出上限，请调整模型后重试。'), { code: 'AGENT_COMMENT_INCOMPLETE' });

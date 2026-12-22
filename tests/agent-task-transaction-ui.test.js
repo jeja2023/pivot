@@ -88,3 +88,19 @@ test('核验暂不可用不显示关键条件已核验，具体业务缺口安�
     assert.doesNotMatch(html, /关键条件已核验|<script>/);
 });
 
+
+test('核验操作只按当前服务端动作展示，核验中与未知动作不出现普通续跑', () => {
+    const context = { agentEscape: String, document: { addEventListener: () => {} }, window: { Pivot: { legacy: {} } } };
+    for (const file of ['agent-run-status-views.js', 'agent-run-detail.js']) {
+        vm.runInNewContext(fs.readFileSync(path.resolve(__dirname, '../client/chat', file), 'utf8'), context);
+    }
+    const render = (action, status = 'needs_input') => context.agentRunActionMarkup({ id: 'same', status,
+        recovery: { action, token: 'bound', checkpointId: 'checkpoint' } }, { canCancel: true, isActive: true });
+    assert.match(render('reverify'), /data-verify-token="bound"/);
+    assert.doesNotMatch(render('reverify', 'verifying'), /data-agent-resume/);
+    assert.match(render('select_verifier'), /data-verifier-select/);
+    assert.match(render('review_receipt'), /data-agent-checkpoint-review/);
+    assert.match(render('supplement'), /补充信息/);
+    assert.doesNotMatch(render('unknown'), /data-agent-resume|data-select-verifier/);
+    assert.doesNotMatch(context.renderAgentPendingApproval({ singleUse: true }), /agent-approval-remember-check/);
+});

@@ -140,6 +140,22 @@ test('交付契约归一化两次仍要求所有显式格式，来源文件类�
     assert.deepEqual(normalizeTaskContract(contract).acceptance.requiredFormats, ['pptx', 'pdf']);
 });
 
+test('主动交付路由识别 Word、Excel 和 Markdown，并把执行要求传给两种规划协议', () => {
+    assert.deepEqual(requestedDeliveryFormats('请生成 Word 和 Excel 文件，并输出 Markdown 文件。', { fileAliases: true }), ['docx', 'xlsx', 'md']);
+    assert.deepEqual(requestedDeliveryFormats('生成 Word 文档的摘要，并输出 Markdown 格式的答复。', { fileAliases: true }), []);
+    assert.deepEqual(requestedDeliveryFormats('请生成 Word 和 Excel 文件。'), []);
+    const { executionGuidance, verificationPolicy } = require('../server/services/agent-verification-policy');
+    const metadata = { chatBridge: { application: 'official-writing' },
+        taskContract: normalizeTaskContract({ goal: '生成 Word 文件', acceptance: { requiredFormats: ['docx'] } }, '生成 Word 文件') };
+    metadata.verificationPolicy = verificationPolicy(metadata, 'application', true);
+    assert.equal(metadata.verificationPolicy.routing, 'active');
+    assert.match(executionGuidance(metadata), /docx/);
+    assert.match(executionGuidance(metadata), /执行回执/);
+    const plan = require('../server/services/agent-runtime/planner').buildPlannerMessages('生成 Word 文件', [], [], 'standard',
+        { executionGuidance: executionGuidance(metadata) });
+    assert.ok(plan.some(message => message.content.includes(executionGuidance(metadata))));
+});
+
 test('已提交事务重试使用原回执，完成任务状态且不执行副作用', async () => {
     const f = createChatFixture({ prefix: 'agent_commit_receipt' });
     try {
@@ -308,4 +324,47 @@ test('工作台发送用户看到的审批标识和记住选项', async () => {
     const binding = { inputHash: 'synthetic-hash', key: 'synthetic-key', requestedAt: '2026-11-20 11:00:00' };
     await window.Pivot.legacy.approveAgentRun('synthetic', true, { binding });
     assert.deepEqual(requests, [{ approve: true, rememberForRun: true, ...binding }]);
+});
+
+test('回退分流后旧任务、在途应用、自动化与工作流保持接纳时的版本和审批范围', async t => {
+    const f = createChatFixture({ prefix: 'agent_scene_rollback' });
+    const keys = ['AGENT_VERIFICATION_RECOVERY_USERS','AGENT_VERIFICATION_RECOVERY_SCENES','AGENT_EXECUTION_ROUTING_MODE'];
+    const prior = keys.map(key => process.env[key]);
+    t.after(() => {
+        keys.forEach((key, i) => { if (prior[i] === undefined) delete process.env[key]; else process.env[key] = prior[i]; });
+        f.cleanup();
+    });
+    const create = (metadata = {}, fields = {}) => createRun({ user: f.user, modelId: f.modelId, sessionId: f.sessionId,
+        goal: '对照两份材料', metadata: { autoPersonalSkill: false, ...metadata }, ...fields });
+    process.env.AGENT_VERIFICATION_RECOVERY_USERS = '';
+    const old = await create();
+    process.env.AGENT_VERIFICATION_RECOVERY_USERS = String(f.userId);
+    process.env.AGENT_VERIFICATION_RECOVERY_SCENES = 'agent,chat,application,automation';
+    process.env.AGENT_EXECUTION_ROUTING_MODE = 'active';
+    const app = await create({ chatBridge: { application: 'official-writing' } });
+    const automation = await create({ source: 'schedule' }, { goal: '导出 PDF 和 Word 文件' });
+    const chat = await create({ chatBridge: {} });
+    const workflow = await create({}, { runMode: 'dag', dagSpec: { nodes: [outputNode] } });
+    const pendingApproval = { tool: 'agent.http', key: 'bound', inputHash: 'a'.repeat(64), requestedAt: new Date().toISOString() };
+    await execute("UPDATE agent_runs SET status='approval_required',metadata=metadata || ?::jsonb WHERE id=?", [JSON.stringify({ pendingApproval }), app.id]);
+    process.env.AGENT_EXECUTION_ROUTING_MODE = 'observe';
+    process.env.AGENT_VERIFICATION_RECOVERY_USERS = '';
+    const after = await create({ source: 'schedule' });
+    for (const task of [old, workflow, after]) assert.equal((await row(task.id)).metadata.verificationPolicy, undefined);
+    assert.equal((await row(workflow.id)).run_mode, 'dag');
+    for (const [task, scene, path] of [[app,'application','delivery'], [automation,'automation','delivery'], [chat,'chat','collaboration']]) {
+        const saved = await row(task.id);
+        const policy = saved.metadata.verificationPolicy;
+        assert.equal(policy.scene, scene);
+        assert.equal(policy.routing, 'active');
+        assert.equal(policy.path, path);
+        assert.equal((await getTaskTransactionForUser(saved.metadata.taskTransactionId, f.user)).runId, saved.id);
+        if (task === app) {
+            assert.deepEqual(saved.metadata.pendingApproval, pendingApproval);
+            assert.equal(saved.status, 'approval_required');
+        }
+    }
+    assert.deepEqual((await row(automation.id)).metadata.taskContract.acceptance.requiredFormats.sort(), ['docx', 'pdf']);
+    const groups = (await require('../server/services/agent-quality').getAgentQualityDashboard(f.user)).verification.groups;
+    assert.ok(groups.some(group => group.routing === 'active' && group.scene === 'automation' && group.tasks === 1));
 });

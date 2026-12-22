@@ -317,11 +317,12 @@ async function refreshGraphEntityEvidenceForDocument(docId, deps = {}) {
     const targets = switching
         ? 'SELECT unnest(?::bigint[]) AS entity_id'
         : 'SELECT DISTINCT entity_id FROM knowledge_entity_mentions WHERE doc_id = ?';
+    // 批量写入后统计信息可能低估实体数，物化汇总可避免嵌套循环为每个实体重新聚合。
     const updatedCount = await exec(`
         WITH target_entities AS (
             ${targets}
         ),
-        stats AS (
+        stats AS MATERIALIZED (
             SELECT target.entity_id,
                    COUNT(document.id) AS ev_count,
                    MAX(mention.updated_at) FILTER (WHERE document.id IS NOT NULL) AS last_at

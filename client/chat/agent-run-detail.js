@@ -13,18 +13,22 @@ function agentRunActionMarkup(run = {}, options = {}) {
     const executionControlsAllowed = isActive && !['awaiting_commit', 'verifying', 'needs_input'].includes(run.status);
     if (canCancel && run.status !== 'awaiting_commit') actions.push(`<button type="button" class="btn-danger-outline" data-agent-cancel="${agentEscape(run.id)}">停止任务</button>`);
     if (executionControlsAllowed) actions.push(`<button type="button" class="btn-secondary" data-agent-steer="${agentEscape(run.id)}">调整方向</button>`);
-    if (executionControlsAllowed) actions.push(`<button type="button" class="btn-secondary" data-agent-delegate-batch="${agentEscape(run.id)}">并行委派</button>`);
+    if (executionControlsAllowed && !run.workspaceAction) actions.push(`<button type="button" class="btn-secondary" data-agent-delegate-batch="${agentEscape(run.id)}">并行委派</button>`);
     if (canApprove) actions.push(`<button type="button" class="btn-primary" data-agent-approve="${agentEscape(run.id)}">批准并继续</button>`);
     if (canApprove) actions.push(`<button type="button" class="btn-danger-outline" data-agent-reject="${agentEscape(run.id)}">拒绝工具</button>`);
-    if (!isPreview && run.status === 'needs_input') actions.push(`<button type="button" class="btn-primary" data-agent-resume="${agentEscape(run.id)}">继续任务</button>`);
-    if (canRerun) actions.push(`<button type="button" class="btn-primary" data-agent-rerun="${agentEscape(run.id)}">${run.next_run_goal ? '按新目标运行' : '重新运行'}</button>`);
+    if (!isPreview && run.workspaceAction?.action === 'continue_tree') {
+        actions.push('<button type="button" class="btn-primary" data-open-project>回到原工作树继续</button>');
+    }
+    if (!isPreview && run.recovery) appendAgentRecoveryActions(actions, run);
+    else if (!isPreview && run.status === 'needs_input') actions.push(`<button type="button" class="btn-primary" data-agent-resume="${agentEscape(run.id)}">继续任务</button>`);
+    if (!run.workspaceAction && canRerun && run.recovery?.action !== 'review_receipt') actions.push(`<button type="button" class="btn-primary" data-agent-rerun="${agentEscape(run.id)}">${run.next_run_goal ? '按新目标运行' : '重新运行'}</button>`);
     if (!isPreview && !isActive && (run.final_answer || run.error_message)) {
         actions.push(`<button type="button" class="btn-secondary" data-agent-save-artifact="${agentEscape(run.id)}">保存结果</button>`);
     }
     if (!isPreview && !isActive) actions.push(`<button type="button" class="btn-secondary" data-agent-export-md="${agentEscape(run.id)}">导出结果</button>`);
     if (!isPreview && !isActive) actions.push(`<button type="button" class="btn-secondary" data-agent-export-bundle="${agentEscape(run.id)}" title="一键导出全景审计报告与证据清单">导出完整证据包</button>`);
     const secondary = [];
-    if (canRerun && !run.next_run_goal) {
+    if (!run.workspaceAction && canRerun && run.recovery?.action !== 'review_receipt' && !run.next_run_goal) {
         secondary.push(`<button type="button" class="btn-secondary" data-agent-resume="${agentEscape(run.id)}">${Number(checkpoints.total || 0) ? '从检查点继续' : '从断点继续'}</button>`);
     }
     if (canCreateWorkflowDraft) secondary.push(`<button type="button" class="btn-secondary" data-agent-create-workflow-draft="${agentEscape(run.id)}">转为工作流</button>`);
@@ -119,7 +123,7 @@ document.addEventListener('click', async (event) => {
         if (resumeBtn.closest('#agent-run-detail, #agent-tasks-detail-container')) return;
         const runId = resumeBtn.dataset.agentResume || activeAgentRunId || currentRunDetailRecord?.id;
         if (runId && typeof window.Pivot?.legacy?.resumeAgentRun === 'function') {
-            window.Pivot.legacy.resumeAgentRun(runId);
+            window.Pivot.legacy.resumeAgentRun(runId, resumeBtn.dataset.verifyToken);
             return;
         }
     }
@@ -367,11 +371,13 @@ function bindAgentRunDetailDomEvents(container, run, isPreview, approval) {
     container.querySelectorAll('[data-agent-revoke-approval]').forEach(button => {
         button.addEventListener('click', () => window.Pivot.legacy.revokeAgentApproval(run.id, button.dataset.agentRevokeApproval || ''));
     });
+    container.querySelector('[data-open-project]')?.addEventListener('click', () =>
+        window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'code-workspace', runId: run.id }));
     container.querySelectorAll('[data-agent-rerun]').forEach(btn => {
         btn.addEventListener('click', () => window.Pivot.legacy.rerunAgentRun(btn.dataset.agentRerun || run.id, run.next_run_goal ?? null));
     });
     container.querySelectorAll('[data-agent-resume]').forEach(btn => {
-        btn.addEventListener('click', () => window.Pivot.legacy.resumeAgentRun(btn.dataset.agentResume || run.id));
+        btn.addEventListener('click', () => window.Pivot.legacy.resumeAgentRun(btn.dataset.agentResume || run.id, btn.dataset.verifyToken));
     });
     container.querySelectorAll('[data-agent-steer]').forEach(btn => {
         btn.addEventListener('click', () => window.Pivot.legacy.steerAgentRun(run.id));
@@ -396,6 +402,7 @@ function bindAgentRunDetailDomEvents(container, run, isPreview, approval) {
     container.querySelectorAll('[data-agent-transaction-rollback]').forEach(button => {
         button.addEventListener('click', () => rollbackAgentTaskTransaction(button.dataset.agentTransactionRollback || '', run.id));
     });
+    if (run.recovery) bindAgentRecoveryActions(container, run);
     container.querySelectorAll('[data-agent-effect-resolve-uncertain]').forEach(button => {
         button.addEventListener('click', () => resolveUncertainAgentTaskEffect(button.dataset.agentEffectResolveUncertain || '', run.id));
     });
@@ -477,7 +484,7 @@ async function commitAgentTaskTransaction(transactionId, runId) {
         });
         const payload = await response.json();
         if (!response.ok) throw new Error(payload.error || '提交外部动作失败。');
-        if (typeof showToast === 'function') showToast('外部动作已提交并记录证据。', 'success');
+        if (typeof showToast === 'function') showToast(payload.transaction?.status === 'committed' ? '外部动作已提交并记录证据。' : '已登记投递，正在等待实际回执。', 'success');
         if (typeof loadAgentRuns === 'function') loadAgentRuns(agentRunsPage);
         if (activeAgentRunId === runId) window.Pivot.legacy.openAgentRun(runId, { silent: true });
     } catch (error) {
@@ -502,16 +509,20 @@ async function rollbackAgentTaskTransaction(transactionId, runId) {
     }
 }
 
-async function resolveUncertainAgentTaskEffect(effectId, runId) {
+async function resolveUncertainAgentTaskEffect(effectId, runId, checkpoint = false) {
     if (!effectId) return;
-    const evidence = window.prompt('请填写外部系统状态证据摘要（至少 12 个字符，不含密钥或正文）：', '');
+    const evidence = window.prompt(`操作编号 ${effectId}。请填写外部系统状态证据摘要（至少 12 个字符，不含密钥或正文）：`, '');
     if (evidence === null) return;
     if (evidence.trim().length < 12) return showToast('证据摘要至少需要 12 个字符。', 'error');
-    const committed = window.confirm('外部系统是否已确认执行成功？\n“确定”= 已执行；“取消”= 未执行。');
+    const decision = window.prompt('请输入核对结论“已执行”或“未执行”。无法确认时请取消，系统会保留待核对状态。', '');
+    if (decision === null) return;
+    if (!['已执行', '未执行'].includes(decision.trim())) return showToast('请明确填写已执行或未执行。', 'error');
+    const committed = decision.trim() === '已执行';
     try {
-        const response = await apiFetch(`${API_BASE}/agents/task-effects/${encodeURIComponent(effectId)}/resolve-uncertain`, {
+        const path = checkpoint ? `/runs/${encodeURIComponent(runId)}/review-receipt` : `/task-effects/${encodeURIComponent(effectId)}/resolve-uncertain`;
+        const response = await apiFetch(`${API_BASE}/agents${path}`, {
             method: 'POST', headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ conclusion: committed ? 'committed' : 'not_committed', evidence })
+            body: JSON.stringify({ ...(checkpoint ? { checkpointId: effectId } : {}), conclusion: committed ? 'committed' : 'not_committed', evidence })
         });
         const payload = await response.json().catch(() => ({}));
         if (!response.ok) throw new Error(payload.error || '核对结论保存失败。');
@@ -606,7 +617,7 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
     const browserActionEvidence = Array.isArray(data.browserActionEvidence) ? data.browserActionEvidence : [];
     const browserSessions = Array.isArray(data.browserSessions) ? data.browserSessions : [];
     const canCancel = isAgentRunActive(run.status);
-    const canRerun = !isPreview && !isAgentRunActive(run.status);
+    const canRerun = !run.workspaceAction && !isPreview && !isAgentRunActive(run.status);
     const canRecover = canRerun && !run.next_run_goal && Number(checkpoints.total || 0) > 0;
     const canApprove = !isPreview && run.status === 'approval_required';
     const canCreateWorkflowDraft = !isPreview && run.run_mode !== 'dag';
@@ -629,7 +640,7 @@ window.Pivot.legacy.openAgentRun = async function (runId, options = {}) {
         title.setAttribute('title', displayTitle);
     }
     const runStatus = String(run.status || '').toLowerCase();
-    const statusLabel = agentStatusLabel(runStatus);
+    const statusLabel = run.recovery?.label || agentStatusLabel(runStatus);
     const personalContext = window.Pivot.moduleApi('agent.runPersonalContext');
     const friendlySummary = [agentRunFriendlySummary(run, progress), personalContext.skillMatchText(run)].filter(Boolean).join(' ');
     const durationLabel = agentRunDurationLabel(progress.totalDurationMs);

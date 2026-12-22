@@ -564,7 +564,7 @@ async function openAppsWorkbench(options = {}) {
     } else if (targetApp === 'modeling-3d') {
         const isCurrent = () => navigationSequence === appsWorkbenchNavigationSequence;
         try {
-            await window.Pivot.moduleApi('workspaces.apps').showModeling3dAppFromRegistry(isCurrent);
+            await window.Pivot.moduleApi('workspaces.apps').showModeling3dAppFromRegistry(isCurrent, options);
         } catch (error) {
             if (isCurrent()) {
                 showAppsHome();

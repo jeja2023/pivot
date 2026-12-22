@@ -16,9 +16,19 @@ function findTool(toolList = [], name = '') {
     return (toolList || []).find(item => String(item?.name || item?.fullName || '') === String(name || '')) || null;
 }
 
-async function resolveProgressiveExecution({ toolName, input = {}, user, toolList = [], state = null, run = null } = {}) {
+async function resolveProgressiveExecution({ toolName, input = {}, user, toolList = [], state = null, run = null, modelCfg, normalize = require('./agent-policy').normalizeToolInput } = {}) {
     if (run) await require('./agent-tool-discovery-scope').refreshDiscoveryScope(run, user);
     const name = String(toolName || '').trim();
+    const normalizedInput = modelCfg ? normalize(name, input, { ...run, model_id: run?.model_id ?? modelCfg.id,
+        chosen_model_id: run?.chosen_model_id ?? modelCfg.id }) : input;
+    const resolved = await resolveToolReference(name, normalizedInput, user, toolList, state, run);
+    if (resolved.approvalToolName === 'mcp.0.workspace.patch' && require('./agent-runtime/metadata').getRunMetadata(run).workspaceTurn) {
+        require('./workspace-turn-policy').preflightPatch(resolved.approvalInput);
+    }
+    return { ...resolved, normalizedInput };
+}
+
+async function resolveToolReference(name, input, user, toolList, state, run) {
     const selectedTool = findTool(toolList, name);
     if (!selectedTool) throw progressiveExecutionError(`工具不可用或无权访问：${name || '-'}`, 'TOOL_NOT_AVAILABLE');
     if (name !== 'tools.execute') return { selectedTool, approvalTool: selectedTool, approvalToolName: name, approvalInput: input };

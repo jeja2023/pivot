@@ -342,7 +342,7 @@
         entry.inFlight = (async () => {
             try {
                 const params = new URLSearchParams({ limit: '40' });
-                if (!reset && entry.state.after !== undefined) params.set('after', String(entry.state.after));
+                if ((!reset || entry.state.run.workspaceMode) && entry.state.after !== undefined) params.set('after', String(entry.state.after));
                 const response = await apiFetch(`${API_BASE}/agents/runs/${encodeURIComponent(entry.runId)}/chat-feed?${params}`, { signal: fetchController.signal });
                 if (!isFreshRequest()) return;
                 if ([403, 404].includes(response.status)) {
@@ -641,5 +641,6 @@
     }
 
     window.Pivot.exposeModule('chat.tasks', { attach, refresh, loadOlder, replaceRun, applyControlResult,
+        refreshRun(id) { const entry = entries.get(id); if (entry && current(entry)) return refresh(entry); },
         activeSummary, activeControlTarget, activeStoppableEntry, stopActive, renderEntry: render, detachAll, handleStreaming, subscribe });
 })();

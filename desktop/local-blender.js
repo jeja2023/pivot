@@ -32,7 +32,7 @@ async function chooseBlender(choose, confirm) {
     const identity = executable(file);
     if (!await confirm('允许使用此 Blender 程序？', file + '\n仅运行 Pivot 内置的场景摘要、参数建模、渲染及导出操作。请确认程序来源可信。')) return null;
     return {
-        executable: file, identity, adapterVersion: 2, activationId: crypto.randomBytes(16).toString('hex'),
+        executable: file, identity, adapterVersion: 2, booleanVersion: 1, activationId: crypto.randomBytes(16).toString('hex'),
         label: 'Blender', grantedAt: new Date().toISOString()
     };
 }
@@ -65,11 +65,11 @@ function runBackground(file, directory, signal) {
 }
 
 async function runBlender({ toolName, input, grant, choose, confirm, check, signal, tempRoot, onOutput }) {
-    const { activationId, adapterVersion, sessionOwner, runId, ...parameters } = input;
+    const { activationId, adapterVersion, booleanVersion, sessionOwner, runId, ...parameters } = input;
     if (!sessionOwner || !runId || !blenderGrant(grant) || activationId !== grant.activationId || adapterVersion !== grant.adapterVersion) {
         throw new Error('Blender 授权已变更，请重新确认。');
     }
-    normalizeBlenderTask(toolName, parameters, grant);
+    normalizeBlenderTask(toolName, parameters, { ...grant, booleanVersion: grant.booleanVersion === 1 ? booleanVersion : undefined });
     const action = toolName.slice(8);
     const inspect = action === 'inspect';
     const useSource = inspect || action === 'revise';
@@ -89,7 +89,7 @@ async function runBlender({ toolName, input, grant, choose, confirm, check, sign
     const detail = [selected, ...Object.entries(parameters).map(([key, value]) => {
         const label = { shape: '形状', dimensions: '尺寸', color: '颜色', roughness: '粗糙度', metallic: '金属度',
             location: '位置', rotation: '旋转角度', parts: '附加物体', view: '视角', lighting: '灯光', format: '格式',
-            objectName: '网格', sourceDigest: '原场景摘要' }[key];
+            cutters: '圆柱布尔工具', objectName: '网格', sourceDigest: '原场景摘要' }[key];
         return label + '　' + JSON.stringify(value);
     })].filter(Boolean).join('\n');
     if (!await confirm(title, detail)) throw new Error('已取消 Blender 操作。');
@@ -131,7 +131,7 @@ async function runBlender({ toolName, input, grant, choose, confirm, check, sign
             source: await fs.promises.readFile(content), maxBytes: 64 * 1024 * 1024 });
         const { format: _format, lighting: _lighting, view: _view, ...recipe } = parameters;
         const digest = crypto.createHash('sha256').update(JSON.stringify(recipe, [...new Set([...Object.keys(recipe),
-            'shape', 'dimensions', 'rotation', 'location', 'color', 'roughness', 'metallic'])].sort())).digest('hex');
+            'shape', 'dimensions', 'rotation', 'location', 'color', 'roughness', 'metallic', 'cutters', 'operation', 'diameter', 'x', 'y'])].sort())).digest('hex');
         return { ...result, modelParameterDigest: digest, output };
     } finally {
         await clearTemporaryDirectory(directory).catch(() => console.warn('本机建模临时目录将在下次启动时重新清理。'));

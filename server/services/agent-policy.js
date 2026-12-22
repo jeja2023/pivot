@@ -69,6 +69,10 @@ function normalizeModelReference(value) {
 function normalizeToolInput(toolName, input = {}, run = {}) {
     const source = input && typeof input === 'object' && !Array.isArray(input) ? require('./tool-reference-input').normalizeDiscoveryInput(toolName, input) : {};
     const normalized = { ...source };
+    const metadata = parseRunMetadata(run.metadata);
+    if (metadata.workspaceTurn && /^mcp\.0\.workspace\./.test(toolName) && !normalized.deviceId && !normalized.device_id) {
+        normalized.deviceId = metadata.workspaceTarget?.deviceId;
+    }
     // `queryBuilder` is editor-only state emitted by the visual SQL workflow
     // form.  It must remain in the persisted DAG for subsequent editing, but
     // must never cross the tool boundary: db.run_readonly_query only accepts
@@ -220,6 +224,23 @@ function evaluateToolPolicy({ run = {}, tool: rawTool = {}, input = {}, user = n
     // 任务级 allowlist 保持「未设置表示不额外收窄」语义，与 Skill 级默认拒绝语义相互独立。
     if (!discoveryControl && allowlist.length && !toolMatchesAllowlist(tool, allowlist, input, inspectOnly)) deny('task_tool_allowlist', '工具不在任务允许列表中。');
     const conversationMetadata = parseRunMetadata(run.metadata);
+    if (conversationMetadata.workspaceTurn && (!tool.localWorkspaceConnector ||
+        !require('./workspace-turn-policy').permitted(conversationMetadata, tool.name, input, inspectOnly))) {
+        deny('workspace_turn_scope', '本轮未授权该操作、设备或工作树，请核对项目模式。');
+    }
+    if (conversationMetadata.workspaceReadOnly === true && !discoveryControl &&
+        (!tool.name.startsWith('mcp.0.workspace.') || !require('./local-workspace-connector-tools').isLocalWorkspaceConnectorTool(tool.name.slice(6))
+            || require('./local-workspace-connector-tools').requiresWorkspaceGrant(tool.name))) {
+        deny('workspace_read_only', '仅允许查看本次授权的项目，不允许修改、执行命令或发布。');
+    }
+    const repair = conversationMetadata.recovery;
+    if (repair?.version === 1 && repair.phase === 'repair' && repair.reason === 'artifact_format_missing' && !discoveryControl) {
+        const outputFormat = String(input.format || (tool.name === 'presentation.export' ? 'pptx' : '')).toLowerCase();
+        const exportTool = ['artifact.render', 'presentation.export', 'diagram.render_svg'].includes(tool.name);
+        if (exportTool ? (!inspectOnly && !repair.missingFormats?.includes(outputFormat)) : (tool.side_effect || !tool.idempotent)) {
+            deny('delivery_format_only', '仅允许补导缺少的文件格式，请复用已有成果。');
+        }
+    }
     const browserOrigin = conversationMetadata.taskDraft?.browserOrigin;
     if (!inspectOnly && browserOrigin && /^mcp\.0\.browser\./.test(tool.name)) {
         let origin;
@@ -280,6 +301,9 @@ function evaluateToolPolicy({ run = {}, tool: rawTool = {}, input = {}, user = n
     const risk = tool.risk_level;
     const approvalPolicy = String(run.approval_policy || run.approvalPolicy || 'safe_mcp_auto');
     const approvalRequired = tool.approval_required
+        || (conversationMetadata.workspaceTurn && require('./local-workspace-connector-tools').requiresWorkspaceGrant(tool.name))
+        || (conversationMetadata.verificationPolicy?.version === 1 && !discoveryControl &&
+            require('./agent-verification-policy').operationLevel(tool, input) === 'L4')
         || (tool.source === 'mcp' && (approvalPolicy === 'approve_all_mcp' || risk >= 4));
     if (approvalRequired && allowApproval !== true) {
         return {

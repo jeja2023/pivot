@@ -130,8 +130,108 @@ test('本机任务从审批绑定经签名设备、服务端复核、真实网�
             parts: [{ shape: 'cube', dimensions: [2, 2, 1], location: [0, 0, -1] }] });
         assert.equal(model.objectCount, 2);
         assert.equal(model.output.digest, outputs[1].digest);
+        await testBlenderChat(user, controller, outputs);
     }
     await execute("UPDATE agent_runs SET status = 'succeeded' WHERE id = ?", [run.id]);
     await controller.runOnce();
     assert.deepEqual(manager.sessionList(), []);
 });
+
+async function testBlenderChat(user, controller, outputs) {
+    const { startChatRouteServer, startFakeUpstream, postChat } = require('./security-chat/chat-route-harness');
+    const { runs } = require('../server/services/agent-runtime');
+    const parameters = { shape: 'cube', dimensions: [2, 3, 4], color: [0, 0, 1] };
+    const upstream = await startFakeUpstream({ replyChunks: [JSON.stringify(parameters)] });
+    process.env.ALLOW_SENSITIVE_OUTBOUND_URLS = 'true';
+    const sessionId = crypto.randomUUID();
+    await execute("INSERT INTO sessions(id,user_id,title) VALUES (?,?,'本机建模验证')", [sessionId, user.id]);
+    const model = await queryOne("INSERT INTO models(user_id,name,url,model_name,status) VALUES (?,'建模参数验证',?,'blender-test','active') RETURNING id", [user.id, upstream.url]);
+    const server = await startChatRouteServer({ fixture: { user }, agentExecutionEnabled: true, autoExecutionEnabled: false });
+    const request = { sessionId, modelId: model.id, autoRouteEnabled: false, clientRequestId: crypto.randomUUID(),
+        content: '/task @blender 生成尺寸为 2、3、4 的蓝色长方体，并导出 GLB' };
+    async function waitFor(runId, target, consume = false) {
+        let row;
+        for (let attempt = 0; attempt < 200; attempt++) {
+            row = await queryOne('SELECT status,error_message,metadata,final_answer FROM agent_runs WHERE id = ?', [runId]);
+            if (row.status === target) return row;
+            if (['error', 'failed', 'needs_input', 'cancelled'].includes(row.status)) break;
+            if (consume) await controller.runOnce();
+            await delay(100);
+        }
+        assert.fail('Blender 未进入 ' + target + '，实际为 ' + row.status + '，' + row.error_message);
+    }
+    try {
+        const before = outputs.length;
+        const response = await postChat(server.port, request);
+        const event = response.findByType('agent_handoff');
+        assert.equal(event?.executionReason, 'explicit_blender', JSON.stringify(response.events));
+        const pending = await waitFor(event.runId, 'approval_required');
+        assert.equal(pending.metadata.taskDraft, undefined);
+        assert.deepEqual(pending.metadata.chatBridge.mcpToolAllowlist, ['mcp.0.blender.export']);
+        const approval = pending.metadata.pendingApproval;
+        assert.deepEqual(approval.input, { ...parameters, format: 'glb', deviceId: approval.input.deviceId });
+        assert.equal((await postChat(server.port, request)).findByType('agent_handoff')?.runId, event.runId);
+        assert.equal(outputs.length, before);
+        await runs.approveAgentTool(event.runId, user, true, approval);
+        const completed = await waitFor(event.runId, 'completed', true);
+        const studio = require('../server/services/modeling-3d');
+        const scene = await studio.readScene(user, event.runId);
+        assert.deepEqual(scene, { parameters, sessionId });
+        await assert.rejects(studio.readScene({ id: user.id + 10000 }, event.runId), { status: 404 });
+        const feed = await require('../server/services/chat-task-feed').getChatTaskFeed(event.runId, user);
+        assert.equal(feed.run.modelingScene, true);
+        assert.match(completed.final_answer, /Pivot-cube.*\.glb/);
+        assert.equal(completed.metadata.taskVerification.semanticVerification.verifier, 'blender_receipts');
+        assert.equal(outputs.length, before + 1);
+        const file = fs.readFileSync(outputs.at(-1).targetPath);
+        assert.equal(file.toString('ascii', 0, 4), 'glTF');
+        const gltf = JSON.parse(file.subarray(20, 20 + file.readUInt32LE(12)).toString('utf8'));
+        assert.deepEqual(gltf.materials[0].pbrMetallicRoughness.baseColorFactor, [0, 0, 1, 1]);
+        // Blender 导出的 glTF 使用 Y 轴向上，对应原场景的 X、Z、Y 尺寸。
+        const bounds = gltf.accessors[gltf.meshes[0].primitives[0].attributes.POSITION];
+        const scale = gltf.nodes.find(node => node.mesh === 0).scale || [1, 1, 1];
+        assert.deepEqual(bounds.max.map((value, axis) => (value - bounds.min[axis]) * scale[axis]), [2, 4, 3]);
+        const next = await postChat(server.port, { ...request, clientRequestId: crypto.randomUUID(), blenderMode: true, content: '再导出 GLB、STL' });
+        const id = next.findByType('agent_handoff').runId;
+        const second = await waitFor(id, 'approval_required');
+        assert.equal(second.metadata.chatBridge.previousModelId, event.runId);
+        assert.equal(second.metadata.chatBridge.reuseParameters, true);
+        assert.deepEqual(second.metadata.pendingApproval.input, approval.input);
+        await runs.approveAgentTool(id, user, true, second.metadata.pendingApproval);
+        const last = await waitFor(id, 'approval_required', true);
+        assert.equal(last.metadata.pendingApproval.input.format, 'stl');
+        assert.deepEqual(last.metadata.pendingApproval.input.dimensions, parameters.dimensions);
+        await runs.approveAgentTool(id, user, false, last.metadata.pendingApproval);
+        await waitFor(id, 'cancelled');
+        assert.equal(outputs.length, before + 2);
+        const part = { ...scene.parameters, metallic: 0.85, cutters: [{ operation: 'subtract', diameter: 0.4 }] };
+        const workspace = await postChat(server.port, { ...request, clientRequestId: crypto.randomUUID(), blenderMode: true,
+            content: '三维建模 · 输出 GLB', modelingScene: { parameters: part, output: 'glb', selected: 0 } });
+        const runId = workspace.findByType('agent_handoff')?.runId;
+        assert.ok(runId, JSON.stringify(workspace.events));
+        const job = await waitFor(runId, 'approval_required');
+        assert.deepEqual(job.metadata.pendingApproval.input, { ...part, deviceId: approval.input.deviceId, format: 'glb' });
+        await runs.approveAgentTool(runId, user, true, job.metadata.pendingApproval);
+        await waitFor(runId, 'completed', true);
+        assert.deepEqual((await studio.readScene(user, runId)).parameters, part);
+        assert.equal(outputs.length, before + 3);
+        const binary = fs.readFileSync(outputs.at(-1).targetPath);
+        const edited = JSON.parse(binary.subarray(20, 20 + binary.readUInt32LE(12)).toString('utf8'));
+        assert.ok(edited.accessors[edited.meshes[0].primitives[0].indices].count > 36);
+        for (const primitive of edited.meshes[0].primitives) {
+            const pbr = edited.materials[primitive.material].pbrMetallicRoughness;
+            assert.deepEqual(pbr.baseColorFactor, [0, 0, 1, 1]);
+            assert.ok(Math.abs(pbr.metallicFactor - 0.85) < 0.0001);
+        }
+    } finally {
+        await server.close();
+        await upstream.close();
+        await execute('DELETE FROM agent_runs WHERE session_id = ?', [sessionId]);
+        await execute('DELETE FROM memory_extraction_jobs WHERE session_id = ?', [sessionId]);
+        await execute('DELETE FROM memory_source_evidence WHERE session_id = ?', [sessionId]);
+        await execute('DELETE FROM memories WHERE source_session_id = ?', [sessionId]);
+        await execute('DELETE FROM messages WHERE session_id = ?', [sessionId]);
+        await execute('DELETE FROM sessions WHERE id = ?', [sessionId]);
+        await execute('DELETE FROM models WHERE id = ?', [model.id]);
+    }
+}

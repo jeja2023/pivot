@@ -33,7 +33,7 @@ function registerAppAvailabilityRoutes(router, { authMiddleware, logAction }) {
     router.post('/apps/code-workspace/projects/:projectId/actions', authMiddleware, asyncHandler(async (req, res) => {
         const { action, runId, state } = req.body || {};
         if (!/^[a-f0-9]{32}$/.test(req.params.projectId) || typeof runId !== 'string' || !/^[\w-]{1,128}$/.test(runId)
-            || !['commit', 'sync', 'push', 'create', 'update', 'close', 'mergeRemote', 'merge', 'cleanup', 'abort', 'resolve'].includes(action)
+            || !['authorize', 'revoke', 'undo', 'cancelUndo', 'copy', 'commit', 'sync', 'push', 'create', 'update', 'close', 'mergeRemote', 'merge', 'cleanup', 'abort', 'resolve'].includes(action)
             || !['confirmed', 'completed', 'uncertain'].includes(state)) return res.status(400).json({ error: '请核对交付操作和任务。' });
         await getWorkspaceProjectDashboard(req.user, req.params.projectId, { runId });
         logAction(req, '本机代码交付', '桌面报告 ' + action + ' / ' + state, {

@@ -49,6 +49,8 @@ async function beginChatTurn({ req, res, state, modelCfg, writeSse, onStopReques
         ...(state.replyTarget ? { replaceReplyId: Number(state.replyTarget.id) } : {}),
         ...(state.candidateReply ? { candidateReply: true } : {}),
         ...(state.editMessageId ? { editMessageId: state.editMessageId } : {}),
+        ...(state.blenderMode ? { blenderMode: true } : {}),
+        ...(state.modelingScene ? { modelingScene: state.modelingScene } : {}),
         content: state.modelContent, modelId: modelCfg.id, mode: state.chatMode, ragScope: state.ragScope, routeOverrides: state.routeOverrides, mcpToolAllowlist: state.mcpToolAllowlist, ragEnabled: state.ragEnabled, mcpEnabled: state.mcpEnabled
     })).digest('hex');
     const turn = await repository.claimTurn({

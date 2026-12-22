@@ -66,6 +66,11 @@ async function finishCapabilityFallback({ run, runId = run.id, user, modelCfg, o
     const prefix = mode === 'model_answer' ? '本次有工具调用未完成，以下先基于模型知识回答。'
         : mode === 'text_draft' ? '工具暂不可用，以下为文本草稿，尚未生成要求的文件。' : '本次只依据已取得的资料，所需工具未全部完成。';
     answer = `${prefix}\n\n${answer}`;
+    if (metadata.verificationPolicy && deps.onVerificationFinalized) {
+        await require('./agent-runtime/run-delivery').finishLimitedDelivery({ run, user, observations, answer,
+            signal, budget, warning: '所需工具未完成，已有进度已保留。', limitedReason: current ? 'capability_unavailable' : 'source_revoked' }, deps);
+        return true;
+    }
     let verification;
     if (deps.verifyAgentOutcome) {
         try {

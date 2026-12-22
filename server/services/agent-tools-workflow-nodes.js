@@ -499,7 +499,7 @@ async function executeWorkflowNotify(input = {}, user = null, context = {}) {
     if (!body) throw new Error('通知节点消息内容不能为空。');
     if (!user?.id) throw new Error('通知节点需要有效的运行用户。');
     const { enqueueChannelDelivery } = require('./agent-channel-adapters');
-    const idempotencyKey = String(input.idempotencyKey || input.idempotency_key || `${context.run?.id || context.runId || 'workflow'}:${context.node?.id || 'notify'}`).slice(0, 255);
+    const idempotencyKey = context.taskEffectId ? 'effect:' + context.taskEffectId : String(input.idempotencyKey || input.idempotency_key || `${context.run?.id || context.runId || 'workflow'}:${context.node?.id || 'notify'}`).slice(0, 255);
     const delivery = await enqueueChannelDelivery(user, {
         bindingId,
         platform: '',
@@ -509,10 +509,11 @@ async function executeWorkflowNotify(input = {}, user = null, context = {}) {
         body,
         idempotencyKey,
         interaction: {
+            ...(context.taskEffectId ? { taskEffectId: context.taskEffectId, bindingVersion: context.bindingVersion } : {}),
             format: String(input.format || 'text').toLowerCase() === 'markdown' ? 'markdown' : 'text',
             ...(input.analysisRunId ? { analysisSource: { runId: input.analysisRunId, recipientUserIds: input.analysisRecipientUserIds } } : {})
         }
-    });
+    }, context.deliveryExecutor);
     if (!delivery) throw new Error('通知渠道不存在、未启用或当前用户无权使用。');
     return {
         queued: true,

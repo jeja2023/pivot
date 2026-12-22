@@ -32,7 +32,14 @@ function workspaceInterrupted(error) {
 
 async function requireTarget(user, target) {
     const current = await activeTarget(user, target.projectId, target.deviceId);
-    if (!targetKey(target) || targetKey(current) !== targetKey(target)) throw changed();
+    if (!targetKey(target) || targetKey(current) !== targetKey(target)
+        || target.turnVersion === 1 && target.activationId !== current.activationId) throw changed();
+    if (target.turnVersion === 1) {
+        if (!require('./chat-route-config').getChatExecutionPolicy().agentExecutionEnabled) {
+            throw workspaceError('自动化执行已停用，请联系管理员。', 'APP_DISABLED', 403);
+        }
+        current.turnVersion = 1;
+    }
     return current;
 }
 

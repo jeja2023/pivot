@@ -394,6 +394,18 @@ async function insertStep(runId, stepIndex, data = {}) {
     }
 }
 
+async function onVerificationFinalized(run, status, recovery) {
+    try { await publishAgentRunEvent(run.id, 'updated'); }
+    catch (error) { logger.warn({ runId: run.id, code: error.code }, '任务核验状态通知失败'); }
+    try { await recordAgentEvent({ runId: run.id, userId: run.user_id,
+        type: TERMINAL_STATUSES.has(status) ? 'run.completed' : status === 'awaiting_commit' ? 'run.paused' : 'run.status_changed',
+        payload: { from: 'verifying', to: status, ...(recovery ? { reason: recovery.reason, action: recovery.action,
+            scene: recovery.scene, protocol: recovery.protocol, revision: recovery.revision, attempts: recovery.attempts,
+            durationMs: recovery.history?.at(-1)?.durationMs, tokens: recovery.history?.at(-1)?.tokens } : {}) }, eventKey: 'verification-finished:' + crypto.randomUUID() }); }
+    catch (error) { logger.warn({ runId: run.id, code: error.code }, '任务核验状态事件写入失败'); }
+    await runState.finalizeTerminalRun(run.id, status);
+}
+
 function getAgentRuntimeDeps(signal = null, taskBudget = null) {
     const effectiveTaskBudget = taskBudget || taskBudgetsBySignal.get(signal) || null;
     return {
@@ -428,15 +440,10 @@ function getAgentRuntimeDeps(signal = null, taskBudget = null) {
         recordAgentEvent,
         recordAgentEventBatch,
         verifyAgentOutcome: options => verifyAndRecordTaskOutcome({ ...options, setRunMetadata }),
-        onDagVerificationFinalized: async (run, status) => {
-            try { await publishAgentRunEvent(run.id, 'updated'); }
-            catch (error) { logger.warn({ runId: run.id, code: error.code }, '工作流核验状态通知失败'); }
-            try { await recordAgentEvent({ runId: run.id, userId: run.user_id,
-                type: TERMINAL_STATUSES.has(status) ? 'run.completed' : status === 'awaiting_commit' ? 'run.paused' : 'run.status_changed',
-                payload: { from: 'verifying', to: status }, eventKey: 'verification-finished:' + crypto.randomUUID() }); }
-            catch (error) { logger.warn({ runId: run.id, code: error.code }, '工作流核验状态事件写入失败'); }
-            await runState.finalizeTerminalRun(run.id, status);
-        },
+        onDagVerificationFinalized: onVerificationFinalized,
+        onVerificationFinalized,
+        getRunForUser,
+        assertRunUserActive,
         pollAgentControlMessages: async (runId, user, options) => {
             // 进程在 apply 后、ack 前崩溃时，先补发 ACK；状态已是 applied 的消息
             // 不会再次进入 claim/apply，从而保持恰好一次的业务应用语义。
@@ -486,6 +493,8 @@ async function ensureTaskTransactionExecuting(run, user, taskContract = null) {
 }
 
 const { runAgent } = createAgentRunner({
+    onVerificationFinalized,
+    publishAgentRunEvent,
     startClaimedRun: runState.startClaimedRun,
     finalizeTerminalRun: async (runId, status) => {
         try { await publishAgentRunEvent(runId, 'updated'); }
@@ -600,7 +609,7 @@ async function recoverAgentRuns() {
     const now = getBeijingTimestamp();
     const cutoff = getBeijingTimestamp(new Date(Date.now() - (AGENT_STALE_RUNNING_MINUTES * 60 * 1000)));
     const staleRunning = await query(`
-        SELECT id, status FROM agent_runs
+        SELECT id, user_id, status FROM agent_runs
         WHERE status IN (${EXECUTION_LEASE_STATUSES.map(() => '?').join(', ')})
           AND deleted_at IS NULL
           AND (last_heartbeat_at IS NULL OR last_heartbeat_at < ?)
@@ -616,6 +625,13 @@ async function recoverAgentRuns() {
         // 否则幂等兄弟节点会掩盖仍需重新审批的非幂等节点。
         const pending = pendingCheckpoints.find(checkpoint => !Boolean(checkpoint.idempotent)) || pendingCheckpoints[0] || null;
         const runMetadataRow = await queryOne('SELECT metadata FROM agent_runs WHERE id = ?', [run.id]);
+        const recoveryMetadata = getRunMetadata(runMetadataRow || {});
+        if ((recoveryMetadata.verificationPolicy || recoveryMetadata.recovery) &&
+            await require('../agent-verification-recovery').suspendRecovery(run, null, { staleBefore: cutoff })) {
+            activeRunControllers.get(run.id)?.abort(Object.assign(new Error('执行已中断，等待核对。'), { code: 'AGENT_RUN_PAUSED' }));
+            await publishAgentRunEvent(run.id, 'updated');
+            continue;
+        }
         const safeResume = pendingCheckpoints.length > 0 && !pendingCheckpoints.some(checkpoint => !Boolean(checkpoint.idempotent));
         const targetStatus = run.status === 'verifying' ? 'error' : pending && !safeResume ? 'approval_required' : safeResume ? 'queued' : 'error';
         const recoveryFields = {
@@ -747,6 +763,7 @@ const createAgentRun = createAgentRunFactory({
 configureAgentChannelGateway({ createAgentRun });
 
 const lifecycle = createRunLifecycle({
+    enqueueAgentRun,
     activeRunControllers,
     ACTIVE_STATUSES,
     buildAgentResumeContext,
@@ -807,6 +824,7 @@ async function assertRunCanContinue(runId) {
 }
 
 async function recoverCommittedTaskRuns() {
+    await require('../agent-delivery-receipts').reconcileNotificationReceipts({ getRunUser, publishAgentRunEvent, logger });
     const pending = await query(`SELECT r.id, t.id AS transaction_id, t.committed_at FROM agent_runs r
         JOIN agent_task_transactions t ON t.run_id = r.id AND t.user_id = r.user_id AND t.id::text = COALESCE(r.metadata->>'taskTransactionId', r.metadata->>'task_transaction_id')
         WHERE r.status = 'awaiting_commit' AND r.deleted_at IS NULL AND t.status = 'committed' ORDER BY t.committed_at LIMIT 100`);
@@ -830,6 +848,7 @@ async function finalizeCommittedTaskTransactionRun(runId, user, transaction) {
     if (primaryTransaction && primaryTransaction !== transaction.id) {
         throw Object.assign(new Error('提交回执与当前任务事务不一致。'), { status: 409, code: 'AGENT_TASK_TRANSACTION_MISMATCH' });
     }
+    if (metadata.verificationPolicy) await require('../agent-verification-recovery').assertDeliveryCurrent(run, user);
     const updated = await updateRunCas(run.id, ['awaiting_commit'], {
         status: 'completed', error_message: '', completed_at: getBeijingTimestamp(), updated_at: getBeijingTimestamp(),
         metadata: JSON.stringify({ taskTransactionId: transaction.id, taskTransactionStatus: transaction.status,

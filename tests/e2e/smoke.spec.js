@@ -20,21 +20,45 @@ if (process.env.PIVOT_E2E_DEBUG === 'true') {
 async function ensureBrowserSession(page) {
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     const app = page.locator('#app');
-    try {
-        await expect(app).toBeVisible({ timeout: 8_000 });
-        return;
-    } catch (_) {
-        // Cookie 登录失败或未完成时，回退到真实登录表单。
-    }
-    await expect(page.locator('#username')).toBeVisible({ timeout: 8_000 });
-    if (await page.locator('#username').isVisible()) {
-        await page.locator('#username').fill('admin');
-        await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
-        await page.locator('#auth-submit').click();
-    }
+    // 首屏表单早于会话检查出现，等应用明确切到登录页或已登录工作区。
+    const username = page.locator('body[data-active-workspace="auth"] #username');
+    await expect(app.or(username).filter({ visible: true })).toBeVisible({ timeout: 15_000 });
+    if (await app.isVisible()) return;
+    await username.fill('admin');
+    await page.locator('#password').fill(process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123');
+    await page.locator('#auth-submit').click();
     await expect(page.locator('#auth-container')).toBeHidden({ timeout: 15_000 });
     await expect(app).toBeVisible({ timeout: 15_000 });
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace('chat'));
+}
+
+async function sendAndReadChatStream(page) {
+    // 页面读到 [DONE] 后会取消读取器，Chromium 此时可能已丢弃响应正文。
+    // 在页面消费前复制本次真实响应，原请求和交给应用的流保持不变。
+    const capture = await page.evaluateHandle(() => {
+        const originalFetch = window.fetch;
+        const stream = new Promise(resolve => {
+            window.fetch = (input, options) => {
+                const response = originalFetch(input, options);
+                if (options?.method === 'POST' && new URL(input, window.location.href).pathname === '/api/chat') {
+                    window.fetch = originalFetch;
+                    resolve(response.then(result => result.clone()));
+                }
+                return response;
+            };
+        });
+        return { stream };
+    });
+    try {
+        await page.locator('#send-btn').click();
+        return await capture.evaluate(async ({ stream }) => {
+            const response = await stream;
+            if (!response.ok) throw new Error(`聊天请求失败，请检查测试服务（HTTP ${response.status}）。`);
+            return response.text();
+        });
+    } finally {
+        await capture.dispose();
+    }
 }
 
 async function expectDataAnalysisSidebarNavigationLayout(page) {
@@ -2081,13 +2105,11 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#send-btn')).toBeVisible();
         await expect(page.locator('.chat-task-suggestion-card')).toHaveCount(0);
 
-        const reportResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST').then(response => response.text());
         await page.locator('#user-input').fill('请汇总本周订单，核对异常并生成一份风险报告。');
-        await page.locator('#send-btn').click();
+        const reportStream = await sendAndReadChatStream(page);
         await expect.poll(() => requests.length).toBe(2);
         expect(requests[1].chatMode).toBe('normal');
         expect(requests[1].clientRequestId).not.toBe(requests[0].clientRequestId);
-        const reportStream = await reportResponse;
         expect(reportStream).not.toContain('"status":"automatic_execution"');
         expect(reportStream).not.toContain('"type":"agent_handoff"');
         expect(agentRunRequests).toHaveLength(0);
@@ -2095,20 +2117,16 @@ test.describe('Pivot browser smoke', () => {
         expect(requests).toHaveLength(2);
 
         await expect(page.locator('#send-btn')).toBeVisible();
-        const correctionResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST').then(response => response.text());
         await page.locator('#user-input').fill('我只是问一下，不需要执行');
-        await page.locator('#send-btn').click();
-        const correctionStream = await correctionResponse;
+        const correctionStream = await sendAndReadChatStream(page);
         expect(correctionStream).toContain('"status":"corrected"');
         expect(correctionStream).not.toContain('"status":"automatic_execution"');
         await expect(page.locator('.chat-route-feedback-form')).toHaveCount(0);
         expect(requests).toHaveLength(3);
 
         await expect(page.locator('#send-btn')).toBeVisible();
-        const knowledgeResponse = page.waitForResponse(response => new URL(response.url()).pathname === '/api/chat' && response.request().method() === 'POST').then(response => response.text());
         await page.locator('#user-input').fill('我们公司婚假有几天？');
-        await page.locator('#send-btn').click();
-        const knowledgeStream = await knowledgeResponse;
+        const knowledgeStream = await sendAndReadChatStream(page);
         expect(knowledgeStream).toContain('"type":"rag"');
         expect(knowledgeStream).not.toContain('"status":"automatic_execution"');
         expect(requests).toHaveLength(4);
@@ -2626,10 +2644,7 @@ test.describe('Pivot browser smoke', () => {
         await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').showMainWorkspace('chat'));
         await expect(page.locator('#model-selector')).toHaveValue(String(model.id));
         await page.locator('#user-input').fill('@法律 文档内有哪些内容');
-        const firstResponse = page.waitForResponse(response => response.url().endsWith('/api/chat') && response.request().method() === 'POST')
-            .then(response => response.text());
-        await page.locator('#send-btn').click();
-        const firstStream = await firstResponse;
+        const firstStream = await sendAndReadChatStream(page);
         expect(firstStream).toContain('"status":"hit"');
         expect(firstStream).toContain('刑事案件应依照法律规定办理');
         expect(firstStream).toContain('不能代表文档或专题的全部内容');
@@ -2797,11 +2812,13 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#data-analysis-view')).toBeVisible({ timeout: 15_000 });
         await expectDataAnalysisSidebarNavigationLayout(page);
         const initialDatasetCount = await page.locator('#data-analysis-dataset-table-body .data-analysis-dataset-name').count();
+        const upload = page.waitForResponse(response => response.url().endsWith('/api/apps/data-analysis/datasets') && response.request().method() === 'POST');
         await page.locator('#data-analysis-file').setInputFiles({
             name: 'e2e-sales.csv',
             mimeType: 'text/csv',
             buffer: Buffer.from('区域,销售额,客户密钥\n华东,100,S-001\n华南,200,S-002\n华东,100,S-001\n', 'utf8')
         });
+        expect((await upload).ok()).toBeTruthy();
         await expect(page.locator('#data-analysis-dataset-table-body')).toContainText('e2e-sales', { timeout: 15_000 });
         await page.locator('[data-data-analysis-tab="cleaning"]').click();
         await expect(page.locator('#data-analysis-cleaning-panel')).toBeVisible();

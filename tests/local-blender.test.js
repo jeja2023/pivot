@@ -18,6 +18,13 @@ test('Blender 仅接受有限参数和固定格式，不暴露本机程序路径
     const advanced = { ...metadata, adapterVersion: 2 };
     const assembly = { ...geometry, parts: [geometry] };
     assert.throws(() => normalizeBlenderTask('blender.create', assembly, metadata));
+    const bored = { ...geometry, cutters: [{ operation: 'subtract', diameter: 0.5, x: 0.4 }] };
+    const capable = { ...advanced, booleanVersion: 1 };
+    assert.throws(() => normalizeBlenderTask('blender.create', bored, advanced));
+    assert.equal(normalizeBlenderTask('blender.create', bored, capable).cutters[0].diameter, 0.5);
+    for (const extra of [{ diameter: 0 }, { x: 1 }, { operation: 'script' }, { command: '禁止' }]) {
+        assert.throws(() => normalizeBlenderTask('blender.create', { ...geometry, cutters: [{ ...bored.cutters[0], ...extra }] }, capable));
+    }
     for (const parts of [[{ ...geometry, command: '禁止' }], [assembly], Array(16).fill(geometry), [{ ...geometry, metallic: 1.1 }]]) {
         assert.throws(() => normalizeBlenderTask('blender.create', { ...geometry, parts }, advanced));
     }
@@ -77,6 +84,21 @@ test('真实 Blender 后台建模、检查副本、渲染和三种单文件导�
     const glb = fs.readFileSync(path.join(tempRoot, exported.output.fileName));
     const gltf = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString('utf8'));
     assert.equal(gltf.meshes.length, 3);
+    for (const operation of ['subtract', 'add', 'intersect']) {
+        const part = { ...geometry, cutters: [{ operation, diameter: 0.5, x: 0.45 }] };
+        if (operation === 'subtract') part.cutters.push({ operation, diameter: 0.5, x: -0.45 });
+        const output = await run('blender.export', { ...part, format: 'glb' });
+        const file = fs.readFileSync(path.join(tempRoot, output.output.fileName));
+        const result = JSON.parse(file.subarray(20, 20 + file.readUInt32LE(12)).toString());
+        const mesh = result.meshes[0].primitives[0];
+        assert.ok(result.materials[mesh.material].pbrMetallicRoughness.baseColorFactor.every((v, i) =>
+            Math.abs(v - [...part.color, 1][i]) < 0.0001));
+        const bounds = result.accessors[mesh.attributes.POSITION];
+        assert.ok(result.accessors[mesh.indices].count > 36);
+        assert.ok(Math.abs(bounds.max[1] - bounds.min[1] - (operation === 'add' ? 7 : 4)) < 0.001);
+        if (operation === 'intersect') assert.ok(Math.abs(bounds.max[0] - bounds.min[0] - 0.5) < 0.001);
+        assert.notEqual(output.modelParameterDigest, model.modelParameterDigest);
+    }
     assert.notEqual(preview.output.fileName, 'Pivot-cube.png');
     assert.deepEqual(fs.readdirSync(path.join(tempRoot, 'interactive-temporary')), []);
 });

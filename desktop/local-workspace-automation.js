@@ -228,6 +228,10 @@ async function runLocalWorkspaceTask(options = {}) {
     if (!isLocalWorkspaceConnectorTool(toolName)) throw workspaceAutomationError('不支持的本机代码工作区任务。', 'LOCAL_WORKSPACE_TOOL_INVALID');
     const primaryRoot = resolveWorkspace(grant);
     const task = normalizeWorkspaceTask(toolName, input, normalizeWorkspaceGrant(grant));
+    if (task.action === 'workspace.patch' && input.workspacePaths &&
+        !require('../server/services/workspace-turn-policy').patchWithinScope(input.workspacePaths, task.changes)) {
+        throw workspaceAutomationError('仅允许修改本轮确认的文件路径。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
+    }
     const name = task.worktreeName || task.name;
     const record = name && Object.hasOwn(grant.managedWorktrees || {}, name) ? grant.managedWorktrees[name] : null;
     if (task.action === 'workspace.inspect' && input?.revisionOnly === true) {
@@ -241,7 +245,7 @@ async function runLocalWorkspaceTask(options = {}) {
     return requiresWorkspaceGrant(task.action) ? withWorkspaceLock(primaryRoot, name, execute) : execute();
 }
 
-async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, assertAuthorization, onManagedWorktreeCreated, onManagedWorktreeRemoved, primaryRoot, task, record }) {
+async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, assertAuthorization, recheckOperation, onManagedWorktreeCreated, onManagedWorktreeRemoved, primaryRoot, task, record }) {
     const root = task.worktreeName ? resolveManagedWorktree(primaryRoot, grant, task.worktreeName) : primaryRoot;
     function ensureTextFile(filePath) {
         if (!supportedWorkspaceText(path.relative(root, filePath).split(path.sep).join('/'), SAFE_TEXT_EXTENSIONS)) {
@@ -249,6 +253,8 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
         }
     }
     const state = () => projectState(root, primaryRoot, record, runGit);
+    const history = record?.owner && task.worktreeName && require('./workspace-turn-history').history({
+        primary: primaryRoot, root, grant, name: task.worktreeName, owner: record.owner, env });
     const confirmed = async details => { await confirm(confirmAction, details); assertAuthorization?.(); signal?.throwIfAborted(); };
     if (record && task.worktreeName && record.branch && (await runGit(root, ['branch', '--show-current'])).trim() !== record.branch) {
         throw workspaceAutomationError('受控工作树已切换分支，请先在本机核对。', 'LOCAL_WORKSPACE_BRANCH_CHANGED', 409);
@@ -336,6 +342,18 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
     if (task.action === 'workspace.patch') {
         return applyWorkspaceEdits({
             root, task, resolvePath, ensureTextFile, confirm: confirmed,
+            begin: history && input.workspaceTurnRevision ? async edits => {
+                const { head, branch } = await workspaceSummary(root);
+                const { baseline, primaryHead } = await state();
+                await recheckOperation?.();
+                assertAuthorization?.();
+                signal?.throwIfAborted();
+                if (input.automaticId && task.changes.some(c => c.op === 'write' && !edits.find(e => e.relative === c.path)?.before)) {
+                    throw workspaceAutomationError('新建文件需要明确的创建授权。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
+                }
+                if (branch !== record.branch) throw new Error('工作树分支已变化，请重新核对。');
+                return history.begin(input, edits, { head, branch, baseline, primaryHead }, task.changes);
+            } : null,
             finalize: async changed => {
                 clearWorkspaceSemanticIndexCache(root);
                 const workspace = await workspaceSummary(root);
@@ -361,8 +379,9 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
             title: test ? '确认运行隔离代码测试' : '确认预检离线依赖',
             message: `将在本机断网容器的临时副本中运行 ${label}。${task.postgres ? '将启动独立 PostgreSQL 测试库。' : ''}`,
             workspace: path.basename(root) });
-        const result = await runWorkspaceCheck(root, task, { git: runGit, env, signal, assertAuthorization, resources: input.resources });
-        return { action: task.action, result, workspace: await workspaceSummary(root), worktreeName: task.worktreeName };
+        const result = await runWorkspaceCheck(root, task, { git: runGit, env, signal, assertAuthorization, recheckOperation, resources: input.resources });
+        return { action: task.action, result, workspace: await workspaceSummary(root), worktreeName: task.worktreeName,
+            ...(history ? { undoEpoch: history.epoch() } : {}) };
     }
     if (task.action === 'workspace.git_status') return { action: task.action, ...await workspaceSummary(root), worktreeName: task.worktreeName || null };
     if (task.action === 'workspace.git_diff') {
@@ -378,13 +397,13 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
             || !supportedWorkspaceText(change.path, SAFE_TEXT_EXTENSIONS)
             || change.untracked && fs.lstatSync(resolvePath(root, change.path)).size > MAX_READ_BYTES);
         const sourceDigest = before && !incomplete && !/^Binary files .* differ$/m.test(diff) && before === await digest() ? before : null;
-        return { action: task.action, diff, sourceDigest, workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null,
+        return { action: task.action, diff, sourceDigest, ...(history ? { undoEpoch: history.epoch() } : {}), workspace: await workspaceSummary(root), worktreeName: task.worktreeName || null,
             ...(project ? { project } : {}),
             ...(task.worktreeName && !task.base && !sourceDigest ? { warning: '未能确认稳定的检查副本，本次差异仅供查看，请核对仓库大小、链接和并发修改。' } : {}) };
     }
     if (task.action === 'workspace.git_worktree') {
         if (typeof onManagedWorktreeCreated !== 'function') throw workspaceAutomationError('本机工作树登记通道不可用。', 'LOCAL_WORKSPACE_WORKTREE_REGISTRY_UNAVAILABLE', 409);
-        await confirmed({ kind: 'git_worktree', title: '确认创建隔离 Git 工作树', message: `将创建分支 ${task.branch} 的隔离工作树。`, workspace: path.basename(root) });
+        await confirmed({ kind: 'git_worktree', title: '确认创建隔离 Git 工作树', message: `将从当前提交创建分支 ${task.branch} 的隔离工作树，主目录未提交的修改不会带入。`, workspace: path.basename(root) });
         const managedRoot = prepareManagedWorktreeRoot(primaryRoot);
         const target = resolvePath(primaryRoot, path.posix.join('.pivot-worktrees', task.name), { forWrite: true });
         if (!isPathWithin(managedRoot, target) || target === managedRoot) throw workspaceAutomationError('Git 工作树路径越界。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
@@ -449,7 +468,9 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
             }
             const source = resolveManagedWorktree(primaryRoot, grant, delivery.worktreeName);
             return withWorkspaceLock(primaryRoot, delivery.worktreeName, () => mergeReviewed({
-                root, source, task, delivery, git: runGit, summary: workspaceSummary, extensions: SAFE_TEXT_EXTENSIONS, confirm: confirmed
+                root, source, task, delivery, git: runGit, summary: workspaceSummary, extensions: SAFE_TEXT_EXTENSIONS, confirm: confirmed,
+                epoch: require('./workspace-turn-history').history({ primary: primaryRoot, root: source, grant,
+                    name: delivery.worktreeName, owner: sourceRecord.owner, env }).epoch
             }));
         }
         await confirm(confirmAction, { kind: 'git_merge', title: '确认合并 Git 分支', message: `将分支 ${task.branch} 合并到当前工作区。发生冲突时不会自动覆盖。`, workspace: path.basename(root) });
@@ -480,7 +501,8 @@ async function executeWorkspaceTask({ input, grant, confirmAction, env, signal, 
         const check = async () => {
             const info = await workspaceSummary(root);
             const project = await state();
-            if (!proof || !record?.owner || proof.worktreeName !== task.worktreeName || proof.projectId !== grant.projectId
+            const epoch = history ? history.epoch() : '';
+            if (!proof || !record?.owner || epoch === 'pending' || epoch !== (proof.undoEpoch || '') || proof.worktreeName !== task.worktreeName || proof.projectId !== grant.projectId
                 || proof.activationId !== grant.activationId || info.dirty || info.head !== proof.head || info.branch !== record.branch
                 || info.branch === project.primaryBranch || project.needsSync || project.primaryHead !== proof.primaryHead
                 || project.primaryBranch !== proof.primaryBranch || task.base && task.base !== project.primaryBranch

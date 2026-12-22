@@ -62,6 +62,8 @@ const localAuthManager = createLocalAuthorizationManager({
     getMainWindow: () => mainWindow,
     getRuntimeConfig: () => runtimeConfig,
     onLocalOutput: output => interactiveMenu.remember(output),
+    signWorkspaceReceipt: payload => require('./delivery/device-identity').signPayload(payload),
+    syncWorkspace: () => getLocalMcpConnector().sync(),
     workspaceRequest: options => getDeliveryController().request(options),
     deviceId: () => require('./delivery/device-identity').getDeviceId()
 });
@@ -73,6 +75,7 @@ const getLocalMcpConnector = createLazyLocalMcpController({
     canPoll: () => getDeliveryController().canPoll(),
     ensureRegistered: deviceId => getDeliveryController().ensureRegistered(deviceId),
     getLocalAuthorizationStatus: () => localAuthManager.buildLocalAuthorizationStatus({ includeProjects: false }),
+    rejectTimed: id => localAuthManager.rejectTimed(id),
     closeSessions: () => {
         interactiveMenu.reset();
         return localAuthManager.closeSessions();

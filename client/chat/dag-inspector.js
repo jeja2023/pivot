@@ -1,4 +1,4 @@
-/* global renderDagFailureOptions, applyDagFailureOption, renderDagInspectorModelOptions, renderDagInspectorChannelBindingField, DAG_INSPECTOR_QUICK_FIELD_GROUPS, DAG_INSPECTOR_QUICK_FIELD_LABELS, dagInspectorExprToTag, dagInspectorTagToExpr, bindDagInspectorVariablePickerTriggers -- DAG 检查器与 JSON 输入编辑器 */
+/* global renderDagFailureOptions, applyDagFailureOption, renderDagInspectorModelField, bindDagInspectorThinking, dagInputNodeReferences, renderDagInspectorChannelBindingField, DAG_INSPECTOR_QUICK_FIELD_GROUPS, DAG_INSPECTOR_QUICK_FIELD_LABELS, dagInspectorExprToTag, dagInspectorTagToExpr, bindDagInspectorVariablePickerTriggers -- DAG 检查器与 JSON 输入编辑器 */
 function createDagInspectorController(ctx) {
     const inspector = ctx.inspector;
     const onNodeSelectionChange = ctx.onNodeSelectionChange;
@@ -37,15 +37,6 @@ function createDagInspectorController(ctx) {
     });
     const quickFieldGroups = typeof DAG_INSPECTOR_QUICK_FIELD_GROUPS !== 'undefined' ? DAG_INSPECTOR_QUICK_FIELD_GROUPS : {};
     const quickFieldLabels = typeof DAG_INSPECTOR_QUICK_FIELD_LABELS !== 'undefined' ? DAG_INSPECTOR_QUICK_FIELD_LABELS : {};
-    const inputNodeReferences = (value, refs = new Set()) => {
-        if (typeof value === 'string') {
-            const pattern = /\{\{\s*(?:nodes|node)\.([A-Za-z0-9_-]+)\./g;
-            let match;
-            while ((match = pattern.exec(value)) !== null) refs.add(match[1]);
-        } else if (Array.isArray(value)) value.forEach(item => inputNodeReferences(item, refs));
-        else if (value && typeof value === 'object') Object.values(value).forEach(item => inputNodeReferences(item, refs));
-        return refs;
-    };
     const exprToTag = (str, nodes = []) => (typeof dagInspectorExprToTag === 'function' ? dagInspectorExprToTag(str, nodes) : str);
     const tagToExpr = (str, nodes = []) => (typeof dagInspectorTagToExpr === 'function' ? dagInspectorTagToExpr(str, nodes) : str);
     const quickFieldMarkup = (node, tool) => {
@@ -86,7 +77,7 @@ function createDagInspectorController(ctx) {
             const label = quickFieldLabels[key] || key;
             const type = key === 'trim' ? 'checkbox' : key === 'prompt' || key === 'template' || key === 'fields' || key === 'message' || key === 'markdown' || key === 'body' ? 'textarea' : 'text';
             if (type === 'checkbox') return `<label class="pivot-dag-inline-field pivot-dag-inline-check"><span>${label}</span><input class="form-input" type="checkbox" data-pivot-dag-input-field="${key}" ${value !== false ? 'checked' : ''}></label>`;
-            if (key === 'model') return `<label class="pivot-dag-inline-field"><span>${label}</span><select class="form-input" data-pivot-dag-input-field="${key}">${renderDagInspectorModelOptions(toolName, input)}</select></label>`;
+            if (key === 'model') return renderDagInspectorModelField(toolName, input, label, escape);
             if (key === 'method') return `<label class="pivot-dag-inline-field"><span>${label}</span><select class="form-input" data-pivot-dag-input-field="${key}">${['GET', 'POST', 'PUT', 'DELETE', 'PATCH'].map(item => `<option value="${item}" ${String(value || 'GET') === item ? 'selected' : ''}>${item}</option>`).join('')}</select></label>`;
             if (key === 'operator') {
                 const options = [['equals', '等于'], ['not_equals', '不等于'], ['contains', '包含'], ['not_contains', '不包含'], ['greater_than', '大于'], ['less_than', '小于'], ['is_empty', '为空'], ['not_empty', '不为空'], ['is_true', '为是'], ['is_false', '为否']];
@@ -105,12 +96,13 @@ function createDagInspectorController(ctx) {
             const displayVal = isTagField ? exprToTag(valueText(key, value), ctx.spec?.nodes || []) : valueText(key, value);
             const ariaAttr = isTagField ? ` aria-label="${escape(label)}（来源标签编辑）"` : '';
             const sourcePickBtn = isTagField
-                ? `<div class="workflow-product-source"><button type="button" class="btn-secondary" data-pivot-dag-source-pick="${key}">选择数据</button></div>`
+                ? `<button type="button" class="btn-secondary pivot-dag-inline-source-btn" data-pivot-dag-source-pick="${key}" title="从上游节点选择数据">选择数据</button>`
                 : '';
-            return `<label class="pivot-dag-inline-field ${type === 'textarea' ? 'is-wide' : ''}"${hidden}><span>${label}${variableButton}</span>${type === 'textarea' ? `<textarea class="form-input" rows="${key === 'prompt' || key === 'template' ? 4 : 3}" data-pivot-dag-input-field="${key}" ${json ? 'data-pivot-dag-input-json="1"' : ''}${ariaAttr}>${dagEscapeHtml(displayVal)}</textarea>${sourcePickBtn}` : `<input class="form-input" type="text" data-pivot-dag-input-field="${key}" ${listMarkup} value="${escape(valueText(key, value))}">`}</label>`;
+            const labelActions = sourcePickBtn ? `<span class="pivot-dag-inline-label-actions">${sourcePickBtn}${variableButton}</span>` : variableButton;
+            return `<label class="pivot-dag-inline-field ${type === 'textarea' ? 'is-wide' : ''}"${hidden}><span>${label}${labelActions}</span>${type === 'textarea' ? `<textarea class="form-input" rows="${key === 'prompt' || key === 'template' ? 4 : 3}" data-pivot-dag-input-field="${key}" ${json ? 'data-pivot-dag-input-json="1"' : ''}${ariaAttr}>${dagEscapeHtml(displayVal)}</textarea>` : `<input class="form-input" type="text" data-pivot-dag-input-field="${key}" ${listMarkup} value="${escape(valueText(key, value))}">`}</label>`;
         };
         const imTargetsMarkup = isImNotification ? `<datalist id="${imTargetListId}">${cachedImTargets.map(target => `<option value="${escape(target)}"></option>`).join('')}</datalist><button type="button" class="btn-secondary pivot-dag-im-target-load" data-pivot-dag-im-target-load>读取允许通知目标</button>` : '';
-        const refs = [...inputNodeReferences(node.input)];
+        const refs = [...dagInputNodeReferences(node.input)];
         const missingDeps = refs.filter(ref => ctx.spec?.nodes?.some(candidate => candidate.id === ref) && !(node.dependsOn || []).includes(ref));
         const hint = missingDeps.length
             ? `<div class="pivot-dag-inline-hint is-warning">检测到 ${missingDeps.length} 个未声明的数据依赖：${missingDeps.join('、')}。可在“上游节点”中勾选，或点击下方按钮。</div><button type="button" class="btn-secondary pivot-dag-add-referenced-deps" data-pivot-dag-add-referenced-deps>添加引用依赖</button>`
@@ -670,7 +662,7 @@ function createDagInspectorController(ctx) {
         const rerunBtnMarkup = runtimeActions?.renderNodeRerunButton?.(node, { getRunStates, dagEscapeAttr }) || '';
         const nodeReadinessIssues = getReadinessIssues().filter(issue => String(issue?.nodeId || '') === String(node.id));
         const upstreamNodes = getDependencyCandidateNodes(node);
-        const referencedNodes = [...inputNodeReferences(node.input)];
+        const referencedNodes = [...dagInputNodeReferences(node.input)];
         const missingDependencyRefs = referencedNodes.filter(ref => ctx.spec.nodes.some(candidate => candidate.id === ref) && !(node.dependsOn || []).includes(ref));
         const dependsChecks = upstreamNodes.map(upstreamNode => `
             <label class="pivot-dag-depends-item">
@@ -876,6 +868,8 @@ function createDagInspectorController(ctx) {
                 if (key === 'model') {
                     delete node.input.modelId;
                     delete node.input.model_id;
+                    delete node.input.thinkingEffort;
+                    delete node.input.thinking_effort;
                 }
                 node.input[key] = value;
                 ctx.flushOut?.();
@@ -888,6 +882,7 @@ function createDagInspectorController(ctx) {
             input.addEventListener('change', () => commitInput({ rerender: input.tagName === 'SELECT' || input.type === 'checkbox' }));
             input.addEventListener('blur', () => ctx.render?.());
         });
+        bindDagInspectorThinking(inspector, node, ctx);
         const commitMergeFields = (rerender = false) => {
             const rows = [...inspector.querySelectorAll('[data-pivot-dag-merge-row]')];
             const fields = {};

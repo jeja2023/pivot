@@ -268,3 +268,61 @@ test('两棵隔离工作树断网检查分别领取，停止后清空在途检�
     try { await both; } finally { await connector.stopAndDrain(); }
     assert.deepEqual(entered, ['tree-0', 'tree-1']);
 });
+
+test('断线后只补交原操作回执，限时授权绑定已签名心跳并接受服务端撤销', async () => {
+    let executed = 0, rejected = '';
+    const results = [];
+    const authorization = { version: 1, id: 'trial', paths: ['a.js'] };
+    const connector = createLocalMcpConnector({
+        identity: mockIdentity, ensureRegistered: async () => {},
+        getLocalAuthorizationStatus: () => ({ grants: { local_workspace: { authorized: true, automaticAuthorization: authorization } } }),
+        rejectTimed: id => { rejected = id; },
+        request: async ({ path, body }) => {
+            if (path.endsWith('/heartbeat')) {
+                assert.equal(body.signature, 'sig:connector:nonce:desktop-test-device:' + JSON.stringify(authorization));
+                return { status: 200, data: { connector: { automaticAccepted: false } } };
+            }
+            if (path.endsWith('/claim')) return { status: 200, data: { status: 'claimed', claimToken: 'one',
+                task: { id: 'op', toolName: 'workspace.patch', input: { runId: 'existing', workspaceCheckpoint: 'key' } } } };
+            if (path.endsWith('/result')) {
+                results.push(body.result);
+                if (results.length === 1) throw new Error('模拟写入后上报断开');
+            }
+            return { status: 200, data: { nonce: 'nonce' } };
+        },
+        executeLocalTool: async () => ({ action: 'workspace.patch', attempt: ++executed })
+    });
+    assert.equal((await connector.runOnce()).status, 'completed');
+    assert.equal(executed, 1);
+    assert.equal(results.length, 2);
+    assert.deepEqual(results[0], results[1]);
+    assert.equal(rejected, 'trial');
+});
+
+test('本机连接器按顺序同步授权，延迟的许可不能覆盖另一窗口的撤销', async () => {
+    const published = [];
+    let automaticAuthorization = { id: 'first' };
+    let release, started;
+    const pending = new Promise(resolve => { release = resolve; });
+    const sending = new Promise(resolve => { started = resolve; });
+    const connector = createLocalMcpConnector({
+        identity: mockIdentity, ensureRegistered: async () => {}, executeLocalTool: async () => {},
+        getLocalAuthorizationStatus: () => ({ grants: { local_workspace: { authorized: true, automaticAuthorization } } }),
+        request: async ({ path, body }) => {
+            if (path.endsWith('/heartbeat')) {
+                const id = body.grants.local_workspace.automaticAuthorization?.id;
+                if (id) { started(); await pending; }
+                published.push(id);
+            }
+            return { status: 200, data: { nonce: 'nonce', connector: { automaticAccepted: true } } };
+        }
+    });
+    const first = connector.sync();
+    await sending;
+    automaticAuthorization = undefined;
+    const second = connector.sync();
+    await new Promise(resolve => setImmediate(resolve));
+    release();
+    await Promise.all([first, second]);
+    assert.deepEqual(published, ['first', undefined]);
+});

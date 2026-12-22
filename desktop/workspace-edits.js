@@ -104,10 +104,54 @@ function saveText(file, content, mode, create, directories) {
     } finally { fs.rmSync(tmp, { force: true }); }
 }
 
-async function applyWorkspaceEdits({ root, task, resolvePath, ensureTextFile, confirm, finalize }) {
+function versionPath(root, relative) {
+    const { resolvePath } = require('./local-workspace-automation');
+    const file = resolvePath(root, relative, { forWrite: true });
+    if (require('../server/services/local-workspace-connector-tools').safeRelativePath(relative) !== relative ||
+        path.relative(file, path.resolve(root, relative)) || isSensitiveSnapshotFile(file) ||
+        relative.split('/').some(part => /^(?:node_modules|\.git|\.pivot-worktrees)$/i.test(part) || /[. ]$/.test(part))) {
+        throw workspaceError('路径已变化，请核对工作树。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
+    }
+    for (let dir = file; dir !== root; dir = path.dirname(dir)) {
+        if (dir === path.dirname(dir) || fs.lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) {
+            throw workspaceError('不能还原链接文件。', 'LOCAL_WORKSPACE_PATH_DENIED', 403);
+        }
+    }
+    return file;
+}
+
+function currentVersion(root, relative) {
+    const file = versionPath(root, relative);
+    return fs.existsSync(file) ? readSource(file) : null;
+}
+
+function restoreVersion(root, relative, desired, expected) {
+    const file = versionPath(root, relative);
+    if (desired && digest(desired.content) !== desired.digest) throw new Error('恢复材料已变化，请先核对。');
+    // 移开原件后再次核对，创建目标使用排他链接，避免覆盖检查期间新建或保存的内容。
+    const backup = path.join(path.dirname(file), '.pivot-edit-' + crypto.randomUUID());
+    if (expected) fs.renameSync(file, backup);
+    try {
+        if (expected) {
+            const actual = readSource(backup);
+            if (actual.digest !== expected.digest || actual.mode !== expected.mode) throw new Error('检测到外部编辑。');
+        }
+        if (desired) {
+            saveText(versionPath(root, relative), desired.content, desired.mode, true, new Set());
+            fs.chmodSync(file, desired.mode);
+        }
+    } catch (error) {
+        if (expected && !fs.existsSync(file)) { fs.linkSync(backup, file); fs.unlinkSync(backup); }
+        throw error;
+    }
+    if (expected) fs.unlinkSync(backup);
+}
+
+async function applyWorkspaceEdits({ root, task, resolvePath, ensureTextFile, confirm, finalize, begin }) {
     const edits = prepareEdits(root, task, resolvePath, ensureTextFile);
     const files = task.changes.map(c => labels[c.op] + ' ' + c.path + (c.to ? ' → ' + c.to : ''));
     await confirm({ kind: 'workspace_patch', title: '确认修改本机代码', message: '请核对以下 ' + files.length + ' 项文件操作。', workspace: path.basename(root), files });
+    const journal = await begin?.(edits);
     const applied = [];
     const directories = new Set();
     try {
@@ -118,7 +162,12 @@ async function applyWorkspaceEdits({ root, task, resolvePath, ensureTextFile, co
         }
         const changed = edits.map(edit => edit.after === null ? { path: edit.relative, deleted: true }
             : { path: edit.relative, digest: digest(edit.after), bytes: Buffer.byteLength(edit.after) });
-        return await finalize(changed);
+        const result = await finalize(changed);
+        if (journal) {
+            for (const edit of edits) checkCurrent(root, edit, resolvePath, edit.after === null ? null : digest(edit.after));
+            result.turnChanges = journal.finish();
+        }
+        return result;
     } catch (error) {
         // 快照登记失败也要撤销本批操作；并发写入的内容留给用户核对。
         const failed = [];
@@ -131,9 +180,10 @@ async function applyWorkspaceEdits({ root, task, resolvePath, ensureTextFile, co
         for (const dir of [...directories].sort((a, b) => b.length - a.length)) {
             try { fs.rmdirSync(dir); } catch (_) { /* 仅清理仍为空的新目录。 */ }
         }
+        if (!failed.length) journal?.rollback();
         if (failed.length) throw workspaceError('部分文件无法恢复，请核对工作树中的 ' + failed.join('、'), 'LOCAL_WORKSPACE_ROLLBACK_INCOMPLETE', 409);
         throw error;
     }
 }
 
-module.exports = { applyWorkspaceEdits, readWorkspaceFile };
+module.exports = { applyWorkspaceEdits, readWorkspaceFile, currentVersion, restoreVersion };

@@ -527,11 +527,7 @@
                 <div id="presentations-view" class="presentations-view hidden">
                     <section class="presentation-workbench" aria-label="PPT 制作工作台">
                         <div id="presentation-library" class="presentation-library">
-                            <div class="presentation-library-head">
-                                <div>
-                                    <h4>我的演示文稿</h4>
-                                    <p>从需求和材料生成大纲，确认后制作演示文稿。</p>
-                                </div>
+                            <div class="presentation-library-filters">
                                 <div class="presentation-library-actions">
                                     <button id="presentation-create-ai-btn" class="btn-primary" type="button">智能制作 PPT</button>
                                     <button id="presentation-catalog-btn" class="btn-secondary" type="button" data-presentation-catalog-open="all" title="查看内置标准模板与单位规范">模板库</button>
@@ -591,19 +587,19 @@
                                             </button>
                                         </div>
                                     </details>
-                                    <button id="presentation-refresh-btn" class="btn-secondary" type="button" title="刷新文稿列表">刷新</button>
                                 </div>
-                            </div>
-                            <div class="presentation-library-filters">
-                                <input id="presentation-library-search" class="form-input" type="search" maxlength="160" placeholder="搜索标题或正文" title="搜索标题或正文">
-                                <input id="presentation-library-created-by" class="form-input" maxlength="120" placeholder="创建者" title="筛选创建者">
-                                <select id="presentation-library-template" class="form-input" aria-label="筛选模板" title="筛选模板"><option value="">全部模板</option></select>
-                                <select id="presentation-library-status" class="form-input" aria-label="筛选状态" title="筛选状态"><option value="">全部状态</option></select>
-                                <input id="presentation-library-updated-from" class="form-input" type="date" aria-label="更新时间起始" title="更新时间起始">
-                                <input id="presentation-library-updated-to" class="form-input" type="date" aria-label="更新时间截止" title="更新时间截止">
-                                <input id="presentation-library-tag" class="form-input" maxlength="32" placeholder="标签" title="筛选标签">
-                                <label class="presentation-library-favorite-filter"><input id="presentation-library-favorite-only" type="checkbox"> 仅收藏</label>
-                                <button id="presentation-library-reset-btn" class="btn-secondary presentation-library-reset-btn" type="button" title="重置全部筛选">重置</button>
+                                <div class="presentation-library-filter-group">
+                                    <input id="presentation-library-search" class="form-input" type="search" maxlength="160" placeholder="搜索标题或正文" title="搜索标题或正文">
+                                    <input id="presentation-library-created-by" class="form-input" maxlength="120" placeholder="创建者" title="筛选创建者">
+                                    <select id="presentation-library-template" class="form-input" aria-label="筛选模板" title="筛选模板"><option value="">全部模板</option></select>
+                                    <select id="presentation-library-status" class="form-input" aria-label="筛选状态" title="筛选状态"><option value="">全部状态</option></select>
+                                    <input id="presentation-library-updated-from" class="form-input" type="date" aria-label="更新时间起始" title="更新时间起始">
+                                    <input id="presentation-library-updated-to" class="form-input" type="date" aria-label="更新时间截止" title="更新时间截止">
+                                    <input id="presentation-library-tag" class="form-input" maxlength="32" placeholder="标签" title="筛选标签">
+                                    <label class="presentation-library-favorite-filter"><input id="presentation-library-favorite-only" type="checkbox"> 仅收藏</label>
+                                    <button id="presentation-library-reset-btn" class="btn-secondary presentation-library-reset-btn" type="button" title="重置全部筛选">重置</button>
+                                    <button id="presentation-refresh-btn" class="btn-secondary presentation-library-reset-btn" type="button" title="刷新文稿列表">刷新</button>
+                                </div>
                             </div>
                             <div id="presentation-library-status-banner" class="presentation-status" role="status" aria-live="polite"></div>
                             <div class="table-container workspace-table-wrap presentation-doc-table-wrap">

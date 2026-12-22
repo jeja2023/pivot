@@ -559,7 +559,7 @@
             syncComposerBarsVisibility();
             return;
         }
-        const kindLabelMap = { collection: '知识库', wiki: 'Wiki', tool: '工具', rag_override: '知识范围' };
+        const kindLabelMap = { collection: '知识库', wiki: 'Wiki', tool: '工具', rag_override: '知识范围', mode: '当前对话' };
         items.forEach(item => {
             const chip = document.createElement('span');
             chip.className = 'chat-mention-chip';
@@ -569,8 +569,8 @@
             const removeBtn = document.createElement('button');
             removeBtn.type = 'button';
             removeBtn.className = 'btn-secondary chat-mention-chip-remove';
-            removeBtn.title = `移除 ${display}`;
-            removeBtn.setAttribute('aria-label', `移除 ${display}`);
+            removeBtn.title = item.kind === 'mode' ? '退出 Blender 建模' : `移除 ${display}`;
+            removeBtn.setAttribute('aria-label', removeBtn.title);
             removeBtn.textContent = '×';
             removeBtn.addEventListener('click', () => {
                 autoRoute.removeSelection?.(item.token);
@@ -743,6 +743,8 @@
             closeCitationDrawer({ restoreFocus: false });
             hideSelectionPopover();
             setPendingQuote('');
+            // 会话标识在事件返回后立刻切换，先更新模式提示，不等历史请求返回。
+            Promise.resolve().then(syncMentionChips);
         });
         document.addEventListener('pivot:chat-session-updated', () => {
             syncMentionChips();

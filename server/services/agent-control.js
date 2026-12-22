@@ -128,7 +128,7 @@ function parseMessage(row) {
     return { ...row, payload: payload || {} };
 }
 
-async function sendAgentControlMessage({ user, fromRunId = '', toRunId, type = 'steer', payload = {}, expiresAt = null, idempotencyKey = '' } = {}) {
+async function sendAgentControlMessage({ user, fromRunId = '', toRunId, type = 'steer', payload = {}, expiresAt = null, idempotencyKey = '' } = {}, executor = null) {
     const userId = Number(user?.id || 0);
     if (!userId || !toRunId) throw Object.assign(new Error('AgentControl 消息缺少用户或目标运行。'), { status: 400, code: 'AGENT_CONTROL_INVALID' });
     await assertRelatedRuns(fromRunId, toRunId, userId);
@@ -136,7 +136,7 @@ async function sendAgentControlMessage({ user, fromRunId = '', toRunId, type = '
     const messageId = `acm_${crypto.randomUUID()}`;
     const now = getBeijingTimestamp();
     const safeIdempotencyKey = String(idempotencyKey || '').trim().slice(0, 255) || null;
-    const row = await queryOne(`
+    const row = await (executor || { queryOne }).queryOne(`
         INSERT INTO agent_control_messages (
             message_id, user_id, from_run_id, to_run_id, message_type, status,
             payload, payload_hash, idempotency_key, created_at, expires_at
@@ -157,6 +157,7 @@ async function sendAgentControlMessage({ user, fromRunId = '', toRunId, type = '
         now,
         expiresAt || null
     ]);
+    if (executor) return parseMessage(row);
     try {
         await recordAgentEvent({
             runId: toRunId,
@@ -246,7 +247,7 @@ async function applyAgentControlMessages(runId, user, messages = []) {
     const now = getBeijingTimestamp();
     const appliedMessages = await transaction(async trx => {
         const run = await trx.queryOne(`
-            SELECT metadata FROM agent_runs
+            SELECT metadata,model_id FROM agent_runs
             WHERE id = ? AND user_id = ? AND deleted_at IS NULL
             FOR UPDATE
         `, [runId, userId]);
@@ -278,6 +279,50 @@ async function applyAgentControlMessages(runId, user, messages = []) {
         const { applyControlMessagesToWorkingState } = require('./agent-working-state');
         const currentContract = metadata.taskContract || metadata.task_contract || {};
         const { contract: taskContract } = applyMessagesToTaskContract(currentContract, effectiveMessages, currentContract.goal || '');
+        if (metadata.verificationPolicy) {
+            if (taskContract.revision === currentContract.revision && effectiveMessages.some(message => !message.from_run_id && message.payload?.taskContractPatch)) {
+                taskContract.revision += 1;
+            }
+            if (metadata.verificationPolicy.version !== 1 || metadata.recovery?.action === 'review_receipt' ||
+                (metadata.recovery && metadata.recovery.version !== 1)) throw Object.assign(new Error('请先核对任务版本与外部回执。'), { status: 409 });
+            if (metadata.workspaceTurn) {
+                for (const message of effectiveMessages.filter(item => !item.from_run_id)) {
+                    const refs = metadata.workspaceMaterials?.[message.message_id];
+                    if (Array.isArray(refs) && refs.length) {
+                        metadata.workspaceTurn.attachments = [...(metadata.workspaceTurn.attachments || []), ...refs];
+                        metadata.workspaceTurn.modelId = run.model_id;
+                        delete metadata.workspaceMaterials[message.message_id];
+                        if (currentContract.revision === taskContract.revision) taskContract.revision++;
+                    }
+                    metadata.workspaceTurn = require('./workspace-turn-policy').narrowScope(metadata.workspaceTurn,
+                        message.payload?.instruction || message.payload?.message || message.payload?.text || '');
+                }
+                metadata.workspaceReadOnly = !metadata.workspaceTurn.check;
+                metadata.approvalGrants = [];
+                delete metadata.pendingApproval;
+                delete taskContract.acceptance.requireSemanticVerification;
+            }
+            const previous = currentContract.acceptance || {};
+            for (const key of ['artifactRequired', 'requireEvidence', 'requireJson', 'requireCompleteSource', 'requireSemanticVerification']) {
+                if (previous[key]) taskContract.acceptance[key] = true;
+            }
+            for (const key of ['requiredFormats', 'requiredArtifacts', 'requiredPhrases', 'forbiddenPhrases']) {
+                if (previous[key]?.length) taskContract.acceptance[key] = [...new Set([...previous[key], ...(taskContract.acceptance[key] || [])])];
+            }
+            taskContract.acceptance.minLength = Math.max(previous.minLength || 0, taskContract.acceptance.minLength);
+            if (Object.keys(previous.outputSchema || {}).length) taskContract.acceptance.outputSchema = previous.outputSchema;
+            const normalized = require('./agent-verification').normalizeTaskContract(taskContract);
+            if (require('./agent-verification-policy').digest(normalized.acceptance) !== require('./agent-verification-policy').digest(taskContract.acceptance)) {
+                throw Object.assign(new Error('验收条件超出可保留范围，请精简新增条件。'), { status: 409 });
+            }
+            metadata.verificationPolicy = require('./agent-verification-policy').verificationPolicy({ ...metadata, taskContract });
+            if (metadata.recovery) {
+                delete metadata.taskVerification;
+                if (metadata.recovery.action === 'supplement') metadata.hadBusinessInput = true;
+                delete metadata.recovery;
+                await require('../repositories/agent-verification-candidates').discardCandidate(trx, runId);
+            }
+        }
         const workingState = applyControlMessagesToWorkingState(metadata.workingState, effectiveMessages, taskContract, taskContract.goal || '');
         const existing = Array.isArray(metadata.controlApplications?.messageIds)
             ? metadata.controlApplications.messageIds.map(String) : [];

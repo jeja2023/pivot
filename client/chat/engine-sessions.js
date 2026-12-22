@@ -258,7 +258,7 @@ async function selectSession(id, title, options = {}) {
         clearPendingAttachments('已清空未发送附件，避免发送到错误会话');
     }
     currentSessionId = id;
-    window.Pivot.moduleApi('chat.workspaceStatus')?.update?.();
+    window.Pivot.moduleApi('chat.workspaceStatus')?.begin?.(requestedSessionId);
     if (previousSessionId !== requestedSessionId) {
         restoreSessionDraft(requestedSessionId);
         window.Pivot.moduleApi('chat.continuity')?.activate?.();

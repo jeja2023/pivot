@@ -103,7 +103,8 @@ async function listPersistentLocalConnectorTools(user) {
         }));
     });
     const advanced = blenderDevices.filter(device => device.grants.local_blender.adapterVersion === 2);
-    for (const tool of blenderDevices.length ? blenderDefinitions(advanced.length ? 2 : 1) : []) {
+    const booleanDevices = advanced.filter(device => device.grants.local_blender.booleanVersion === 1).map(device => device.deviceId);
+    for (const tool of blenderDevices.length ? blenderDefinitions(advanced.length ? 2 : 1, booleanDevices.length > 0) : []) {
         const eligible = tool.name === 'blender.revise' ? advanced : blenderDevices;
         const write = tool.name !== 'blender.inspect';
         tools.push(presentMcpTool({
@@ -112,7 +113,7 @@ async function listPersistentLocalConnectorTools(user) {
             name: tool.name, title: tool.title, fullName: 'mcp.0.' + tool.name, description: tool.description +
                 (advanced.length ? ' 多物体、材质参数与预览选项需要第二版适配器。' : ''),
             input_schema: { ...localConnectorInputSchema(tool, null, { devices: eligible }),
-                sceneDevices: advanced.map(device => device.deviceId) },
+                sceneDevices: advanced.map(device => device.deviceId), booleanDevices },
             risk: 'high', requiresApproval: true, side_effect: write, idempotent: false, network: false,
             concurrency: 'exclusive', timeout: { default_seconds: 360, max_seconds: 600 },
             localDevice: { online: true, devices: eligible.map(({ deviceId, deviceName }) => ({ deviceId, deviceName })) }

@@ -50,6 +50,7 @@ const { persistAssistantTurn } = require('../../services/chat-persistence');
 const { createRetainedChatResponse } = require('../../services/chat-response-retention');
 const { runs: { createAgentRun } } = require('../../services/agent-runtime');
 const { createChatAgentHandoff } = require('../../services/chat-agent-handoff');
+const { isBlenderCommand, resolveBlenderTurn, createBlenderHandoff } = require('../../services/chat-blender');
 const { assertChatPresentationMaterials } = require('../../services/chat-presentation-materials');
 const { requestedPresentationFormats } = require('../../services/task-display-title');
 const { beginChatTurn, releaseChatTurn, settleChatTurnError, chatTurnOutcome,
@@ -107,7 +108,9 @@ function createChatRouter({
         readChatExecutionPolicy
     });
 
-    router.post('/chat', authMiddleware, chatLimiter, asyncHandler(async (req, res) => {
+    const limitBlender = (req, res, next) => (req.body?.blenderMode === true || isBlenderCommand(req.body?.content)) && req.app.locals.automationLimiter
+        ? req.app.locals.automationLimiter(req, res, next) : next();
+    router.post('/chat', authMiddleware, chatLimiter, limitBlender, asyncHandler(async (req, res) => {
         const chatState = buildChatRequestState(req);
         const mcpAuthorized = chatState.mcpEnabled;
         let {
@@ -315,10 +318,13 @@ function createChatRouter({
 
         // --- 业务逻辑检查 ---
         const hasVideo = hasChatVideoAttachment(modelContent);
-        const taskControl = !regenerate && !stagesHistoryChange && !ephemeralVoice && chatMode !== 'agent'
+        const newMessage = !regenerate && !stagesHistoryChange && !ephemeralVoice && chatMode !== 'agent';
+        const blenderCommand = isBlenderCommand(modelContent);
+        const taskControl = newMessage && !blenderCommand
             ? await resolveExistingChatTaskAction({ prompt: modelContent, sessionId, userId, requestKey: req.body?.clientRequestId,
                 legacyAutomationEnabled: autoExecutionAllowed && chatState.autoRouteEnabled })
             : null;
+        const blenderTurn = newMessage && !continuationKind && !taskControl && (blenderCommand || chatState.blenderMode);
         const preflight = await withObservabilitySpan(chatTrace, 'preflight', () => validateChatPreflight({
             state: chatState,
             taskControl: Boolean(taskControl),
@@ -403,7 +409,7 @@ function createChatRouter({
         try {
         let knowledgeSelection;
         try {
-            if (!taskControl) knowledgeSelection = await require('../../services/chat-knowledge-selection').resolveChatKnowledgeSelection(chatState, req.user, userMessageId);
+            if (!taskControl && !blenderTurn) knowledgeSelection = await require('../../services/chat-knowledge-selection').resolveChatKnowledgeSelection(chatState, req.user, userMessageId);
             if (knowledgeSelection && !knowledgeSelection.scope.cleared) {
                 ragScope = knowledgeSelection.scope;
                 chatState.ragScope = ragScope;
@@ -417,7 +423,8 @@ function createChatRouter({
         let decisionTenant;
         chatState.getDecisionTenantId = () => decisionTenant ??= Promise.resolve(req.user.tenant_id || require('../../services/enterprise-access').getPrimaryTenantId(userId));
         const observeOnly = !routeConfig.enabled || routeConfig.shadowMode || !chatState.autoRouteEnabled;
-        let automaticExecution = taskControl || (stagesHistoryChange || chatVideo ? { action: 'direct_answer', reasonCode: stagesHistoryChange ? 'history_revision' : 'video_attachment' } : await decideAutomaticChatExecution({
+        const blenderDecision = blenderTurn && await resolveBlenderTurn(chatState, req.user, agentExecutionAllowed);
+        let automaticExecution = taskControl || blenderDecision || (stagesHistoryChange || chatVideo ? { action: 'direct_answer', reasonCode: stagesHistoryChange ? 'history_revision' : 'video_attachment' } : await decideAutomaticChatExecution({
             routeOverrides: chatState.routeOverrides, mcpToolAllowlist, requestScope: chatState.requestScope, getDecisionTenantId: chatState.getDecisionTenantId,
             regenerate, ephemeralVoice, chatMode, agentExecutionAllowed,
             autoExecutionEnabled: chatState.autoRouteEnabled && autoExecutionAllowed, legacyAutomationEnabled: legacyAutomationAllowed, observeOnly, modelContent,
@@ -430,13 +437,15 @@ function createChatRouter({
         if (knowledgeSelection) automaticExecution.knowledgeScope = knowledgeSelection.scope;
         await conversationTurns.updateTurnDecision(conversationTurn, automaticExecution);
         ({ mcpEnabled, ragEnabled } = applyAutomaticExecutionDecision(chatState, automaticExecution, routeConfig));
+        if (blenderTurn) chatState.ragEnabled = ragEnabled = false;
         if (automaticExecution.action === 'agent_run') {
             writeSse(JSON.stringify({
                 type: 'route',
                 status: 'automatic_execution',
-                message: automaticExecution.application === 'presentations' ? '正在启动 PPT 制作任务。' : '已识别为明确任务，正在建立受控执行。',
+                message: blenderTurn ? '正在准备 Blender 操作，请核对设备和参数后确认。'
+                    : automaticExecution.application === 'presentations' ? '正在启动 PPT 制作任务。' : '已识别为明确任务，正在建立受控执行。',
                 execution: {
-                    mode: 'automatic',
+                    mode: blenderTurn ? 'blender' : 'automatic',
                     reasonCode: automaticExecution.reasonCode,
                     confidence: automaticExecution.confidence
                 }
@@ -483,7 +492,7 @@ function createChatRouter({
             operationId: conversationTurn?.id, immediate: true });
 
         const useChatAgent = chatMode === 'agent' || automaticExecution.action === 'agent_run';
-        if (useChatAgent && (['presentations', 'mindmaps', 'official-writing'].includes(automaticExecution.application) || requestedPresentationFormats(modelContent).length)) {
+        if (useChatAgent && !blenderTurn && (['presentations', 'mindmaps', 'official-writing'].includes(automaticExecution.application) || requestedPresentationFormats(modelContent).length)) {
             try { await assertChatPresentationMaterials(modelContent, userId, sessionId); }
             catch (error) {
                 const incomplete = error.code === 'CHAT_PPT_INCOMPLETE_MATERIAL';
@@ -510,7 +519,7 @@ function createChatRouter({
                     ? await sessionsRepository.listContextMessages(sessionId, userId, { maxMessageId: regenerationUserMessageId })
                         .then(rows => require('../../services/chat-knowledge-history').presentKnowledgeMessages(rows, req.user))
                     : await sessionsRepository.listMessages(sessionId, userId, { maxMessageId: userMessageId });
-                const handoff = await createChatAgentHandoff({
+                const handoff = await (blenderTurn ? createBlenderHandoff : createChatAgentHandoff)({
                     userId,
                     user: req.user,
                     sessionId,
@@ -559,15 +568,15 @@ function createChatRouter({
                         citationKeys: agentContext.ragSummary?.citationKeys || []
                     }));
                 }
-                const automatic = automaticExecution.action === 'agent_run';
+                const automatic = !blenderTurn && automaticExecution.action === 'agent_run';
                 finishChatTrace('completed', { mode: automatic ? 'automatic_agent_handoff' : 'agent_handoff', runId: run.id, modelId: modelCfg.id, reasonCode: automaticExecution.reasonCode });
                 writeSse(JSON.stringify({
                     type: 'agent_handoff',
                     runId: run.id,
                     status: run.status,
                     automatic,
-                    executionReason: automatic ? automaticExecution.reasonCode : 'explicit_agent_mode',
-                    message: automatic
+                    executionReason: automatic || blenderTurn ? automaticExecution.reasonCode : 'explicit_agent_mode',
+                    message: blenderTurn ? '正在准备本机 Blender 操作。' : automatic
                         ? '已理解为需要持续处理的任务，正在受控执行。'
                         : '已切换为连续 Agent，任务会在后台继续执行。'
                 }));
@@ -577,7 +586,7 @@ function createChatRouter({
                 req.log.error({ sessionId, userId, err: error.message }, '普通聊天 Agent 接管失败');
                 await writeChatErrorSse({
                     writeSse, sessionId, userId, modelId: modelCfg.id, conversationTurnId: conversationTurn?.id || null,
-                    error: '连续 Agent 启动失败', detail: error.message || '启动受控执行任务时发生内部错误，请稍后重试。',
+                    error: blenderTurn ? 'Blender 操作启动失败' : '连续 Agent 启动失败', detail: error.message || '启动受控执行任务时发生内部错误，请稍后重试。',
                     code: error.code || 'AGENT_HANDOFF_FAILED', persist: shouldPersistError(), log: req.log,
                     onPersisted: saved => settleChatTurnError(conversationTurn, { saved, code: error.code || 'AGENT_HANDOFF_FAILED', log: req.log })
                 });

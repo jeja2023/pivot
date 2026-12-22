@@ -221,6 +221,16 @@ test('知识库收藏跨层开发经 PostgreSQL、浏览器、独立审查与人
     const stale = globalThis.structuredClone(report);
     stale.workspaceChecks[0].diff.digest = '0'.repeat(64);
     assert.throws(() => reviewedMerge(stale, request));
+    const restored = globalThis.structuredClone(report);
+    restored.workspaceChecks[0].diff.undoEpoch = 'restored';
+    assert.throws(() => reviewedMerge(restored, request));
+    for (const check of restored.workspaceChecks[0].checks) check.undoEpoch = 'restored';
+    const later = reviewedMerge(restored, request);
+    assert.equal(later.undoEpoch, 'restored');
+    await assert.rejects(run('git_merge', { ...request, delivery: later }, async () => true), { code: 'LOCAL_WORKSPACE_DELIVERY_STALE' });
+    restored.workspaceChecks[0].diff.undoEpoch = 'pending';
+    for (const check of restored.workspaceChecks[0].checks) check.undoEpoch = 'pending';
+    assert.throws(() => reviewedMerge(restored, request));
     const merge = confirm => run('git_merge', { ...request, delivery }, confirm);
     await assert.rejects(merge(async () => false), { code: 'LOCAL_WORKSPACE_USER_CANCELLED' });
     const touched = path.join(tree, 'ui.js');

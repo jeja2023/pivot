@@ -150,6 +150,7 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
     registerAgentApiOperationRoutes(router, { authMiddleware, automationGuard, logAction });
     registerAgentToolTestRoute({ router, authMiddleware, logAction });
 
+    require('./apps/workspace-turns').registerWorkspaceTurns(router, { authMiddleware, automationGuard, logAction, createAgentRun });
     registerAgentTaskDraftRoutes(router, { authMiddleware, automationGuard, logAction, createAgentRun });
 
     router.get('/agents/skills', authMiddleware, asyncHandler(async (req, res) => {

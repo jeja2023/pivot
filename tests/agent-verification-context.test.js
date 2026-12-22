@@ -153,3 +153,18 @@ test('失败调用缺少输出时不会把原始参数再作为输出发送，�
     assert.equal(result[0].output.executed, false);
     assert.equal(result[1].output, 0); assert.equal(result[2].output, false);
 });
+
+test('容量不足时共享相同大回执仍保留逐项操作、不同内容及失败证据', () => {
+    const { referenceRepeatedOutputs } = require('../server/services/agent-verification-context');
+    const output = { text: '内容'.repeat(1000) };
+    const item = { tool: 'data.read', output };
+    const rows = referenceRepeatedOutputs([item, { ...item, operationKey: 'second', status: 'success' },
+        { ...item, tool: 'another.read' }, { ...item, error: '执行失败' }, { ...item, output: { text: output.text + '补充' } }]);
+    assert.equal(rows[0].output.text, output.text);
+    assert.equal(rows[1].output.identicalOutputAt, 1);
+    assert.equal(rows[1].operationKey, 'second');
+    assert.equal(rows[2].output.text, output.text);
+    assert.equal(rows[3].output.text, output.text);
+    assert.equal(rows[4].output.text, output.text + '补充');
+    assert.equal(item.output.text.length, 2000);
+});

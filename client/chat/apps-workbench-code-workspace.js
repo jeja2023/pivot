@@ -32,11 +32,15 @@
     function detail(data, task) {
         const waiting = task.status === 'needs_input';
         const live = !api('chat.taskState').isTerminal(task.status);
-        const controls = live ? (waiting ? button('resume', '核对后继续') : !api('chat.taskState').isWaiting(task.status) ? button('pause', '暂停') : '')
-            + (task.status === 'awaiting_commit' ? '' : button('cancel', '停止任务')) : '';
+        const recovery = task.workspaceAction || task.recovery;
+        const waitingControl = ['reverify', 'reauthorize'].includes(recovery?.action) && recovery.token ? button('reverify', recovery.action === 'reauthorize' ? '复查授权' : recovery.reason === 'workspace_review_unavailable' ? '重试审查' : '重新核验')
+            : !recovery || recovery.action === 'resume' ? button('resume', '核对后继续') : '';
+        const controls = live ? (waiting ? waitingControl : !api('chat.taskState').isWaiting(task.status) ? button('pause', '暂停') : '')
+            + (task.status === 'awaiting_commit' ? '' : button('cancel', '停止任务')) : recovery?.action === 'continue_tree' ? button('continue-tree', recovery.label) : '';
         const trees = worktrees(data, task).map(tree => `<div class="cw-toolbar" data-tree="${esc(tree.name)}">
             <strong>${esc(tree.name)}</strong><code>${esc(tree.branch)}</code>
             <span>${tree.unavailable ? '工作树不可用' : (tree.dirty ? '有未提交修改' : '工作树干净') + ' · ' + esc(tree.head.slice(0, 10))}</span>
+            ${task.mode && !task.readOnly && task.sameActivation ? button('round', '本轮变更与恢复', tree.unavailable) : ''}
             ${button('diff', '差异与交付', tree.unavailable)}${button('vscode', 'VS Code', tree.unavailable)}${button('cursor', 'Cursor', tree.unavailable)}
         </div>`).join('');
         const isActive = !api('chat.taskState').isTerminal(task.status);
@@ -47,7 +51,7 @@
                     <div class="cw-detail-title-group">
                         ${button('list', '返回任务列表')}
                         <h4>${esc(task.title)}</h4>
-                        <span class="cw-status-badge${isActive ? ' is-active' : ''}">${esc(labels()[task.status] || '状态待确认')}</span>
+                        <span class="cw-status-badge${isActive ? ' is-active' : ''}">${esc(task.recovery?.label || labels()[task.status] || '状态待确认')}</span>
                     </div>
                     <div class="cw-detail-actions">
                         ${task.sessionId ? button('chat', '继续原对话') : ''}${button('run', '运行与审批详情')}${controls}${button('reload', '刷新')}
@@ -66,6 +70,7 @@
                 <h5>任务工作树</h5>
                 ${trees || '<p class="cw-detail-empty">此任务暂无可用的本机工作树。请核对任务进度、设备和项目登记。</p>'}
             </section>
+            ${task.progress?.length ? `<details class="cw-detail-card" open><summary>本机操作回执</summary><div class="cw-detail-card-body"><ul class="cw-detail-list">${task.progress.map(line => '<li>' + esc(line) + '</li>').join('')}</ul></div></details>` : ''}
             <div data-review-panel></div>
             <details class="cw-detail-card" open><summary>执行时间线</summary><div class="cw-detail-card-body cw-events-scroll" data-events role="status">正在读取执行记录…</div></details>
             <details class="cw-detail-card" open><summary>测试回执 · ${task.tests.length}</summary><div class="cw-detail-card-body"><ul class="cw-detail-list">${checks(task) || '<li class="cw-detail-empty">暂无已核验回执</li>'}</ul></div></details>
@@ -80,7 +85,7 @@
         const title = (task, num) => `<tr>
             <td>${start + num + 1}</td>
             <td><strong>${esc(task.title)}</strong></td>
-            <td>${esc(labels()[task.status] || '状态待确认')}</td>
+            <td>${esc(task.recovery?.label || labels()[task.status] || '状态待确认')}</td>
             <td>${esc(worktrees(data, task).map(tree => tree.name).join('、') || task.worktrees.map(tree => tree.name).join('、') || '—')}</td>
             <td>${esc(task.tests.map(check => check.exitCode ?? '未知').join('、') || '—')}</td>
             <td>${task.reviews.length ? task.reviews.every(r => r.passed) ? '通过' : '待处理' : '未审查'}</td>
@@ -187,18 +192,31 @@
         }
     }
     const scope = (state, tree) => ({ projectId: state.project.id, activationId: state.activationId, runId: state.task.id, worktreeName: tree });
-    async function review(state, name) {
+    async function review(state, name, round = false, file) {
         const task = state.task;
         const root = state.view.querySelector('[data-review-panel]');
         const target = scope(state, name);
         await api('apps.workspaceReview').show(root, {
-            task, name, provider: state.project.gitProvider,
+            task, name, round, file, provider: state.project.gitProvider,
             active: () => valid(state) && task === state.task && root.isConnected,
             invoke: fields => bridge().workspaceProjectAction({ ...fields, ...target }),
-            feedback: async instruction => {
+            feedback: async (instruction, action) => {
                 if (state.busy) throw new Error('正在处理其他操作，请稍候。');
                 state.busy = true;
-                try { return await control(state, 'repair', instruction); }
+                try {
+                    if (task.mode) {
+                        const message = action === 'retest' ? '只复测当前工作树，原样重跑相关命令和必测项，查看完整差异。' : instruction;
+                        const modelId = document.getElementById('model-selector')?.value || '';
+                        const requestId = globalThis.crypto?.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2);
+                        if (!await window.Pivot.legacy.showConfirm('在原项目对话中继续？', '将向所选模型提供原会话、相关源码、差异与测试诊断。本机修改和检查仍需逐项确认。')) return;
+                        if (!valid(state) || task !== state.task) return;
+                        const result = await request('/apps/code-workspace/turns', { message, modelId, requestId,
+                            sessionId: task.sessionId, mode: 'code', worktreeName: name, activationId: state.activationId }, state.controller.signal);
+                        if (valid(state) && result.data?.runId) await api('chat.sessions').selectSession(task.sessionId, task.sessionTitle, { refreshSidebar: true });
+                        return;
+                    }
+                    return await control(state, 'repair', instruction);
+                }
                 finally { state.busy = false; }
             },
             refresh: () => refresh(state, { runId: task.id })
@@ -209,7 +227,7 @@
         const base = '/agents/runs/' + encodeURIComponent(task.id);
         const instruction = text || state.view.querySelector('[data-instruction]')?.value.trim();
         if (action === 'steer' && !instruction) throw new Error('请先填写补充要求。');
-        if (['resume', 'repair', 'steer'].includes(action)) {
+        if (['resume', 'reverify', 'repair', 'steer'].includes(action)) {
             const snapshot = await bridge().workspaceProjectAction({ action: 'overview', projectId: state.project.id,
                 activationId: state.activationId, runId: task.id });
             if (!valid(state) || state.task !== task || snapshot.tasks[0]?.status !== task.status || snapshot.tasks[0]?.owner !== task.owner) {
@@ -225,7 +243,7 @@
         const steer = ['repair', 'steer'].includes(action);
         const resume = steer && ['completed', 'partial', 'needs_input'].includes(task.status);
         const result = await request(base + '/' + (resume ? 'resume' : steer ? 'control-messages' : action),
-            resume ? { workspaceInstruction: instruction } : steer ? { type: 'steer', payload: { instruction } } : {}, state.controller.signal);
+            action === 'reverify' ? { token: task.recovery?.token } : resume ? { workspaceInstruction: instruction } : steer ? { type: 'steer', payload: { instruction } } : {}, state.controller.signal);
         if (!valid(state)) return;
         showToast('操作已提交，请核对最新执行记录。', 'success');
         await refresh(state, { runId: result.run?.id || task.id });
@@ -236,17 +254,32 @@
         node.disabled = true;
         const key = node.dataset.cw, name = node.closest('[data-tree]')?.dataset.tree;
         try {
+            if (key === 'detail' && state.data.tasks[Number(node.dataset.task)]?.mode) {
+                return await refresh(state, { runId: state.data.tasks[Number(node.dataset.task)].id });
+            }
             if (key === 'detail' || key === 'list') {
                 state.confirmStop = false;
                 state.task = key === 'detail' ? state.data.tasks[Number(node.dataset.task)] : null;
                 if (!state.task && state.single) return await refresh(state);
                 return renderTasks(state);
             }
+            if (key === 'continue-tree') {
+                const task = state.task;
+                const view = task.workspaceAction;
+                if (view?.action !== 'continue_tree' || !await window.Pivot.legacy.showConfirm('在原工作树继续？',
+                    '将使用同一目标与约束核对 ' + view.worktreeName + '，创建关联轮次并按现有授权继续。')) return;
+                if (!valid(state) || task !== state.task) return;
+                await request('/apps/code-workspace/turns', { sessionId: task.sessionId, message: '继续', mode: 'code',
+                    activationId: state.activationId, worktreeName: view.worktreeName, requestId: globalThis.crypto.randomUUID(),
+                    modelId: document.getElementById('model-selector')?.value || '', sourceRunId: task.id, actionRef: view.actionRef }, state.controller.signal);
+                if (!valid(state)) return;
+                return api('chat.sessions').selectSession(task.sessionId, task.sessionTitle, { refreshSidebar: true });
+            }
             if (key === 'chat') return await api('chat.sessions').selectSession(state.task.sessionId, state.task.sessionTitle, { refreshSidebar: true });
             if (key === 'run') return await window.Pivot.legacy.openChatAgentRunDetail(state.task.id);
-            if (key === 'diff') return await review(state, name);
+            if (key === 'diff' || key === 'round') return await review(state, name, key === 'round');
             if (key === 'vscode' || key === 'cursor') return await bridge().workspaceProjectAction({ ...scope(state, name), action: 'editor', mode: 'tree', editor: key });
-            if (['pause', 'resume', 'cancel', 'steer'].includes(key)) return await control(state, key);
+            if (['pause', 'resume', 'reverify', 'cancel', 'steer'].includes(key)) return await control(state, key);
             if (key === 'sync') {
                 await bridge().syncLocalMcpConnector();
                 document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
@@ -400,7 +433,7 @@
                     });
                 }
             }
-            if (options.review && state.task) await review(state, options.review.worktreeName);
+            if (options.review && state.task) await review(state, options.review.worktreeName, options.review.round, options.review.file);
         } catch (error) { fail(error.message || '项目加载失败，请重试。'); }
     }
     async function show(options = {}) {
