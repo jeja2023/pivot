@@ -64,6 +64,7 @@ function createMenuHarness({ initialState, checkResult, serverConfig, localTools
             body,
             getElementById: () => menu,
             createElement: element,
+            createElementNS: (_ns, tag) => element(tag),
             addEventListener(name, callback) {
                 if (name === 'keydown') keydownListener = callback;
             }

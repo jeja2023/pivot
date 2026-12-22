@@ -60,7 +60,10 @@ test('Windows 正式构建先验归档，签名后才启动主程序检查 SQLit
             'server/services/local-interactive-tools.js', 'server/services/local-connector-catalog.js',
         'desktop/workspace-templates/App.csproj.txt', 'desktop/workspace-starters.js', 'client/chat/mcp-workbench-projects.js',
             'desktop/load-workspace.js', 'desktop/workspace-project-dashboard.js', 'desktop/workspace-review-notes.js', 'desktop/workspace-remote.js',
-            'client/chat/workspace-review-panel.js', 'client/chat/apps-workbench-code-workspace.js', 'client/chat/chat-workspace-status.js']) {
+            'desktop/workspace-turn-history.js', 'desktop/workspace-operation-receipts.js',
+            'server/services/workspace-auto-authorization.js', 'server/services/workspace-turn-policy.js',
+            'client/chat/workspace-review-panel.js', 'client/chat/apps-workbench-code-workspace.js', 'client/chat/chat-workspace-status.js',
+            'client/chat/chat-workspace-timeline.js', 'client/chat/chat-workspace-grants.js', 'client/chat/chat-workspace-turns.js']) {
         const target = path.join(app, name);
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.copyFileSync(path.resolve(__dirname, '..', name), target);
