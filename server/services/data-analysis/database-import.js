@@ -2,7 +2,9 @@
 const { MAX_UPLOAD_ROWS } = require('./shared');
 const { createDatasetFromRows } = require('./datasets');
 
-const MAX_DB_IMPORT_ROWS = Math.min(MAX_UPLOAD_ROWS, Math.max(1000, Number.parseInt(process.env.DATA_ANALYSIS_DB_IMPORT_MAX_ROWS || '50000', 10) || 50000));
+// db.run_readonly_query 的工具契约与 SQL 治理硬上限均为 1000 行；导入上限必须与之对齐，避免未传 limit 时被 Schema 拒绝。
+const DB_TOOL_MAX_ROWS = 1000;
+const MAX_DB_IMPORT_ROWS = Math.min(DB_TOOL_MAX_ROWS, MAX_UPLOAD_ROWS, Math.max(1, Number.parseInt(process.env.DATA_ANALYSIS_DB_IMPORT_MAX_ROWS || String(DB_TOOL_MAX_ROWS), 10) || DB_TOOL_MAX_ROWS));
 
 // 从已配置的 MCP 数据库连接导入：执行只读查询（或对整表的 SELECT），把返回行落成数据集。
 // 安全：仅复用现有数据库 MCP 工具链（只读校验、白名单治理、脱敏、SSRF 守卫都在其中），
@@ -64,5 +66,6 @@ async function importFromDatabase({ user, mcpServerId, sql, table, schema, limit
 }
 
 module.exports = {
+    MAX_DB_IMPORT_ROWS,
     importFromDatabase
 };
