@@ -53,7 +53,7 @@ test('完整桌面端登记、项目会话、工作树差异、讨论、重载�
         await expect(page.locator('#chat-project-status')).toBeVisible({ timeout: 20000 });
         const mode = page.locator('[data-workspace-mode]');
         await expect(mode).toBeVisible();
-        await expect(mode).toHaveValue('ask');
+        await expect(mode).toHaveAttribute('data-mode', 'ask');
         await expect(mode).toHaveAccessibleName('开发模式');
         const requests = [];
         await page.route('**/api/apps/code-workspace/turns', async route => {
@@ -73,7 +73,9 @@ test('完整桌面端登记、项目会话、工作树差异、讨论、重载�
         expect(requests[1]).toEqual(requests[0]);
         expect(requests[1].mode).toBe('ask');
         await composer.fill('');
-        await mode.selectOption('plan');
+        await mode.click();
+        await page.locator('[data-workspace-mode-option="plan"]').click();
+        await expect(mode).toHaveAttribute('data-mode', 'plan');
         await page.setViewportSize({ width: 390, height: 844 });
         await expect(mode).toBeVisible();
         expect(await page.locator('#chat-workspace-composer').evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();

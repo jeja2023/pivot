@@ -187,11 +187,27 @@
                 </div>
                 <div id="chat-header-actions" class="chat-header-actions" role="toolbar" aria-label="当前会话操作">
                     <div id="chat-workspace-composer" class="chat-workspace-composer" role="group" aria-label="代码开发" hidden>
-                        <select class="form-input" aria-label="开发模式" data-workspace-mode>
-                            <option value="ask">问答</option>
-                            <option value="plan">计划</option>
-                            <option value="code">编程</option>
-                        </select>
+                        <div class="workspace-mode-switcher" data-workspace-mode-switcher>
+                            <button type="button" class="btn-secondary workspace-mode-trigger" data-workspace-mode data-mode="ask" aria-label="开发模式" aria-haspopup="menu" aria-expanded="false">
+                                <span class="workspace-mode-dot" aria-hidden="true"></span>
+                                <span class="workspace-mode-label" data-workspace-mode-label>问答</span>
+                                <span class="workspace-mode-perm" data-workspace-mode-perm>只读</span>
+                            </button>
+                            <div class="workspace-mode-popover" data-workspace-mode-menu role="menu" aria-label="切换开发权限与模式" hidden>
+                                <button type="button" class="workspace-mode-option" role="menuitemradio" aria-checked="true" data-workspace-mode-option="ask">
+                                    <span class="workspace-mode-option-head"><span class="workspace-mode-dot is-ask" aria-hidden="true"></span><strong>问答</strong><span class="workspace-mode-tag is-ask">只读</span></span>
+                                    <small>只读查看和解释，禁止改写文件与测试</small>
+                                </button>
+                                <button type="button" class="workspace-mode-option" role="menuitemradio" aria-checked="false" data-workspace-mode-option="plan">
+                                    <span class="workspace-mode-option-head"><span class="workspace-mode-dot is-plan" aria-hidden="true"></span><strong>计划</strong><span class="workspace-mode-tag is-plan">只读</span></span>
+                                    <small>只读调研，先讨论方案再决定实施</small>
+                                </button>
+                                <button type="button" class="workspace-mode-option" role="menuitemradio" aria-checked="false" data-workspace-mode-option="code">
+                                    <span class="workspace-mode-option-head"><span class="workspace-mode-dot is-code" aria-hidden="true"></span><strong>编程</strong><span class="workspace-mode-tag is-code">可改写</span></span>
+                                    <small>在隔离工作树内修改代码与运行测试</small>
+                                </button>
+                            </div>
+                        </div>
                         <select class="form-input" aria-label="对话工作树" data-chat-tree hidden></select>
                         <span role="status" data-workspace-hint hidden></span>
                         <button type="button" class="btn-secondary" data-workspace-grant hidden>限时授权</button>

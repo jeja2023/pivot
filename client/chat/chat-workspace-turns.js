@@ -7,60 +7,92 @@
     const legacy = window.Pivot.legacy;
     const input = document.getElementById('user-input');
     const mode = panel.querySelector('[data-workspace-mode]');
+    const modeSwitcher = panel.querySelector('[data-workspace-mode-switcher]');
+    const modeMenu = panel.querySelector('[data-workspace-mode-menu]');
+    const modeLabel = panel.querySelector('[data-workspace-mode-label]');
+    const modePerm = panel.querySelector('[data-workspace-mode-perm]');
+    const modeOptions = [...panel.querySelectorAll('[data-workspace-mode-option]')];
     const implement = panel.querySelector('[data-workspace-implement]');
     const retest = panel.querySelector('[data-workspace-retest]');
     const hint = panel.querySelector('[data-workspace-hint]');
     const grant = panel.querySelector('[data-workspace-grant]');
     const tree = panel.querySelector('[data-chat-tree]');
     const descriptions = { ask: '只读查看和解释', plan: '只读调研，讨论实施计划', code: '隔离工作树内修改和检查，逐次确认' };
+    const modeMeta = {
+        ask: { label: '问答', perm: '只读' },
+        plan: { label: '计划', perm: '只读' },
+        code: { label: '编程', perm: '可改写' }
+    };
+    let currentMode = 'ask';
+    function setModeMenuOpen(open) {
+        if (!modeMenu) return;
+        modeMenu.hidden = !open;
+        mode.setAttribute('aria-expanded', open ? 'true' : 'false');
+    }
+    function setModeValue(next) {
+        const value = Object.hasOwn(descriptions, next) ? next : 'ask';
+        currentMode = value;
+        mode.dataset.mode = value;
+        mode.value = value;
+        const meta = modeMeta[value] || modeMeta.ask;
+        if (modeLabel) modeLabel.textContent = meta.label;
+        if (modePerm) modePerm.textContent = meta.perm;
+        for (const option of modeOptions) {
+            const active = option.dataset.workspaceModeOption === value;
+            option.setAttribute('aria-checked', active ? 'true' : 'false');
+            option.classList.toggle('is-active', active);
+        }
+    }
     let context, selection, ambiguous, pending, busy, proposal, consent, expiration;
     const key = data => JSON.stringify([data.account, data.sessionId, data.binding, data.activationId]);
     const valid = data => context && key(context) === key(data) && legacy.currentUser?.id === data.account
         && String(legacy.currentSessionId) === data.sessionId;
     function clear() {
         clearTimeout(expiration);
+        setModeMenuOpen(false);
         panel.hidden = true;
         context = selection = proposal = consent = busy = pending = null;
         ambiguous = false;
-        mode.value = 'ask';
+        setModeValue('ask');
     }
     function render() {
         if (!context) return;
         panel.hidden = false;
         mode.disabled = tree.disabled = Boolean(busy);
+        if (busy) setModeMenuOpen(false);
         const active = context.tasks.find(task => task.mode && !api('chat.taskState')?.isTerminal(task.status) && task.status !== 'needs_input');
         const disabled = Boolean(busy || active);
-        implement.hidden = !proposal || mode.value === 'code';
+        implement.hidden = !proposal || currentMode === 'code';
         implement.disabled = disabled || Boolean(input.value.trim()) ||
             !context.tasks.some(task => task.id === proposal?.runId && task.status === 'completed');
         implement.textContent = proposal?.mode === 'plan' ? '开始实施' : '切换到编程并实施';
         const historical = selection && !selection.task.sameActivation;
-        retest.hidden = !selection || historical || mode.value !== 'code';
+        retest.hidden = !selection || historical || currentMode !== 'code';
         retest.disabled = disabled || Boolean(input.value.trim());
         const auth = context.authorization;
         if (grant) {
-            grant.hidden = !auth && !(context.trial && selection && !historical && mode.value === 'code');
+            grant.hidden = !auth && !(context.trial && selection && !historical && currentMode === 'code');
             grant.textContent = auth ? '撤销 ' + auth.worktreeName + ' 授权' : '限时授权';
             grant.disabled = !auth && disabled;
             grant.title = auth ? auth.paths.concat(auth.commands.map(c => JSON.stringify(c))).join('、') : '仅当前会话和指定工作树';
         }
-        const permission = auth && auth.worktreeName === selection?.tree.name && mode.value === 'code'
-            ? '已授权至 ' + new Date(auth.expires).toLocaleTimeString() + '，范围外逐次确认' : descriptions[mode.value];
+        const permission = auth && auth.worktreeName === selection?.tree.name && currentMode === 'code'
+            ? '已授权至 ' + new Date(auth.expires).toLocaleTimeString() + '，范围外逐次确认' : descriptions[currentMode];
         hint.textContent = busy ? '正在发送…' : ambiguous ? '请选择工作树或新建隔离工作树'
             : historical ? '原工作树仅供查看，请返回原任务或新建工作树'
             : active ? '正在处理，可直接补充要求或询问进度'
                 : [selection?.tree.branch || (tree.value === '@new' ? '新工作树' : context.label), permission].filter(Boolean).join(' · ');
-        mode.title = descriptions[mode.value] || '';
+        mode.title = (modeMeta[currentMode]?.label || '问答') + '（' + (modeMeta[currentMode]?.perm || '只读') + '）：' + (descriptions[currentMode] || '');
     }
     function bind(data) {
         if (!context || key(context) !== key(data)) {
             clear();
             const last = data.tasks.find(task => task.mode && task.sameActivation);
-            mode.value = last?.mode || 'ask';
+            setModeValue(last?.mode || 'ask');
             if (last?.canImplement && last.status === 'completed') proposal = { mode: last.mode, runId: last.id };
             try {
                 const stored = sessionStorage.getItem('pivot:workspace:mode:' + key(data));
-                if (Object.hasOwn(descriptions, stored)) mode.value = stored;
+                if (Object.hasOwn(descriptions, stored)) setModeValue(stored);
             } catch (_) {}
         }
         context = data;
@@ -78,9 +110,11 @@
         ambiguous = multiple;
         render();
     }
-    function changeMode() {
+    function changeMode(next = currentMode) {
         if (!context) return;
-        try { sessionStorage.setItem('pivot:workspace:mode:' + key(context), mode.value); } catch (_) {}
+        setModeValue(next);
+        try { sessionStorage.setItem('pivot:workspace:mode:' + key(context), currentMode); } catch (_) {}
+        setModeMenuOpen(false);
         render();
     }
     async function requestId(data, details) {
@@ -116,17 +150,17 @@
                 ? data.tasks.some(t => t.mode && !api('chat.taskState')?.isTerminal(t.status) && t.status !== 'needs_input')
                     ? '请同时参考本次附带资料。' : '请分析本轮附件，先解释，不要修改。' : '');
         if (!message) return;
-        if (!linked && ambiguous && (mode.value === 'code' || action)) {
+        if (!linked && ambiguous && (currentMode === 'code' || action)) {
             tree.focus();
             return showToast('请先选择工作树或新建隔离工作树。', 'warning');
         }
         if (action === 'implement' && !proposal) return;
-        if (selection && !selection.task.sameActivation && (action || mode.value === 'code')) {
+        if (selection && !selection.task.sameActivation && (action || currentMode === 'code')) {
             return showToast('请返回原任务或选择新建隔离工作树。', 'warning');
         }
         const model = document.getElementById('model-selector');
         const modelId = model?.value || '';
-        const details = { message, sessionId: data.sessionId, activationId: data.activationId, mode: action === 'implement' || linked ? 'code' : mode.value, modelId,
+        const details = { message, sessionId: data.sessionId, activationId: data.activationId, mode: action === 'implement' || linked ? 'code' : currentMode, modelId,
             ...(selection?.task.sameActivation ? { worktreeName: selection.tree.name } : tree.value === '@new' ? { newTree: true } : {}) };
         if (replacing) {
             delete details.newTree;
@@ -196,7 +230,7 @@
             if (busy !== attempt || !valid(data)) return;
             if (!response.ok || !result.data?.runId) throw new Error(result.error || '未能确认消息，请重试。');
             const turn = result.data;
-            if (action === 'implement') { mode.value = 'code'; changeMode(); }
+            if (action === 'implement') { changeMode('code'); }
             try { sessionStorage.removeItem(pending.storage); } catch (_) {}
             pending = null;
             if (!action && input.value === original && revision === api('chat.sendState')?.revision()) {
@@ -289,7 +323,28 @@
         } catch (error) { showToast(error.message || '授权未确认，请重新同步设备。', 'error'); }
         finally { if (valid(data)) void api('chat.workspaceStatus').refresh(); }
     });
-    mode.addEventListener('change', changeMode);
+    mode.addEventListener('click', event => {
+        event.stopPropagation();
+        if (mode.disabled) return;
+        setModeMenuOpen(modeMenu?.hidden !== false);
+    });
+    modeOptions.forEach(option => {
+        option.addEventListener('click', event => {
+            event.stopPropagation();
+            changeMode(option.dataset.workspaceModeOption);
+        });
+    });
+    document.addEventListener('click', event => {
+        if (!modeMenu || modeMenu.hidden) return;
+        if (modeSwitcher && !modeSwitcher.contains(event.target)) setModeMenuOpen(false);
+    });
+    document.addEventListener('keydown', event => {
+        if (event.key === 'Escape' && modeMenu && !modeMenu.hidden) {
+            setModeMenuOpen(false);
+            mode.focus();
+        }
+    });
+    setModeValue('ask');
     input.addEventListener('input', render);
     implement.addEventListener('click', () => void send('implement'));
     retest.addEventListener('click', () => void send('retest'));
