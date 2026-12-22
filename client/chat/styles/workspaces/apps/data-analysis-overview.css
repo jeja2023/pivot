@@ -1294,10 +1294,16 @@ body.dark-mode .data-analysis-tab.active,
 }
 
 /* 历史 Tab */
+#data-analysis-history-panel:not(.hidden) {
+    display: flex;
+    flex-direction: column;
+}
+
 .data-analysis-history-table-wrap {
-    flex: 1 1 auto;
+    flex: 1 0 auto;
     min-height: 0;
-    overflow: auto;
+    overflow-x: auto;
+    overflow-y: visible;
 }
 
 .data-analysis-history-result {
@@ -1329,6 +1335,7 @@ body.dark-mode .data-analysis-tab.active,
 /* 历史记录分页容器 */
 .data-analysis-history-pagination {
     display: flex;
+    flex: 0 0 auto;
     align-items: center;
     justify-content: center;
     gap: 8px;

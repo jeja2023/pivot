@@ -74,7 +74,7 @@
         previewPage: 1,
         previewPageSize: 25,
         historyPage: 1,
-        historyPageSize: 10,
+        historyPageSize: 15,
         aiBusy: false,
         aiAbortController: null,
         aiWorkspaceEpoch: 0,

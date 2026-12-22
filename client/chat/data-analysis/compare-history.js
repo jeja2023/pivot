@@ -219,7 +219,7 @@
         }
 
         const total = items.length;
-        const pageSize = Math.max(Number(state.historyPageSize) || 10, 1);
+        const pageSize = Math.max(Number(state.historyPageSize) || 15, 1);
         const pageCount = Math.max(Math.ceil(total / pageSize), 1);
         state.historyPage = Math.min(Math.max(Number(state.historyPage) || 1, 1), pageCount);
 
@@ -275,6 +275,7 @@
                 total,
                 page: state.historyPage,
                 limit: pageSize,
+                alwaysShow: true,
                 onPageChange: targetPage => {
                     state.historyPage = targetPage;
                     renderHistory();
