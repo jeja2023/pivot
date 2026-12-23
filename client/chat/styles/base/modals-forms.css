@@ -1601,6 +1601,7 @@ body.pivot-desktop-runtime a {
 }
 .auth-shell {
     width: var(--auth-shell-width);
+    height: min(820px, calc(100vh - clamp(68px, 9vh, 112px)));
     height: min(820px, calc(100dvh - clamp(68px, 9vh, 112px)));
     grid-template-columns: minmax(620px, 1fr) var(--auth-panel-width);
     align-items: center;
@@ -1856,7 +1857,9 @@ body.pivot-desktop-runtime a {
 #auth-container .modal.auth-panel {
     align-self: center;
     width: var(--auth-panel-width);
+    max-height: min(800px, calc(100vh - clamp(54px, 8vh, 88px)));
     max-height: min(800px, calc(100dvh - clamp(54px, 8vh, 88px)));
+    min-height: min(540px, calc(100vh - clamp(54px, 8vh, 88px)));
     min-height: min(540px, calc(100dvh - clamp(54px, 8vh, 88px)));
     padding: clamp(36px, 4.4vh, 52px) clamp(34px, 3.2vw, 56px) clamp(30px, 4vh, 46px);
     border: 1px solid rgba(226, 232, 240, 0.86);
@@ -1991,6 +1994,7 @@ body.dark-mode #auth-container .form-input:autofill {
 }
 @media (min-width: 1680px) and (min-height: 860px) {
     .auth-shell {
+        height: min(860px, calc(100vh - 112px));
         height: min(860px, calc(100dvh - 112px));
     }
     .auth-feature-orbit {
@@ -2039,6 +2043,7 @@ body.dark-mode #auth-container .form-input:autofill {
 }
 @media (max-height: 790px) and (min-width: 981px) {
     .auth-shell {
+        height: calc(100vh - 72px);
         height: calc(100dvh - 72px);
     }
     .auth-showcase {
@@ -2113,6 +2118,7 @@ body.dark-mode #auth-container .form-input:autofill {
     .auth-shell {
         width: min(620px, 100%);
         height: auto;
+        min-height: calc(100vh - 70px);
         min-height: calc(100dvh - 70px);
         grid-template-columns: 1fr;
         align-content: center;
@@ -2145,6 +2151,7 @@ body.dark-mode #auth-container .form-input:autofill {
         right: auto;
         bottom: 22px;
         width: min(520px, calc(100vw - 36px));
+        max-height: min(320px, calc(100vh - 520px));
         max-height: min(320px, calc(100dvh - 520px));
         transform: translateX(-50%);
         animation: none;
@@ -2199,6 +2206,7 @@ body.dark-mode #auth-container .form-input:autofill {
 }
 #auth-container.is-register-mode .modal.auth-panel {
     min-height: 0;
+    max-height: min(860px, calc(100vh - clamp(32px, 6vh, 64px)));
     max-height: min(860px, calc(100dvh - clamp(32px, 6vh, 64px)));
     padding: clamp(28px, 3.4vh, 38px) clamp(34px, 3.2vw, 56px) clamp(26px, 3.2vh, 36px);
     justify-content: flex-start;
@@ -2251,6 +2259,7 @@ body.dark-mode #auth-container .form-input:autofill {
 }
 @media (max-height: 860px) {
     #auth-container.is-register-mode .modal.auth-panel {
+        max-height: calc(100vh - 28px);
         max-height: calc(100dvh - 28px);
         padding-block: 24px;
         overflow-y: auto;

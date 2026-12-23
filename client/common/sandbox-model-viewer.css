@@ -39,8 +39,15 @@ input:focus-visible,
 select:focus-visible,
 textarea:focus-visible {
     outline: 2px solid var(--primary);
-    outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent);
     outline-offset: 1px;
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    button:focus-visible,
+    input:focus-visible,
+    select:focus-visible,
+    textarea:focus-visible {
+        outline: 2px solid color-mix(in srgb, var(--primary) 55%, transparent);
+    }
 }
 [hidden] { display: none !important; }
 
@@ -131,9 +138,13 @@ header {
 header button[aria-pressed="true"] {
     color: var(--primary);
     background: var(--surface-subtle);
-    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
     border-color: var(--primary);
-    border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    header button[aria-pressed="true"] {
+        background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+        border-color: color-mix(in srgb, var(--primary) 42%, var(--border));
+    }
 }
 .header-sep {
     width: 1px;
@@ -165,9 +176,13 @@ header #connection {
 header #connection.online {
     color: var(--primary);
     background: var(--surface-subtle);
-    background: color-mix(in srgb, var(--primary) 9%, var(--surface));
     border-color: var(--border);
-    border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    header #connection.online {
+        background: color-mix(in srgb, var(--primary) 9%, var(--surface));
+        border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+    }
 }
 header #connection.online::before {
     content: '';
@@ -176,8 +191,12 @@ header #connection.online::before {
     border-radius: 999px;
     background: var(--primary);
     box-shadow: 0 0 0 2px var(--border-subtle);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent);
     flex: 0 0 auto;
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    header #connection.online::before {
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 22%, transparent);
+    }
 }
 
 /* 全宽沉浸式三维舞台 + 右侧悬浮抽屉 */
@@ -205,7 +224,11 @@ main {
     min-height: 0;
     min-width: 0;
     background: radial-gradient(ellipse 75% 68% at 50% 42%, var(--surface) 0%, var(--surface-subtle) 60%, var(--bg-tertiary) 100%);
-    background: radial-gradient(ellipse 75% 68% at 50% 42%, var(--surface) 0%, var(--surface-subtle) 60%, color-mix(in srgb, var(--border) 34%, var(--surface-subtle)) 100%);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .viewport-frame {
+        background: radial-gradient(ellipse 75% 68% at 50% 42%, var(--surface) 0%, var(--surface-subtle) 60%, color-mix(in srgb, var(--border) 34%, var(--surface-subtle)) 100%);
+    }
 }
 .inspector {
     position: absolute;
@@ -221,12 +244,16 @@ main {
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-md);
-    box-shadow: 0 14px 34px color-mix(in srgb, var(--text-main) 14%, transparent);
     overflow: hidden;
     transform: translateX(calc(100% + 20px));
     opacity: 0;
     pointer-events: none;
     transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.18s ease;
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .inspector {
+        box-shadow: 0 14px 34px color-mix(in srgb, var(--text-main) 14%, transparent);
+    }
 }
 .inspector[data-open="true"] {
     transform: translateX(0);
@@ -398,7 +425,11 @@ select, input, textarea {
 }
 .form-input:hover:not(:disabled):not(:focus) {
     border-color: var(--text-muted);
-    border-color: color-mix(in srgb, var(--text-muted) 45%, var(--border));
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .form-input:hover:not(:disabled):not(:focus) {
+        border-color: color-mix(in srgb, var(--text-muted) 45%, var(--border));
+    }
 }
 .form-input:disabled {
     opacity: 0.65;
@@ -523,7 +554,11 @@ select.form-input {
 .color-picker-wrap:focus-within {
     border-color: var(--primary);
     box-shadow: 0 0 0 3px var(--border-subtle);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .color-picker-wrap:focus-within {
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
+    }
 }
 #color {
     flex: 0 0 22px;
@@ -590,12 +625,16 @@ p,
     max-width: calc(100% - 24px);
     flex-wrap: wrap;
     background: var(--surface);
-    background: color-mix(in srgb, var(--surface) 86%, transparent);
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-sm);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .view-actions {
+        background: color-mix(in srgb, var(--surface) 86%, transparent);
+    }
 }
 .view-actions button {
     height: 28px;
@@ -614,9 +653,13 @@ p,
 .view-actions button[aria-pressed="true"] {
     color: var(--primary);
     background: var(--surface-subtle);
-    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
     border-color: var(--border);
-    border-color: color-mix(in srgb, var(--primary) 28%, transparent);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .view-actions button[aria-pressed="true"] {
+        background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+        border-color: color-mix(in srgb, var(--primary) 28%, transparent);
+    }
 }
 .toolbar-sep {
     width: 1px;
@@ -647,9 +690,13 @@ canvas:active {
     flex-wrap: wrap;
     padding: 6px 14px;
     background: var(--surface);
-    background: color-mix(in srgb, var(--surface) 82%, transparent);
     border-top: 1px solid var(--border-subtle);
     font-variant-numeric: tabular-nums;
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .view-details {
+        background: color-mix(in srgb, var(--surface) 82%, transparent);
+    }
 }
 .view-details strong {
     max-width: 100%;
@@ -677,13 +724,17 @@ canvas:active {
     gap: 10px;
     padding: 16px 18px;
     background: var(--surface);
-    background: color-mix(in srgb, var(--surface) 95%, transparent);
     backdrop-filter: blur(12px);
     -webkit-backdrop-filter: blur(12px);
     border: 1px solid var(--border);
     border-radius: var(--radius-md);
     box-shadow: var(--shadow-md);
-    box-shadow: 0 14px 36px color-mix(in srgb, var(--text-main) 14%, transparent);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    #assistant.assistant-popover {
+        background: color-mix(in srgb, var(--surface) 95%, transparent);
+        box-shadow: 0 14px 36px color-mix(in srgb, var(--text-main) 14%, transparent);
+    }
 }
 #assistant.assistant-popover #conversation {
     max-height: min(44vh, 380px);
@@ -788,7 +839,11 @@ canvas:active {
     background: var(--surface);
     border-color: var(--primary);
     box-shadow: 0 0 0 3px var(--border-subtle);
-    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    #ask:focus-within {
+        box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 12%, transparent);
+    }
 }
 #instruction {
     flex: 1 1 auto;
@@ -830,9 +885,13 @@ canvas:active {
     padding: 10px;
     border-radius: var(--radius-sm);
     background: var(--surface-subtle);
-    background: color-mix(in srgb, var(--primary) 7%, var(--surface));
     border: 1px solid var(--border);
-    border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    #job {
+        background: color-mix(in srgb, var(--primary) 7%, var(--surface));
+        border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
+    }
 }
 #job-text {
     flex-basis: 100%;
@@ -1027,7 +1086,11 @@ footer[data-error] {
 }
 .blender-details:hover {
     border-color: var(--primary);
-    border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .blender-details:hover {
+        border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
+    }
 }
 .blender-details > summary {
     list-style: none;

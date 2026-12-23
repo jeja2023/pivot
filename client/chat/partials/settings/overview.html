@@ -15,8 +15,8 @@
             </div>
             <span class="ops-actions-divider" aria-hidden="true"></span>
             <select class="form-input" id="ops-days" aria-label="统计周期">
-                <option value="1" selected>今日</option>
-                <option value="7">近 7 天</option>
+                <option value="1">今日</option>
+                <option value="7" selected>近 7 天</option>
                 <option value="30">近 30 天</option>
                 <option value="custom">自定义</option>
             </select>
@@ -46,6 +46,7 @@
                     </select>
                 </div>
                 <div id="ops-trend-stats" class="ops-trend-stats"></div>
+                <div id="ops-trend-single-day-hint" class="ops-single-day-hint" hidden></div>
                 <div class="ops-canvas-wrap"><canvas id="usage-trend-chart" role="img" height="160"></canvas></div>
             </section>
             <section class="ops-panel ops-models-panel">
@@ -69,6 +70,7 @@
                     <h4>星期活跃分布与峰值日</h4>
                     <span id="ops-weekday-unit">日均 Token</span>
                 </div>
+                <div id="ops-weekday-single-day-hint" class="ops-single-day-hint" hidden></div>
                 <div class="ops-weekday-body">
                     <div id="ops-weekday-bars" class="ops-weekday-bars"></div>
                     <div id="ops-top-days" class="ops-top-days"></div>

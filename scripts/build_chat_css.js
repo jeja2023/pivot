@@ -1,6 +1,7 @@
 const crypto = require('crypto');
 const fs = require('fs');
 const path = require('path');
+const postcss = require('postcss');
 
 const root = path.resolve(__dirname, '..');
 const chatDir = path.join(root, 'client', 'chat');
@@ -151,63 +152,33 @@ function replaceColorMixCalls(prop, value) {
     return changed ? current : null;
 }
 
-// 为旧版浏览器（如 Chromium < 111 / 内网常见浏览器）自动补齐 color-mix() 前置回退声明，
-// 现代浏览器与桌面端仍按层叠顺序采用紧随其后的 color-mix() 精确值。
+const COLOR_MIX_SUPPORT = '(color:color-mix(in srgb,red,blue))';
+
 function addColorMixFallbacks(minifiedCss) {
-    let out = '';
-    let i = 0;
-    const len = minifiedCss.length;
-    while (i < len) {
-        const openIdx = minifiedCss.indexOf('{', i);
-        if (openIdx === -1) {
-            out += minifiedCss.slice(i);
-            break;
+    const root = postcss.parse(minifiedCss);
+    const originals = new Map();
+    root.walkDecls(decl => {
+        if (!decl.value.includes('color-mix(')) return;
+        let block = decl.parent;
+        for (let parent = block.parent; parent; parent = parent.parent) {
+            if (parent.name === 'supports' && parent.params === COLOR_MIX_SUPPORT) return;
+            // 关键帧内部不能放 @supports，必须按整段动画切换。
+            if (parent.name === 'keyframes') block = parent;
         }
-        out += minifiedCss.slice(i, openIdx + 1);
-        const nextOpen = minifiedCss.indexOf('{', openIdx + 1);
-        const closeIdx = minifiedCss.indexOf('}', openIdx + 1);
-        if (closeIdx === -1) {
-            out += minifiedCss.slice(openIdx + 1);
-            break;
+        // 含 var() 的声明可能直到计算时才失效，旧内核不会重新选择前一条声明。
+        // 在原位置保留完整规则，避免简写属性覆盖后续单边边框等设置。
+        if (!originals.has(block)) originals.set(block, block.clone());
+        const fallback = replaceColorMixCalls(decl.prop, decl.value);
+        if (!fallback || fallback.includes('color-mix(')) {
+            throw new Error(`无法为 ${decl.prop} 生成兼容颜色，请检查混色表达式：${decl.value}`);
         }
-        // @media / @container / @keyframes 等嵌套规则块：先原样输出外层头，继续向内扫描。
-        if (nextOpen !== -1 && nextOpen < closeIdx) {
-            i = openIdx + 1;
-            continue;
-        }
-        const block = minifiedCss.slice(openIdx + 1, closeIdx);
-        if (!block.includes('color-mix(')) {
-            out += block + '}';
-            i = closeIdx + 1;
-            continue;
-        }
-        const decls = [];
-        let depth = 0, start = 0;
-        for (let k = 0; k <= block.length; k++) {
-            const ch = block[k];
-            if (ch === '(') depth++;
-            else if (ch === ')') depth = Math.max(0, depth - 1);
-            else if ((ch === ';' || k === block.length) && depth === 0) {
-                const raw = block.slice(start, k).trim();
-                if (raw) {
-                    const colon = raw.indexOf(':');
-                    if (colon > 0 && raw.includes('color-mix(')) {
-                        const prop = raw.slice(0, colon).trim();
-                        const val = raw.slice(colon + 1).trim();
-                        if (!prop.startsWith('--')) {
-                            const fallbackVal = replaceColorMixCalls(prop, val);
-                            if (fallbackVal && fallbackVal !== val) decls.push(`${prop}:${fallbackVal}`);
-                        }
-                    }
-                    decls.push(raw);
-                }
-                start = k + 1;
-            }
-        }
-        out += decls.join(';') + '}';
-        i = closeIdx + 1;
+        decl.value = fallback;
+    });
+    for (const [block, original] of originals) {
+        const guard = postcss.atRule({ name: 'supports', params: COLOR_MIX_SUPPORT, raws: { before: '', between: '', after: '' } });
+        block.after(guard.append(original));
     }
-    return out;
+    return root.toString();
 }
 
 function buildChatCss(name = 'shell') {

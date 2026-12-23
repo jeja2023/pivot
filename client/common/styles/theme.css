@@ -303,7 +303,11 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
 .app-model-combo:focus-within {
     border-color: var(--primary);
     box-shadow: 0 0 0 2px var(--border-subtle);
-    box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 12%, transparent);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .app-model-combo:focus-within {
+        box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 12%, transparent);
+    }
 }
 .app-model-combo-select {
     flex: 1 1 auto;
@@ -342,11 +346,17 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
     font-weight: 600;
     color: var(--primary);
     background: var(--surface-subtle);
-    background: color-mix(in srgb, var(--primary) 10%, var(--surface));
 }
 .app-thinking-chip:hover {
     background: var(--bg-tertiary);
-    background: color-mix(in srgb, var(--primary) 16%, var(--surface));
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .app-thinking-chip {
+        background: color-mix(in srgb, var(--primary) 10%, var(--surface));
+    }
+    .app-thinking-chip:hover {
+        background: color-mix(in srgb, var(--primary) 16%, var(--surface));
+    }
 }
 .app-thinking-chip.is-off {
     color: var(--text-muted);
@@ -369,7 +379,11 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
     border: 1px solid var(--border);
     border-radius: 14px;
     box-shadow: var(--shadow-md);
-    box-shadow: 0 12px 28px color-mix(in srgb, var(--text-main) 14%, transparent);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .thinking-popover {
+        box-shadow: 0 12px 28px color-mix(in srgb, var(--text-main) 14%, transparent);
+    }
 }
 .thinking-popover[hidden] {
     display: none;
@@ -429,8 +443,12 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
     height: 26px;
     border-radius: 999px;
     background: var(--border);
-    background: color-mix(in srgb, var(--border) 62%, var(--surface));
     overflow: hidden;
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .thinking-track {
+        background: color-mix(in srgb, var(--border) 62%, var(--surface));
+    }
 }
 .thinking-fill {
     height: 100%;
@@ -469,7 +487,11 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
     height: 5px;
     border-radius: 999px;
     background: var(--surface);
-    background: color-mix(in srgb, var(--surface) 75%, transparent);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .thinking-dot {
+        background: color-mix(in srgb, var(--surface) 75%, transparent);
+    }
 }
 .thinking-slider[data-effort-index="0"] .thinking-stop[data-effort-index="1"] .thinking-dot,
 .thinking-slider[data-effort-index="0"] .thinking-stop[data-effort-index="2"] .thinking-dot,
@@ -478,7 +500,16 @@ input[type="file"]::file-selector-button:hover { background: var(--border); }
 .thinking-slider[data-effort-index="1"] .thinking-stop[data-effort-index="3"] .thinking-dot,
 .thinking-slider[data-effort-index="2"] .thinking-stop[data-effort-index="3"] .thinking-dot {
     background: var(--text-muted);
-    background: color-mix(in srgb, var(--text-muted) 65%, transparent);
+}
+@supports (color: color-mix(in srgb, red, blue)) {
+    .thinking-slider[data-effort-index="0"] .thinking-stop[data-effort-index="1"] .thinking-dot,
+    .thinking-slider[data-effort-index="0"] .thinking-stop[data-effort-index="2"] .thinking-dot,
+    .thinking-slider[data-effort-index="0"] .thinking-stop[data-effort-index="3"] .thinking-dot,
+    .thinking-slider[data-effort-index="1"] .thinking-stop[data-effort-index="2"] .thinking-dot,
+    .thinking-slider[data-effort-index="1"] .thinking-stop[data-effort-index="3"] .thinking-dot,
+    .thinking-slider[data-effort-index="2"] .thinking-stop[data-effort-index="3"] .thinking-dot {
+        background: color-mix(in srgb, var(--text-muted) 65%, transparent);
+    }
 }
 .thinking-stop.is-active .thinking-dot {
     opacity: 0;

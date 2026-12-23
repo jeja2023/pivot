@@ -5,6 +5,59 @@
     const labels = { tokens: 'Token 用量', sessions: '新增会话', messages: '消息数', active: '活跃用户' };
     const weekdays = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
     const weekdayOrder = [1, 2, 3, 4, 5, 6, 0];
+    const PRESET_DAYS = new Set(['1', '7', '30']);
+    let restoredPeriodForAccount = null;
+
+    function currentAccountKey() {
+        return String(api.legacy?.currentUser?.id || 'anonymous');
+    }
+
+    function periodStorageKey() {
+        return `pivot_ops_days:${currentAccountKey()}`;
+    }
+
+    function readSavedPeriod() {
+        try {
+            const value = localStorage.getItem(periodStorageKey());
+            return PRESET_DAYS.has(value) ? value : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
+    function savePeriod(value) {
+        if (!PRESET_DAYS.has(String(value))) return;
+        try {
+            localStorage.setItem(periodStorageKey(), String(value));
+        } catch (_) { /* 存储不可用时仅在当前页面生效。 */ }
+    }
+
+    function switchPresetDays(value) {
+        const days = el('days');
+        const form = el('custom');
+        if (!days || !PRESET_DAYS.has(String(value))) return;
+        days.value = String(value);
+        if (form) form.classList.add('hidden');
+        savePeriod(value);
+        api.legacy.loadOpsSummary({ force: true });
+    }
+
+    function renderSingleDayHint(containerId, isSingleDay, message) {
+        const box = el(containerId);
+        if (!box) return;
+        box.replaceChildren();
+        box.hidden = !isSingleDay;
+        if (!isSingleDay) return;
+        const text = node('span', message);
+        const actions = node('span', undefined, 'ops-single-day-actions');
+        for (const [value, label] of [['7', '近 7 天'], ['30', '近 30 天']]) {
+            const btn = node('button', label, 'ops-single-day-btn');
+            btn.type = 'button';
+            btn.onclick = () => switchPresetDays(value);
+            actions.append(btn);
+        }
+        box.append(text, actions);
+    }
     const icons = {
         tokens: 'M12 2 3 7v10l9 5 9-5V7z M3 7l9 5 9-5 M12 12v10',
         sessions: 'M20 15a3 3 0 0 1-3 3H9l-6 4V6a3 3 0 0 1 3-3h11a3 3 0 0 1 3 3z M8 10h7 M11.5 6.5v7',
@@ -38,11 +91,23 @@
         const form = el('custom');
         const start = el('start');
         const end = el('end');
+        const account = currentAccountKey();
+        if (restoredPeriodForAccount !== account) {
+            restoredPeriodForAccount = account;
+            const saved = readSavedPeriod();
+            if (saved && days) {
+                days.value = saved;
+                form?.classList.add('hidden');
+            }
+        }
         const reload = () => api.legacy.loadOpsSummary({ force: true });
         days.onchange = () => {
             form.classList.toggle('hidden', days.value !== 'custom');
             if (days.value === 'custom') start.focus();
-            else reload();
+            else {
+                savePeriod(days.value);
+                reload();
+            }
         };
         form.onsubmit = event => {
             event.preventDefault();
@@ -406,6 +471,9 @@
         el('summary-grid').lastChild.title = isPersonal ? '有发送消息的天数' : '周期内发送过消息的去重用户数';
         distribution(data);
         renderEfficiency(data);
+        const isSingleDay = period.length === 1;
+        renderSingleDayHint('trend-single-day-hint', isSingleDay, '当前为单日数据，切换更长周期可查看趋势变化：');
+        renderSingleDayHint('weekday-single-day-hint', isSingleDay, '当前为单日数据，切换更长周期可查看完整星期分布与峰值日：');
         el('metric').onchange = () => draw(data);
         draw(data);
     }
