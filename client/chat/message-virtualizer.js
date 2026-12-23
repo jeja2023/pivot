@@ -297,7 +297,8 @@
                 const content = appendMessage(record.role, record.content, record.id, messageStats(record), {
                     target: fragment,
                     deferRender: true,
-                    disableImagePinning: true
+                    disableImagePinning: true,
+                    deferHistoryTaskFeed: true
                 });
                 message = content?.closest('.message');
                 if (!message) continue;

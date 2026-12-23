@@ -1768,6 +1768,10 @@ body.dark-mode .knowledge-wiki-space-card .space-config-btn,
     align-items: center;
     min-width: 0;
     max-width: 100%;
+    height: auto;
+    padding: 0;
+    border: 0;
+    background: transparent;
 }
 .modal-form-field > .app-model-combo:not(.has-thinking) {
     display: flex;

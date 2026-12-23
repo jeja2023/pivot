@@ -219,7 +219,7 @@
         if (state.highWater < 0 && entry.historical) return;
         const run = state.run;
         const body = element.querySelector('.text-body');
-        const showAnswer = model().isTerminal(run.status);
+        const showAnswer = model().isTerminal(run.status) || run.status === 'needs_input';
         const suppressDuplicateError = ['error', 'failed'].includes(run.status) && !String(run.final_answer || '').trim() && Boolean(String(run.error_message || '').trim());
         const answer = showAnswer
             ? (suppressDuplicateError ? ''
@@ -425,7 +425,7 @@
         return true;
     }
 
-    function attach(element, runId, { sessionId = currentSessionId, status = '', title = '', historical = false } = {}) {
+    function attach(element, runId, { sessionId = currentSessionId, status = '', title = '', historical = false, deferFeed = false } = {}) {
         const id = String(runId || '');
         if (!id || !element || String(sessionId || '') !== String(currentSessionId || '')) return null;
         let entry = entries.get(id);
@@ -468,7 +468,8 @@
         element.querySelector('.chat-agent-controls')?.remove();
         element.querySelector('[data-message-action="regenerate"]')?.remove();
         if (entry.state.highWater >= 0 || entry.state.connection === 'forbidden') render(entry);
-        if (!entry.inFlight && !entry.timer && (entry.state.highWater < 0 || !model().isTerminal(entry.state.run.status) || hasPendingApplicationJob(entry))) schedule(entry, 0);
+        const shouldPoll = !deferFeed || entry.state.highWater >= 0 && !model().isTerminal(entry.state.run.status);
+        if (shouldPoll && !entry.inFlight && !entry.timer && (entry.state.highWater < 0 || !model().isTerminal(entry.state.run.status) || hasPendingApplicationJob(entry))) schedule(entry, 0);
         return entry;
     }
 

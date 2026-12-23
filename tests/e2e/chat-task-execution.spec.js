@@ -144,7 +144,7 @@ test('真实持久事件驱动工具执行、完成回看与受控文件下载',
         await page.waitForFunction(() => Boolean(window.Pivot?.legacy?.selectSession));
         await page.evaluate(id => window.Pivot.legacy.selectSession(id), session.id);
         await expect(page.locator('#message-container')).toContainText(answer);
-        await expect(page.locator(`[data-chat-agent-run-id="${runId}"]`)).toHaveCount(0);
+        await expect(page.locator(`[data-chat-agent-run-id="${runId}"]`)).toHaveCount(1);
         await page.evaluate(() => { document.getElementById('message-container').scrollTop = 0; });
         await page.screenshot({ path: path.resolve(__dirname, '../../.tmp/chat-task-completed-desktop.png'), fullPage: true });
         await page.setViewportSize({ width: 390, height: 844 });
@@ -574,12 +574,25 @@ test('多任务卡补充与暂停绑定指定任务，历史翻页和迟到响�
     await disclosure.press('Enter');
     await expect(card.locator('.chat-task-record')).toHaveCount(33);
     const stoppedText = await page.evaluate(async () => {
+        const generations = window.Pivot.moduleApi('chat.generations');
+        const originalBusy = generations.busy;
+        const originalController = generations.controller;
+        const originalStop = generations.stop;
         let aborted = false;
-        currentAbortController = { pivotAgentRunId: 'browser-task-b', abort() { aborted = true; } };
-        await window.Pivot.legacy.cancelCurrentChatAgent();
-        const interrupted = aborted && currentAbortController.pivotSupersededBySend === true;
-        currentAbortController = null;
-        return interrupted;
+        const fakeController = { pivotAgentRunId: 'browser-task-b', abort() { aborted = true; } };
+        currentAbortController = fakeController;
+        generations.busy = () => true;
+        generations.controller = () => fakeController;
+        generations.stop = () => {};
+        try {
+            await window.Pivot.legacy.cancelCurrentChatAgent();
+            return aborted && fakeController.pivotSupersededBySend === true;
+        } finally {
+            generations.busy = originalBusy;
+            generations.controller = originalController;
+            generations.stop = originalStop;
+            currentAbortController = null;
+        }
     });
     expect(stoppedText).toBe(true);
     expect(operations).toHaveLength(0);
@@ -845,7 +858,7 @@ test('历史消息在虚拟列表中按普通对话展示，不重新挂载旧�
         await page.mouse.wheel(0, -20000);
         await page.locator('#message-container').evaluate(el => { el.scrollTop = 0; el.dispatchEvent(new Event('scroll')); });
         await expect(page.locator('#message-container')).toContainText('较早任务的已有回答。');
-        await expect(page.locator(`[data-chat-agent-run-id="${id}"]`)).toHaveCount(0);
+        await expect(page.locator(`[data-chat-agent-run-id="${id}"]`)).toHaveCount(1);
         await expect(page.locator('#chat-task-composer-bar')).toHaveCount(0);
         expect(feedRequests).toBe(0);
     } finally { await execute('DELETE FROM agent_runs WHERE id = ?', [id]); }

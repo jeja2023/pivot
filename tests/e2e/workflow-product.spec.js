@@ -379,7 +379,7 @@ test('字段选择显示类型与样例并无损插入来源，双节点对齐�
         const core = window.Pivot.moduleApi('agent.dagCore'); core.setDagNodeTestContext(bridge.spec(), {}); core.setDagNodeTestOutput('source', { output: { text: '可用正文', rows: [{ 数量: 0 }], count: 0 }, source: 'mock' });
     });
     await page.evaluate(() => window.Pivot.moduleApi('agent.workflowBridge').editor().selectNode('target'));
-    await page.locator('#agent-dag-editor-inspector .workflow-product-source').getByRole('button', { name: '选择数据' }).click();
+    await page.locator('#agent-dag-editor-inspector .pivot-dag-inline-edit').getByRole('button', { name: '选择数据' }).click();
     await expect(page.locator('[data-pivot-dag-var-expr="{{nodes.source.output.rows}}"]')).toBeDisabled();
     await expect(page.locator('[data-pivot-dag-var-expr="{{nodes.source.output.count}}"]')).toContainText('0');
     await page.locator('[data-pivot-dag-var-expr="{{nodes.source.output.text}}"]').click();

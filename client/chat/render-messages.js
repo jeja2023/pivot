@@ -389,7 +389,8 @@ function appendMessage(role, content, id = null, stats = null, mountOptions = nu
         if (typeof tasks?.attach === 'function') {
             tasks.attach(messageContent, stats.agentRunId, {
                 sessionId: window.Pivot.legacy.currentSessionId || '',
-                historical: true
+                historical: true,
+                deferFeed: Boolean(mountOptions?.deferHistoryTaskFeed)
             });
         } else {
             messageContent.dataset.chatAgentRunId = String(stats.agentRunId);
