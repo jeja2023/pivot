@@ -174,3 +174,71 @@ test('三维建模项目接口支持永久保存、版本递增、并发冲突�
     assert.equal((await call('projects/' + created.id, { method: 'DELETE' })).status, 200);
     assert.equal((await call('projects/' + created.id)).status, 404);
 });
+
+test('三维建模桥接在缺少 AbortSignal.any 的旧版浏览器下仍可发起并取消助手请求', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const vm = require('node:vm');
+    const code = fs.readFileSync(path.resolve(__dirname, '../client/chat/modeling-3d-bridge.js'), 'utf8');
+    const posted = [];
+    const requests = [];
+    let exposed = null;
+    class CompatAbortSignal {}
+    const sandbox = {
+        AbortController,
+        AbortSignal: CompatAbortSignal,
+        clearTimeout,
+        setTimeout,
+        API_BASE: '/api',
+        apiFetch: async (url, init) => {
+            requests.push({ url, signal: init.signal });
+            if (url.endsWith('/assistant')) {
+                const mode = JSON.parse(init.body).instruction;
+                if (mode === 'wait') {
+                    return new Promise((_resolve, reject) => {
+                        init.signal.addEventListener('abort', () => reject(new Error('请求已取消')), { once: true });
+                    });
+                }
+                return { ok: true, json: async () => ({ answer: 'ok' }) };
+            }
+            return { ok: true, json: async () => ({}) };
+        },
+        document: { getElementById: () => null },
+        sessionStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+        window: {
+            localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
+            Pivot: {
+                legacy: { showConfirm: async () => true },
+                moduleApi: name => name === 'apps.modelingProjects' ? { scene: v => v } : {},
+                exposeModule: (_name, api) => { exposed = api; }
+            }
+        }
+    };
+    vm.runInNewContext(code, sandbox, { filename: 'modeling-3d-bridge.js' });
+    assert.ok(exposed?.bind);
+
+    const session = new AbortController();
+    const handle = exposed.bind({
+        signal: session.signal,
+        active: () => true,
+        post: msg => posted.push(msg),
+        owner: '1',
+        options: {}
+    });
+
+    await handle({ action: 'assistant', parameters, instruction: 'normal', history: [], selected: 0, revision: 1 });
+    assert.equal(posted.some(item => item.type === 'studio-suggestion' && item.revision === 1), true);
+    assert.equal(requests[0].signal instanceof AbortSignal, true);
+    assert.equal(requests[0].signal.aborted, false);
+
+    const pendingStop = handle({ action: 'assistant', parameters, instruction: 'wait', history: [], selected: 0, revision: 2 });
+    await handle({ action: 'stop-ai' });
+    await pendingStop;
+    assert.equal(requests[1].signal.aborted, true);
+    assert.equal(posted.some(item => item.type === 'studio-error' && item.message === '已停止生成，原场景已保留。'), true);
+
+    const pendingSession = handle({ action: 'assistant', parameters, instruction: 'wait', history: [], selected: 0, revision: 3 });
+    session.abort();
+    await pendingSession;
+    assert.equal(requests[2].signal.aborted, true);
+});

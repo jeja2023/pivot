@@ -845,8 +845,8 @@ test.describe('Pivot browser smoke', () => {
         await expect(page.locator('#tab-content-ops')).toBeVisible({ timeout: 15_000 });
         const response = await overview;
         expect(response.status()).toBe(200);
-        expect((await response.json()).daily).toHaveLength(1);
-        await expect(page.locator('#ops-period')).toContainText('对比昨日');
+        expect((await response.json()).daily).toHaveLength(7);
+        await expect(page.locator('#ops-period')).toContainText('此前 7 天');
         await page.locator('#ops-days').selectOption('30');
         await expect(page.locator('#ops-period')).toContainText('此前 30 天');
         await expect(page.locator('#ops-summary-grid .ops-stat')).toHaveCount(4);

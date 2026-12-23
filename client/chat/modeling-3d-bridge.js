@@ -17,6 +17,31 @@
         return value;
     }
 
+    function createCombinedAbortSignal(signals) {
+        const activeSignals = signals.filter(Boolean);
+        if (activeSignals.length <= 1) return { signal: activeSignals[0], cleanup: () => {} };
+        if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.any === 'function') {
+            return { signal: AbortSignal.any(activeSignals), cleanup: () => {} };
+        }
+        const controller = new AbortController();
+        const onAbort = event => {
+            controller.abort(event?.target?.reason);
+        };
+        for (const item of activeSignals) {
+            if (item.aborted) {
+                controller.abort(item.reason);
+                return { signal: controller.signal, cleanup: () => {} };
+            }
+            item.addEventListener('abort', onAbort, { once: true });
+        }
+        return {
+            signal: controller.signal,
+            cleanup: () => {
+                for (const item of activeSignals) item.removeEventListener('abort', onAbort);
+            }
+        };
+    }
+
     function bind({ signal, active, post, owner, options }) {
         const projects = api('apps.modelingProjects');
         const modelStorageKey = 'pivot_app_model:' + owner + ':modeling-3d';
@@ -280,11 +305,16 @@
                     send('project', { row, sceneRevision: data.sceneRevision });
                 } else if (data.action === 'assistant') {
                     assistant = new AbortController();
-                    const value = await request(root + '/assistant', AbortSignal.any([signal, assistant.signal]), {
-                        parameters: projects.scene(data.parameters), instruction: data.instruction, history: data.history,
-                        selected: data.selected, modelId: modelId(), thinkingEffort: selectedThinkingEffort || undefined
-                    });
-                    send('suggestion', { value, revision: data.revision });
+                    const combined = createCombinedAbortSignal([signal, assistant.signal]);
+                    try {
+                        const value = await request(root + '/assistant', combined.signal, {
+                            parameters: projects.scene(data.parameters), instruction: data.instruction, history: data.history,
+                            selected: data.selected, modelId: modelId(), thinkingEffort: selectedThinkingEffort || undefined
+                        });
+                        send('suggestion', { value, revision: data.revision });
+                    } finally {
+                        combined.cleanup();
+                    }
                 } else if (data.action === 'blender') await dispatch(data);
                 else if (['approve', 'reject', 'cancel', 'refresh'].includes(data.action)) await control(data.action);
                 else if (data.action === 'chat') {
