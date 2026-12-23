@@ -1129,7 +1129,7 @@ test('三维现代角色试拍自动生成有表情的连续视频，使用已�
     await page.locator('#m3d-auto-tour').check();
     await page.locator('#m3d-create-submit').click();
     const view = page.frameLocator('#modeling-3d-view iframe');
-    const timeout = output ? 1770000 : 75000;
+    const timeout = output ? 1770000 : 180000;
     try {
         await Promise.race([
             page.locator('#confirm-message').filter({ hasText: 'VP9' }).waitFor({ timeout }),

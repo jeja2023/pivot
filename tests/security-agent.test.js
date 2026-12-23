@@ -1602,7 +1602,10 @@ test('agent runs can be cancelled and rerun from an existing run', async () => {
     assert.equal((await listRuns(user, { limit: 30 })).data.some(item => item.id === run.id), false);
     await assert.rejects(async () => await listDeletedRunsForAdmin(user, 20), /admin 权限层级/);
     const adminAudit = await listDeletedRunsForAdmin({ id: 1, username: 'admin', role: 'admin', unit: '' }, 20);
-    assert.equal(adminAudit.some(item => item.id === run.id && item.deleted_by_user === user.id), true);
+    assert.equal(adminAudit.page, 1);
+    assert.equal(adminAudit.limit, 20);
+    assert.ok(adminAudit.total >= 1);
+    assert.equal(adminAudit.data.some(item => item.id === run.id && item.deleted_by_user === user.id), true);
 
     } finally {
         globalQueue.updateMaxConcurrent(previousMax);
