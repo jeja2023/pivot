@@ -19,9 +19,9 @@ const settingKey = id => `app_enabled:${id}`;
 const defaultAppPins = Object.entries(APPS).filter(([, app]) => app.defaultPin).sort((a, b) => a[1].defaultPin - b[1].defaultPin).map(([id]) => id);
 const isPinnableApp = id => Object.hasOwn(APPS, id) && APPS[id].pinnable;
 
-async function getAppAvailability() {
+async function getAppAvailability(db = { query }) {
     const ids = Object.keys(APPS);
-    const rows = await query(`SELECT key, value FROM app_settings WHERE key IN (${ids.map(() => '?').join(', ')})`, ids.map(settingKey));
+    const rows = await db.query(`SELECT key, value FROM app_settings WHERE key IN (${ids.map(() => '?').join(', ')})`, ids.map(settingKey));
     const settings = new Map(rows.map(row => [row.key, row.value]));
     // 旧安装没有开关记录时保留原有入口；已写入的异常值不放开应用。
     return ids.map(id => ({ id, ...APPS[id], enabled: !settings.has(settingKey(id)) || settings.get(settingKey(id)) === 'true' }));

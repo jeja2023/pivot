@@ -707,8 +707,8 @@ async function showModeling3dAppFromRegistry(isCurrent, options = {}) {
     if (!active()) return;
     await availability.ensureEnabled('modeling-3d');
     if (!active()) return;
-    await Promise.all(['modeling-3d-projects', 'modeling-3d-bridge', 'apps-workbench-modeling-3d']
-        .map(name => window.Pivot.loadScriptOnce('/chat/' + name + '.js')));
+    await Promise.all(['/common/sandbox-model-scene.js', '/chat/modeling-3d-projects.js', '/chat/modeling-3d-create.js',
+        '/chat/modeling-3d-bridge.js', '/chat/apps-workbench-modeling-3d.js'].map(path => window.Pivot.loadScriptOnce(path)));
     if (!active()) return;
     if (!availability.isEnabled('modeling-3d')) throw new Error('三维建模已关闭，请返回应用中心。');
     window.Pivot.moduleApi('apps.modeling3d').show(options);

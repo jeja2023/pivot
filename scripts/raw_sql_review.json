@@ -6,6 +6,24 @@
   "verification": "npm run test:all",
   "entries": [
     {
+      "file": "server/repositories/modeling-3d-assets.js",
+      "count": 8,
+      "rationale": "只允许离线发布和版本授权，按用户、版本和摘要查询代理与区块，写前锁定有效授权。",
+      "verification": "tests/modeling-3d-resources.test.js 覆盖发布、版本不可覆盖、撤权、受控读取和历史隔离。"
+    },
+    {
+      "file": "server/repositories/modeling-3d-renders.js",
+      "count": 24,
+      "rationale": "事务锁限制用户与全局并发，领取、续租、完成和交付分别校验工作进程、租约、归属或有效期，状态与审计原子提交。",
+      "verification": "tests/modeling-3d-resources.test.js 覆盖并发、过期、取消、重试、撤权和结果回收。"
+    },
+    {
+      "file": "server/repositories/blender-still.js",
+      "count": 6,
+      "rationale": "静帧复用连接器任务，按账号互斥入队，同一运行的同一输出不可重放。仅有效设备领取凭据可以续租，进度读取限制用户、租户和运行。",
+      "verification": "tests/blender-still.test.js 与 tests/local-interactive-chain.test.js 校验并发、租约、用户隔离、逐次审批和回执。"
+    },
+    {
       "file": "server/repositories/workspace-receipts.js",
       "count": 3,
       "rationale": "设备回执与原任务、操作键和未决检查点共同绑定。按账号锁定后只恢复该操作的结果和历史，不重建队列。",
@@ -19,10 +37,10 @@
     },
     {
       "file": "server/repositories/modeling-3d-projects.js",
-      "count": 5,
-      "rationale": "三维建模项目与参数历史版本按账号隔离持久化在 PostgreSQL，全部查询与修改均绑定 user_id 和项目标识；更新携带乐观锁 revision 校验并发冲突，不保存原始网格文件。",
-      "verification": "tests/modeling-3d.test.js 覆盖鉴权、创建、列表、版本保留、并发冲突、跨账号隔离、迁入与删除。",
-      "reviewedAt": "2026-12-21"
+      "count": 9,
+      "rationale": "按账号和项目隔离快照及补丁回执，修订号条件更新与回执登记同一事务，查询回执时复查所有者。仅保存白名单参数。",
+      "verification": "tests/modeling-3d.test.js 和 tests/modeling-3d-scene.test.js 覆盖鉴权、迁移、版本轮换、并发冲突、跨账号隔离、重试与删除。",
+      "reviewedAt": "2026-12-23"
     },
     {
       "file": "server/repositories/agent-delivery-receipts.js",

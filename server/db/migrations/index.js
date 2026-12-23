@@ -244,7 +244,12 @@ const migrationModules = [
     require('./workspace-project-bindings'),
     require('./agent-verification-candidates'),
     require('./modeling-3d-projects'),
-    require('./workspace-authorizations')
+    require('./workspace-authorizations'),
+    require('./modeling-3d-patches'),
+    require('./modeling-3d-resources'),
+    require('./common-recovery-workspace-authorizations'),
+    require('./modeling-3d-scenes'),
+    require('./modeling-3d-jobs-stage')
 ];
 
 module.exports = migrationModules

@@ -1,5 +1,6 @@
 """仅由桌面端的固定后台命令调用。参数由本机适配器校验，不读取用户脚本。"""
 import json
+import hashlib
 import math
 from pathlib import Path
 
@@ -11,6 +12,45 @@ from mathutils import Matrix, Vector
 base = Path(__file__).resolve().parent
 request = json.loads((base / "request.json").read_text(encoding="utf-8"))
 action = request["action"]
+
+
+def stage(name):
+    if "still" in request:
+        print("PIVOT_STAGE=" + name, flush=True)
+
+
+def select_eevee(scene):
+    # 4.2 开始采用新引擎，后续版本更换了枚举名。
+    if bpy.app.version >= (4, 2, 0) and hasattr(getattr(scene, "eevee", None), "taa_render_samples"):
+        for identifier in ("BLENDER_EEVEE_NEXT", "BLENDER_EEVEE"):
+            try:
+                scene.render.engine = identifier
+                return True
+            except TypeError:
+                continue
+    return False
+
+
+def optix_devices():
+    try:
+        prefs = bpy.context.preferences.addons["cycles"].preferences
+        return [device for device in prefs.get_devices_for_type("OPTIX") if device.type == "OPTIX"]
+    except (KeyError, AttributeError, RuntimeError):
+        return []
+
+
+def probe():
+    scene = bpy.context.scene
+    cycles = bool(bpy.app.build_options.cycles and hasattr(scene, "cycles"))
+    oidn = False
+    if cycles:
+        try:
+            scene.cycles.denoiser = "OPENIMAGEDENOISE"
+            oidn = scene.cycles.denoiser == "OPENIMAGEDENOISE"
+        except (TypeError, AttributeError):
+            pass
+    return {"cycles": cycles, "eeveeNext": select_eevee(scene), "oidn": oidn,
+            "optix": cycles and bool(optix_devices()), "exr": bool(bpy.app.build_options.image_openexr)}
 
 
 def open_copy():
@@ -133,15 +173,54 @@ def revise_copy():
     return {"format": "blend", "objectName": model.name, "dimensions": list(model.dimensions)}
 
 
+def configure_still(scene, still):
+    if still["engine"] == "cycles":
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = still["samples"]
+        scene.cycles.use_denoising = still["denoiser"] != "none"
+        if still["denoiser"] == "optix":
+            devices = optix_devices()
+            if not devices:
+                raise ValueError("本机不再支持 OptiX。")
+            bpy.context.preferences.addons["cycles"].preferences.compute_device_type = "OPTIX"
+            for device in devices:
+                device.use = True
+            scene.cycles.denoiser = "OPTIX"
+        elif still["denoiser"] == "oidn":
+            scene.cycles.denoiser = "OPENIMAGEDENOISE"
+            scene.cycles.denoising_use_gpu = False
+    elif still["engine"] == "eevee_next" and select_eevee(scene):
+        scene.eevee.taa_render_samples = still["samples"]
+    else:
+        raise ValueError("本机不支持指定的渲染引擎。")
+    width, height = map(int, still["resolution"].split("x"))
+    scene.render.resolution_x = width
+    scene.render.resolution_y = height
+    settings = scene.render.image_settings
+    settings.file_format = {"exr": "OPEN_EXR", "png": "PNG"}[still["format"]]
+    settings.color_mode = "RGB"
+    settings.color_depth = "16" if still["format"] == "exr" else "8"
+    if still["format"] == "exr":
+        settings.exr_codec = "ZIP"
+    spec = still["camera"]
+    bpy.ops.object.camera_add(location=spec["position"])
+    camera = bpy.context.object
+    back = (camera.location - Vector(spec["target"])).normalized()
+    right = Vector(spec["up"]).cross(back).normalized()
+    camera.rotation_euler = Matrix((right, back.cross(right), back)).transposed().to_euler()
+    camera.data.sensor_fit = "VERTICAL"
+    camera.data.lens = camera.data.sensor_height / (2 * math.tan(math.radians(spec["fov"]) / 2))
+    camera.data.clip_end = spec["far"]
+    camera.data.clip_start = spec["near"]
+    scene.camera = camera
+
+
 def render_preview(models, output):
     scene = bpy.context.scene
-    scene.render.engine = "CYCLES"
-    scene.cycles.device = "CPU"
-    scene.cycles.samples = 12
-    scene.render.resolution_x = scene.render.resolution_y = 768
+    still = request.get("still")
     scene.render.resolution_percentage = 100
-    scene.render.image_settings.file_format = "PNG"
-    scene.render.filepath = str(output)
+    scene.render.filepath = "//Pivot-" if action == "create" else str(output)
     scene.world = bpy.data.worlds.new("Pivot")
     scene.world.color = (0.16, 0.18, 0.22)
     corners = [model.matrix_world @ Vector(point) for model in models for point in model.bound_box]
@@ -149,33 +228,49 @@ def render_preview(models, output):
     high = Vector(max(point[i] for point in corners) for i in range(3))
     radius = max((high - low).length / 2, 0.001)
     center = (low + high) / 2
-    direction = {"perspective": (1, -1.5, 1), "front": (0, -1, 0), "side": (1, 0, 0),
-                 "top": (0, 0, 1)}[request.get("view", "perspective")]
-    bpy.ops.object.camera_add(location=center + Vector(direction).normalized() * radius * 3.6)
-    camera = bpy.context.object
-    camera.rotation_euler = (center - camera.location).to_track_quat("-Z", "Y").to_euler()
-    camera.data.clip_start = radius * 0.01
-    camera.data.clip_end = radius * 10
-    scene.camera = camera
+    if still:
+        configure_still(scene, still)
+    else:
+        scene.render.engine = "CYCLES"
+        scene.cycles.device = "CPU"
+        scene.cycles.samples = 12
+        scene.render.resolution_x = scene.render.resolution_y = 768
+        scene.render.image_settings.file_format = "PNG"
+        direction = {"perspective": (1, -1.5, 1), "front": (0, -1, 0), "side": (1, 0, 0),
+                     "top": (0, 0, 1)}[request.get("view", "perspective")]
+        bpy.ops.object.camera_add(location=center + Vector(direction).normalized() * radius * 3.6)
+        camera = bpy.context.object
+        camera.rotation_euler = (center - camera.location).to_track_quat("-Z", "Y").to_euler()
+        camera.data.clip_start = radius * 0.01
+        camera.data.clip_end = radius * 10
+        scene.camera = camera
     key, fill, size = {"studio": (460, 220, 3), "soft": (360, 310, 5),
-                       "contrast": (620, 60, 1)}[request.get("lighting", "studio")]
+                       "contrast": (620, 60, 1)}[(still or request).get("lighting", "studio")]
     for offset, power in [((-2, -3, 4), key), ((3, 1, 2), fill)]:
         bpy.ops.object.light_add(type="AREA", location=center + Vector(offset) * radius)
         light = bpy.context.object
         light.rotation_euler = (center - light.location).to_track_quat("-Z", "Y").to_euler()
         light.data.energy = power * radius**2
         light.data.size = size * radius
-    bpy.ops.render.render(write_still=True)
+    if action == "render":
+        stage("rendering")
+        bpy.ops.render.render(write_still=True)
 
 
 def generate():
+    stage("modeling")
     bpy.ops.wm.read_factory_settings(use_empty=True)
     models = [create_model(spec) for spec in [request] + request.get("parts", [])]
-    fmt = {"create": "blend", "render": "png", "export": request.get("format")}[action]
+    fmt = {"create": "blend", "render": request.get("still", {}).get("format", "png"), "export": request.get("format")}[action]
     output = base / ("output." + fmt)
     if fmt == "blend":
-        bpy.ops.wm.save_as_mainfile(filepath=str(output), copy=True)
-    elif fmt == "png":
+        if "still" in request:
+            render_preview(models, output)
+            stage("encoding")
+            bpy.ops.wm.save_as_mainfile(filepath=str(output), copy=True, compress=False)
+        else:
+            bpy.ops.wm.save_as_mainfile(filepath=str(output), copy=True)
+    elif fmt in ("png", "exr"):
         render_preview(models, output)
     elif fmt == "glb":
         bpy.ops.export_scene.gltf(filepath=str(output), export_format="GLB")
@@ -185,9 +280,19 @@ def generate():
         bpy.ops.wm.stl_export(filepath=str(output))
     if not output.is_file():
         raise RuntimeError("没有生成指定文件。")
-    return {"format": fmt, "objectCount": len(models), "shape": request["shape"], "dimensions": request["dimensions"]}
+    report = {"format": fmt, "objectCount": len(models), "shape": request["shape"], "dimensions": request["dimensions"]}
+    if "still" in request:
+        if fmt != "blend":
+            stage("encoding")
+        digest = hashlib.sha256()
+        with output.open("rb") as content:
+            for chunk in iter(lambda: content.read(1024 * 1024), b""):
+                digest.update(chunk)
+        report["contentDigest"] = digest.hexdigest()
+    return report
 
 
-result = inspect_scene() if action == "inspect" else revise_copy() if action == "revise" else generate()
-result["version"] = bpy.app.version_string
-(base / "result.json").write_text(json.dumps(result, allow_nan=False), encoding="utf-8")
+if __name__ == "__main__":
+    result = {"probe": probe, "inspect": inspect_scene, "revise": revise_copy}.get(action, generate)()
+    result["version"] = bpy.app.version_string
+    (base / "result.json").write_text(json.dumps(result, allow_nan=False), encoding="utf-8")

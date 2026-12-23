@@ -59,7 +59,7 @@ function master(messages, finish, citations = false, automatic = false) {
     const academic = automatic && observations.some(item => item?.selectedTemplateSpec?.id === 'master-style-academic-research');
     if (academic && next.requestInput?.stage === 'design') {
         const { project, summary, pages } = next.requestInput.plan;
-        const offset = Number(/分批清单已核对[^\n]+offset=(\d+)/u.exec(system)?.[1] || 0);
+        const offset = Number(/已登记 \d+\/\d+ 页，下一 offset=(\d+)/u.exec(system)?.[1] || 0);
         return { planPages: { offset, pageCount: pages.length, project, summary, pages: pages.slice(offset, offset + 2) } };
     }
     const approvedPlan = designTurns.at(-1)?.requestInput.plan;

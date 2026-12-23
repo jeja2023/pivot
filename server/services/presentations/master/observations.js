@@ -1,6 +1,7 @@
 'use strict';
 const { actionFields, publicFieldLabels, fieldMessage } = require('./action-parameters');
 const { bodyIssueMessage } = require('./checklist-limits');
+const { safeBatchRange, batchRangeMessage } = require('./plan-batch-range');
 
 const crypto = require('node:crypto');
 const READ_PAGE_CHARS = 24000;
@@ -196,12 +197,14 @@ function sanitizeTurnSummary(summary) {
     if (['confirmation', 'clarification'].includes(summary.inputKind)) out.inputKind = summary.inputKind;
     if (['direction', 'design', 'template'].includes(summary.stage)) out.stage = summary.stage;
     if (Number.isSafeInteger(summary.planPages) && summary.planPages > 0) out.planPages = summary.planPages;
+    if (Number.isInteger(summary.planPageCount) && summary.planPageCount >= out.planPages && summary.planPageCount <= 100) out.planPageCount = summary.planPageCount;
     if (summary.visualPlan === true) out.visualPlan = true;
     if (Number.isSafeInteger(summary.precisionPage) && summary.precisionPage > 0 && summary.precisionPage <= 40) {
         out.precisionPage = summary.precisionPage;
         if (summary.pageRejected === true) out.pageRejected = true;
     }
     if (['range', 'identity', 'capacity', 'stage'].includes(summary.batchIssue)) out.batchIssue = summary.batchIssue;
+    if (out.batchIssue === 'range' && summary.batchRange) out.batchRange = safeBatchRange(summary.batchRange);
     if (['pptx', 'template'].includes(summary.deliveryKind)) out.deliveryKind = summary.deliveryKind;
     if (typeof summary.path === 'string' && summary.path.length <= 240) out.path = summary.path;
     if (Array.isArray(summary.actions) && summary.actions.length) out.actions = summary.actions.slice(0, MAX_RECORDED_ACTIONS);
@@ -305,6 +308,7 @@ function usageDiagnosticsView(state, taskError) {
                 summary = sanitizeTurnSummary({ outcome: 'failed', errorCode: taskError.code });
             }
         }
+        if (summary?.batchRange) summary.fieldMessage = batchRangeMessage(summary.batchRange);
         if (summary?.bodyIssue) summary.fieldMessage = bodyIssueMessage(summary.bodyIssue);
         if (summary?.correctionKind === 'action_fields' && summary.rejectedFields?.length) {
             const issues = summary.actionFieldIssues?.length ? summary.actionFieldIssues : [summary];

@@ -4,6 +4,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const express = require('express');
 const { randomUUID } = require('node:crypto');
+const scene = require('../client/common/sandbox-model-scene');
 const { assist } = require('../server/services/modeling-3d');
 const { registerModelingRoutes } = require('../server/routes/apps/modeling-3d');
 const { updateAppAvailability } = require('../server/services/app-availability');
@@ -14,7 +15,8 @@ const { buildChatRequestState } = require('../server/services/chat-preflight');
 const parameters = { shape: 'cube', dimensions: [80, 48, 20], color: [0, 0, 1],
     cutters: [-15, 15].map(x => ({ operation: 'subtract', x, diameter: 10 })),
     parts: [{ shape: 'sphere', dimensions: [5, 5, 5], location: [0, 0, 12] }] };
-const input = { selected: 1, instruction: '将选中的球体改成红色金属材质', parameters };
+const input = { create: true, baseRevision: 0, instruction: '创建一个红色金属球体' };
+const operations = [{ op: 'add', node: { shape: 'sphere', dimensions: [5, 5, 5], color: [1, 0, 0], metallic: 1 } }];
 
 test('三维助手限制可返回字段，拒绝无效输入和模型给出的脚本，咨询不修改场景', async () => {
     let calls = 0;
@@ -23,12 +25,12 @@ test('三维助手限制可返回字段，拒绝无效输入和模型给出的�
         call: async options => {
             calls++;
             assert.equal(options.jsonObject, true);
-            assert.equal(JSON.parse(options.messages.at(-1).content).selected, 1);
+            assert.equal(JSON.parse(options.messages.at(-1).content).total, 0);
             return { content: JSON.stringify(response), truncated };
         }
     });
     for (const body of [{ ...input, instruction: '' }, { ...input, instruction: '字'.repeat(2001) },
-        { ...input, selected: 2 }, { ...input, parameters: { ...parameters, executable: '路径' } }]) {
+        { ...input, selectedId: 'other' }, { ...input, baseRevision: 1 }, { selected: 0, parameters, instruction: '编辑' }, { ...input, parameters: { ...parameters, executable: '路径' } }]) {
         await assert.rejects(run(body, {}), { status: 400 });
     }
     assert.equal(calls, 0);
@@ -36,13 +38,14 @@ test('三维助手限制可返回字段，拒绝无效输入和模型给出的�
     await assert.rejects(run(input, { answer, parameters: { ...parameters, script: '禁止' } }), { status: 422 });
     await assert.rejects(run(input, { answer, parameters }, true), { status: 422 });
     assert.deepEqual(await run({ ...input, instruction: '如何渲染？' }, { answer, parameters, output: 'png' }), { answer });
-    assert.deepEqual(await run(input, { answer, parameters, selected: 1, output: 'exe', path: '/tmp' }), { answer, parameters, selected: 1 });
+    await assert.rejects(run(input, { answer, operations, output: 'exe', path: '/tmp' }), { status: 422 });
+    assert.deepEqual((await run(input, { answer, operations })).patch.operations, operations);
 });
 
 test('三维应用接口复核身份、模型和开关，受控聊天拒绝伪造输出、未授权工具和过界场景', async t => {
     const { startFakeUpstream } = require('./security-chat/chat-route-harness');
     const user = await queryOne("SELECT id,username,role FROM users WHERE username='admin'");
-    const upstream = await startFakeUpstream({ replyChunks: [JSON.stringify({ answer: '已调整球体', parameters, selected: 1 })] });
+    const upstream = await startFakeUpstream({ replyChunks: [JSON.stringify({ answer: '建议添加球体', operations })] });
     const model = await queryOne("INSERT INTO models(user_id,name,url,model_name,status) VALUES (?,'三维助手',?,?,'active') RETURNING id",
         [user.id, upstream.url, 'model-' + randomUUID()]);
     const app = express();
@@ -84,14 +87,37 @@ test('三维应用接口复核身份、模型和开关，受控聊天拒绝伪�
     assert.equal((await call('assistant', { ...input, modelId: 99999999 })).status, 403);
     const response = await call('assistant', { ...input, modelId: model.id });
     assert.equal(response.status, 200);
-    assert.deepEqual((await response.json()).parameters, parameters);
+    assert.deepEqual((await response.json()).patch.operations, operations);
     assert.ok(audits.includes('三维建模助手'));
     assert.match((await submit({ content: '三维建模 · 输出 GLB' })).question, /无效/);
     assert.match((await submit({ mcpToolAllowlist: [] })).question, /工具选择/);
     assert.match((await submit({ modelingScene: { selected: 1, parameters: { ...parameters, script: '禁止' } } })).question, /无效/);
+    const still = { resolution: '1920x1080', engine: 'cycles', samples: 64, denoiser: 'none', format: 'png', lighting: 'studio',
+        camera: { position: [0, -200, 0], target: [0, 0, 0], up: [0, 0, 1], fov: 40, aspect: 16 / 9, near: 1, far: 500 } };
+    const modelingScene = { selected: 0, parameters, output: 'png', still, includeBlend: false };
+    const previousRender = process.env.PIVOT_MODEL_LONG_RENDER;
+    t.after(() => {
+        if (previousRender === undefined) delete process.env.PIVOT_MODEL_LONG_RENDER;
+        else process.env.PIVOT_MODEL_LONG_RENDER = previousRender;
+    });
+    process.env.PIVOT_MODEL_LONG_RENDER = 'false';
+    assert.match((await submit({ modelingScene })).question, /静帧已关闭/);
+    process.env.PIVOT_MODEL_LONG_RENDER = 'true';
+    const renderCaps = { version: 1, cycles: true, maxSamples: 64, maxResolution: '1920x1080' };
+    const renderDevices = [{ deviceId: 'studio-test', booleanTools: true, renderCaps }];
+    t.mock.method(require('../server/services/agent-tool-catalog'), 'formatToolList', async () => [
+        { name: 'mcp.0.blender.render', source: 'mcp', serverType: 'blender', input_schema: { renderDevices } }
+    ]);
+    assert.equal((await submit({ modelingScene })).workspace.deviceId, 'studio-test');
+    for (const extra of [{ path: '私有路径' }, { includeBlend: true }, { output: 'exr' }, { still: { ...still, samples: 128 } },
+        { still: { ...still, camera: { ...still.camera, command: '禁止' } } }]) {
+        assert.equal((await submit({ modelingScene: { ...modelingScene, ...extra } })).action, 'clarify');
+    }
+    renderDevices.length = 0;
+    assert.match((await submit({ modelingScene })).question, /设备能力/);
 });
 
-test('三维建模项目接口支持永久保存、版本递增、并发冲突、跨账号隔离、迁入幂等与删除', async t => {
+test('三维建模项目接口支持永久保存、版本递增、并发冲突、跨账号隔离、拒绝扁平参数与删除', async t => {
     const admin = await queryOne("SELECT id,username,role FROM users WHERE username='admin'");
     const otherUser = await queryOne(
         "INSERT INTO users(username,password_hash,role,status) VALUES (?,?,?,?) RETURNING id,username,role",
@@ -129,13 +155,26 @@ test('三维建模项目接口支持永久保存、版本递增、并发冲突�
     await updateAppAvailability(admin, 'modeling-3d', true);
     assert.equal((await call('projects', { role: '' })).status, 401);
 
-    const createdRes = await call('projects', { method: 'POST', body: { name: '永久保存测试', parameters } });
+    const { parts, ...first } = parameters;
+    const draft = scene.create([first, ...parts]);
+    for (const invalid of [parameters, { empty: true }, { ...draft, parts }, { ...draft, script: '无效' },
+        { ...draft, nodes: [{ ...draft.nodes[0], dimensions: [1001, 1, 1] }] }]) {
+        assert.throws(() => scene.validate(invalid), { code: 'MODELING_SCENE_INVALID' });
+        const rejected = await call('projects', { method: 'POST', body: { name: '参数越界', parameters: invalid } });
+        assert.equal(rejected.status, 400);
+        assert.equal((await rejected.json()).code, 'MODELING_SCENE_INVALID');
+    }
+    const createdRes = await call('projects', { method: 'POST', body: { name: '永久保存测试', parameters: draft } });
     assert.equal(createdRes.status, 200);
     const created = await createdRes.json();
     createdIds.push(created.id);
     assert.equal(created.revision, 1);
     assert.equal(created.versions.length, 1);
 
+    const saved = created.versions[0].parameters;
+    assert.deepEqual(Object.keys(saved).sort(), ['camera', 'light', 'nodes', 'unit']);
+    assert.equal(saved.nodes[0].id, created.assigned.draft_0);
+    assert.deepEqual(scene.toBlender(saved).parameters, parameters);
     const listRes = await call('projects');
     assert.equal(listRes.status, 200);
     const listData = await listRes.json();
@@ -146,13 +185,13 @@ test('三维建模项目接口支持永久保存、版本递增、并发冲突�
 
     const conflictRes = await call('projects', {
         method: 'POST',
-        body: { id: created.id, revision: 99, name: '冲突更新', parameters }
+        body: { id: created.id, revision: 99, name: '冲突更新', parameters: saved }
     });
     assert.equal(conflictRes.status, 409);
 
     const updatedRes = await call('projects', {
         method: 'POST',
-        body: { id: created.id, revision: 1, name: '永久保存测试 v2', parameters }
+        body: { id: created.id, revision: 1, name: '永久保存测试修订', parameters: saved }
     });
     assert.equal(updatedRes.status, 200);
     const updated = await updatedRes.json();
@@ -162,15 +201,7 @@ test('三维建模项目接口支持永久保存、版本递增、并发冲突�
     assert.equal((await call('projects/' + created.id, { role: 'other' })).status, 404);
     assert.equal((await call('projects/' + created.id, { method: 'DELETE', role: 'other' })).status, 404);
 
-    const legacyId = 'legacy-' + randomUUID().slice(0, 8);
-    createdIds.push(legacyId);
-    const importBody = { projects: [{ id: legacyId, name: '旧版迁入项目', revision: 1, versions: [{ revision: 1, updated: Date.now(), parameters }] }] };
-    const import1 = await (await call('projects/import', { method: 'POST', body: importBody })).json();
-    assert.equal(import1.imported, 1);
-    const import2 = await (await call('projects/import', { method: 'POST', body: importBody })).json();
-    assert.equal(import2.imported, 0);
-    assert.equal(import2.skipped, 1);
-
+    assert.equal((await call('projects/import', { method: 'POST', body: { projects: [created] } })).status, 404);
     assert.equal((await call('projects/' + created.id, { method: 'DELETE' })).status, 200);
     assert.equal((await call('projects/' + created.id)).status, 404);
 });
@@ -209,7 +240,7 @@ test('三维建模桥接在缺少 AbortSignal.any 的旧版浏览器下仍可发
             localStorage: { getItem: () => null, setItem: () => {}, removeItem: () => {} },
             Pivot: {
                 legacy: { showConfirm: async () => true },
-                moduleApi: name => name === 'apps.modelingProjects' ? { scene: v => v } : {},
+                moduleApi: () => ({}),
                 exposeModule: (_name, api) => { exposed = api; }
             }
         }
@@ -223,21 +254,21 @@ test('三维建模桥接在缺少 AbortSignal.any 的旧版浏览器下仍可发
         active: () => true,
         post: msg => posted.push(msg),
         owner: '1',
-        options: {}
+        options: { openProjectId: 'project' }
     });
 
-    await handle({ action: 'assistant', parameters, instruction: 'normal', history: [], selected: 0, revision: 1 });
+    await handle({ action: 'assistant', projectId: 'project', baseRevision: 1, selectedId: 'node', instruction: 'normal', history: [], revision: 1 });
     assert.equal(posted.some(item => item.type === 'studio-suggestion' && item.revision === 1), true);
     assert.equal(requests[0].signal instanceof AbortSignal, true);
     assert.equal(requests[0].signal.aborted, false);
 
-    const pendingStop = handle({ action: 'assistant', parameters, instruction: 'wait', history: [], selected: 0, revision: 2 });
+    const pendingStop = handle({ action: 'assistant', projectId: 'project', baseRevision: 1, selectedId: 'node', instruction: 'wait', history: [], revision: 2 });
     await handle({ action: 'stop-ai' });
     await pendingStop;
     assert.equal(requests[1].signal.aborted, true);
     assert.equal(posted.some(item => item.type === 'studio-error' && item.message === '已停止生成，原场景已保留。'), true);
 
-    const pendingSession = handle({ action: 'assistant', parameters, instruction: 'wait', history: [], selected: 0, revision: 3 });
+    const pendingSession = handle({ action: 'assistant', projectId: 'project', baseRevision: 1, selectedId: 'node', instruction: 'wait', history: [], revision: 3 });
     session.abort();
     await pendingSession;
     assert.equal(requests[2].signal.aborted, true);

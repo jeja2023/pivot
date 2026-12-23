@@ -1790,7 +1790,7 @@ test('已确认大纲生成可编辑初稿时保留每页逐页叙事 intent（�
 });
 
 const engineImage = process.env.PIVOT_TEST_OUTLINE_ENGINE_IMAGE;
-test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !engineImage, timeout: 480000 }, async t => {
+test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !engineImage, timeout: 660000 }, async t => {
     const client = require('../server/services/presentations/master/service-client');
     const { run } = require('../scripts/lib/ppt_master_release');
     const Zip = require('jszip');
@@ -1803,7 +1803,9 @@ test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !en
         const port = (await run('docker', ['port', name, '8502/tcp'])).stdout.trim().split(':').at(-1);
         const env = { PIVOT_PPT_MASTER_SERVICE_URL: 'http://127.0.0.1:' + port, PIVOT_PPT_MASTER_SERVICE_TOKEN: token };
         let listening = false;
-        for (let count = 0; count < 240 && !listening; count++) {
+        // 与构建验收一致，为执行器的五分钟冷启动自检保留完整时间。
+        const readyBy = Date.now() + 330000;
+        while (!listening && Date.now() < readyBy) {
             listening = await fetch(env.PIVOT_PPT_MASTER_SERVICE_URL + '/v1/info', { signal: AbortSignal.timeout(1000) })
                 .then(response => response.status === 401).catch(() => false);
             if (!listening) await delay(500);
@@ -1910,7 +1912,7 @@ test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !en
                 assert.ok(text.includes(page.title) && text.includes(page.fact));
             }
         });
-        await t.test('八页模板稿按两批结构化清单生成，原生文件回读全部正文和讲稿', async () => {
+        await t.test('八页模板稿按两批结构化清单生成，纠正第二批偏移后回读全部正文和讲稿', async () => {
             const { drive } = require('../server/services/presentations/master/driver');
             const { componentOutline } = require('../server/services/presentations/master/component-production');
             const pages = ['项目说明', '工作目标', '组织安排', '技术准备', '实施步骤', '质量检查', '风险提示', '后续计划']
@@ -1927,13 +1929,17 @@ test('独立执行器完成模板制作并返回 PPTX 回读核验', { skip: !en
                 ensureCurrent: async () => {}, checkpoint: async () => {}, signal: new AbortController().signal
             }, {
                 execute, resolveModel: async () => ({ context_window_tokens: 256000, max_tokens: 12000 }),
-                callModel: async () => {
-                    const offset = calls++ * 4;
-                    assert.ok(offset < pages.length, JSON.stringify(state.messages.at(-1)).slice(0, 1400));
-                    return { planPages: { offset, summary: '项目简报', pages: pages.slice(offset, offset + 4) } };
+                callModel: async (_model, messages) => {
+                    calls++;
+                    if (calls === 1) return { planPages: { offset: 0, summary: '项目简报', pages: pages.slice(0, 4) } };
+                    if (calls === 2) return { planPages: { offset: 5, pages: pages.slice(4) } };
+                    assert.equal(calls, 3);
+                    assert.match(messages[0].content, /收到 offset=5.*下一 offset=4/u);
+                    return { planPages: { pages: pages.slice(4) } };
                 }
             });
-            assert.equal(calls, 2);
+            assert.equal(calls, 3);
+            assert.equal(state.actionRetries, 1);
             assert.equal(receipt.packageCheck.checkedValues, 16);
             const bytes = await client.file(user, id, 'outputs', 'presentation.pptx', 60 * 1024 * 1024, env);
             assert.equal(sha256(bytes), receipt.sha256);

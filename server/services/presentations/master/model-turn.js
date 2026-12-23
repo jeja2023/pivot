@@ -19,6 +19,7 @@ const { recordTurnDiagnostic } = require('./observations');
 const { assertWorkflowCapacity, recordWorkflowCall, compensateTransientRetry } = require('./workflow-progress');
 const { countProjectRepairRound } = require('./project-preparation');
 const { hostGuidance, currentHostPrompt } = require('./host-protocol');
+const { preferPlanBatches } = require('./plan-batch-range');
 const { citationId } = require('./citation-repair');
 const MODEL_ADMISSION_ERRORS = new Set(['AI_QUEUE_FULL', 'AI_QUEUE_TIMEOUT', 'AI_ENDPOINT_CIRCUIT_OPEN', 'AI_OVERLOADED']);
 
@@ -64,13 +65,15 @@ async function runModelTurn(user, id, state, model, hooks, deps, progressGuidanc
         const { messages: prepared, ranges, phase } = phaseMessages(compacted.messages, state);
         // 清单阶段使用宿主协议、所选模板和材料。绘制指引在制稿阶段恢复。
         const planning = state.request.draftFirst && state.managedProject && state.review?.approvals && !state.review.approvals.design;
-        const visible = (planning || citationIssues?.length) ? prepared.filter(message => !(message.role === 'user'
+        const batching = preferPlanBatches(state);
+        const visible = (planning || citationIssues?.length || batching) ? prepared.filter(message => !(message.role === 'user'
             && typeof message.content === 'string' && (
-                /^\{"runtimeDocument":"(?:SKILL\.md|workflows\/[^"]+)",/u.test(message.content)
-                || message.content.startsWith('宿主中断后从已保存检查点继续。') && message.content.includes('repairCitations')
+                (planning || citationIssues?.length) && /^\{"runtimeDocument":"(?:SKILL\.md|workflows\/[^"]+)",/u.test(message.content)
+                || message.content.startsWith('宿主中断后从已保存检查点继续。')
+                    && (message.content.includes('repairCitations') || batching && message.content.includes('需要重提方案时，提交完整清单'))
             ))) : prepared;
         if (visible[0]?.role === 'system' && typeof visible[0].content === 'string') {
-            visible[0] = { ...visible[0], content: [currentHostPrompt(visible[0].content), hostGuidance(state), progressGuidance].filter(Boolean).join('\n') };
+            visible[0] = { ...visible[0], content: [currentHostPrompt(visible[0].content, state), hostGuidance(state), progressGuidance].filter(Boolean).join('\n') };
         }
         if (bodyRepair) {
             const pages = (bodyRepair.turn.planPages || bodyRepair.turn.requestInput.plan).pages;

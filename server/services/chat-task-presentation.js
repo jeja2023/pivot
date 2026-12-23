@@ -106,6 +106,16 @@ function approvalSummary(pending) {
             if (input[name] !== undefined) fields.push({ label, value: safeTaskText(String(input[name]), 160) });
         }
         if (Array.isArray(input.parts)) fields.push({ label: '物体数量', value: String(1 + input.parts.length) });
+        if (input.still?.camera && /^mcp\.0\.blender\.(create|render)$/.test(value.tool)) {
+            const still = input.still;
+            fields.unshift({ label: value.tool.endsWith('.create') ? '另存 .blend 工程' : '当前机位静帧',
+                value: require('./blender-still').stillLabel(still) });
+            fields.push({ label: '相机位置', value: safeTaskText(String(still.camera.position), 100) },
+                { label: '目标点', value: safeTaskText(String(still.camera.target), 100) },
+                { label: '垂直视场角', value: String(still.camera.fov) + '°' },
+                { label: '裁剪范围', value: [still.camera.near, still.camera.far].join(' ～ ') },
+                { label: '灯光', value: { studio: '摄影棚', soft: '柔光', contrast: '高对比' }[still.lighting] });
+        }
         if (Array.isArray(input.cutters)) fields.push({ label: '圆柱布尔工具', value: safeTaskText(JSON.stringify(input.cutters), 360) });
         if (input.sourceDigest) fields.push({ label: '原场景摘要', value: safeTaskText(input.sourceDigest, 64) });
         if (input.target) fields.push({ label: '目标元素', value: safeTaskText(JSON.stringify(input.target), 240) });
@@ -121,7 +131,9 @@ function approvalSummary(pending) {
         }
     } else if (input.path || input.filePath || input.cwd) fields.push({ label: '文件范围', value: '受控授权目录内，完整范围可在任务详情中查看' });
     if (!/^mcp\.0\.workspace\./.test(value.tool) && Array.isArray(input.args)) fields.push({ label: '命令参数', value: `共 ${input.args.length} 项，完整内容可在任务详情中查看` });
-    return { ...(value.projectRead ? { projectRead: true } : {}), ...(singleUse ? { singleUse } : {}), title: value.tool !== 'terminal.runtime' && /[\u3400-\u9fff]/.test(String(value.title || '')) ? safeTaskText(value.title, 80) : toolLabel(value.tool, input), location: executionLocation(value.tool), fields,
+    const stillTitle = input.still && ({ 'mcp.0.blender.render': '渲染本机静帧', 'mcp.0.blender.create': '另存静帧工程' })[value.tool];
+    const title = stillTitle || (value.tool !== 'terminal.runtime' && /[\u3400-\u9fff]/.test(String(value.title || '')) ? safeTaskText(value.title, 80) : toolLabel(value.tool, input));
+    return { ...(value.projectRead ? { projectRead: true } : {}), ...(singleUse ? { singleUse } : {}), title, location: executionLocation(value.tool), fields,
         requestedAt: value.requestedAt || null, expiresAt: value.expiresAt || null,
         binding: { inputHash: String(value.inputHash || require('./agent-approval-grants').approvalInputHash(input)), key: String(value.key || ''), requestedAt: value.requestedAt || '' } };
 }

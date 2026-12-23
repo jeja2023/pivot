@@ -2,6 +2,18 @@
 
 > 此文档由 `server/config/env-registry.js` 生成；请修改注册表，而不是手工编辑本文档。
 
+## 三维建模
+
+| 环境变量 | 类型 | 默认值 | 校验 | 说明 |
+| --- | --- | --- | --- | --- |
+| `PIVOT_MODEL_COMPRESSION` | boolean | `true` | true / false | 允许内嵌 Draco 和 Meshopt 压缩 GLB 的离线校验和导入。 |
+| `PIVOT_MODEL_QUALITY` | boolean | `true` | true / false | 启用轻量、标准、专业画质与模型声明的代理。显式实例不受画质开关影响。 |
+| `PIVOT_MODEL_CEILING` | enum | `standard` | legacy、light、standard、professional | GLB 安全上限档位，默认 standard（100 MiB、200 万面），独立于用户画质。 |
+| `PIVOT_MODEL_ASSETS` | boolean | `true` | true / false | 允许按账号浏览、读取和使用已授权的资产版本及地形。 |
+| `PIVOT_MODEL_RENDER_QUEUE` | boolean | `false` | true / false | 启用三维项目的独立 GPU 静帧队列，需部署渲染工作进程。 |
+| `PIVOT_MODEL_RENDER_SLOTS` | integer | `2` | 1–32 | 所有 GPU 工作进程共享的并发上限，每账号同时最多运行一项。 |
+| `PIVOT_MODEL_LONG_RENDER` | boolean | `true` | true / false | 启用已授权本机 Blender 的异步静帧和配套工程，按实测能力开放至 4K，须逐次审批。 |
+
 ## PPT 制作
 
 | 环境变量 | 类型 | 默认值 | 校验 | 说明 |

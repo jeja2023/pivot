@@ -13,7 +13,11 @@ const MODEL_ASSETS = Object.freeze({
     'model/viewer.mjs': 'common/sandbox-model-viewer.mjs',
     'model/studio.mjs': 'common/sandbox-model-studio.mjs',
     'model/geometry.mjs': 'common/sandbox-model-geometry.mjs',
-    'model/sandbox-model-formats.mjs': 'common/sandbox-model-formats.mjs'
+    ...Object.fromEntries(['policy.js', 'formats.mjs', 'budget.mjs', 'codecs.mjs', 'gltf.mjs', 'worker.mjs',
+        'import.mjs', 'export.mjs', 'mount.mjs', 'interaction.mjs', 'quality.mjs', 'still.mjs',
+        'scene.js', 'solids.mjs', 'construction.mjs', 'scene-editor.mjs', 'terrain.mjs', 'resources.mjs', 'library.mjs',
+        'tour.mjs', 'tour-render.mjs', 'film.mjs', 'lens.mjs', 'performance.mjs'].map(file =>
+        ['model/sandbox-model-' + file, 'common/sandbox-model-' + file]))
 });
 
 const LEGACY_VENDOR_FILES = Object.freeze({
@@ -46,6 +50,7 @@ function buildAllowedAssetMap() {
             if (rel === 'LICENSES.txt' || rel === 'provenance.json') continue;
             const fullPath = path.join(SANDBOX_VENDOR_ROOT, rel);
             allowed.set(rel, fullPath);
+            if (rel.startsWith('model-codecs/')) allowed.set('model/vendor/sandbox/' + rel, fullPath);
             // Three.js 扩展以 .mjs 落盘以通过模块语法门禁，同时兼容标准 importmap 的 .js 请求路径。
             if (rel.startsWith('three/addons/') && rel.endsWith('.mjs')) {
                 allowed.set(rel.replace(/\.mjs$/i, '.js'), fullPath);

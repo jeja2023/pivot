@@ -953,6 +953,110 @@ test('密集清单逐批核实并合并，完整保留页序、数据及待修�
     }
 });
 
+test('分批清单由宿主续接页序，不同的范围错误可逐项纠正并按原顺序交付', async () => {
+    const state = makeState();
+    Object.assign(state.request, { draftFirst: true, pageCount: 8, requireOutlineContent: true });
+    state.messages = require('../server/services/presentations/master/host-protocol').initialMessages(state.request);
+    const legacyHint = '宿主中断后从已保存检查点继续。上次无效回复未执行。需要重提方案时，提交完整清单。';
+    state.messages.push({ role: 'user', content: legacyHint });
+    const pages = ['背景', '范围', '需求', '目标', '方法', '试点', '推广', '总结'].map(title => ({ title, keyPoints: ['核对实施进度'] }));
+    const remaining = pages.slice(4);
+    const turns = [
+        { planPages: { project: 'report', summary: '试点汇报', pages } },
+        { planPages: { project: 'report', summary: '试点汇报', pages: pages.slice(0, 4) } },
+        { planPages: { offset: 5, pages: remaining } },
+        { planPages: { pageCount: 4, pages: remaining } },
+        { planPages: { pages: remaining } },
+        { complete: { path: 'report/exports/final.pptx' } }
+    ];
+    const prompts = [];
+    await drive({ id: 1 }, 'task', state, { ensureCurrent: async () => {}, checkpoint: async () => {} }, {
+        resolveModel: async () => ({ context_window_tokens: 256000 }),
+        callModel: async (_model, messages) => {
+            if (!state.review.approvals.design) assert.ok(!messages.some(message => message.content === legacyHint));
+            prompts.push(messages[0].content);
+            assert.ok(turns.length);
+            return turns.shift();
+        },
+        execute: async () => ({ packageCheck: { slideCount: 8, checkedPages: 8, checkedValues: 8,
+            checklistDigest: exportReview(state, 'report').checklistDigest } })
+    });
+    assert.deepEqual(exportReview(state, 'report').checklist.map(([title]) => title), pages.map(page => page.title));
+    assert.equal(state.planBatch, undefined);
+    assert.equal(state.actionRetries, 3);
+    assert.ok(state.messages.some(message => message.content === legacyHint));
+    for (const prompt of prompts.slice(0, 5)) {
+        assert.doesNotMatch(prompt, /按显示顺序提供全部页面|确认统一使用 requestInput/u);
+        assert.match(prompt, /"planPages":\{"/u);
+    }
+    assert.match(prompts[2], /第 5 至 8 页/u);
+    assert.match(prompts[2], /"planPages":\{"pages":\[/u);
+    assert.match(prompts[3], /下一 offset=4/u);
+    assert.match(prompts[4], /总页数.*8 页/u);
+    const diagnostics = require('../server/services/presentations/master/observations').usageDiagnosticsView(state);
+    assert.deepEqual(diagnostics.filter(item => item.batchIssue).map(item => item.batchRange.reason), ['size', 'offset', 'changedPageCount']);
+    assert.equal(diagnostics[1].planPageCount, 8);
+    assert.match(diagnostics[2].fieldMessage, /已登记 4\/8 页/u);
+    assert.doesNotMatch(JSON.stringify(diagnostics), /核对实施进度|试点汇报/u);
+});
+
+test('分批检查点拒绝重置、跳页及超出尾批，续作只提交余页', async () => {
+    const state = makeState();
+    Object.assign(state.request, { draftFirst: true, pageCount: 5, requireOutlineContent: true });
+    const pages = ['背景', '范围', '需求', '目标', '总结'].map(title => ({ title, keyPoints: ['核对实施进度'] }));
+    state.planBatch = (await validateTurn({ planPages: { project: 'report', pages: pages.slice(0, 4) } }, state)).planBatch;
+    const saved = globalThis.structuredClone(state.planBatch);
+    for (const [fields, reason] of [[{ offset: 0 }, 'offset'], [{ offset: 5 }, 'offset'], [{ pageCount: 1 }, 'changedPageCount'],
+        [{ pageCount: '不可回显的正文' }, 'invalidPageCount'], [{ pages: [] }, 'size'], [{ pages: pages.slice(3) }, 'remaining'],
+        [{ pages: pages.slice(3, 4) }, 'replay'], [{ pages: {} }, 'pages'], [{ offset: '04' }, 'offset']]) {
+        await assert.rejects(validateTurn({ planPages: { pages: pages.slice(4), ...fields } }, state), failure => {
+            assert.equal(failure.code, 'PPT_MASTER_ACTION_INVALID');
+            assert.equal(failure.batchRange.reason, reason);
+            assert.doesNotMatch(failure.message + JSON.stringify(failure.batchRange), /不可回显/u);
+            return true;
+        });
+    }
+    const guidance = reviewRecoveryGuidance(state, 'PPT_MASTER_ACTION_INVALID', '分批清单错误');
+    assert.match(guidance, /planPages/u);
+    assert.doesNotMatch(guidance, /提交完整清单/u);
+    await assert.rejects(validateTurn({ requestInput: { ...design.requestInput, stage: undefined,
+        plan: { project: 'report', pages } } }, state), /planPages/u);
+    assert.deepEqual(state.planBatch, saved);
+    const result = await validateTurn({ planPages: { offset: '4', pageCount: '5', pages: pages.slice(4) } }, state);
+    assert.deepEqual(result.requestInput.plan.pages.map(page => page.title), pages.map(page => page.title));
+});
+
+test('相同的分批偏移错误只纠正一次，重新载入检查点后从第五页继续', async () => {
+    const state = makeState();
+    Object.assign(state.request, { draftFirst: true, pageCount: 5, requireOutlineContent: true });
+    const pages = ['背景', '范围', '需求', '目标', '总结'].map(title => ({ title, keyPoints: ['核对实施进度'] }));
+    const hooks = { ensureCurrent: async () => {}, checkpoint: async () => {} };
+    const resolveModel = async () => ({ context_window_tokens: 256000 });
+    let calls = 0;
+    await assert.rejects(drive({ id: 1 }, 'task', state, hooks, {
+        resolveModel,
+        callModel: async () => ++calls === 1 ? { planPages: { project: 'report', pages: pages.slice(0, 4) } }
+            : { planPages: { offset: calls === 2 ? 5 : '5', pages: [{ ...pages[4], title: '候选标题' + calls }] } }
+    }), { code: 'PPT_MASTER_ACTION_INVALID', message: /下一 offset=4/u });
+    assert.equal(calls, 3);
+    assert.equal(state.actionRetries, 1);
+    assert.equal(state.steps, 1);
+    const resumed = JSON.parse(JSON.stringify(state));
+    assert.equal(resumed.planBatch.pages.length, 4);
+    await drive({ id: 1 }, 'task', resumed, hooks, {
+        resolveModel,
+        callModel: async (_model, messages) => {
+            if (resumed.review.approvals.design) return { complete: { path: 'report/exports/final.pptx' } };
+            assert.match(messages[0].content, /只提交第 5 页，pages 填 1 项/u);
+            return { planPages: { pages: pages.slice(4) } };
+        },
+        execute: async () => ({ packageCheck: { slideCount: 5, checkedPages: 5, checkedValues: 5,
+            checklistDigest: exportReview(resumed, 'report').checklistDigest } })
+    });
+    assert.equal(resumed.usageDiagnostics.length, 5);
+    assert.deepEqual(exportReview(resumed, 'report').checklist.map(([title]) => title), pages.map(page => page.title));
+});
+
 test('合并首批和末批的错误引文后一次修正，保留已核实项，正文错误只重写目标页', async () => {
     const state = makeState();
     Object.assign(state.request, { draftFirst: true, pageCount: 3, requireOutlineContent: true,

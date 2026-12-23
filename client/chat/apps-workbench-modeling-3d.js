@@ -9,8 +9,13 @@
         frame.title = '三维建模预览与编辑';
         const current = () => active() && content.contains(frame) && frame.isConnected;
         const theme = ['dark-mode', 'light-mode'].find(item => document.body.classList.contains(item)) || '';
+        const modelPolicy = scope.Pivot.moduleApi('chat.modelPolicy');
+        const dimensions = modelPolicy.geometry.dimensions.items;
+        const cutters = modelPolicy.modelProperties(true).cutters.items.properties;
+        const modelFlags = modelPolicy.features(scope.Pivot.moduleApi('chat.sandboxEdition')?.model);
         const html = scope.Pivot.moduleApi('chat.sandboxOffline').buildOfflineSandboxDocument(`<!doctype html>
 <html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="pivot-model" content='${JSON.stringify(modelFlags)}'>
 <link rel="stylesheet" href="/common/sandbox-assets/model/theme.css">
 <link rel="stylesheet" href="/common/sandbox-assets/model/viewer.css">
 </head><body class="${theme}${options.preview ? ' preview-only' : ''}" data-source="${options.runId ? 'chat' : 'local'}" data-loading="${options.runId || options.openProjectId ? 'true' : 'false'}">
@@ -69,6 +74,11 @@
     <section class="viewport-stage" aria-label="三维视图">
         <div class="viewport-frame">
             <div class="view-actions" role="toolbar" aria-label="视图工具">
+                <select id="quality" class="form-input" aria-label="预览画质" hidden>
+                    <option value="light">轻量</option><option value="standard">标准</option><option value="professional">专业</option>
+                </select>
+                <button type="button" class="btn-secondary" id="proxy" aria-pressed="false" hidden>代理</button>
+                <button type="button" class="btn-secondary" id="select-box" aria-pressed="false" hidden title="拖动框选要移除的导入模型">框选</button>
                 <button type="button" class="btn-secondary" id="fit" title="复位视角">
                     <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M15 3h6v6M9 21H3v-6M21 3l-7 7M3 21l7-7"/></svg>
                     <span>复位视角</span>
@@ -91,7 +101,7 @@
                     <span>重做</span>
                 </button>
             </div>
-            <div id="viewport"><canvas tabindex="0" aria-label="三维视图，点击选择对象，方向键旋转，加减键缩放"></canvas></div>
+            <div id="viewport"><canvas tabindex="0" aria-label="三维视图，点击选择对象，方向键旋转，加减键缩放"></canvas><svg id="selection" hidden aria-hidden="true"><rect/></svg></div>
             <div class="view-details">
                 <strong id="model-name">正在加载模型…</strong>
                 <span id="stats"></span>
@@ -143,6 +153,11 @@
                     </div>
                 </div>
                 <div id="conversation" role="log" aria-live="polite"></div>
+                <div id="pending-patch" hidden>
+                    <span id="patch-summary" class="field-hint" role="status"></span>
+                    <button type="button" class="btn-primary" id="apply-patch">应用并保存</button>
+                    <button type="button" class="btn-secondary" id="discard-patch">放弃建议</button>
+                </div>
                 <div id="ask">
                     <textarea id="instruction" class="form-input" rows="2" maxlength="2000" aria-label="建模要求" placeholder="描述新模型，或修改选中对象"></textarea>
                     <button class="btn-primary" id="submit-ai" type="button">
@@ -151,7 +166,7 @@
                     </button>
                     <button class="btn-danger-outline" id="stop-ai" type="button" hidden>停止</button>
                 </div>
-                <p class="assistant-hint">发送时将文字与场景参数交给所选模型，修改可撤销；Enter 发送，Shift+Enter 换行。</p>
+                <p class="assistant-hint" id="assistant-hint">先保存手动改动。发送时附上所选节点和场景摘要，确认应用后保存新版本。Enter 发送，Shift+Enter 换行。</p>
             </div>
         </div>
     </section>
@@ -161,6 +176,93 @@
             <button type="button" class="btn-secondary btn-xs" id="close-inspector" title="收起对象属性">收起</button>
         </div>
         <div class="settings">
+            <details id="tour-panel" class="panel-section blender-details">
+                <summary>漫游视频 · MP4</summary>
+                <fieldset id="tour-settings" class="blender-inner">
+                    <p id="tour-path" class="field-hint" role="status"></p>
+                    <div class="pair">
+                        <button type="button" id="tour-record" class="btn-secondary">记录当前机位</button>
+                        <button type="button" id="tour-remove" class="btn-secondary">移除末尾机位</button>
+                    </div>
+                    <div class="pair">
+                        <button type="button" id="tour-orbit" class="btn-secondary">改为自动环绕</button>
+                        <button type="button" id="tour-reset" class="btn-secondary">还原项目路线</button>
+                    </div>
+                    <div class="pair">
+                        <label>分辨率<select class="form-input" id="tour-height">
+                            <option value="720">720p</option><option value="1080" selected>1080p</option>
+                            <option value="2160">4K 超高清</option><option value="4320">8K 超高清</option>
+                        </select></label>
+                        <label>帧率<select class="form-input" id="tour-fps"><option>24</option><option>30</option></select></label>
+                    </div>
+                    <div class="pair">
+                        <label>时长（秒）<input id="tour-seconds" class="form-input" type="number" min="1" max="60" value="12"></label>
+                        <label>天空<select class="form-input" id="tour-sky"><option value="day">晴日</option>
+                            <option value="dawn">清晨</option><option value="dusk">日落</option></select></label>
+                    </div>
+                    <p class="field-hint" id="tour-info"></p>
+                    <div class="pair">
+                        <button type="button" id="tour-preview" class="btn-secondary">预览漫游</button>
+                        <button type="button" id="tour-export" class="btn-primary">导出 MP4</button>
+                    </div>
+                    <button type="button" id="tour-keep" class="btn-secondary">将路线应用到项目</button>
+                    <label>画质参考（1 至 3 张）<input type="file" id="film-references" class="form-input" accept="image/jpeg,image/png" multiple></label>
+                    <button type="button" class="btn-secondary" id="film-compare">AI 对照参考图检查试拍</button>
+                    <p class="field-hint" id="film-feedback" role="status" hidden></p>
+                    <p class="field-hint">先旋转、平移或缩放画布，再记录下一个机位。应用路线后点「保存」保留。视频由本浏览器逐帧生成，请勿关闭页面。</p>
+                </fieldset>
+            </details>
+            <details id="asset-panel" class="panel-section blender-details" hidden>
+                <summary>资产库与地形</summary>
+                <fieldset class="blender-inner" id="asset-controls">
+                    <select class="form-input" id="asset-select" aria-label="选择资产版本"></select>
+                    <p class="field-hint" id="asset-source" role="status"></p>
+                    <div class="pair">
+                        <button type="button" class="btn-secondary" id="assets-prev">上一页</button>
+                        <button type="button" class="btn-secondary" id="assets-next">下一页</button>
+                    </div>
+                    <div class="pair">
+                        <button type="button" class="btn-secondary" id="assets-refresh">刷新目录</button>
+                        <button type="button" class="btn-primary" id="asset-add" disabled>加入场景</button>
+                    </div>
+                    <p class="field-hint">仅预览代理，可提交服务器渲染。导出普通网格前请隐藏资产和地形。</p>
+                </fieldset>
+            </details>
+            <details id="queue-panel" class="panel-section blender-details" hidden>
+                <summary>渲染队列 · 服务器 GPU</summary>
+                <div class="blender-inner">
+                    <p class="field-hint" id="queue-health" role="status"></p>
+                    <fieldset id="queue-settings" class="blender-inner">
+                        <div class="pair">
+                            <label>分辨率<select class="form-input" id="queue-resolution"></select></label>
+                            <label>采样<select class="form-input" id="queue-samples"></select></label>
+                        </div>
+                        <div class="pair">
+                            <label>格式<select class="form-input" id="queue-format"><option value="png">PNG 图片</option><option value="exr">16 位 EXR</option></select></label>
+                            <label class="still-blend"><input type="checkbox" id="queue-high">使用高模</label>
+                        </div>
+                        <p class="field-hint">使用已保存版本和当前机位，Cycles 输出 16∶9 静帧。结果保留 24 小时。</p>
+                        <button type="button" class="btn-primary" id="queue-submit" disabled>提交服务器渲染</button>
+                        <div id="queue-film" hidden>
+                            <label>漫游每帧采样<select id="queue-film-samples" class="form-input">
+                                <option>16</option><option selected>32</option><option>64</option><option>128</option>
+                            </select></label>
+                            <p class="field-hint" id="queue-film-info"></p>
+                            <button type="button" class="btn-secondary" id="queue-film-submit" disabled>提交漫游视频</button>
+                        </div>
+                    </fieldset>
+                    <label>项目任务<select class="form-input" id="job-select"></select></label>
+                    <p class="field-hint" id="job-detail" role="status"></p>
+                    <div class="pair">
+                        <button type="button" class="btn-secondary" id="jobs-prev">上一页</button>
+                        <button type="button" class="btn-secondary" id="jobs-next">下一页</button>
+                    </div>
+                    <div class="pair">
+                        <button type="button" class="btn-secondary" id="jobs-refresh">刷新进度</button>
+                        <button type="button" class="btn-secondary" id="job-action" hidden></button>
+                    </div>
+                </div>
+            </details>
             <section id="empty-properties" class="panel-section empty-inspector" hidden>
                 <p class="empty-inspector-title">当前为空白画布</p>
                 <p class="field-hint">可先添加一个基础几何体，或直接通过 AI 助手生成、导入本地模型开始编辑。</p>
@@ -180,16 +282,58 @@
                     <span>当前对象</span>
                     <select class="form-input" id="part-select" aria-label="切换当前编辑对象"></select>
                 </label>
+                <div class="field-group node-fields-group" id="node-fields">
+                    <div class="pair">
+                        <label>节点名称<input class="form-input" id="node-name" maxlength="60" placeholder="使用默认名称"></label>
+                        <label>所属分组<select class="form-input" id="node-parent"></select></label>
+                    </div>
+                    <div class="node-action-row">
+                        <label class="inline-check"><input type="checkbox" id="node-visible"><span>显示节点</span></label>
+                        <button type="button" id="group-node" class="btn-secondary">建立分组</button>
+                    </div>
+                    <div class="pair">
+                        <label id="array-field">构件阵列<select class="form-input" id="array-kind">
+                            <option value="none">单个构件</option><option value="linear">线性阵列</option>
+                            <option value="grid">网格阵列</option><option value="floors">标准层阵列</option>
+                        </select></label>
+                        <label title="仅修改单位标记，不缩放几何尺寸">场景单位<select class="form-input" id="scene-unit">
+                            <option value="unit">场景单位</option><option value="mm">毫米</option>
+                            <option value="cm">厘米</option><option value="m">米</option>
+                        </select></label>
+                    </div>
+                    <div id="array-fields"></div>
+                    <div id="resource-transform" hidden>
+                        <div id="actor-fields" hidden>
+                            <label>人物表情<select id="actor-emotion" class="form-input">
+                                <option value="neutral">平静</option><option value="happy">微笑</option>
+                                <option value="thinking">沉思</option><option value="angry">愤怒</option><option value="sad">悲伤</option>
+                            </select></label>
+                            <label class="inline-check"><input id="actor-speaking" type="checkbox">无声说话示意</label>
+                        </div>
+                        <p class="field-hint" id="resource-label"></p>
+                        <label>整体缩放<input class="form-input" id="resource-scale" type="number" min="0.001" max="1000" step="any" value="1"></label>
+                    </div>
+                    <div class="scene-env-row">
+                        <label>场景灯光<select class="form-input" id="node-light"><option value="studio">摄影棚</option>
+                            <option value="soft">柔光</option><option value="contrast">高反差</option></select></label>
+                        <button type="button" id="capture-camera" class="btn-secondary">记住机位</button>
+                        <button type="button" id="clear-camera" class="btn-secondary">自动取景</button>
+                    </div>
+                </div>
                 <label class="inline-field">
                     <span>形状</span>
-                    <select class="form-input" id="shape"><option value="box">长方体</option><option value="round">圆柱体</option><option value="sphere">球体</option></select>
+                    <select class="form-input" id="shape"><option value="box">长方体</option><option value="round">圆柱体</option><option value="sphere">球体</option>
+                        <option value="rectangle">矩形拉伸体</option><option value="polygon">多边形拉伸体</option></select>
+                </label>
+                <label id="polygon-field" hidden>轮廓顶点（每行 X 和 Y，用空格分隔，范围 −0.5 至 0.5）
+                    <textarea class="form-input" id="polygon-points" rows="4" maxlength="2400" spellcheck="false"></textarea>
                 </label>
                 <div class="field-group">
                     <span class="group-label">尺寸（宽 / 深 / 高）</span>
                     <div class="triple">
-                        <label class="axis-field"><span id="width-label" class="axis-label" data-axis="x">宽 X</span><input class="form-input" id="width" type="number" min="0.001" max="10000" value="80" step="any"></label>
-                        <label id="depth-field" class="axis-field"><span class="axis-label" data-axis="y">深 Y</span><input class="form-input" id="depth" type="number" min="0.001" max="10000" value="48" step="any"></label>
-                        <label class="axis-field"><span class="axis-label" data-axis="z">高 Z</span><input class="form-input" id="height" type="number" min="0.001" max="10000" value="16" step="any"></label>
+                        <label class="axis-field"><span id="width-label" class="axis-label" data-axis="x">宽 X</span><input class="form-input" id="width" type="number" min="${dimensions.minimum}" max="${dimensions.maximum}" value="80" step="any"></label>
+                        <label id="depth-field" class="axis-field"><span class="axis-label" data-axis="y">深 Y</span><input class="form-input" id="depth" type="number" min="${dimensions.minimum}" max="${dimensions.maximum}" value="48" step="any"></label>
+                        <label class="axis-field"><span class="axis-label" data-axis="z">高 Z</span><input class="form-input" id="height" type="number" min="${dimensions.minimum}" max="${dimensions.maximum}" value="16" step="any"></label>
                     </div>
                 </div>
                 <div class="field-group" id="location-group">
@@ -200,7 +344,7 @@
                     <span class="group-label">旋转角度（度）</span>
                     <div class="triple" id="rotation"></div>
                 </div>
-                <div class="field-group">
+                <div class="field-group material-group">
                     <span class="group-label">外观材质</span>
                     <div class="material-grid">
                         <label>
@@ -214,27 +358,33 @@
                         <label>粗糙度<input id="roughness" type="number" min="0" max="1" step="any" class="form-input"></label>
                     </div>
                 </div>
-                <div class="field-group">
+                <div class="field-group boolean-group">
                     <span class="group-label">布尔工具</span>
-                    <label class="inline-field">
-                        <span>圆柱工具</span>
-                        <select class="form-input" id="operation">
-                            <option value="subtract">贯穿孔（差集）</option><option value="add">凸台（并集）</option>
-                            <option value="intersect">保留相交体（交集）</option><option value="none">无</option>
-                        </select>
-                    </label>
+                    <label id="cutter-kind-field" class="inline-field">工具形状<select class="form-input" id="cutter-kind">
+                        <option value="cylinder">圆柱</option><option value="rectangle">矩形</option>
+                    </select></label>
+                    <div class="boolean-action-row">
+                        <label class="inline-field boolean-op-field">
+                            <span>加工方式</span>
+                            <select class="form-input" id="operation">
+                                <option value="subtract">贯穿孔（差集）</option><option value="add">凸台（并集）</option>
+                                <option value="intersect">保留相交体（交集）</option><option value="none">无</option>
+                            </select>
+                        </label>
+                        <button type="button" class="btn-secondary" id="add-cutter">添加圆柱工具</button>
+                    </div>
                     <div id="diameter-field" class="triple">
-                        <label>工具直径<input class="form-input" id="diameter" type="number" min="0.001" max="10000" value="24" step="any"></label>
-                        <label>偏移 X<input class="form-input" id="offset-x" type="number" step="any" value="0"></label>
-                        <label>偏移 Y<input class="form-input" id="offset-y" type="number" step="any" value="0"></label>
+                        <label id="tool-depth-field" hidden>工具深度<input class="form-input" id="tool-depth" type="number" min="${cutters.diameter.minimum}" max="${cutters.diameter.maximum}" step="any"></label>
+                        <label><span id="tool-width-label">工具直径</span><input class="form-input" id="diameter" type="number" min="${cutters.diameter.minimum}" max="${cutters.diameter.maximum}" value="24" step="any"></label>
+                        <label>偏移 X<input class="form-input" id="offset-x" min="${cutters.x.minimum}" max="${cutters.x.maximum}" type="number" step="any" value="0"></label>
+                        <label>偏移 Y<input class="form-input" id="offset-y" min="${cutters.y.minimum}" max="${cutters.y.maximum}" type="number" step="any" value="0"></label>
                     </div>
                     <div id="extra-cutters"></div>
                 </div>
-                <div class="pair action-pair">
-                    <button type="button" class="btn-secondary" id="add-cutter">添加圆柱工具</button>
+                <div class="properties-actions">
+                    <p class="field-hint properties-hint">右侧使用 Blender 坐标，视图包围盒按宽、高、深显示。</p>
                     <button type="button" class="btn-primary" id="generate">按参数生成</button>
                 </div>
-                <p class="field-hint">单位为场景单位。右侧使用 Blender 坐标，视图包围盒按宽、高、深显示。</p>
             </fieldset>
             <fieldset id="imported-properties" class="panel-section" hidden>
                 <legend>导入模型编辑</legend>
@@ -306,18 +456,30 @@
                 <summary>Blender · 本机执行</summary>
                 <fieldset id="blender" class="blender-inner">
                     <div class="pair">
-                        <label>视角<select id="view" class="form-input"><option value="perspective">透视</option><option value="front">正面</option><option value="side">侧面</option><option value="top">俯视</option></select></label>
+                        <label id="preview-view">视角<select id="view" class="form-input"><option value="perspective">透视</option><option value="front">正面</option><option value="side">侧面</option><option value="top">俯视</option></select></label>
+                        <label id="still-size" hidden>分辨率<select id="still-resolution" class="form-input"></select></label>
                         <label>灯光<select id="lighting" class="form-input"><option value="studio">摄影棚</option><option value="soft">柔光</option><option value="contrast">高对比</option></select></label>
                     </div>
+                    <div id="still-options" hidden>
+                        <div class="pair">
+                            <label>渲染引擎<select id="still-engine" class="form-input"></select></label>
+                            <label>采样上限<select id="still-samples" class="form-input"></select></label>
+                        </div>
+                        <label>降噪<select id="still-denoiser" class="form-input"></select></label>
+                        <label class="still-blend"><input type="checkbox" id="include-blend">另存同机位 .blend 工程</label>
+                        <p class="field-hint">按当前机位输出 16∶9 画面，保留垂直视野，左右范围可能变化。每个文件单独确认。</p>
+                    </div>
                     <div class="blender-row">
-                        <select id="blender-format" class="form-input" aria-label="Blender 输出"><option value="png">渲染 PNG</option><option value="blend">保存 .blend</option><option value="glb">导出 GLB</option><option value="obj">导出 OBJ</option><option value="stl">导出 STL</option></select>
+                        <select id="blender-format" class="form-input" aria-label="Blender 输出"><option value="png">PNG 预览</option><option value="blend">保存 .blend</option><option value="glb">导出 GLB</option><option value="obj">导出 OBJ</option><option value="stl">导出 STL</option></select>
                         <button type="button" class="btn-primary" id="run-blender">提交操作</button>
                     </div>
                     <p class="field-hint">仅提交参数场景，请在本机确认并选择输出目录。</p>
+                    <p class="field-hint" id="still-hint" hidden></p>
                 </fieldset>
             </details>
             <div id="job" hidden>
                 <p id="job-text" role="status"></p>
+                <progress id="job-progress" hidden aria-label="本机静帧执行进度"></progress>
                 <button type="button" class="btn-primary" id="approve" hidden>核对并批准</button>
                 <button type="button" class="btn-secondary" id="reject" hidden>拒绝</button>
                 <button type="button" class="btn-secondary" id="cancel" hidden>停止操作</button>
@@ -326,9 +488,34 @@
         </div>
     </aside>
 </main>
-<footer id="status" role="status" aria-live="polite">正在准备三维视图…</footer>
+<div id="tour-player" class="modal-overlay" role="dialog" aria-modal="true" aria-label="漫游视频" hidden>
+    <div class="workspace-modal">
+        <div class="workspace-modal-header"><strong id="tour-progress" role="status"></strong>
+            <button id="tour-stop" type="button" class="btn-secondary">停止</button>
+        </div>
+        <div class="workspace-modal-body"><div id="tour-display"></div>
+            <progress id="tour-meter" aria-label="漫游进度" value="0" max="1"></progress>
+        </div>
+    </div>
+</div>
+<footer>
+    <div id="import-progress" hidden>
+        <progress id="progress" max="100" value="0" aria-label="模型导入进度"></progress>
+        <button type="button" id="cancel-import" class="btn-secondary">取消导入</button>
+    </div>
+    <div id="budget-actions" hidden>
+        <button type="button" class="btn-secondary" id="simplify">简化显示</button>
+        <button type="button" class="btn-secondary" id="choose-proxy">选择离线代理</button>
+        <button type="button" class="btn-secondary" id="handoff">转交 Blender</button>
+    </div>
+    <span id="status" role="status" aria-live="polite">正在准备三维视图…</span>
+    <button type="button" class="btn-secondary" id="cancel-build" hidden>取消计算</button>
+</footer>
 <script type="module">
-    import('/common/sandbox-assets/model/viewer.mjs').catch(() => {
+    const version = /(?:Chrome|Edg)\\/(\\d+)/.exec(navigator.userAgent);
+    if (version && Number(version[1]) < 94) {
+        document.getElementById('status').textContent = '浏览器版本过低，请升级至 Chrome 或 Edge 94 以上并启用 WebGL 2。';
+    } else import('/common/sandbox-assets/model/viewer.mjs').catch(() => {
         document.getElementById('status').textContent = '三维组件加载失败，请关闭后重试，或检查站点资源是否完整。';
     });
 </script></body></html>`, { origin: scope.location.origin, exportToken: token }).html;
@@ -419,7 +606,7 @@
     function showProjects() {
         if (!session || !session.active()) return;
         const currentSession = session;
-        const { content, owner, active } = currentSession;
+        const { content, active } = currentSession;
         const projectsApi = scope.Pivot.moduleApi('apps.modelingProjects');
         const confirm = scope.Pivot.legacy.showConfirm;
         currentSession.mode = 'projects';
@@ -455,134 +642,13 @@
         searchGroup.append(search, searchBtn, resetBtn);
 
         const actions = createEl('div', 'm3d-projects-actions');
-        const createNewBtn = createBtn('新建项目', 'btn-primary', () => openCreateModal());
+        const createNewBtn = createBtn('新建项目', 'btn-primary', () => {
+            scope.Pivot.moduleApi('apps.modelingCreate').openCreateModal({ createEl, createBtn, currentSession, load, enterStudio });
+        });
         createNewBtn.id = 'm3d-new-project';
         const refreshBtn = createBtn('刷新', 'btn-secondary', () => void load());
         actions.append(createNewBtn, refreshBtn);
         filters.append(searchGroup, actions);
-
-        function openCreateModal() {
-            const overlay = createEl('div', 'modal-overlay');
-            overlay.id = 'm3d-create-modal';
-            overlay.setAttribute('role', 'dialog');
-            overlay.setAttribute('aria-modal', 'true');
-            overlay.setAttribute('aria-label', '新建三维项目');
-
-            const modal = createEl('div', 'workspace-modal m3d-create-dialog');
-            const header = createEl('div', 'workspace-modal-header');
-            header.append(createEl('h3', '', '新建三维项目'));
-
-            const body = createEl('div', 'workspace-modal-body m3d-create-body');
-            const nameLabel = createEl('label', 'm3d-create-field', '项目名称');
-            const nameInput = createEl('input', 'form-input');
-            nameInput.id = 'm3d-create-name';
-            nameInput.maxLength = 60;
-            nameInput.placeholder = '例如：轴承座安装板';
-            nameLabel.append(nameInput);
-
-            const shapeLabel = createEl('label', 'm3d-create-field', '初始形状');
-            const shapeSelect = createEl('select', 'form-input');
-            shapeSelect.id = 'm3d-create-shape';
-            shapeSelect.add(new Option('长方体（含贯穿孔）', 'cube'));
-            shapeSelect.add(new Option('圆柱体', 'cylinder'));
-            shapeSelect.add(new Option('球体', 'sphere'));
-            shapeSelect.add(new Option('空白项目', 'empty'));
-            shapeSelect.add(new Option('AI 描述创建', 'ai'));
-            shapeLabel.append(shapeSelect);
-
-            const promptLabel = createEl('label', 'm3d-create-field m3d-create-prompt-field', '模型描述');
-            promptLabel.hidden = true;
-            const promptInput = createEl('textarea', 'form-input m3d-create-prompt');
-            promptInput.id = 'm3d-create-prompt';
-            promptInput.maxLength = 2000;
-            promptInput.rows = 3;
-            promptInput.placeholder = '例如：做一个 100×60×12mm 的安装底板，四角各有一个直径 8mm 的通孔，中心带高 18mm 的凸台';
-            promptLabel.append(promptInput);
-
-            shapeSelect.addEventListener('change', () => {
-                const isAi = shapeSelect.value === 'ai';
-                promptLabel.hidden = !isAi;
-                if (isAi) promptInput.focus();
-            });
-
-            const errorMsg = createEl('p', 'm3d-create-error');
-            errorMsg.hidden = true;
-
-            const footer = createEl('div', 'm3d-create-footer');
-            const cancelBtn = createBtn('取消', 'btn-secondary', () => overlay.remove());
-            const submitBtn = createBtn('创建项目', 'btn-primary', async () => {
-                const name = nameInput.value.trim();
-                if (!name) {
-                    errorMsg.textContent = '请填写项目名称。';
-                    errorMsg.hidden = false;
-                    nameInput.focus();
-                    return;
-                }
-                const shape = shapeSelect.value;
-                const instruction = promptInput.value.trim();
-                if (shape === 'ai' && !instruction) {
-                    errorMsg.textContent = '请填写 AI 建模描述。';
-                    errorMsg.hidden = false;
-                    promptInput.focus();
-                    return;
-                }
-                submitBtn.disabled = true;
-                errorMsg.hidden = true;
-                try {
-                    let parameters;
-                    if (shape === 'empty') {
-                        parameters = { empty: true };
-                    } else if (shape === 'ai') {
-                        submitBtn.textContent = '正在生成…';
-                        const activeModelId = document.getElementById('model-selector')?.value || undefined;
-                        const response = await apiFetch(API_BASE + '/apps/modeling-3d/assistant', {
-                            method: 'POST',
-                            headers: { 'Content-Type': 'application/json' },
-                            body: JSON.stringify({
-                                instruction,
-                                parameters: { empty: true },
-                                selected: 0,
-                                modelId: activeModelId
-                            })
-                        });
-                        const reply = await response.json().catch(() => null);
-                        if (!response.ok || !reply) {
-                            throw new Error(reply?.error?.message || reply?.error || 'AI 生成模型失败，请稍后重试。');
-                        }
-                        if (!reply.parameters) {
-                            throw new Error(reply.answer || 'AI 未生成可用几何模型，请补充尺寸或形状描述后重试。');
-                        }
-                        parameters = reply.parameters;
-                    } else if (shape === 'cylinder') {
-                        parameters = { shape: 'cylinder', dimensions: [40, 40, 32] };
-                    } else if (shape === 'sphere') {
-                        parameters = { shape: 'sphere', dimensions: [40, 40, 40] };
-                    } else {
-                        parameters = { shape: 'cube', dimensions: [80, 48, 16], cutters: [{ operation: 'subtract', diameter: 24 }] };
-                    }
-                    await projectsApi.access(owner, active, 'save', { name, parameters });
-                    overlay.remove();
-                    await load();
-                } catch (error) {
-                    errorMsg.textContent = error?.message || '创建项目失败，请重试。';
-                    errorMsg.hidden = false;
-                    submitBtn.disabled = false;
-                    submitBtn.textContent = '创建项目';
-                }
-            });
-            submitBtn.id = 'm3d-create-submit';
-            footer.append(cancelBtn, submitBtn);
-
-            body.append(nameLabel, shapeLabel, promptLabel, errorMsg);
-            modal.append(header, body, footer);
-            overlay.append(modal);
-            overlay.addEventListener('click', event => { if (event.target === overlay) overlay.remove(); });
-            nameInput.addEventListener('keydown', event => {
-                if (event.key === 'Enter' && !event.isComposing) { event.preventDefault(); submitBtn.click(); }
-            });
-            document.body.append(overlay);
-            nameInput.focus();
-        }
 
         const tableWrap = createEl('div', 'table-container m3d-projects-table-wrap');
         const table = createEl('table', 'data-table compact-table m3d-projects-table');
@@ -644,19 +710,24 @@
                     nameTd.title = item.name || '未命名项目';
                     nameTd.append(nameWrap);
                     tr.append(nameTd);
-                    tr.append(createEl('td', 'm3d-col-num text-center', `${item.objectCount ?? 1} 个`));
-                    tr.append(createEl('td', 'm3d-col-num text-center', `v${item.revision || item.versionCount || 1}`));
+                    tr.append(createEl('td', 'm3d-col-num text-center', item.restricted ? '—' : `${item.objectCount ?? 1} 个`));
+                    tr.append(createEl('td', 'm3d-col-num text-center', item.restricted ? '—' : `第 ${item.revision || item.versionCount || 1} 版`));
                     tr.append(createEl('td', 'm3d-col-time text-center', formatTime(item.updated)));
                     const opTd = createEl('td', 'm3d-col-actions text-center');
                     const opWrap = createEl('div', 'm3d-row-actions');
                     const openBtn = createBtn('打开', 'btn-primary btn-sm', () => enterStudio({ openProjectId: item.id }));
                     openBtn.dataset.m3dOpen = item.id;
+                    if (item.restricted) {
+                        openBtn.disabled = true;
+                        openBtn.textContent = '资产受限';
+                        openBtn.title = '请联系管理员恢复资产授权后刷新列表。';
+                    }
                     const delBtn = createBtn('删除', 'btn-secondary btn-sm btn-danger-outline', async () => {
                         if (!active()) return;
-                        if (typeof confirm === 'function' && !await confirm(`删除项目「${item.name}」？`, '删除后该项目及其历史版本将无法恢复。')) return;
+                        if (typeof confirm !== 'function' || !await confirm(`删除项目「${item.name}」？`, '项目、历史版本、服务器渲染任务及结果将一并删除，无法恢复。')) return;
                         if (!active()) return;
                         try {
-                            await projectsApi.access(owner, active, 'delete', { id: item.id });
+                            await projectsApi.access(active, 'delete', { id: item.id });
                             await load();
                         } catch (error) {
                             scope.Pivot.moduleApi('chat.ui')?.showToast?.(error?.message || '删除项目失败，请重试。', 'error');
@@ -687,7 +758,7 @@
             state.error = '';
             renderTable();
             try {
-                const rows = await projectsApi.access(owner, active, 'list');
+                const rows = await projectsApi.access(active, 'list');
                 if (!active() || session !== currentSession || currentSession.mode !== 'projects') return;
                 state.rows = Array.isArray(rows) ? rows : [];
             } catch (error) {
@@ -780,11 +851,11 @@
         document.addEventListener('pivot:app-shown', close, { signal });
         scope.addEventListener('pagehide', close, { signal });
         try {
-            await Promise.all(['modeling-3d-projects', 'modeling-3d-bridge'].map(name => scope.Pivot.loadScriptOnce('/chat/' + name + '.js')));
+            await Promise.all(['/common/sandbox-model-scene.js', '/chat/modeling-3d-bridge.js'].map(path => scope.Pivot.loadScriptOnce(path)));
             if (!active()) return close();
             const data = await scope.Pivot.moduleApi('apps.modelingBridge').request('/apps/modeling-3d/scenes/' + encodeURIComponent(options.runId), signal);
             if (!active() || data.sessionId !== options.sessionId) return close();
-            mount(content, signal, active, close, { ...options, preview: true, parameters: scope.Pivot.moduleApi('apps.modelingProjects').scene(data.parameters) });
+            mount(content, signal, active, close, { ...options, preview: true, parameters: scope.Pivot.moduleApi('chat.modelScene').validate(data.parameters) });
         } catch (error) {
             const present = active();
             close();

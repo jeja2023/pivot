@@ -46,13 +46,13 @@ async function listRuns(user, options = {}) {
     return result;
 }
 
-async function listDeletedRunsForAdmin(user, limit = 100) {
+async function listDeletedRunsForAdmin(user, limit = 15, page = 1) {
     if (!isSuperAdmin(user)) {
         const err = new Error('仅 admin 权限层级可查看智能体任务删除审计。');
         err.status = 403;
         throw err;
     }
-    return await runRepository.listDeletedRunsForAdmin(limit);
+    return await runRepository.listDeletedRunsForAdmin(limit, page);
 }
 
 async function listSteps(runId) {

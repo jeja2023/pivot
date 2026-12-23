@@ -726,7 +726,7 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
     }));
 
     router.get('/agents/runs/deleted/audit', authMiddleware, asyncHandler(async (req, res) => {
-        res.json({ data: await listDeletedRunsForAdmin(req.user, normalizeLimit(req.query.limit, 100, 200)) });
+        res.json(await listDeletedRunsForAdmin(req.user, normalizeLimit(req.query.limit, 15, 200), req.query.page));
     }));
 
     router.post('/agents/runs', authMiddleware, automationGuard, asyncHandler(async (req, res) => {

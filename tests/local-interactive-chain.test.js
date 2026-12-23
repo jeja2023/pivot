@@ -19,7 +19,7 @@ const { captureToolApprovalBinding } = require('../server/services/tool-approval
 const browser = process.env.PIVOT_TEST_DESKTOP_BROWSER || chromium.executablePath();
 
 test('本机任务从审批绑定经签名设备、服务端复核、真实网页和文件回执完成，终态自动回收', {
-    timeout: 180000, skip: !process.env.DATABASE_URL || !fs.existsSync(browser)
+    timeout: process.env.PIVOT_TEST_BLENDER ? 480000 : 180000, skip: !process.env.DATABASE_URL || !fs.existsSync(browser)
         || process.platform === 'linux' && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY
 }, async t => {
     const host = Object.values(os.networkInterfaces()).flat().find(item => item.family === 'IPv4' && !item.internal && !item.address.startsWith('169.254.'))?.address;
@@ -176,7 +176,9 @@ async function testBlenderChat(user, controller, outputs) {
         const completed = await waitFor(event.runId, 'completed', true);
         const studio = require('../server/services/modeling-3d');
         const scene = await studio.readScene(user, event.runId);
-        assert.deepEqual(scene, { parameters, sessionId });
+        const { toBlender } = require('../client/common/sandbox-model-scene');
+        assert.equal(scene.sessionId, sessionId);
+        assert.deepEqual(toBlender(scene.parameters).parameters, parameters);
         await assert.rejects(studio.readScene({ id: user.id + 10000 }, event.runId), { status: 404 });
         const feed = await require('../server/services/chat-task-feed').getChatTaskFeed(event.runId, user);
         assert.equal(feed.run.modelingScene, true);
@@ -204,7 +206,7 @@ async function testBlenderChat(user, controller, outputs) {
         await runs.approveAgentTool(id, user, false, last.metadata.pendingApproval);
         await waitFor(id, 'cancelled');
         assert.equal(outputs.length, before + 2);
-        const part = { ...scene.parameters, metallic: 0.85, cutters: [{ operation: 'subtract', diameter: 0.4 }] };
+        const part = { ...toBlender(scene.parameters).parameters, metallic: 0.85, cutters: [{ operation: 'subtract', diameter: 0.4 }] };
         const workspace = await postChat(server.port, { ...request, clientRequestId: crypto.randomUUID(), blenderMode: true,
             content: '三维建模 · 输出 GLB', modelingScene: { parameters: part, output: 'glb', selected: 0 } });
         const runId = workspace.findByType('agent_handoff')?.runId;
@@ -213,7 +215,7 @@ async function testBlenderChat(user, controller, outputs) {
         assert.deepEqual(job.metadata.pendingApproval.input, { ...part, deviceId: approval.input.deviceId, format: 'glb' });
         await runs.approveAgentTool(runId, user, true, job.metadata.pendingApproval);
         await waitFor(runId, 'completed', true);
-        assert.deepEqual((await studio.readScene(user, runId)).parameters, part);
+        assert.deepEqual(toBlender((await studio.readScene(user, runId)).parameters).parameters, part);
         assert.equal(outputs.length, before + 3);
         const binary = fs.readFileSync(outputs.at(-1).targetPath);
         const edited = JSON.parse(binary.subarray(20, 20 + binary.readUInt32LE(12)).toString('utf8'));
@@ -222,6 +224,64 @@ async function testBlenderChat(user, controller, outputs) {
             const pbr = edited.materials[primitive.material].pbrMetallicRoughness;
             assert.deepEqual(pbr.baseColorFactor, [0, 0, 1, 1]);
             assert.ok(Math.abs(pbr.metallicFactor - 0.85) < 0.0001);
+        }
+        process.env.PIVOT_MODEL_LONG_RENDER = 'true';
+        const caps = (await studio.capabilities(user)).renderCaps;
+        assert.equal(caps?.cycles, true);
+        const still = { resolution: '1920x1080', engine: 'cycles', samples: 64, denoiser: caps.oidn ? 'oidn' : 'none',
+            format: 'png', lighting: 'soft', camera: { position: [0, -10, 0], target: [0, 0, 0], up: [0, 0, 1],
+                fov: 40, near: 0.1, far: 100, aspect: 16 / 9 } };
+        const submit = await postChat(server.port, { ...request, clientRequestId: crypto.randomUUID(), blenderMode: true,
+            content: '三维建模 · 输出 PNG + BLEND', modelingScene: { parameters: part, output: 'png', still, includeBlend: true, selected: 0 } });
+        const stillId = submit.findByType('agent_handoff')?.runId;
+        assert.ok(stillId, JSON.stringify(submit.events));
+        const render = await waitFor(stillId, 'approval_required');
+        assert.deepEqual(render.metadata.pendingApproval.input.still, still);
+        const feedOf = () => require('../server/services/chat-task-feed').getChatTaskFeed(stillId, user);
+        assert.ok((await feedOf()).approval.fields.some(item => item.value.includes('1920')));
+        await runs.approveAgentTool(stillId, user, true, render.metadata.pendingApproval);
+        const project = await waitFor(stillId, 'approval_required', true);
+        assert.equal(project.metadata.pendingApproval.tool, 'mcp.0.blender.create');
+        assert.deepEqual(project.metadata.pendingApproval.input.still, still);
+        const image = outputs.at(-1);
+        assert.equal(image.filename, 'Pivot-cube.png');
+        const pixels = fs.readFileSync(image.targetPath);
+        assert.equal(pixels.readUInt32BE(16), 1920);
+        assert.equal(pixels.readUInt32BE(20), 1080);
+        assert.equal(image.digest, crypto.createHash('sha256').update(pixels).digest('hex'));
+        await runs.approveAgentTool(stillId, user, true, project.metadata.pendingApproval);
+        const saved = await waitFor(stillId, 'completed', true);
+        assert.ok(saved.final_answer.includes(image.digest));
+        assert.ok(saved.final_answer.includes(outputs.at(-1).digest));
+        assert.equal((await feedOf()).run.stillProgress.stage, 'completed');
+        assert.equal(outputs.at(-1).filename, 'Pivot-cube.blend');
+        assert.deepEqual(toBlender((await studio.readScene(user, stillId)).parameters).parameters, part);
+        assert.equal(outputs.length, before + 5);
+        if (caps.maxResolution === '3840x2160') {
+            const cancellation = await postChat(server.port, { ...request, clientRequestId: crypto.randomUUID(), blenderMode: true,
+                content: '三维建模 · 输出 PNG', modelingScene: { parameters: require('./helpers/modeling-scenes').building,
+                    output: 'png', still: { ...still, resolution: '3840x2160', samples: 128,
+                        camera: { ...still.camera, position: [0, -130, 18], target: [0, 0, 18], far: 1000 } },
+                    includeBlend: false, selected: 0 } });
+            const cancelId = cancellation.findByType('agent_handoff')?.runId;
+            assert.ok(cancelId, JSON.stringify(cancellation.events));
+            const operation = await waitFor(cancelId, 'approval_required');
+            await runs.approveAgentTool(cancelId, user, true, operation.metadata.pendingApproval);
+            const stage = async () => (await require('../server/services/chat-task-feed').getChatTaskFeed(cancelId, user)).run.stillProgress?.stage;
+            const waitStage = async target => {
+                for (let i = 0; i < 150; i++) {
+                    if (await stage() === target) return;
+                    await delay(200);
+                }
+                assert.fail('未到达静帧阶段 ' + target);
+            };
+            await waitStage('queued');
+            const running = controller.runOnce();
+            try { await waitStage('rendering'); }
+            finally { await runs.cancelAgentRun(cancelId, user); }
+            assert.equal((await running).status, 'stopped');
+            assert.equal(await stage(), 'cancelled');
+            assert.equal(outputs.length, before + 5);
         }
     } finally {
         await server.close();

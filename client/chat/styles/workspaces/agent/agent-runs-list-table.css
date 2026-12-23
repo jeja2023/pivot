@@ -1216,9 +1216,35 @@
     }
 }
 
-/* 智能体审计记录表格包裹层 */
+/* 智能体删除审计弹窗（复用全局 .workspace-modal 体系） */
+.modal.workspace-modal.agent-audit-modal {
+    width: min(1160px, calc(100vw - 48px));
+    max-width: min(1160px, calc(100vw - 48px));
+    height: auto;
+    max-height: min(82vh, 760px);
+    padding: 0;
+    border-radius: var(--radius-lg, 12px);
+    border: 1px solid var(--border);
+    box-shadow: var(--shadow-lg);
+}
+.agent-audit-modal-body {
+    flex: 1 1 auto;
+    min-height: 0;
+    overflow: hidden;
+    display: flex;
+    flex-direction: column;
+    padding: 16px 20px 20px;
+}
 .agent-audit-table-wrap {
-    max-height: min(62vh, 620px);
+    flex: 1 1 auto;
+    min-height: 0;
+    max-height: min(62vh, 580px);
+    overflow: auto;
+    margin: 0;
+}
+.agent-audit-pagination {
+    flex: 0 0 auto;
+    margin-top: 10px;
 }
 .agent-audit-table-wrap td small {
     display: block;
@@ -1230,7 +1256,17 @@
 .agent-audit-col-user { width: 120px; }
 .agent-audit-col-status { width: 90px; }
 .agent-audit-col-model { width: 150px; }
-.agent-audit-col-stats { width: 115px; }
+.agent-audit-col-stats { width: 155px; }
 .agent-audit-col-time { width: 155px; }
 .agent-audit-col-operator { width: 120px; }
+@media (max-width: 720px) {
+    .modal.workspace-modal.agent-audit-modal {
+        width: calc(100vw - 24px);
+        max-width: calc(100vw - 24px);
+        max-height: 88vh;
+    }
+    .agent-audit-modal-body {
+        padding: 12px;
+    }
+}
 

@@ -50,6 +50,60 @@ textarea:focus-visible {
     }
 }
 [hidden] { display: none !important; }
+#tour-player {
+    position: fixed;
+    inset: 0;
+    z-index: 100;
+    display: grid;
+    place-items: center;
+    background: var(--bg-side);
+}
+#tour-player .workspace-modal {
+    background: var(--surface);
+    border: 1px solid var(--border);
+    overflow: auto;
+    width: min(96vw, 148vh, 1024px);
+    max-width: 96vw;
+    max-height: 96vh;
+}
+#tour-player .workspace-modal-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 8px;
+    gap: 8px;
+}
+#tour-settings {
+    display: grid;
+    gap: 8px;
+    margin: 0;
+    padding: 6px 0 0;
+    min-width: 0;
+    border: 0;
+}
+#tour-player .workspace-modal-body {
+    padding: 8px;
+}
+#tour-screen {
+    display: block;
+    width: 100%;
+    height: auto;
+    cursor: default;
+}
+#tour-meter {
+    display: block;
+    width: 100%;
+    accent-color: var(--primary);
+}
+#film-feedback {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+}
+#film-references {
+    min-width: 0;
+    max-width: 100%;
+    height: auto;
+}
 
 /* 滚动条统一复用全站细轨道风格 */
 .settings,
@@ -636,6 +690,28 @@ p,
         background: color-mix(in srgb, var(--surface) 86%, transparent);
     }
 }
+#quality {
+    width: auto;
+    height: 28px;
+}
+#selection {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    pointer-events: none;
+    stroke: var(--primary);
+    fill: var(--primary);
+    fill-opacity: 0.12;
+}
+#selection[hidden], .view-actions [hidden] {
+    display: none;
+}
+#budget-actions:not([hidden]) {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
 .view-actions button {
     height: 28px;
     padding: 0 9px;
@@ -720,6 +796,8 @@ canvas:active {
     bottom: 24px;
     z-index: 5;
     width: min(560px, calc(100% - 32px));
+    max-height: calc(100% - 32px);
+    overflow-y: auto;
     display: grid;
     gap: 10px;
     padding: 16px 18px;
@@ -897,6 +975,24 @@ canvas:active {
     flex-basis: 100%;
     font-weight: 500;
 }
+#job-progress {
+    flex-basis: 100%;
+    min-width: 0;
+}
+#still-options {
+    display: grid;
+    gap: 8px;
+    min-width: 0;
+}
+.blender-inner .still-blend {
+    display: flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+}
+.still-blend input {
+    width: auto;
+}
 
 /* 最底部状态条 */
 footer {
@@ -909,7 +1005,17 @@ footer {
     color: var(--text-muted);
     overflow-wrap: anywhere;
 }
-footer[data-error] {
+#import-progress:not([hidden]) {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+#import-progress progress {
+    min-width: 0;
+    flex: 1;
+    accent-color: var(--primary);
+}
+#status[data-error] {
     color: var(--danger);
     font-weight: 500;
 }
@@ -1061,6 +1167,15 @@ footer[data-error] {
 }
 .empty-inspector[hidden],
 .panel-section[hidden] { display: none; }
+.inspector [hidden], #pending-patch[hidden], #cancel-build[hidden] { display: none; }
+#node-fields, #array-fields { min-width: 0; }
+#node-fields .form-input { min-width: 0; max-width: 100%; }
+#asset-panel .form-input, #queue-panel .form-input { min-width: 0; max-width: 100%; }
+#asset-panel .field-hint, #queue-panel .field-hint { overflow-wrap: anywhere; margin: 0; }
+#queue-settings { padding: 0; }
+#pending-patch { display: flex; gap: 6px; flex-wrap: wrap; }
+#patch-summary { flex-basis: 100%; overflow-wrap: anywhere; }
+.inspector #polygon-points { height: auto; resize: vertical; }
 .empty-inspector-title {
     margin: 0;
     font-size: 0.9rem;
@@ -1076,21 +1191,126 @@ footer[data-error] {
     padding: 6px 8px;
     font-size: 0.78rem;
 }
+.inspector .node-fields-group {
+    gap: 6px;
+    margin-bottom: 2px;
+    padding-bottom: 7px;
+    border-bottom: 1px solid var(--border-subtle);
+}
+.inspector .node-action-row {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 28px;
+}
+.inspector .inline-check {
+    display: inline-flex;
+    flex-direction: row;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.74rem;
+    font-weight: 500;
+    color: var(--text-main);
+    white-space: nowrap;
+    cursor: pointer;
+}
+.inspector .inline-check input[type="checkbox"] {
+    width: 14px;
+    height: 14px;
+    margin: 0;
+    flex: 0 0 auto;
+    accent-color: var(--primary);
+    cursor: pointer;
+}
+.inspector .node-action-row > #group-node {
+    flex: 0 0 auto;
+    padding: 0 12px;
+}
+.inspector .scene-env-row {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 6px;
+    align-items: end;
+    padding-top: 2px;
+}
+.inspector .scene-env-row > button {
+    padding: 0 10px;
+}
+.inspector .material-group,
+.inspector .boolean-group {
+    margin-top: 2px;
+    padding-top: 7px;
+    gap: 5px;
+    border-top: 1px solid var(--border-subtle);
+}
+.inspector .material-grid {
+    grid-template-columns: minmax(104px, 1.15fr) minmax(0, 1fr) minmax(0, 1fr);
+    gap: 6px;
+}
+.inspector .color-picker-wrap {
+    gap: 5px;
+    padding: 0 6px 0 4px;
+}
+.inspector .boolean-action-row {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.inspector .boolean-op-field {
+    flex: 1 1 auto;
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    min-width: 0;
+}
+.inspector .boolean-op-field > span {
+    flex: 0 0 auto;
+    white-space: nowrap;
+}
+.inspector .boolean-op-field > select.form-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: 170px;
+}
+.inspector .boolean-action-row > button.btn-secondary {
+    flex: 0 0 auto;
+    padding: 0 10px;
+}
+.inspector .properties-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    margin-top: 2px;
+    padding-top: 7px;
+    border-top: 1px solid var(--border-subtle);
+}
+.inspector .properties-hint {
+    flex: 1 1 auto;
+    min-width: 0;
+    margin: 0;
+    font-size: 0.68rem;
+    line-height: 1.38;
+    color: var(--text-muted);
+}
+.inspector .properties-actions > #generate {
+    flex: 0 0 auto;
+    padding: 0 14px;
+}
+.inspector .settings > details.blender-details,
+.inspector .settings > details.blender-details + details.blender-details,
 .blender-details {
     padding: 0;
+    padding-top: 0;
     overflow: hidden;
-    border-radius: var(--radius-md);
-    border: 1px solid var(--border);
-    background: var(--surface);
-    transition: border-color 0.16s ease;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
 }
-.blender-details:hover {
-    border-color: var(--primary);
-}
-@supports (color: color-mix(in srgb, red, blue)) {
-    .blender-details:hover {
-        border-color: color-mix(in srgb, var(--primary) 32%, var(--border));
-    }
+.inspector .settings > details.blender-details + details.blender-details {
+    border-top: 1px solid var(--border-subtle);
 }
 .blender-details > summary {
     list-style: none;
@@ -1098,11 +1318,13 @@ footer[data-error] {
     align-items: center;
     justify-content: space-between;
     gap: 8px;
-    padding: 9px 12px;
-    font-size: 0.8rem;
-    font-weight: 600;
+    padding: 5px 4px;
+    font-size: 0.74rem;
+    font-weight: 700;
+    line-height: 1.3;
     color: var(--text-main);
-    background: var(--surface-subtle);
+    background: transparent;
+    border-radius: var(--radius-sm);
     cursor: pointer;
     user-select: none;
     transition: background 0.16s ease, color 0.16s ease;
@@ -1128,22 +1350,23 @@ footer[data-error] {
 }
 .blender-details[open] > summary {
     border-bottom: 1px solid var(--border-subtle);
-    background: var(--surface);
+    border-radius: 0;
+    background: transparent;
 }
 .blender-details[open] > summary::after {
     transform: rotate(45deg);
     border-color: var(--primary);
 }
 #project-history > .blender-row {
-    padding: 10px 12px 0;
+    padding: 6px 2px 0;
 }
 #project-history > .field-hint {
     margin: 0;
-    padding: 6px 12px 12px;
+    padding: 4px 2px 4px;
 }
 .blender-inner {
     margin: 0;
-    padding: 10px 12px 12px;
+    padding: 6px 2px 4px;
     border: 0;
     display: flex;
     flex-direction: column;

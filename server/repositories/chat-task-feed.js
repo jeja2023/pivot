@@ -16,6 +16,7 @@ async function getTaskSnapshot(runId, userId) {
                r.metadata->'workspaceTurn' AS workspace_turn, r.workspace_project_binding,
                r.metadata->'workspaceTarget'->>'activationId' AS workspace_activation,
                r.metadata->'blenderRecipe'->'parameters'->>'shape' AS modeling_shape,
+               r.metadata->'chatBridge'->'modelingScene'->'still' IS NOT NULL AS modeling_still,
                r.metadata->'chatBridge'->>'userMessageId' AS user_message_id,
                COALESCE(r.metadata->'chatBridge'->>'messageId',
                    (SELECT id::text FROM messages WHERE agent_run_id = r.id AND user_id = r.user_id

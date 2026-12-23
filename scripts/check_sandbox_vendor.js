@@ -68,6 +68,22 @@ const expectedAssets = SANDBOX_OFFLINE_LIBRARIES.flatMap(lib => [lib.global, lib
 for (const asset of expectedAssets) {
     if (!allowed.has(asset) || !fs.existsSync(allowed.get(asset))) throw new Error('运行时引用的离线资源不可用：' + asset);
 }
+for (const name of ['policy.js', 'budget.mjs', 'formats.mjs', 'gltf.mjs', 'codecs.mjs', 'worker.mjs', 'solids.mjs']) {
+    const file = 'sandbox-model-' + name;
+    if (manifest.workerSources?.[file] !== digestFile(path.join(root, 'client/common', file))) {
+        throw new Error('工作线程源码已变更，请重新构建离线库：' + file);
+    }
+}
+if (!allowed.has('model/vendor/sandbox/model-codecs/worker.mjs')) throw new Error('缺少模型工作线程入口。');
+if (!allowed.has('model/vendor/sandbox/model-codecs/solids.mjs')) throw new Error('缺少布尔运算工作线程入口。');
+for (const source of ['draco/gltf/draco_decoder.wasm', 'draco/gltf/draco_wasm_wrapper.js', 'meshopt_decoder.module.js']) {
+    const file = path.join(root, 'node_modules/three/examples/jsm/libs', source);
+    if (manifest.decoderSources?.[source] !== digestFile(file)) throw new Error('请复核离线解码器来源：' + source);
+}
+for (const [codec, license] of [['draco', 'Apache License'], ['meshopt', 'MIT License']]) {
+    const file = allowed.get('model-codecs/' + codec + '.mjs');
+    if (!file || !fs.readFileSync(file, 'utf8').includes(license)) throw new Error('缺少离线解码器或许可：' + codec);
+}
 const listed = Object.entries(manifest.files || {});
 if (!listed.length) throw new Error('离线沙箱库文件摘要清单为空。');
 

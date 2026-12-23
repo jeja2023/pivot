@@ -7,6 +7,7 @@ const { getSupplement } = require('./user-supplements');
 const { compact, containsValue, matchesDisplayedValue, matchesChartNumber, locateCitation, verifiedCorrection,
     originalLine, extendCitation, uniqueSentence, supportsClaimContext, CITATION_REVIEW_REQUIRED } = require('./citation-repair');
 const { checklistLimits, pageItems, inspectBodies, bodyIssueMessage } = require('./checklist-limits');
+const { fixedPageCount, preferPlanBatches } = require('./plan-batch-range');
 const { imageOrigin, imageTranscription, supplementImageOrigin } = require('./image-evidence');
 const { normalizeTemplateUse } = require('./template-application');
 const { writeCorrection, listGuidance } = require('./action-parameters');
@@ -57,10 +58,6 @@ function nextStage(state) {
 function checklistFor(plan) {
     return plan.pages.map(page => [page.title, pageItems(page).map(value => value.chart
         ? [value.text, value.chart.series, value.chart.category, value.chart.number] : value.text)]);
-}
-
-function fixedPageCount(request) {
-    return request.operation === 'generate' && ['default', 'quick', 'image_to_pptx'].includes(request.profile);
 }
 
 function citationExcerpt(source, anchor, fallbackQuote = '') {
@@ -597,7 +594,7 @@ function reviewGuidance(state) {
         : '等 Pivot 返回用户批准，无需另起确认服务。';
     const pageCount = stage === 'design' && fixedPageCount(state.request) && state.request.pageCount;
     if (state.citationDraft && state.citationRepair?.length) return '已收齐清单。按 citationRepairEvidence 逐项修复，保留已核实的数据、页序和版式。';
-    if (stage === 'design' && state.request.draftFirst && (state.planBatch || pageCount > 6 && state.request.requireOutlineContent)) {
+    if (stage === 'design' && preferPlanBatches(state)) {
         return '按 planPages 分批登记。每页含标题 title 和正文 keyPoints。业务数字放在 values，逐项填写 text 和 source:{path,quote}，保留原指标、数值、单位和口径。没有数据时填空数组。需要新材料时先按路径读取。';
     }
     return stage
@@ -607,13 +604,14 @@ function reviewGuidance(state) {
 
 function reviewRecoveryGuidance(state, code, message) {
     const reason = String(message || '').slice(0, 500);
-    if (code === 'PPT_MASTER_ACTION_INVALID' && reason) {
+    if (code === 'PPT_MASTER_ACTION_INVALID' && (reason || preferPlanBatches(state))) {
         if (/^同批第 [1-6] 项 list 含不支持的参数。(?:请移除或修正 path。)?请仅提交 action。$/u.test(reason)) {
             return '\n上次文件盘点在执行前被拒绝。' + listGuidance + '如已掌握所需文件，按最近一次项目校验诊断继续修正。';
         }
         if (/^同批第 [1-6] 项 write 含不支持的参数/u.test(reason)) {
             return '\n上次回复在写入前被拒绝。' + reason + writeCorrection + '沿用已保存的清单和有效写入回执，按最近的项目校验结果继续。';
         }
+        if (preferPlanBatches(state)) return '\n上次无效回复未执行。按当前清单进度用 planPages 提交未登记的页面，页序由宿主续接。';
         return '\n上次无效回复未执行。失败原因：' + reason + '\n若保有待修清单，按待核对项提交局部修正；需要重提方案时，提交完整清单。';
     }
     if (code === CITATION_REVIEW_REQUIRED) {

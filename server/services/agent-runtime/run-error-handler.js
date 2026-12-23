@@ -35,7 +35,8 @@ function createAgentRunErrorHandler(deps = {}) {
         }
         logger.error({ err: e.message, runId }, '智能体运行失败');
         const currentStatus = await getRunStatus(runId);
-        if (e.code === 'AGENT_USER_REVOKED' || currentStatus === 'cancelled') {
+        if (e.code === 'AGENT_USER_REVOKED' || currentStatus === 'cancelled'
+            || (e.code === 'BLENDER_CANCELLED' && metadata?.chatBridge?.modelingScene?.still && currentStatus === 'executing')) {
             if (currentStatus !== 'cancelled' && currentStatus !== 'deleted') {
                 await updateRun(runId, {
                     status: 'cancelled',

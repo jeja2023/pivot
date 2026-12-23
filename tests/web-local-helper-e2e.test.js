@@ -7,7 +7,7 @@ const auth=require('../server/auth');
 const {runWithRequestContext}=require('../server/services/request-context');
 const helper=require('../server/services/web-local-helper');
 const connector=require('../server/services/agent-local-connector');
-const {activateLocalHelperFixture}=require('./helpers/local-helper-foreground');
+const {activateLocalHelperFixture,electronLaunchEnv}=require('./helpers/local-helper-foreground');
 for(const remoteHttp of [false,true])test(`真实浏览器通过${remoteHttp?'远程 HTTP 直连':'本机 HTTP'}配对独立助手并完成 Windows 字段输入`,{skip:process.platform!=='win32'||!process.env.DATABASE_URL,timeout:60000},async()=>{
     const user=await queryOne('SELECT * FROM users ORDER BY id LIMIT 1'),csrf=crypto.randomBytes(24).toString('hex');
     const app=express();app.use(express.json());app.use((_req,_res,next)=>runWithRequestContext({},next));
@@ -29,7 +29,7 @@ for(const remoteHttp of [false,true])test(`真实浏览器通过${remoteHttp?'�
         await page.addScriptTag({path:path.resolve('client/chat/pivot-core.js')});
         await page.evaluate(({userId,csrf})=>{window.API_BASE='/api';window.apiFetch=(url,options={})=>fetch(url,{...options,headers:{...options.headers,'x-csrf-token':csrf}});window.Pivot.legacy.currentUser={id:userId};},{userId:user.id,csrf});
         await page.addScriptTag({path:path.resolve('client/chat/local-helper.js')});pair=await page.evaluate(()=>window.Pivot.moduleApi('local.helper').create());
-        electron=await _electron.launch({args:[path.resolve('desktop/helper/main.js'),'--user-data-dir='+directory,...resolverArgs],timeout:25000});const ui=await electron.firstWindow();
+        electron=await _electron.launch({args:[path.resolve('desktop/helper/main.js'),'--user-data-dir='+directory,...resolverArgs],env:electronLaunchEnv(),timeout:25000});const ui=await electron.firstWindow();
         // 只在测试主进程替换原生确认；正式安装包仍使用本机确认弹窗。
         await electron.evaluate(({dialog})=>{
             globalThis.pivotFixtureDialogs=[];

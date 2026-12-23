@@ -543,18 +543,44 @@ window.Pivot.legacy.deleteAgentRun = function(runId) {
     });
 };
 
-window.Pivot.legacy.showAgentRunAudit = async function() {
+const AGENT_AUDIT_PAGE_SIZE = 15;
+let agentAuditPage = 1;
+let agentAuditTotal = 0;
+
+function renderAgentAuditPagination(page = agentAuditPage, total = agentAuditTotal, limit = AGENT_AUDIT_PAGE_SIZE) {
+    window.Pivot.legacy.renderWorkspacePagination?.('pagination-agentAudit', {
+        total,
+        page,
+        limit,
+        onPageChange: targetPage => loadAgentRunAuditPage(targetPage).catch(e => showToast(e.message || '删除审计加载失败', 'error'))
+    });
+}
+
+async function loadAgentRunAuditPage(page = 1) {
+    const safePage = Math.max(Number.parseInt(page, 10) || 1, 1);
+    const res = await apiFetch(`${API_BASE}/agents/runs/deleted/audit?page=${safePage}&limit=${AGENT_AUDIT_PAGE_SIZE}`);
+    const payload = await res.json().catch(() => ({}));
+    if (!res.ok || payload.error) throw new Error(payload.error || '删除审计加载失败');
+    const items = Array.isArray(payload.data) ? payload.data : [];
+    const currentLimit = Number(payload.limit) || AGENT_AUDIT_PAGE_SIZE;
+    const total = Number.isFinite(Number(payload.total)) ? Number(payload.total) : items.length;
+    const currentPage = Number(payload.page) || safePage;
+    agentAuditPage = currentPage;
+    agentAuditTotal = total;
+    const modal = ensureAgentAuditModal();
+    const body = modal.querySelector('#agent-audit-body');
+    if (body) PivotSafeHtml.setHtml(body, renderAgentAuditRows(items, (currentPage - 1) * currentLimit));
+    renderAgentAuditPagination(currentPage, total, currentLimit);
+    return modal;
+}
+
+window.Pivot.legacy.showAgentRunAudit = async function(page = 1) {
     if (!isSuperAdminUser()) {
         showToast('仅 admin 权限层级可查看任务删除审计', 'error');
         return;
     }
     try {
-        const res = await apiFetch(`${API_BASE}/agents/runs/deleted/audit?limit=100`);
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || data.error) throw new Error(data.error || '删除审计加载失败');
-        const modal = ensureAgentAuditModal();
-        const body = modal.querySelector('#agent-audit-body');
-        if (body) PivotSafeHtml.setHtml(body, renderAgentAuditRows(data.data || []));
+        const modal = await loadAgentRunAuditPage(page);
         modal.classList.remove('hidden');
         modal.setAttribute('aria-hidden', 'false');
     } catch (e) {
@@ -706,50 +732,61 @@ function ensureAgentAuditModal() {
     if (modal) return modal;
     modal = document.createElement('div');
     modal.id = 'agent-audit-modal';
-    modal.className = 'modal-overlay hidden rag-detail-modal-overlay';
+    modal.className = 'modal-overlay hidden';
     modal.setAttribute('role', 'dialog');
     modal.setAttribute('aria-modal', 'true');
     modal.setAttribute('aria-hidden', 'true');
     modal.setAttribute('aria-labelledby', 'agent-audit-title');
     PivotSafeHtml.setHtml(modal, `
-        <div class="modal rag-detail-modal agent-audit-modal" role="document">
-            <div class="rag-detail-header">
+        <div class="modal workspace-modal agent-audit-modal" role="document">
+            <div class="workspace-modal-header">
                 <div>
                     <h3 id="agent-audit-title">任务删除审计</h3>
-                    <p class="model-modal-desc">仅管理员权限层级可查看，普通用户移除的任务记录会保留在这里。</p>
+                    <p>仅管理员权限层级可查看，普通用户移除的任务记录会保留在这里。</p>
                 </div>
-                <button type="button" id="agent-audit-close-btn" class="btn-danger-outline">关闭</button>
+                <button type="button" id="agent-audit-close-btn" class="btn-danger-outline workspace-modal-close">关闭</button>
             </div>
-            <div class="table-container rag-audit-table-wrap agent-audit-table-wrap">
-                <table class="data-table compact-table">
-                    <thead>
-                        <tr>
-                            <th class="agent-audit-col-index text-center">序号</th>
-                            <th>任务</th>
-                            <th class="agent-audit-col-user">用户</th>
-                            <th class="agent-audit-col-status">状态</th>
-                            <th class="agent-audit-col-model">模型</th>
-                            <th class="agent-audit-col-stats">统计</th>
-                            <th class="agent-audit-col-time">删除时间</th>
-                            <th class="agent-audit-col-operator">删除人</th>
-                        </tr>
-                    </thead>
-                    <tbody id="agent-audit-body"></tbody>
-                </table>
+            <div class="workspace-modal-body agent-audit-modal-body">
+                <div class="table-container agent-audit-table-wrap">
+                    <table class="data-table compact-table">
+                        <thead>
+                            <tr>
+                                <th class="agent-audit-col-index text-center">序号</th>
+                                <th>任务</th>
+                                <th class="agent-audit-col-user">用户</th>
+                                <th class="agent-audit-col-status">状态</th>
+                                <th class="agent-audit-col-model">模型</th>
+                                <th class="agent-audit-col-stats">统计</th>
+                                <th class="agent-audit-col-time">删除时间</th>
+                                <th class="agent-audit-col-operator">删除人</th>
+                            </tr>
+                        </thead>
+                        <tbody id="agent-audit-body"></tbody>
+                    </table>
+                </div>
+                <div id="pagination-agentAudit" class="workspace-pagination agent-audit-pagination"></div>
             </div>
         </div>
     `);
     document.body.appendChild(modal);
+    const closeModal = () => {
+        modal.classList.add('hidden');
+        modal.setAttribute('aria-hidden', 'true');
+    };
     modal.addEventListener('click', (event) => {
-        if (event.target.closest('#agent-audit-close-btn')) {
-            modal.classList.add('hidden');
-            modal.setAttribute('aria-hidden', 'true');
+        if (event.target === modal || event.target.closest('#agent-audit-close-btn')) {
+            closeModal();
+        }
+    });
+    document.addEventListener('keydown', (event) => {
+        if (event.key === 'Escape' && !modal.classList.contains('hidden')) {
+            closeModal();
         }
     });
     return modal;
 }
 
-function renderAgentAuditRows(items = []) {
+function renderAgentAuditRows(items = [], offset = 0) {
     if (!items.length) {
         return '<tr><td colspan="8" class="text-center muted-text">暂无已移除的任务记录</td></tr>';
     }
@@ -762,7 +799,7 @@ function renderAgentAuditRows(items = []) {
         const taskTitleAttr = taskTitle ? ` title="${agentEscape(taskTitle)}"` : '';
         return `
             <tr>
-                <td class="text-center">${index + 1}</td>
+                <td class="text-center">${offset + index + 1}</td>
                 <td${taskTitleAttr}>
                     <strong>${agentEscape(agentDisplayTitle(item) || '-')}</strong>
                     <small>${agentEscape(agentShortText(item.goal || '', 90))}</small>

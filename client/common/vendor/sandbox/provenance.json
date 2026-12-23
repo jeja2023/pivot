@@ -1,11 +1,25 @@
 {
   "bundle": "pivot-offline-sandbox-vendors",
   "bundler": "esbuild@0.28.2",
-  "buildSha256": "66fe13fea563f5d02958b391ec9c22ae94a4b41ea82e266fa150d05b8cc3c083",
-  "extrasSha256": "0ea09c230590108343b8e143ef70e04deaf280f33825fa17fa4650e83d7dbcb4",
+  "buildSha256": "445656ea04b6db66ce6b6d8776decce09d51902decc34ed26fb08fbe6d142e2c",
+  "extrasSha256": "f6a117fbf13f24f854e24eb0360831890f9ec25acb84d8deafec9f7125b20c31",
   "catalogSha256": "b8e08419f047c754d7542c8ff62d11ec0353e20e0f14fdb17db4aa3d5b9c26de",
-  "noticesSha256": "c73d73d752be1510fce6559b611a7736c7eb24c0b8cb1883569996ab7f10a5b1",
+  "noticesSha256": "db5450bd142e4ba0a053d11b68269d75436c343695f6e04faa02ff721b9d4c9c",
   "policySha256": "212e185b47b82fc539f129a6399e163a70eee99ab4ae7b37467ebe31a0d3333c",
+  "workerSources": {
+    "sandbox-model-policy.js": "a9eb34961651b634070888d2865a6e5d13f60f0890d196263c1c98e836371e8a",
+    "sandbox-model-budget.mjs": "abda2f3a994b9066ac75bf9546e6746de6819387f6db8f411c25739fda46c8d7",
+    "sandbox-model-formats.mjs": "2c3894dfb0e80c1b0c7219ed6c84b8cbc92a93256d6ca57b0b3610607b27f931",
+    "sandbox-model-gltf.mjs": "99c8060f2cf997fbb7c34dffa505aab7afefdd802143b58cd9789d363fe04e7b",
+    "sandbox-model-codecs.mjs": "8b23e747e10fa13041fa3d419462665a7cd4266fe534dfead5f9a2bd7fef1fdb",
+    "sandbox-model-worker.mjs": "d640d8af86af6dc42c94eee29379be2be15a8ca06d789174b4ea2482f604c15a",
+    "sandbox-model-solids.mjs": "c9778f70b393ae6080776f0b104667b4543db2315c3199d22cbed6376b2c5fff"
+  },
+  "decoderSources": {
+    "draco/gltf/draco_decoder.wasm": "a680d927bed9cb864ddbd63521868891af2bfbe755092761b4837487618df8ac",
+    "draco/gltf/draco_wasm_wrapper.js": "8bb2952d2ba7d67e1414f8df819410cb0434a666be53f671fff75f68843d76f6",
+    "meshopt_decoder.module.js": "d428e73a000057c6c94bfcedc3412d0c2dc14ca8800e88553aab05113ad2bf19"
+  },
   "packages": [
     {
       "name": "three",
@@ -290,7 +304,7 @@
     }
   ],
   "files": {
-    "LICENSES.txt": "b974b3bc738f5ae7d46a504bf1623224b2fae75bf385fcb70615eec40c373054",
+    "LICENSES.txt": "329f7de350120289a86326d4816211efc12e2ca420252bbe02329bdb782602eb",
     "alpinejs/alpine.min.js": "ec12bbfe1107631b4947819a300ba3a10d648ce440902b66e791f97c044c23fe",
     "animejs/anime.esm.min.mjs": "411b4755c1d08717611ce3ef3091728d47f9fa69cd9bff00df902ab798131244",
     "animejs/anime.umd.min.js": "212e4fcd42cfdeaed3e764c0ea8edd070b21937869ade64d5bb60ebaafefd3b8",
@@ -377,6 +391,10 @@
     "mathjs/math.min.js": "143dc6e105d2e242409d689e88a247f1ab3da547a27c4e41f792c2069d334409",
     "mathjs/math.min.mjs": "98a02cd3ca95089d886ba1ffdb6a7d5c2262953dd6b4ef7e34e296d502df3c59",
     "matter-js/matter.min.js": "72d30be0f579eb02ce1e0b6f9d359a4f392e6837e5a26ba8be5dbee7f88e24ae",
+    "model-codecs/draco.mjs": "3a93835f37e441f8c3db3e92a11ec98637f25293b0ec80ca3f73e0d426ddc7f9",
+    "model-codecs/meshopt.mjs": "f5f8f840808917ee473f4b4b03f6f153e7b470ff41404dd80c278dadbf8b3fe8",
+    "model-codecs/solids.mjs": "48bc44b796323f16d9ed1e288a83ceef27292d4300b4abd001bb614a4c38a878",
+    "model-codecs/worker.mjs": "e48021095744b896e622f52046dc81d47cb64a16821652a9d50d7ed6cdb76025",
     "p5/p5.js": "60c4fe6b43b61f0756a4ac2524017822ec2113aad8fcea88cb8030f129d50190",
     "p5/p5.mjs": "c035d735b8f705bf24a4d5e4a3d64439ff84caf9297b2cfe151a6cf0505848d6",
     "papaparse/papaparse.min.js": "e032656b2c709e9a756d5be817da9885d58b2313c43d432c414eb8534a752685",
@@ -409,7 +427,7 @@
     "three-bvh-csg/index.js": "b7a4558f26475e33e51d25dd6d238559096caac287e512204fc4d3485498027a",
     "three-bvh-csg/index.mjs": "106f372f1af7a8d2516782b67041edec7dc6441af032f2fd460ccc8ffb26b91c",
     "three-mesh-bvh/index.js": "af31a24846847327af3d2998b7f57f48f8b33882da930eb255193df5146b240e",
-    "three-mesh-bvh/index.mjs": "7477c9cf9f453f70cc4d289c4acd80783ad4435901aeb86c492fd346ea5cc873",
+    "three-mesh-bvh/index.mjs": "013e95d743f6704adf53585bd3a4a044df27c8294f663907c13586d29b88b65c",
     "three/addons/controls/ArcballControls.mjs": "e5ab62707aa46c58568fa9e04cd65547e3bf12760d93ba8ba1d6ebe547c66760",
     "three/addons/controls/DragControls.mjs": "efc808cfb41e09f40e50e6bd26bd2c6e960761bb7e5f1ce315c631ec5b0f86b4",
     "three/addons/controls/FlyControls.mjs": "699fbb17bac81923d0befeb52a1e69874ae6785b2d86541ab0a0cf2379ac1908",

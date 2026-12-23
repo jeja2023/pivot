@@ -1,5 +1,17 @@
 # 第三方组件与许可声明
 
+### 内置影视试拍素材
+
+随服务端 `server/assets/film-v1` 发布的模型经过选取、缩放、材质处理、重组和减面。下列素材由来源方按 [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/) 提供。每个最终文件的大小与 SHA-256 记录在同目录 `manifest.json`，运行时无需访问外网。
+
+- 人物头部、表情形态、眼部、口腔和发片来自 [VitruvianGodot](https://github.com/ibrews/VitruvianGodot/tree/8b643c3e72f39cb2f775ddeeac1612f70a9e1606) 的 Vitruvian 角色。原作者 Sean Buckley、Olaf Delgado-Friedrichs 等，详见[来源声明](https://github.com/ibrews/VitruvianGodot/blob/8b643c3e72f39cb2f775ddeeac1612f70a9e1606/NOTICE.md)。仅使用角色网格和贴图，未集成上游插件、工具代码或着色器。
+- 服装基于 Mint 的 [Businesswoman Character](https://mint.gg/free-3d-models/businesswoman-character)、[Man in Business Suit](https://mint.gg/free-3d-models/man-in-business-suit)、[Chinese Woman in Hanfu](https://mint.gg/free-3d-models/chinese-woman-in-hanfu) 和 [Chinese Emperor](https://mint.gg/free-3d-models/chinese-emperor)。
+- 建筑和配景选自 Mint 的 [Modern Office Building](https://mint.gg/free-3d-models/modern-office-building)、[Modern House](https://mint.gg/free-3d-models/modern-house)、[Deer](https://mint.gg/free-3d-models/deer) 和[中国主题集合](https://mint.gg/free-3d-models/collection/china)中的 Chinese Palace Hall、Chinese Paifang Archway、Chinese Pagoda、Chinese Garden Pavilion、Ancient Chinese House、Ancient Chinese Warrior。大厅、殿内装饰和树木由几何与程序材质构成。
+- 临江会客厅的沙发与靠垫使用 [Sofa 02](https://polyhaven.com/a/sofa_02) 和 [Throw Pillows 01](https://polyhaven.com/a/throw_pillows_01)。扶手椅和吊灯使用 [Modern Arm Chair 01](https://polyhaven.com/a/modern_arm_chair_01) 和 [Modern Ceiling Lamp 01](https://polyhaven.com/a/modern_ceiling_lamp_01)。
+- 圆茶几与盆栽组合使用 [Coffee Table Round 01](https://polyhaven.com/a/coffee_table_round_01) 和 [Potted Plant 04](https://polyhaven.com/a/potted_plant_04)。边几与花器组合使用 [Side Table 01](https://polyhaven.com/a/side_table_01) 和 [Ceramic Vase 02](https://polyhaven.com/a/ceramic_vase_02)。
+- 室内结构使用 [Herringbone Parquet](https://polyhaven.com/a/herringbone_parquet)、[White Plaster 02](https://polyhaven.com/a/white_plaster_02)、[Silver Oak Veneer 01](https://polyhaven.com/a/silver_oak_veneer_01) 和 [Marble 01](https://polyhaven.com/a/marble_01) 材质。家具和材质经坐标变换、组合、贴图缩放和内嵌后随包提供。
+- 环境贴图取自 Poly Haven [Shanghai Bund](https://polyhaven.com/a/shanghai_bund)、 [Modern Buildings 2](https://polyhaven.com/a/modern_buildings_2) 和 [Studio Small 09](https://polyhaven.com/a/studio_small_09)，按其[许可说明](https://polyhaven.com/license)使用。
+
 本发行版可能包含下列第三方组件。完整的 LGPL-3.0-or-later 许可文本随发行包位于同目录的 `LGPL-3.0.txt`。
 
 | 组件 | 用途 | 许可 |
@@ -37,7 +49,8 @@
 | 沙箱交互及文件导出 | Tone.js 15.1.22、FullCalendar 标准版 6.1.22、html-to-image 1.11.13、jsPDF 4.2.1 | MIT。版本、发行文件摘要和附带声明见 `client/common/vendor/sandbox/provenance.json` 及 `LICENSES.txt`。 |
 | 沙箱绘图、时间轴、截图与代码兼容 | Fabric.js 7.4.0、Prism.js 1.30.0、Tabler Icons 3.59.0、html2canvas 1.4.1、vis-timeline 8.6.0、Plotly.js 4.3.1、htm 3.1.1 | MIT、Apache-2.0。vis-timeline 在 Apache-2.0 与 MIT 中选择 MIT，Tabler Icons 的本地 SVG 路径用于生成图标遮罩。 |
 | 沙箱 Office 文件 | ExcelJS 4.4.0、read-excel-file 9.3.29、write-excel-file 4.1.18、@e965/xlsx 0.20.3、docx 9.7.1、PptxGenJS 4.0.1、FileSaver.js 2.0.5 | MIT、Apache-2.0，附带组件许可见沙箱 LICENSES.txt。saxes 的 ISC 声明见 [saxes-ISC.txt](saxes-ISC.txt)。 |
-| Three.js 轻量建模、预览与导出 | three-mesh-bvh 0.10.1、three-bvh-csg 0.0.19、Three.js 自带 PLY 加载器和五个模型导出器 | MIT。空间索引和布尔运算的声明已合入沙箱许可，另见 [cdt2d 及附带组件](three-bvh-csg-cdt2d-MIT.txt) 和 [USDZ 使用的 fflate](fflate-MIT.txt)。 |
+| GLB 离线解码 | Three.js 0.187.0 的 examples/jsm/libs 内置 Draco glTF 和 meshoptimizer 1.1，构建时将 Draco WASM 内嵌并限制堆增长 | [Draco Apache-2.0](APACHE-2.0.txt)、[meshoptimizer MIT](meshoptimizer-MIT.txt)。来源文件和分发摘要见沙箱 provenance.json。 |
+| Three.js 轻量建模、预览与导出 | three-mesh-bvh 0.10.1、three-bvh-csg 0.0.19、Three.js 自带 PLY 加载器和五个模型导出器。布尔计算工作线程由同一批锁定依赖生成，供隔离页与服务端复核共用。 | MIT。空间索引和布尔运算的声明已合入沙箱许可，另见 [cdt2d 及附带组件](three-bvh-csg-cdt2d-MIT.txt) 和 [USDZ 使用的 fflate](fflate-MIT.txt)。 |
 | GSAP 3.15.1 及所列 16 个插件 | 内网 HTML 页动画与交互 | [GSAP 标准免费许可](https://gsap.com/community/standard-license/)，保留版权和专有声明。许可对特定与 Webflow 竞争的无代码动画构建工具有限制。 |
 | p5.js 1.11.13 | 创意编程与画布 | [LGPL-2.1](https://p5js.org/copyright/)，完整许可及可读库代码保留在 [p5.js](../../client/common/vendor/sandbox/p5/p5.js) 和模块入口内。2026-12-18 的改动内置语言包、取消远程翻译请求并提供模块导出，允许替换库。详见[对应上游源码与构建脚本](https://github.com/processing/p5.js/tree/d38a1e3b0f91bae070a0ad26258315198960ca0d)。 |
 | Highcharts 可选主库 | 仅在获授权的企业内网部署启用 | [Highsoft 授权协议](https://shop.highcharts.com/license)。默认构建不含此库。部署方核对产品、发行版本、使用与内部离线分发范围。 |

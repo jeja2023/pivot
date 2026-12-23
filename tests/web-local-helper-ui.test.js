@@ -1,12 +1,12 @@
 'use strict';
 /* global document, innerWidth, innerHeight */
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),os=require('node:os'),path=require('node:path');
-const {activateLocalHelperFixture}=require('./helpers/local-helper-foreground');
+const {activateLocalHelperFixture,electronLaunchEnv}=require('./helpers/local-helper-foreground');
 test('独立助手真实 Electron 窗口可以启动并显示配对、授权和换号入口',{skip:process.platform!=='win32',timeout:40000},async()=>{
     const root=await fs.mkdtemp(path.join(os.tmpdir(),'pivot-helper-ui-'));
     let app;
     try{
-        app=await require('playwright')._electron.launch({args:[path.resolve('desktop/helper/main.js'),'--user-data-dir='+root],timeout:25000});
+        app=await require('playwright')._electron.launch({args:[path.resolve('desktop/helper/main.js'),'--user-data-dir='+root],env:electronLaunchEnv(),timeout:25000});
         const page=await app.firstWindow();
         await page.locator('#pair').waitFor();
         await app.evaluate(async ({ BrowserWindow }) => {
@@ -51,7 +51,7 @@ test('独立助手真实 Electron 窗口可以启动并显示配对、授权和�
 test('Windows驱动可读取、输入、点击并截取专用验收窗口',{skip:process.platform!=='win32',timeout:40000},async()=>{
     const root=await fs.mkdtemp(path.join(os.tmpdir(),'pivot-helper-native-'));let app;
     try{
-        app=await require('playwright')._electron.launch({args:[path.resolve('desktop/helper/main.js'),'--user-data-dir='+root],timeout:25000});
+        app=await require('playwright')._electron.launch({args:[path.resolve('desktop/helper/main.js'),'--user-data-dir='+root],env:electronLaunchEnv(),timeout:25000});
         const page=await app.firstWindow();await page.locator('#pair').waitFor();
         // 配对控件可见时主窗口仍可能在等待 loadFile 完成，先等它真正显示，再把焦点交给验收窗口。
         await app.evaluate(async ({ BrowserWindow }) => {
@@ -90,7 +90,7 @@ test('打包后的独立助手可从完整发行目录启动',{skip:process.plat
     const build=JSON.parse(await fs.readFile(path.resolve('dist-local-helper/latest-build.json'),'utf8'));
     const directory=await fs.mkdtemp(path.join(os.tmpdir(),'pivot-helper-package-'));let app;
     try{
-        app=await require('playwright')._electron.launch({executablePath:path.join(build.output,'win-unpacked','PivotLocalHelper.exe'),args:['--user-data-dir='+directory],timeout:25000});
+        app=await require('playwright')._electron.launch({executablePath:path.join(build.output,'win-unpacked','PivotLocalHelper.exe'),args:['--user-data-dir='+directory],env:electronLaunchEnv(),timeout:25000});
         const page=await app.firstWindow();await page.locator('#pair').waitFor();assert.equal(await page.locator('h1').textContent(),'Pivot 本机助手');
         assert.equal(await page.locator('#authorize').isDisabled(),true);
         assert.ok(await page.evaluate(()=>document.documentElement.scrollHeight<=innerHeight));

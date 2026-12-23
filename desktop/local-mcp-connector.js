@@ -33,7 +33,9 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
 
     async function call(method, path, body) {
         const response = await request({ method, path, body, timeoutMs: 30000 });
-        if (response.status < 200 || response.status >= 300) throw new Error(response.data?.error || '本机连接器请求失败。');
+        if (response.status < 200 || response.status >= 300) {
+            throw Object.assign(new Error(response.data?.error || '本机连接器请求失败。'), { status: response.status });
+        }
         return response.data || {};
     }
     async function challenge(deviceId) {
@@ -84,9 +86,11 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
         assertCurrent(expected);
         const status = getLocalAuthorizationStatus();
         const timed = status.grants?.local_workspace?.automaticAuthorization;
+        const renderCaps = status.grants?.local_blender?.renderCaps;
         const reply = await call('POST', '/api/mcp/local-device/connector/heartbeat', {
             deviceId, grants: status.grants || {}, nonce,
-            signature: identity.signPayload(`connector:${nonce}:${deviceId}` + (timed ? ':' + JSON.stringify(timed) : ''))
+            signature: identity.signPayload(`connector:${nonce}:${deviceId}` + (timed ? ':' + JSON.stringify(timed) : '')
+                + (renderCaps ? ':' + JSON.stringify(renderCaps) : ''))
         });
         if (timed && reply.connector?.automaticAccepted !== true) rejectTimed?.(timed.id);
         assertCurrent(expected);
@@ -112,9 +116,10 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
     async function complete(task, claimToken, outcome) {
         const deviceId = identity.getDeviceId();
         const nonce = await challenge(deviceId);
+        const receipt = outcome.result?.renderParameterDigest ? ':' + require('../server/services/agent-approval-grants').approvalInputHash(outcome.result) : '';
         return await call('POST', `/api/mcp/local-device/connector/tasks/${encodeURIComponent(task.id)}/result`, {
             deviceId, claimToken, nonce,
-            signature: identity.signPayload(`connector-result:${nonce}:${deviceId}:${task.id}:${claimToken}`),
+            signature: identity.signPayload(`connector-result:${nonce}:${deviceId}:${task.id}:${claimToken}` + receipt),
             ...outcome
         });
     }
@@ -160,6 +165,7 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
         controllers.add(controller);
         let leaseTimer;
         let checking = false;
+        let renderStage = claimed.task.input?.still && /^blender\.(render|create)$/.test(claimed.task.toolName) ? 'confirm' : '';
         try {
             const check = async () => {
                 assertCurrent(expected);
@@ -167,9 +173,11 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
                 const nonce = await challenge(deviceId);
                 const taskId = claimed.task.id;
                 const claimToken = claimed.claimToken;
+                const stage = renderStage;
                 await call('POST', '/api/mcp/local-device/connector/tasks/' + encodeURIComponent(taskId) + '/check', {
                     deviceId, claimToken, nonce,
-                    signature: identity.signPayload(`check:connector-result:${nonce}:${deviceId}:${taskId}:${claimToken}`)
+                    ...(stage ? { renderStage: stage } : {}),
+                    signature: identity.signPayload(`check:connector-result:${nonce}:${deviceId}:${taskId}:${claimToken}` + (stage ? ':' + stage : ''))
                 });
                 assertCurrent(expected);
             };
@@ -184,7 +192,9 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
                 }, 5000);
                 leaseTimer.unref();
             }
-            const result = await executeLocalTool({ check, taskId: claimed.task.id, toolName: claimed.task.toolName, input: claimed.task.input || {}, signal: controller.signal });
+            const result = await executeLocalTool({ check, taskId: claimed.task.id, toolName: claimed.task.toolName,
+                ...(renderStage ? { onStage: stage => { renderStage = stage; } } : {}),
+                input: claimed.task.input || {}, signal: controller.signal });
             clearInterval(leaseTimer);
             leaseTimer = null;
             assertCurrent(expected);
@@ -224,7 +234,14 @@ function createLocalMcpConnector({ request, canPoll, getLocalAuthorizationStatus
         } catch (error) {
             assertCurrent(expected);
             if (controller.signal.aborted) error = Object.assign(new Error('本机执行授权失效或已停止，请核对实际结果。'), { code: 'LOCAL_CONNECTOR_STOPPED' });
-            await complete(claimed.task, claimed.claimToken, { success: false, error: { message: error?.message || '本机执行失败。', code: error?.code || '', status: Number(error?.status || 500) } });
+            try {
+                await complete(claimed.task, claimed.claimToken, { success: false, error: { message: error?.message || '本机执行失败。', code: error?.code || '', status: Number(error?.status || 500) } });
+            } catch (failure) {
+                // 服务端停止任务时会先作废领取凭据，旧执行器只能退出，不能将停止误报为连接器故障。
+                if (!renderStage || !controller.signal.aborted || ![403, 409].includes(failure.status)) throw failure;
+                assertCurrent(expected);
+                return { status: 'stopped', taskId: claimed.task.id, active: true };
+            }
             assertCurrent(expected);
             return { status: 'failed', taskId: claimed.task.id, active: true };
         } finally {

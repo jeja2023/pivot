@@ -42,8 +42,8 @@ function selectedApplicationDecision(application, prompt) {
         requiredCapabilities: ['agent.execute', 'conversation.read_source', app.capability], acceptance: { artifactRequired: Boolean(app.format) } };
 }
 
-async function assertChatApplicationEnabled(application) {
-    const apps = await require('./app-availability').getAppAvailability();
+async function assertChatApplicationEnabled(application, db) {
+    const apps = await require('./app-availability').getAppAvailability(db);
     if (!apps.some(app => app.id === application && app.enabled)) throw Object.assign(new Error('该应用已关闭，请联系系统管理员。'),
         { status: 403, code: 'APP_DISABLED', expose: true });
 }

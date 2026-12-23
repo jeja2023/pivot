@@ -1,8 +1,10 @@
 'use strict';
 
+const { isDeepStrictEqual } = require('node:util');
 const { error } = require('./runtime');
 const { normalizeStage } = require('./review-plan');
 const { checklistLimits, pageItems } = require('./checklist-limits');
+const { MAX_BATCH_PAGES, fixedPageCount, preferPlanBatches, inspectBatchRange, batchRangeMessage } = require('./plan-batch-range');
 const { normalizeTemplateUse } = require('./template-application');
 
 async function preparePlanBatch(batch, state, verifySource) {
@@ -12,14 +14,8 @@ async function preparePlanBatch(batch, state, verifySource) {
     if (!state.request.draftFirst || state.request.operation === 'create_template' || state.pageRepair || state.review?.approvals?.design
         || !state.review || !batch || typeof batch !== 'object' || Array.isArray(batch)) throw invalid('当前阶段不能分批登记页面清单。');
     const { pages } = batch;
-    const offset = batch.offset === undefined ? (saved?.pages.length || 0) : batch.offset;
-    const fixed = state.request.operation === 'generate' && ['default', 'quick', 'image_to_pptx'].includes(state.request.profile);
-    const pageCount = saved?.pageCount ?? (batch.pageCount === undefined && fixed ? state.request.pageCount : batch.pageCount);
-    if (!Number.isSafeInteger(pageCount) || pageCount < 1 || pageCount > 100 || fixed && pageCount !== state.request.pageCount
-        || batch.pageCount !== undefined && batch.pageCount !== pageCount || offset !== (saved?.pages.length || 0)
-        || !Array.isArray(pages) || !pages.length || pages.length > 6 || offset + pages.length > pageCount) {
-        throw invalid('请按已登记的总页数和下一 offset 分批提交，每批 1 至 6 页。', 'range');
-    }
+    const { offset, pageCount, issue } = inspectBatchRange(batch, state);
+    if (issue) throw Object.assign(invalid(batchRangeMessage(issue), 'range'), { batchRange: issue });
     const cleanProject = value => value === undefined ? undefined : String(value).trim().replace(/^\.\//, '').replace(/\/+$/, '');
     const batchProject = cleanProject(batch.project);
     const project = saved?.project ?? (batchProject || state.managedProject);
@@ -35,6 +31,11 @@ async function preparePlanBatch(batch, state, verifySource) {
         if (failure.citationIssues.some(issue => issue.imagePath && !state.reviewedImageDigests?.includes(issue.imageDigest))) throw failure;
         // 分批只保存候选清单。过早替换成占位符会丢失原值、引文、图表关系和标题语境。
         normalized = failure.citationDraft.plan;
+    }
+    // 缺省偏移时，完全重放上一批不能被当作新页追加。
+    if (saved && batch.offset === undefined && isDeepStrictEqual(saved.pages.slice(-normalized.pages.length), normalized.pages)) {
+        const batchRange = { reason: 'replay', offset, pageCount };
+        throw Object.assign(invalid(batchRangeMessage(batchRange), 'range'), { batchRange });
     }
     const combined = [...(saved?.pages || []), ...normalized.pages];
     if (combined.reduce((count, page) => count + pageItems(page).length, 0) > checklistLimits(state).total) throw invalid('分批清单已超过整稿正文和关键数据容量，请减少待提交的条目。', 'capacity');
@@ -59,20 +60,21 @@ async function preparePlanBatch(batch, state, verifySource) {
 }
 
 function batchGuidance(state) {
-    if (!state.request.draftFirst || state.request.operation === 'create_template' || state.review?.approvals?.design || state.citationDraft) return '';
-    const count = state.planBatch?.pages.length || 0;
-    const total = state.planBatch?.pageCount || state.request.pageCount;
-    const size = Math.min(4, total - count);
-    if (count || total > 6 && state.request.requireOutlineContent) {
-        const titles = state.planBatch?.pages.map(page => page.title);
-        return (titles?.length ? '已登记的标题按页序为 ' + JSON.stringify(titles) + '。不要重复这些页面。' : '')
-            + '本轮优先分批提交清单，已收集 ' + count + '/' + total + ' 页。只提交第 ' + (count + 1) + ' 至 ' + (count + size)
-            + ' 页。不要同时提交 requestInput 或 actions。宿主合并后复核全部页。格式为 ' + JSON.stringify({
-                planPages: { offset: count, ...(!count ? { pageCount: total, project: state.managedProject, summary: '简要说明' } : {}),
-                    pages: [{ title: '本页标题', keyPoints: ['本页定性要点'], layout: 'template', values: [] }] }
-            });
+    if (!state.request.draftFirst || state.request.operation === 'create_template' || state.pageRepair || state.review?.approvals?.design || state.citationDraft) return '';
+    if (!preferPlanBatches(state)) {
+        const first = fixedPageCount(state.request) ? 'project、summary、pages' : '整稿总页数 pageCount、project、summary、pages';
+        return `如需拆分长清单，单独提交 planPages，首批填写${first}，后续只填 pages，每批 1 至 ${MAX_BATCH_PAGES} 页。宿主按已登记页数续接。`;
     }
-    return '长清单可只提交 planPages:{offset:0,pageCount,project,summary,pages}，每批 1 至 6 页。后续只填 offset 与 pages，全部齐页后宿主合并。';
+    const count = state.planBatch?.pages.length ?? 0;
+    const total = state.planBatch?.pageCount ?? state.request.pageCount;
+    const size = Math.min(4, total - count);
+    const titles = state.planBatch?.pages.map(page => page.title);
+    const target = size === 1 ? `第 ${count + 1} 页` : `第 ${count + 1} 至 ${count + size} 页`;
+    const first = count ? {} : { ...(!state.managedProject ? { project: '实际项目相对目录' } : {}), summary: '整稿简要说明' };
+    return (titles?.length ? '已登记的标题按页序为 ' + JSON.stringify(titles) + '。不要重复这些页面。' : '')
+        + `已登记 ${count}/${total} 页，下一 offset=${count}。本轮只提交${target}，pages 填 ${size} 项。`
+        + '宿主自动续接页序并在齐页后复核。省略 offset 和 pageCount。提交清单时只返回 planPages，不同时提交 requestInput 或 actions。单页格式示例为 '
+        + JSON.stringify({ planPages: { ...first, pages: [{ title: '本页标题', keyPoints: ['本页定性要点'], layout: 'template', values: [] }] } });
 }
 
 // 仅接收缺正文页面的补丁。原清单、标题、引文和已核实页面由宿主持有，合并后仍走完整校验。

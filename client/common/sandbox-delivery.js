@@ -3,7 +3,11 @@
 (function (scope) {
     'use strict';
     const bindings = new WeakMap();
-    const limit = 16 * 1024 * 1024;
+    const node = typeof module === 'object' && module.exports;
+    const policy = node ? require('./sandbox-model-policy') : scope.Pivot.moduleApi('chat.modelPolicy');
+    const flags = policy.features(node ? {} : scope.Pivot.moduleApi('chat.sandboxEdition')?.model);
+    const limit = policy.budget().encoded;
+    const glbLimit = policy.budget(flags).encoded;
     const extensions = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['application/pdf', 'pdf']]);
     const models = new Map([
         ['model/gltf-binary', 'glb'], ['model/gltf+json', 'gltf'], ['model/obj', 'obj'],
@@ -17,7 +21,7 @@
     let confirming = false;
 
     // 此函数会被序列化，在隔离页或用户下载的单文件里独立执行。
-    function installExport(token, maxBytes, formats) {
+    function installExport(token, maxBytes, formats, modelBytes) {
         const urls = new Map();
         const create = URL.createObjectURL.bind(URL);
         const revoke = URL.revokeObjectURL.bind(URL);
@@ -34,12 +38,16 @@
             if (target && file instanceof Blob && ['', 'application/octet-stream', 'application/zip'].includes(file.type)) {
                 file = file.slice(0, file.size, target[0]);
             }
-            if (!(file instanceof Blob) || !file.size || file.size > maxBytes
+            const sizeLimit = ext === 'glb' ? modelBytes : maxBytes;
+            if (!(file instanceof Blob) || !file.size || file.size > sizeLimit
                 || !formats.some(([type]) => type === file.type)) {
-                throw new Error('请导出不超过 16 MiB 的图片、PDF、办公文件或受支持的三维模型。');
+                if (model) throw new Error('请导出不超过 ' + sizeLimit / 1048576 + ' MiB 的有效三维模型。');
+                throw new Error('请导出不超过 16 MiB 的图片、PDF 或办公文件。');
             }
             if (token) {
-                parent.postMessage({ type: 'pivot-sandbox-export', token, file, name: String(name || '').slice(0, 100) }, '*');
+                const filename = String(name || '');
+                const safeName = model && filename.length > 100 ? filename.slice(0, 94) + '.' + ext : filename.slice(0, 100);
+                parent.postMessage({ type: 'pivot-sandbox-export', token, file, name: safeName }, '*');
                 return;
             }
             const link = document.createElement('a');
@@ -53,7 +61,7 @@
         // 兼容 jsPDF.save、Canvas 和 html-to-image 常用的下载链接，不读取任意 URL。
         URL.createObjectURL = file => {
             const url = create(file);
-            if (file instanceof Blob && file.size <= maxBytes) urls.set(url, file);
+            if (file instanceof Blob && file.size <= (file.type === 'model/gltf-binary' ? modelBytes : maxBytes)) urls.set(url, file);
             return url;
         };
         URL.revokeObjectURL = url => { urls.delete(url); revoke(url); };
@@ -89,7 +97,7 @@
 
     function buildExportScript(token) {
         const value = JSON.stringify(String(token || '')).replace(/</g, '\\u003c');
-        const code = `(${installExport.toString()})(${value},${limit},${JSON.stringify([...extensions])})`;
+        const code = `(${installExport.toString()})(${value},${limit},${JSON.stringify([...extensions])},${glbLimit})`;
         return `<script>${code}</script>`;
     }
 
@@ -98,16 +106,17 @@
         bindings.set(frame, { token, current, userId: user?.id, lastRequest: 0 });
     }
 
-    async function validFile(file) {
-        if (!(file instanceof Blob) || !extensions.has(file.type) || file.size < 12 || file.size > limit) return false;
+    async function validFile(file, config = flags, signal) {
+        if (!(file instanceof Blob) || !extensions.has(file.type) || !file.size) return false;
         const extension = extensions.get(file.type);
         if (models.has(file.type)) {
             try {
-                const { inspectModel } = await import('./sandbox-model-formats.mjs');
-                inspectModel(await file.arrayBuffer(), extension, office.directory);
+                const { prepareModel } = await import('./sandbox-model-import.mjs');
+                await prepareModel(file, extension, { flags: config, host: true, directory: office.directory, signal });
                 return true;
             } catch (_) { return false; }
         }
+        if (file.size < 12 || file.size > limit) return false;
         if (office.formats[extension]) return office.validate(file, extension);
         const bytes = new Uint8Array(await file.slice(0, 8).arrayBuffer());
         const tail = new Uint8Array(await file.slice(-16).arrayBuffer());
@@ -115,7 +124,7 @@
             return String.fromCharCode(...bytes).startsWith('%PDF-') && /%%EOF\s*$/.test(String.fromCharCode(...tail));
         }
         if (file.type === 'image/jpeg') return bytes[0] === 255 && bytes[1] === 216 && bytes[2] === 255
-            && tail.at(-2) === 255 && tail.at(-1) === 217;
+            && tail[tail.length - 2] === 255 && tail[tail.length - 1] === 217;
         return [137, 80, 78, 71, 13, 10, 26, 10].every((b, i) => bytes[i] === b)
             && String.fromCharCode(...tail.slice(-8, -4)) === 'IEND';
     }
@@ -140,9 +149,14 @@
                 notify?.('三维文件名与格式不符，请使用匹配的扩展名。', 'warning');
                 return;
             }
-            if (!await validFile(file)) {
+            const controller = new AbortController();
+            const monitor = modelExt && setInterval(() => { if (!current()) controller.abort(); }, 100);
+            let valid;
+            try { valid = await validFile(file, flags, controller.signal); }
+            finally { if (monitor) clearInterval(monitor); }
+            if (!valid) {
                 if (current()) notify?.(modelExt
-                    ? '三维导出未通过检查，请使用单文件静态三角网格，去除外部引用并控制在 16 MiB 以内。'
+                    ? '三维导出未通过检查，请使用单文件静态三角网格，去除外部引用并检查资源上限。'
                     : '导出内容无效，请选择不超过 16 MiB 的图片、PDF 或办公文件。', 'warning');
                 return;
             }

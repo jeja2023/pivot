@@ -13,7 +13,10 @@ function resolveTestTempRoot(env = process.env) {
 
 function localTestEnvironment(env = process.env) {
     // 测试默认使用受控进程；真实容器验收必须显式选择测试执行器。
-    return { ...env, DATA_ANALYSIS_MODEL_RUNTIME: env.PIVOT_TEST_ANALYSIS_RUNTIME || 'development_process',
+    // 清除宿主终端可能继承的 ELECTRON_RUN_AS_NODE，避免 Electron 测试误以 Node 模式启动。
+    const sanitized = { ...env };
+    delete sanitized.ELECTRON_RUN_AS_NODE;
+    return { ...sanitized, DATA_ANALYSIS_MODEL_RUNTIME: env.PIVOT_TEST_ANALYSIS_RUNTIME || 'development_process',
         PIVOT_PPT_MASTER_SERVICE_URL: '', PIVOT_PPT_MASTER_SERVICE_TOKEN: '', PIVOT_ALERT_WEBHOOK_URL: '' };
 }
 

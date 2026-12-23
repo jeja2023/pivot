@@ -1,6 +1,7 @@
 'use strict';
 const test=require('node:test'),assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),os=require('node:os');
 const execFile=require('node:util').promisify(require('node:child_process').execFile);
+const {electronLaunchEnv}=require('./helpers/local-helper-foreground');
 test('独立助手安装包可安装、启动并通过卸载器退出安装目录',{skip:process.platform!=='win32'||process.env.PIVOT_HELPER_INSTALLER_ACCEPTANCE!=='true',timeout:120000},async()=>{
     const build=JSON.parse(await fs.readFile(path.resolve('dist-local-helper/latest-build.json'),'utf8'));
     const installer=path.join(build.output,`PivotLocalHelper-${build.unsigned?'Dev-':''}Setup-${build.version}.exe`);
@@ -8,7 +9,7 @@ test('独立助手安装包可安装、启动并通过卸载器退出安装目�
     try{
         await execFile(installer,['/S','/D='+directory],{windowsHide:true,timeout:60000});installed=true;
         const executable=path.join(directory,'PivotLocalHelper.exe');assert.ok((await fs.stat(executable)).size>0);
-        app=await require('playwright')._electron.launch({executablePath:executable,args:['--user-data-dir='+profile],timeout:25000});
+        app=await require('playwright')._electron.launch({executablePath:executable,args:['--user-data-dir='+profile],env:electronLaunchEnv(),timeout:25000});
         const page=await app.firstWindow();await page.locator('#pair').waitFor();assert.equal(await page.locator('h1').textContent(),'Pivot 本机助手');
         await app.evaluate(({dialog})=>{dialog.showMessageBox=async options=>{if(options.title!=='确认 HTTP 直连')throw new Error('未触发 HTTP 地址确认');return {response:1};};});
         await page.locator('#server').fill('http://remote.invalid');await page.locator('#code').fill('invalid');await page.locator('#pair').click();

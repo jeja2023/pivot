@@ -213,8 +213,10 @@ async function listRuns(userId, options = {}) {
     return { data, total, page: safePage, limit: safeLimit };
 }
 
-async function listDeletedRunsForAdmin(limit = 100) {
-    const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 100, 1), 200);
+async function listDeletedRunsForAdmin(limit = 15, page = 1) {
+    const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 15, 1), 200);
+    const safePage = Math.max(Number.parseInt(page, 10) || 1, 1);
+    const offset = (safePage - 1) * safeLimit;
     const rows = await query(`
         SELECT r.id, r.user_id, COALESCE(NULLIF(u.deleted_username, ''), u.username) AS username, u.nickname, u.unit, r.session_id, r.model_id, r.chosen_model_id,
                COALESCE(cm.name, m.name) AS model_name, r.title, r.goal, r.status, r.error_message, r.max_steps,
@@ -227,18 +229,21 @@ async function listDeletedRunsForAdmin(limit = 100) {
                COALESCE(NULLIF(du.deleted_username, ''), du.username) AS deleted_by_username, du.nickname AS deleted_by_nickname,
                (SELECT COUNT(*) FROM agent_steps s WHERE s.run_id = r.id) AS step_count,
                (SELECT COUNT(*) FROM agent_steps s WHERE s.run_id = r.id AND s.type = 'tool') AS tool_count,
-               (SELECT COUNT(*) FROM agent_steps s WHERE s.run_id = r.id AND s.status = 'error') AS error_count
+               (SELECT COUNT(*) FROM agent_steps s WHERE s.run_id = r.id AND s.status = 'error') AS error_count,
+               COUNT(*) OVER() AS total_count
         FROM agent_runs r
         LEFT JOIN users u ON u.id = r.user_id
         LEFT JOIN users du ON du.id = r.deleted_by_user
         LEFT JOIN models m ON m.id = r.model_id
         LEFT JOIN models cm ON cm.id = r.chosen_model_id
         WHERE r.deleted_at IS NOT NULL
-        ORDER BY r.deleted_at DESC
-        LIMIT ?
-    `, [safeLimit]);
+        ORDER BY r.deleted_at DESC, r.id DESC
+        LIMIT ? OFFSET ?
+    `, [safeLimit, offset]);
+    const total = Number(rows[0]?.total_count || 0);
+    for (const row of rows) delete row.total_count;
     await enrichRunModelNames(rows);
-    return rows;
+    return { data: rows, total, page: safePage, limit: safeLimit };
 }
 
 async function listSteps(runId) {

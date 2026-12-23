@@ -13,7 +13,7 @@ const { normalizeCodeFile } = require('../server/services/agent-code-renditions'
 const { registerSandboxPreviewAssets } = require('../server/routes/sandbox-preview-assets');
 const { inputPromptMarkup, answerInputPrompt } = require('./helpers/code-input-prompt');
 
-async function fixture(run, { models = false, viewport = { width: 1280, height: 900 } } = {}) {
+async function fixture(run, { models = false, modelFeatures, executablePath, viewport = { width: 1280, height: 900 } } = {}) {
     let modelMarkup = '';
     let modelScripts = [];
     if (models) {
@@ -31,6 +31,9 @@ async function fixture(run, { models = false, viewport = { width: 1280, height: 
         'script-src-elem': ["'self'", "'nonce-code-preview-fixture'", 'blob:'], 'style-src': ["'self'", "'unsafe-inline'"],
         'img-src': ["'self'", 'data:', 'blob:'], 'frame-src': ["'self'", 'blob:'], 'connect-src': ["'self'"], 'upgrade-insecure-requests': null
     } } }));
+    if (modelFeatures) app.get('/common/sandbox-edition.js', (_req, res) => {
+        res.type('js').send("window.Pivot.exposeModule('chat.sandboxEdition'," + JSON.stringify({ model: modelFeatures }) + ');');
+    });
     registerSandboxPreviewAssets(app);
     if (models) {
         app.get('/api/apps/catalog', (_req, res) => res.json({ canManage: false, apps: [
@@ -43,11 +46,13 @@ async function fixture(run, { models = false, viewport = { width: 1280, height: 
         app.get('/api/agents/workflows', (_req, res) => res.json({ data: [] }));
         app.post('/api/apps/modeling-3d/visits', (_req, res) => { calls.push({ route: 'model-visit' }); res.json({ success: true }); });
         const modelProjects = new Map();
+        const scene = require('../client/common/sandbox-model-scene');
+        const { assignIds, applyPatch } = require('../server/services/modeling-3d-patches');
         app.get('/api/apps/modeling-3d/projects', (_req, res) => {
             const rows = Array.from(modelProjects.values()).map(item => ({
                 id: item.id, name: item.name, updated: item.updated,
                 revision: item.revision, versionCount: item.versions.length,
-                objectCount: item.versions.at(-1)?.parameters?.empty ? 0 : 1 + (item.versions.at(-1)?.parameters?.parts?.length || 0)
+                objectCount: scene.inspect(item.versions.at(-1).parameters).objects
             })).sort((a, b) => b.updated - a.updated);
             res.json({ rows });
         });
@@ -56,9 +61,19 @@ async function fixture(run, { models = false, viewport = { width: 1280, height: 
             if (!row) return res.status(404).json({ error: '项目不存在。' });
             res.json(row);
         });
-        app.post('/api/apps/modeling-3d/projects/import', (_req, res) => res.json({ imported: 0, skipped: 0 }));
+        app.post('/api/apps/modeling-3d/projects/:id/patches', (req, res) => {
+            const row = modelProjects.get(req.params.id);
+            if (!row || row.revision !== req.body.baseRevision) return res.sendStatus(409);
+            const { parameters, selectedId } = applyPatch(row.versions.at(-1).parameters, req.body);
+            const revision = ++row.revision;
+            const version = { revision, parameters, updated: Date.now() };
+            row.versions.push(version);
+            res.json({ patchId: req.body.patchId, selectedId, revision, currentRevision: revision, version });
+        });
         app.post('/api/apps/modeling-3d/projects', (req, res) => {
-            const { id, name, revision, parameters } = req.body || {};
+            const { id, name, revision, initialPatch } = req.body;
+            const { parameters, assigned } = initialPatch ? applyPatch(scene.create([], () => 'light'), initialPatch)
+                : id ? { parameters: scene.validate(req.body.parameters) } : assignIds(req.body.parameters, []);
             const now = Date.now();
             if (id && modelProjects.has(id)) {
                 const existing = modelProjects.get(id);
@@ -72,7 +87,7 @@ async function fixture(run, { models = false, viewport = { width: 1280, height: 
             const newId = id || ('proj-' + (modelProjects.size + 1));
             const created = { id: newId, name, revision: 1, updated: now, versions: [{ revision: 1, updated: now, parameters }] };
             modelProjects.set(newId, created);
-            res.json(created);
+            res.json({ ...created, assigned });
         });
         app.delete('/api/apps/modeling-3d/projects/:id', (req, res) => {
             modelProjects.delete(req.params.id);
@@ -102,15 +117,17 @@ async function fixture(run, { models = false, viewport = { width: 1280, height: 
         <link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.shell.css">
         ${models ? '<link rel="stylesheet" href="/chat/chat.workspace.apps.css">' : ''}
         ${['/common/vendor/marked.min.js', '/common/vendor/purify.min.js', '/chat/pivot-core.js', '/chat/safe-html.js', '/common/code-formats.js',
-        '/common/sandbox-edition.js', '/common/sandbox-library-catalog.js', '/common/sandbox-office.js', '/common/sandbox-delivery.js', '/common/sandbox-preview-telemetry.js', '/common/sandbox-offline-runtime.js', '/chat/render-code-preview.js', '/chat/artifact-renderer.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js', ...modelScripts].map(src => `<script defer src="${src}"></script>`).join('')}
+        '/common/sandbox-edition.js', '/common/sandbox-library-catalog.js', '/common/sandbox-office.js', '/common/sandbox-model-policy.js', '/common/sandbox-delivery.js', '/common/sandbox-preview-telemetry.js', '/common/sandbox-offline-runtime.js', '/chat/render-code-preview.js', '/chat/artifact-renderer.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js', ...modelScripts].map(src => `<script defer src="${src}"></script>`).join('')}
         </head><body>${modelMarkup}<div id="confirm-container" class="modal-overlay hidden"><h2 id="confirm-title"></h2><p id="confirm-message"></p>
             <button id="confirm-ok-btn">确认</button><button id="modal-confirm-cancel">取消</button></div>${inputPromptMarkup}<main class="text-body" id="answer"></main><p id="notice"></p></body></html>`));
     app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
     const service = app.listen(0, '127.0.0.1'); await new Promise(resolve => service.once('listening', resolve));
-    const browser = await chromium.launch({ headless: true });
+    const desktop = executablePath === 'electron';
+    const browser = desktop ? await require('playwright')._electron.launch({ args: [require.resolve('./helpers/modeling-electron')] })
+        : await chromium.launch({ headless: true, executablePath });
     try {
-        const context = await browser.newContext({ viewport });
-        const page = await context.newPage();
+        const context = desktop ? null : await browser.newContext({ viewport });
+        const page = desktop ? await browser.firstWindow() : await context.newPage();
         await page.goto(`http://127.0.0.1:${service.address().port}/`);
         await page.waitForFunction(() => (
             window.Pivot?.moduleApi('chat.codeFormats')?.extensionForLanguage
@@ -998,6 +1015,713 @@ function triangleObj(name) {
     return { name, mimeType: 'model/obj', buffer: Buffer.from('v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n') };
 }
 
+test('三维阶段 4 受限项目拒绝打开，删除确认说明队列和结果，取消保留项目', async () => fixture(async ({ page }) => {
+    const base = '**/api/apps/modeling-3d/projects';
+    let deleted = false;
+    await page.route(base, route => route.fulfill({ json: { rows: deleted ? [] : [{ id: 'blocked', name: '受限项目', restricted: true }] } }));
+    await page.route(base + '/blocked', route => {
+        assert.equal(route.request().method(), 'DELETE');
+        deleted = true;
+        return route.fulfill({ json: { deleted } });
+    });
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const button = page.locator('[data-m3d-open="blocked"]');
+    await button.waitFor({ timeout: 6500 });
+    assert.ok(await button.isDisabled());
+    assert.equal(await button.textContent(), '资产受限');
+    const remove = page.locator('[data-m3d-delete="blocked"]');
+    await remove.click();
+    assert.match(await page.locator('#confirm-message').textContent(), /服务器渲染任务及结果/);
+    await page.locator('#modal-confirm-cancel').click();
+    assert.equal(deleted, false);
+    await remove.click();
+    await page.locator('#confirm-ok-btn').click();
+    await page.locator('.m3d-projects-empty').waitFor({ timeout: 6000 });
+    assert.ok(deleted);
+}, { models: true, viewport: { width: 360, height: 740 } }));
+
+test('三维聊天内首次预览直接加载节点场景，关闭后释放视图', async () => fixture(async ({ page }) => {
+    const parameters = require('../client/common/sandbox-model-scene').create([{ shape: 'cube', dimensions: [3, 4, 5] }]);
+    await page.route('**/api/apps/modeling-3d/scenes/*', route => route.fulfill({ json: { parameters, sessionId: 'preview' } }));
+    await page.evaluate(async () => {
+        await window.Pivot.loadScriptOnce('/chat/apps-workbench-modeling-3d.js');
+        const target = document.createElement('section');
+        target.className = 'chat-task-artifacts';
+        document.body.append(target);
+        await window.Pivot.moduleApi('apps.modeling3d').preview(target, { runId: 'model', sessionId: 'preview' });
+    });
+    const frame = page.frameLocator('.modeling-inline-preview iframe');
+    await frame.locator('#stats').filter({ hasText: '3 × 5 × 4' }).waitFor({ state: 'attached', timeout: 12000 });
+    assert.ok(await frame.locator('#save-project').isHidden());
+    await page.evaluate(() => document.dispatchEvent(new window.CustomEvent('pivot:chat-session-changing')));
+    assert.equal(await page.locator('.modeling-inline-preview iframe').count(), 0);
+}, { models: true }));
+
+test('三维助手从空场景创建项目，只提交一次初始补丁', async () => fixture(async ({ page }) => {
+    const writes = [], turns = [];
+    const patch = { patchId: 'initial', baseRevision: 0, operationCount: 1, operations: [
+        { op: 'add', node: { shape: 'cube', dimensions: [6, 4, 2] } }
+    ] };
+    await page.route('**/api/apps/modeling-3d/assistant', route => {
+        turns.push(route.request().postDataJSON());
+        return route.fulfill({ json: { answer: '添加长方体。', patch } });
+    });
+    page.on('request', req => {
+        if (req.method() === 'POST' && req.url().endsWith('/modeling-3d/projects')) writes.push(req.postDataJSON());
+    });
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    await page.locator('#m3d-new-project').click();
+    await page.locator('#m3d-create-name').fill('初始场景');
+    await page.locator('#m3d-create-shape').selectOption('ai');
+    await page.locator('#m3d-create-prompt').fill('做一个长方体');
+    await page.locator('#m3d-create-submit').click();
+    await page.locator('[data-m3d-open]').click({ timeout: 6000 });
+    assert.equal(turns.length, 1);
+    const { modelId: _modelId, ...request } = turns[0];
+    assert.deepEqual(request, { instruction: '做一个长方体', create: true, baseRevision: 0 });
+    assert.deepEqual(writes, [{ name: '初始场景', initialPatch: patch }]);
+    const frame = page.frameLocator('#modeling-3d-view iframe');
+    await frame.locator('#stats').filter({ hasText: '6 × 2 × 4' }).waitFor({ timeout: 12000 });
+}, { models: true }));
+
+test('三维现代角色试拍自动生成有表情的连续视频，使用已签发的内置资源', { timeout: 1800000 }, async t => fixture(async ({ page }) => {
+    const { assist } = require('../server/services/modeling-3d');
+    const { readPiece } = require('../server/services/modeling-3d-film');
+    const output = process.env.PIVOT_TEST_FILM_OUTPUT;
+    await page.evaluate(() => {
+        window.Pivot.legacy.loadSelectableModels = async () => ({ models: [{ id: 101, name: '试拍视觉模型', supports_vision: 1 }] });
+    });
+    const seconds = output ? Number(process.env.PIVOT_TEST_TOUR_SECONDS || 3) : 1;
+    const height = output ? Number(process.env.PIVOT_TEST_TOUR_HEIGHT || 4320) : 720;
+    const errors = [], pieces = [];
+    let submitted;
+    await page.route('**/api/apps/modeling-3d/capabilities', route => route.fulfill({ json: { online: 0, renderQueue: true } }));
+    await page.route('**/api/apps/modeling-3d/renders?*', route => route.fulfill({ json: { movie: true, workers: 1, rows: [] } }));
+    await page.route('**/api/apps/modeling-3d/renders', route => {
+        submitted = route.request().postDataJSON();
+        return route.fulfill({ json: { status: 'queued' } });
+    });
+    await page.route('**/api/apps/modeling-3d/lighting/1/*', async route => {
+        const key = route.request().url().split('/').pop();
+        const data = await readPiece(key, 1, true);
+        return route.fulfill({ body: data, contentType: 'application/octet-stream',
+            headers: { 'X-Content-SHA256': require('node:crypto').createHash('sha256').update(data).digest('hex') } });
+    });
+    page.on('pageerror', e => errors.push(e.message));
+    page.on('console', m => { if (m.type() === 'error' && /WebGL|THREE/.test(m.text())) errors.push(m.text().slice(0, 400)); });
+    await page.route('**/api/apps/modeling-3d/sets/1/*', async route => {
+        const key = route.request().url().split('/').pop();
+        const data = await readPiece(key, 1);
+        pieces.push(key);
+        return route.fulfill({ body: data, contentType: 'model/gltf-binary',
+            headers: { 'X-Content-SHA256': require('node:crypto').createHash('sha256').update(data).digest('hex') } });
+    });
+    await page.route('**/api/apps/modeling-3d/assistant', async route => {
+        const request = route.request().postDataJSON();
+        assert.equal(request.planner, 'film');
+        return route.fulfill({ json: await assist({ id: 1 }, request) });
+    });
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    await page.locator('#m3d-new-project').click();
+    await page.locator('#m3d-create-shape').selectOption('film');
+    const description = output && process.env.PIVOT_TEST_FILM_SCENE || '现代办公大厅，女建筑师微笑讲话，从全景推到面部特写';
+    await page.locator('#m3d-create-prompt').fill(description + '，' + seconds + '秒，' + height + 'p');
+    await page.locator('#m3d-auto-tour').check();
+    await page.locator('#m3d-create-submit').click();
+    const view = page.frameLocator('#modeling-3d-view iframe');
+    const timeout = output ? 1770000 : 75000;
+    try {
+        await Promise.race([
+            page.locator('#confirm-message').filter({ hasText: 'VP9' }).waitFor({ timeout }),
+            view.locator('#status[data-error]').waitFor({ timeout }).then(() => assert.fail('试拍失败'))
+        ]);
+        const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#confirm-ok-btn').click()]);
+        const bytes = await fs.readFile(await download.path());
+        assert.equal(bytes.readUInt32BE(bytes.indexOf('stsz') + 12), seconds * 24);
+        assert.equal(bytes.readUInt16BE(bytes.indexOf('vp09') + 30), height);
+        assert.ok(bytes.length > 12000);
+        if (output) await download.saveAs(output);
+        else {
+            assert.deepEqual(pieces, ['atrium', 'architect']);
+            assert.ok(await view.locator('#save').isDisabled());
+            await view.locator('#part-select').selectOption({ label: '女建筑师' });
+            assert.equal(await view.locator('#actor-emotion').inputValue(), 'happy');
+            assert.ok(await view.locator('#actor-speaking').isChecked());
+            assert.ok(await view.locator('#actor-emotion').isVisible());
+            await view.locator('#queue-panel summary').click();
+            await view.locator('#queue-film-submit').click({ timeout: 6000 });
+            await page.locator('#confirm-message').filter({ hasText: '按已保存路线逐帧渲染' }).waitFor({ timeout: 6000 });
+            assert.equal(submitted, undefined);
+            await page.locator('#confirm-ok-btn').click();
+            await view.locator('#status').filter({ hasText: '已提交服务器渲染' }).waitFor({ timeout: 6000 });
+            assert.deepEqual(submitted.settings.movie, { format: 'mp4', resolution: '1280x720', fps: 24, seconds: 1, samples: 32 });
+            await view.locator('#queue-panel summary').click();
+            let sent;
+            await page.route('**/api/apps/modeling-3d/review', route => {
+                sent = route.request().postDataJSON();
+                return route.fulfill({ json: { revision: 1, answer: '检查衣料。' } });
+            });
+            const reference = await require('sharp')({ create: { width: 512, height: 360, channels: 3, background: 'orange' } }).png().toBuffer();
+            await view.locator('#film-references').setInputFiles({ name: '测试参考.png', mimeType: 'image/png', buffer: reference });
+            await view.locator('#film-compare').click();
+            await page.locator('#confirm-message').filter({ hasText: '试拍帧' }).waitFor({ timeout: 25000 });
+            assert.equal(sent, undefined);
+            await page.locator('#confirm-ok-btn').click();
+            await view.locator('#film-feedback').filter({ hasText: '检查衣料' }).waitFor({ timeout: 6000 });
+            assert.equal(sent.frames.length, 3);
+            assert.equal(new Set(sent.frames).size, 3);
+            assert.equal(sent.references.length, 1);
+            assert.equal(sent.modelId, '101');
+            assert.equal(sent.baseRevision, 1);
+            await view.locator('#actor-emotion').selectOption('sad');
+            assert.ok(await view.locator('#film-feedback').isHidden());
+        }
+        assert.deepEqual(errors, []);
+    } catch (error) {
+        t.diagnostic('素材 ' + pieces.join('、') + ' ' + errors.join('、'));
+        t.diagnostic(await view.locator('#status').textContent({ timeout: 1000 }).catch(() => '画布未载入'));
+        throw error;
+    }
+}, { models: true }));
+
+test('三维一句话生成世界、预览、停止与逐帧下载漫游视频', { timeout: 1200000 }, async t => fixture(async ({ page }) => {
+    const { assist } = require('../server/services/modeling-3d');
+    const sample = process.env.PIVOT_TEST_TOUR_OUTPUT;
+    const seconds = sample ? Number(process.env.PIVOT_TEST_TOUR_SECONDS || 3) : 1;
+    const height = sample ? Number(process.env.PIVOT_TEST_TOUR_HEIGHT || 4320) : 720;
+    const errors = [];
+    page.on('pageerror', error => errors.push(error.message));
+    await page.route('**/api/apps/modeling-3d/assistant', async route => {
+        const request = route.request().postDataJSON();
+        assert.equal(request.planner, 'builtin');
+        await route.fulfill({ json: await assist({ id: 1 }, request) });
+    });
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    await page.locator('#m3d-new-project').click();
+    await page.locator('#m3d-create-shape').selectOption('world');
+    await page.locator('#m3d-create-prompt').fill('秋日山间小镇，公园湖泊、森林、鹿群、游客和汽车，日落沿街漫游 ' + seconds + ' 秒，8K');
+    await page.locator('#m3d-create-submit').click();
+    const view = page.frameLocator('#modeling-3d-view iframe');
+    const field = id => view.locator('#' + id);
+    try {
+        await field('tour-info').filter({ hasText: '7680 × 4320' }).waitFor({ timeout: 15000 });
+        assert.match(await field('tour-path').textContent(), /7 个机位/);
+        await field('tour-seconds').fill('12');
+        await field('tour-preview').click();
+        await field('tour-stop').click({ timeout: 4000 });
+        await field('status').filter({ hasText: '已停止' }).waitFor({ timeout: 10000 });
+        await field('tour-reset').click();
+        assert.equal(await field('tour-seconds').inputValue(), String(seconds));
+        if (height !== 4320) await field('tour-height').selectOption(String(height));
+        await field('tour-export').click();
+        await Promise.race([
+            page.locator('#confirm-message').filter({ hasText: 'VP9' }).waitFor({ timeout: sample ? 1150000 : 60000 }),
+            view.locator('#status[data-error]').waitFor({ timeout: sample ? 1150000 : 60000 }).then(() => assert.fail('导出失败'))
+        ]);
+        const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#confirm-ok-btn').click()]);
+        const bytes = await fs.readFile(await download.path());
+        assert.equal(bytes.toString('ascii', 4, 8), 'ftyp');
+        assert.equal(bytes.readUInt32BE(bytes.indexOf('stsz') + 12), seconds * 24);
+        assert.equal(bytes.readUInt16BE(bytes.indexOf('vp09') + 28), height * 16 / 9);
+        assert.equal(bytes.readUInt16BE(bytes.indexOf('vp09') + 30), height);
+        if (sample) await download.saveAs(sample);
+        if (!sample) {
+            const decoded = await field('tour-display').evaluate(async (node, encoded) => {
+                const video = node.ownerDocument.createElement('video');
+                const canvas = node.ownerDocument.createElement('canvas');
+                canvas.width = 80;
+                canvas.height = 45;
+                const ctx = canvas.getContext('2d');
+                const url = URL.createObjectURL(new Blob([Uint8Array.from(window.atob(encoded), c => c.charCodeAt(0))], { type: 'video/mp4' }));
+                const wait = event => new Promise((resolve, reject) => {
+                    video.addEventListener(event, resolve, { once: true });
+                    video.onerror = () => reject(new Error('无法解码实际下载的漫游视频。'));
+                });
+                try {
+                    video.muted = true;
+                    video.src = url;
+                    await wait('loadeddata');
+                    const read = () => {
+                        ctx.drawImage(video, 0, 0, 80, 45);
+                        return ctx.getImageData(0, 0, 80, 45).data;
+                    };
+                    const first = read();
+                    video.currentTime = 0.6;
+                    await wait('seeked');
+                    const other = read();
+                    return { framesDiffer: first.some((v, i) => Math.abs(v - other[i]) > 40), duration: video.duration,
+                        width: video.videoWidth, height: video.videoHeight };
+                } finally { URL.revokeObjectURL(url); }
+            }, bytes.toString('base64'));
+            assert.deepEqual(decoded, { framesDiffer: true, duration: 1, width: 1280, height: 720 });
+        }
+        t.diagnostic('视频字节数 ' + bytes.length);
+        assert.ok(bytes.length > 5000);
+        assert.deepEqual(errors, []);
+    } catch (error) {
+        t.diagnostic(errors.join(' '));
+        for (const id of ['status', 'tour-progress']) t.diagnostic(await field(id).textContent({ timeout: 1500 }).catch(() => '画布未载入'));
+        throw error;
+    }
+}, { models: true }));
+
+test('三维窄屏从描述自动出片，取消下载后允许记录并保存自定义路线', { timeout: 110000 }, async () => fixture(async ({ page }) => {
+    const { assist } = require('../server/services/modeling-3d');
+    await page.route('**/api/apps/modeling-3d/assistant', async route => {
+        const request = route.request().postDataJSON();
+        return route.fulfill({ json: await assist({ id: 1 }, request) });
+    });
+    let downloads = 0;
+    page.on('download', () => { downloads++; });
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    await page.locator('#m3d-new-project').click();
+    await page.locator('#m3d-create-shape').selectOption('world');
+    await page.locator('#m3d-create-prompt').fill('冬天清晨的湖畔小镇，环绕 1 秒，720p');
+    await page.locator('#m3d-auto-tour').check();
+    await page.locator('#m3d-create-submit').click();
+    const view = page.frameLocator('#modeling-3d-view iframe');
+    const field = id => view.locator('#' + id);
+    await page.locator('#confirm-message').filter({ hasText: '1280 × 720' }).waitFor({ timeout: 60000 });
+    await page.locator('#modal-confirm-cancel').click();
+    await field('status').filter({ hasText: '已取消下载' }).waitFor({ timeout: 4000 });
+    assert.equal(downloads, 0);
+    assert.ok(await view.locator('.settings').evaluate(el => el.scrollWidth <= el.clientWidth));
+    await field('tour-record').click();
+    await view.locator('#viewport canvas').press('ArrowLeft');
+    await field('tour-record').click();
+    await field('tour-keep').click();
+    await field('status').filter({ hasText: '应用到画布' }).waitFor({ timeout: 9000 });
+    await field('save-project').click();
+    await field('status').filter({ hasText: '第 2 版' }).waitFor({ timeout: 9000 });
+    await field('back-projects').click();
+    await page.locator('[data-m3d-open]').click({ timeout: 5000 });
+    await field('tour-path').filter({ hasText: '2 个机位' }).waitFor({ timeout: 10000 });
+    assert.ok(await field('tour-player').isHidden());
+}, { models: true, viewport: { width: 360, height: 740 } }));
+
+test('三维从对话打开后须先保存，助手按已保存的节点标识提交', async () => fixture(async ({ page }) => {
+    const base = '**/api/apps/modeling-3d/';
+    await page.route(base + 'scenes/*', route => route.fulfill({ json: { parameters: require('../client/common/sandbox-model-scene').create([{ shape: 'cube', dimensions: [1, 2, 3] }]) } }));
+    let calls = 0;
+    await page.route(base + 'assistant', route => {
+        const input = route.request().postDataJSON();
+        assert.equal(input.schemaVersion, undefined);
+        assert.equal(input.projectId, 'proj-1');
+        assert.equal(input.baseRevision, 1);
+        assert.ok(input.selectedId && !input.selectedId.startsWith('draft_'));
+        assert.equal(input.parameters, undefined);
+        calls++;
+        return route.fulfill({ json: { answer: '已收到节点信息。' } });
+    });
+    await page.evaluate(() => window.Pivot.moduleApi('workspaces.implementations').openAppsWorkbench({ app: 'modeling-3d', runId: 'source-run' }));
+    const view = page.frameLocator('#modeling-3d-view iframe');
+    const click = id => view.locator('#' + id).click({ timeout: 6000 });
+    await view.locator('#save:enabled').waitFor({ timeout: 12000 });
+    await click('toggle-ai');
+    await view.locator('#instruction').fill('调整选中对象');
+    await click('submit-ai');
+    await view.locator('#status').filter({ hasText: '请先保存' }).waitFor({ timeout: 4000 });
+    assert.equal(calls, 0);
+    await click('save-project');
+    await view.locator('#status').filter({ hasText: '已保存第 1 版' }).waitFor({ timeout: 6000 });
+    await click('submit-ai');
+    await view.locator('#conversation').filter({ hasText: '已收到节点信息' }).waitFor({ timeout: 6000 });
+    assert.equal(calls, 1);
+}, { models: true }));
+
+for (const width of [1280, 360]) test('三维阶段 4 工作台加载代理、流式地形、变换和服务器队列 ' + width, { timeout: 45000 }, async t => fixture(async ({ page }) => {
+    const { proxy } = require('./helpers/modeling-scenes');
+    const { terrainBudget, tileBytes } = await import('../client/common/sandbox-model-terrain.mjs');
+    const { startMeasurement, interact } = require('./helpers/modeling-benchmark');
+    const parameters = require('../client/common/sandbox-model-scene').create([], () => 'light');
+    const row = { name: '测试构件', assetId: 'asset', version: 1, digest: 'e'.repeat(64), type: 'AssetRef',
+        source: '受控来源'.repeat(25), license: '内部使用', bytes: proxy().length, textures: [] };
+    const rows = [row, { ...row, name: '山地', type: 'Terrain', assetId: 'hill' }];
+    const base = '**/api/apps/modeling-3d/';
+    const tiles = [], jobs = [];
+    let saved, denied = false, interrupted = false, damaged = false;
+    await page.route(base + 'capabilities', route => route.fulfill({ json: { online: 0, assets: true, renderQueue: true } }));
+    await page.route(base + 'projects/proj-1', route => route.fulfill({ json: {
+        id: 'proj-1', name: '地形项目', revision: 1, versions: [{ revision: 1, parameters }]
+    } }));
+    await page.route(base + 'assets?*', route => route.fulfill(interrupted ? { status: 503, json: { error: '目录不可用' } } : { json: { rows } }));
+    await page.route(base + 'preview', route => {
+        if (denied) return route.fulfill({ status: 403, json: { error: '请重新核对资产授权' } });
+        const input = route.request().postDataJSON();
+        if (input.type === 'AssetRef') return route.fulfill({ contentType: 'model/gltf-binary', body: proxy(),
+            headers: { 'X-Model-Stats': JSON.stringify({ triangles: 1, vertices: 3, decoded: 60 }) } });
+        if (!input.tiles) return route.fulfill({ json: { terrain: { width: 64, depth: 64, height: 12, levels: 3 }, stats: terrainBudget } });
+        tiles.push(input.tiles);
+        return route.fulfill({ body: Buffer.alloc(tileBytes * input.tiles.length, 128), contentType: 'application/octet-stream' });
+    });
+    await page.route(base + 'renders?*', route => route.fulfill(interrupted ? { status: 503, json: { error: '队列不可用' } }
+        : { json: { workers: 2, rows: jobs, exr: true, high: true, highExr: false } }));
+    await page.route(base + 'renders', route => {
+        saved = route.request().postDataJSON();
+        jobs.push({ ...saved, ...saved.settings.still, attempts: 0, status: 'queued' });
+        return route.fulfill({ json: jobs[0] });
+    });
+    await page.route(base + 'renders/*/cancel', route => {
+        jobs[0].status = 'cancelled';
+        return route.fulfill({ json: jobs[0] });
+    });
+    const output = await require('sharp')({ create: { width: 12, height: 8, channels: 3, background: 'green' } }).png().toBuffer();
+    const digest = require('node:crypto').createHash('sha256').update(output).digest('hex');
+    await page.route(base + 'renders/*/retry', route => {
+        Object.assign(jobs[0], { status: 'completed', attempts: 1, digest });
+        return route.fulfill({ json: jobs[0] });
+    });
+    await page.route(base + 'renders/*/result', route => route.fulfill({ body: damaged ? output.subarray(0, 40) : output, contentType: 'image/png',
+        headers: { 'X-Content-SHA256': digest } }));
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const frame = await createModelProject(page, '地形项目', 'empty');
+    const field = id => frame.locator('#' + id);
+    const click = id => field(id).click({ timeout: 5000 });
+    await field('project-title').filter({ hasText: '地形项目' }).waitFor({ timeout: 10000 });
+    if (await field('toggle-inspector').getAttribute('aria-pressed') !== 'true') await click('toggle-inspector');
+    await field('asset-panel').locator('summary').click({ timeout: 5000 });
+    await field('asset-source').filter({ hasText: '内部使用' }).waitFor({ timeout: 3000 });
+    interrupted = true;
+    await click('assets-refresh');
+    await field('asset-source').filter({ hasText: '目录不可用' }).waitFor({ timeout: 3000 });
+    assert.equal(await field('asset-select').locator('option').count(), 0);
+    assert.ok(await field('asset-add').isDisabled());
+    interrupted = false;
+    await click('assets-refresh');
+    await field('asset-add:enabled').waitFor({ timeout: 3000 });
+    await click('asset-add');
+    await field('resource-label').filter({ hasText: '代理' }).waitFor({ timeout: 5000 });
+    assert.ok(await field('save').isDisabled());
+    assert.ok(await field('shape').isHidden());
+    await field('resource-scale').fill('1.5');
+    await click('generate');
+    await field('stats').filter({ hasText: '3 × 3' }).waitFor({ timeout: 5000 });
+    const canvas = frame.locator('canvas');
+    await canvas.evaluate(startMeasurement);
+    await field('asset-select').selectOption({ index: 1 });
+    await click('asset-add');
+    await field('resource-label').filter({ hasText: '地形' }).waitFor({ timeout: 5000 });
+    assert.deepEqual(tiles[0], ['0_0_0']);
+    const stats = await field('stats').textContent();
+    assert.match(stats, /64 × 12 × 64/);
+    denied = true;
+    await click('generate');
+    await field('status').filter({ hasText: '资产授权' }).waitFor({ timeout: 4000 });
+    assert.equal(await field('stats').textContent(), stats);
+    denied = false;
+    await click('save-project');
+    await field('status').filter({ hasText: '已保存第 2 版' }).waitFor({ timeout: 5000 });
+    await field('queue-panel').locator('summary').click();
+    await field('queue-health').filter({ hasText: '在线' }).waitFor({ timeout: 4000 });
+    await field('queue-resolution').selectOption('3840x2160');
+    assert.equal(await field('queue-samples').locator('option').count(), 2);
+    assert.ok(await field('queue-high').isEnabled());
+    await field('queue-format').selectOption('exr');
+    assert.ok(await field('queue-high').isDisabled());
+    await field('queue-format').selectOption('png');
+    await click('queue-submit');
+    await page.locator('#confirm-ok-btn').click({ timeout: 4000 });
+    await field('job-action').filter({ hasText: '取消任务' }).waitFor({ timeout: 4000 });
+    assert.equal(saved.revision, 2);
+    assert.equal(saved.settings.still.resolution, '3840x2160');
+    assert.equal(saved.parameters, undefined);
+    await click('job-action');
+    await page.locator('#confirm-ok-btn').click({ timeout: 4000 });
+    await field('job-action').filter({ hasText: '重试' }).waitFor({ timeout: 4000 });
+    await click('job-action');
+    await page.locator('#confirm-ok-btn').click({ timeout: 4000 });
+    await field('job-action').filter({ hasText: '下载静帧' }).waitFor({ timeout: 4000 });
+    interrupted = true;
+    await click('jobs-refresh');
+    await field('queue-health').filter({ hasText: '队列不可用' }).waitFor({ timeout: 3000 });
+    assert.ok(await field('job-action').isHidden());
+    assert.ok(await field('queue-submit').isDisabled());
+    interrupted = false;
+    await click('jobs-refresh');
+    await field('job-action').filter({ hasText: '下载静帧' }).waitFor({ timeout: 4000 });
+    damaged = true;
+    await click('job-action');
+    await page.locator('#confirm-ok-btn').click({ timeout: 4000 });
+    await field('status').filter({ hasText: '下载内容与渲染结果不一致' }).waitFor({ timeout: 4000 });
+    damaged = false;
+    await click('job-action');
+    const [download] = await Promise.all([page.waitForEvent('download', { timeout: 7000 }), page.locator('#confirm-ok-btn').click()]);
+    assert.equal(download.suggestedFilename(), 'Pivot-' + saved.id + '.png');
+    assert.deepEqual(await fs.readFile(await download.path()), output);
+    for (const id of ['asset-panel', 'queue-panel']) assert.ok(await field(id).evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    await click('close-inspector');
+    const measurement = await canvas.evaluate(interact);
+    assert.ok(measurement.first && measurement.last.triangles >= 2305);
+    await canvas.focus();
+    for (let i = 0; i < 17; i++) await page.keyboard.press('=');
+    await field('stats').filter({ hasNotText: '2,305' }).waitFor({ timeout: 6000 });
+    assert.ok(tiles.some(keys => keys.length > 1 && keys.every(key => !key.startsWith('0_'))));
+    assert.ok(tiles.every(keys => keys.length <= 64));
+    for (let i = 0; i < 17; i++) await page.keyboard.press('-');
+    await field('stats').filter({ hasText: '2,305' }).waitFor({ timeout: 6000 });
+    await click('toggle-inspector');
+    await field('part-select').selectOption('1');
+    await field('node-visible').uncheck();
+    await click('generate');
+    await field('stats').filter({ hasText: '1 个三角面' }).waitFor({ timeout: 5000 });
+    const afterHide = tiles.length;
+    await click('close-inspector');
+    await canvas.focus();
+    for (let i = 0; i < 15; i++) await page.keyboard.press('=');
+    await canvas.evaluate(() => new Promise(resolve => setTimeout(resolve, 300)));
+    assert.equal(tiles.length, afterHide);
+    t.diagnostic(JSON.stringify({ width, stats, measurement, digest: require('node:crypto').createHash('sha256').update(proxy()).digest('hex'),
+        bytes: row.bytes, ram: os.totalmem(), cpu: os.cpus()[0].model }));
+}, { models: true, viewport: { width, height: width === 360 ? 740 : 900 } }));
+
+test('三维工作台按稳定标识确认 AI 补丁，导出真实千实例，冲突保留旧画布', { timeout: 50000 }, async t => fixture(async ({ page }) => {
+    const { startMeasurement, interact } = require('./helpers/modeling-benchmark');
+    const scene = require('../client/common/sandbox-model-scene');
+    const { applyPatch } = require('../server/services/modeling-3d-patches');
+    const campus = require('./fixtures/modeling-3d/campus.json');
+    const parameters = scene.create([], () => 'light');
+    const turns = [], commits = [];
+    let snapshot = parameters;
+    await page.route('**/api/apps/modeling-3d/projects/proj-1', route => route.fulfill({ json: {
+        id: 'proj-1', name: '阵列工作台', revision: 1, versions: [{ revision: 1, parameters }]
+    } }));
+    await page.route('**/api/apps/modeling-3d/assistant', route => {
+        const request = route.request().postDataJSON();
+        const operations = campus[turns.length];
+        turns.push(request);
+        return route.fulfill({ json: { answer: '请确认园区编辑。', patch: {
+            patchId: 'patch' + turns.length, baseRevision: request.baseRevision, operationCount: operations.length, operations
+        } } });
+    });
+    await page.route('**/api/apps/modeling-3d/projects/proj-1/patches', route => {
+        const patch = route.request().postDataJSON();
+        commits.push(patch);
+        if (commits.length > 1) return route.fulfill({ status: 409, json: { error: '项目已更新到第 3 版，请重新打开。' } });
+        const result = applyPatch(snapshot, patch);
+        snapshot = result.parameters;
+        return route.fulfill({ json: { patchId: patch.patchId, revision: 2, currentRevision: 2,
+            selectedId: result.selectedId, version: { revision: 2, parameters: snapshot, updated: Date.now() } } });
+    });
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const view = await createModelProject(page, '阵列工作台', 'empty');
+    const field = id => view.locator('#' + id);
+    const click = id => field(id).click({ timeout: 5500 });
+    await field('project-title').filter({ hasText: '阵列工作台' }).waitFor({ timeout: 10000 });
+    await click('toggle-ai');
+    const ask = async instruction => {
+        await field('instruction').fill(instruction, { timeout: 5000 });
+        await click('submit-ai');
+        await field('apply-patch:enabled').waitFor({ timeout: 5500 });
+    };
+    await ask('建立园区');
+    assert.equal(commits.length, 0);
+    assert.match(await field('patch-summary').textContent(), /添加 1 项、调整阵列 1 项、分组 1 项/);
+    assert.equal(turns[0].parameters, undefined);
+    assert.equal(turns[0].selectedId, null);
+    const canvas = view.locator('canvas');
+    await canvas.evaluate(startMeasurement);
+    await click('apply-patch');
+    await field('stats').filter({ hasText: '12,288' }).waitFor({ timeout: 8000 });
+    await ask('设置机位和灯光');
+    assert.equal(turns[1].selectedId, snapshot.nodes[1].id);
+    assert.equal(turns[1].baseRevision, 2);
+    assert.equal(turns[1].projectId, 'proj-1');
+    assert.equal(turns[1].parameters, undefined);
+    await click('apply-patch');
+    await field('status').filter({ hasText: '第 3 版' }).waitFor({ timeout: 5000 });
+    assert.match(await field('stats').textContent(), /12,288/);
+    await click('discard-patch');
+    await click('close-ai');
+    const measurement = await canvas.evaluate(interact);
+    assert.ok(measurement.first && measurement.last.triangles >= 12288);
+    assert.ok(measurement.stats.some(row => row.triangles === 12288));
+    await click('save');
+    await view.getByRole('menuitem', { name: 'GLB 模型' }).click();
+    await page.locator('#confirm-message').filter({ hasText: '.glb' }).waitFor({ timeout: 9000 });
+    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#confirm-ok-btn').click()]);
+    const glb = await fs.readFile(await download.path());
+    t.diagnostic(JSON.stringify({ ...measurement, bytes: glb.length,
+        digest: require('node:crypto').createHash('sha256').update(glb).digest('hex'), cpu: os.cpus()[0].model, ram: os.totalmem() }));
+    const json = JSON.parse(glb.subarray(20, 20 + glb.readUInt32LE(12)).toString());
+    const instance = json.nodes.find(n => n.extensions?.EXT_mesh_gpu_instancing);
+    assert.equal(json.accessors[instance.extensions.EXT_mesh_gpu_instancing.attributes.TRANSLATION].count, 1024);
+    await click('undo');
+    assert.match(await field('stats').textContent(), /空白/);
+    await click('redo');
+    assert.match(await field('stats').textContent(), /12,288/);
+}, { models: true }));
+
+test('三维窄屏编辑矩形工具、分组显隐与楼层阵列，取消计算保留旧网格', { timeout: 45000 }, async () => fixture(async ({ page }) => {
+    const scene = require('../client/common/sandbox-model-scene');
+    const parameters = scene.create([{ shape: 'cube', dimensions: [30, 20, 2],
+        color: [0.1111, 0.3333, 0.5432], cutters: [{ operation: 'subtract', diameter: 5 }] }], key => 'part' + key);
+    const writes = [];
+    await page.route('**/api/apps/modeling-3d/projects/proj-1', route => route.fulfill({ json: {
+        id: 'proj-1', name: '窄屏', revision: 1, versions: [{ revision: 1, parameters }]
+    } }));
+    page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/projects')) writes.push(r.postDataJSON()); });
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const view = await createModelProject(page, '窄屏');
+    const field = id => view.locator('#' + id);
+    const click = id => field(id).click({ timeout: 5500 });
+    await field('save:enabled').waitFor({ timeout: 12000 });
+    await click('toggle-inspector');
+    await field('array-kind').selectOption('floors');
+    await field('scene-unit').selectOption('m');
+    await field('array-count').fill('10');
+    await field('array-step').fill('3');
+    await field('cutter-kind').selectOption('rectangle');
+    await field('tool-depth').fill('4');
+    const before = await field('stats').textContent();
+    await field('generate').evaluate(btn => { btn.click(); document.getElementById('cancel-build').click(); });
+    await field('status').filter({ hasText: '取消计算' }).waitFor({ timeout: 6000 });
+    assert.equal(await field('stats').textContent(), before);
+    await click('generate');
+    await field('stats').filter({ hasText: '30 × 29 × 20' }).waitFor({ timeout: 6000 });
+    await click('group-node');
+    await field('part-select option').nth(1).waitFor({ state: 'attached', timeout: 6000 });
+    await field('node-visible').uncheck();
+    await click('generate');
+    await field('save:disabled').waitFor({ timeout: 6000 });
+    await field('node-visible').check();
+    await click('generate');
+    await field('save:enabled').waitFor({ timeout: 6000 });
+    await click('save-project');
+    await field('status').filter({ hasText: '已保存第 2 版' }).waitFor({ timeout: 6000 });
+    const saved = writes.at(-1).parameters;
+    assert.equal(saved.unit, 'm');
+    assert.equal(saved.nodes[0].array.count, 10);
+    assert.equal(saved.nodes[0].parentId, saved.nodes[1].id);
+    assert.equal(saved.nodes[0].cutters[0].depth, 4);
+    assert.deepEqual(saved.nodes[0].color, parameters.nodes[0].color);
+    await field('part-select').selectOption('0');
+    await field('array-kind').selectOption('none');
+    await field('shape').selectOption('polygon');
+    await field('operation').selectOption('none');
+    await field('polygon-points').fill('0 0\n0.4 0.4\n0.4 0\n0 0.3');
+    await click('generate');
+    await field('status').filter({ hasText: '交叉边' }).waitFor({ timeout: 3000 });
+    await field('polygon-points').fill('-0.5 -0.5\n0.5 -0.5\n0 0.5');
+    await click('generate');
+    await field('stats').filter({ hasText: '8 个三角面' }).waitFor({ timeout: 3000 });
+    await click('capture-camera');
+    assert.equal(await field('clear-camera').isDisabled(), false);
+    await click('clear-camera');
+    assert.equal(await field('clear-camera').isDisabled(), true);
+    assert.ok(await view.locator('body').evaluate(el => el.scrollWidth <= el.clientWidth));
+    assert.ok(await view.locator('.settings').evaluate(el => el.scrollWidth <= el.clientWidth));
+}, { models: true, viewport: { width: 360, height: 740 } }));
+
+test('三维关闭画质选项后仍可编辑阵列并导出实例', { timeout: 40000 }, async () => fixture(async ({ page }) => {
+    const scene = require('../client/common/sandbox-model-scene');
+    const parameters = scene.create([{ shape: 'cube', dimensions: [5, 6, 7] }], key => 'node-' + key);
+    Object.assign(parameters.nodes[0], { type: 'Instance', array: { kind: 'linear', count: 2, step: [10, 0, 0] } });
+    await page.route('**/api/apps/modeling-3d/projects/proj-1', route => route.fulfill({ json: {
+        id: 'proj-1', name: '阵列项目', revision: 3, versions: [{ revision: 3, parameters }]
+    } }));
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const view = await createModelProject(page, '阵列项目', 'empty');
+    await view.locator('#status').filter({ hasText: '已打开项目' }).waitFor({ timeout: 12000 });
+    assert.ok(await view.locator('#save-project').isEnabled());
+    assert.ok(await view.locator('#submit-ai').isEnabled());
+    assert.ok(await view.locator('#generate').isEnabled());
+    assert.match(await view.locator('#stats').textContent(), /24 个三角面/);
+    await view.locator('#save').click();
+    await view.getByRole('menuitem', { name: 'GLB 模型' }).click();
+    await page.locator('#confirm-message').filter({ hasText: '.glb' }).waitFor({ timeout: 8000 });
+    const [download] = await Promise.all([page.waitForEvent('download'), page.locator('#confirm-ok-btn').click()]);
+    const bytes = await fs.readFile(await download.path());
+    const json = JSON.parse(bytes.subarray(20, 20 + bytes.readUInt32LE(12)).toString());
+    assert.equal(json.nodes.filter(n => n.mesh !== undefined).length, 1);
+    assert.ok(json.extensionsUsed.includes('EXT_mesh_gpu_instancing'));
+}, { models: true, modelFeatures: {} }));
+
+const features = { quality: true, compression: true, ceiling: 'standard' };
+test('三维压缩模型与离线交互基准', { timeout: 180000 }, async t => fixture(async ({ page }) => {
+    const { runBenchmark } = require('./helpers/modeling-benchmark');
+    await runBenchmark({ page, t, createModelProject });
+}, { models: true, modelFeatures: features, executablePath: process.env.PIVOT_TEST_MODEL_BROWSER || undefined }));
+
+test('三维窄屏中取消后丢弃迟到结果，重复导入、错误恢复和切换账号可释放工作线程', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const frame = await createModelProject(page, '窄屏取消', 'empty');
+    const canvas = frame.locator('canvas');
+    await frame.locator('#open:enabled').waitFor({ timeout: 10000 });
+    await canvas.evaluate(() => {
+        const Native = window.Worker;
+        window.Worker = class extends Native {
+            postMessage(...args) {
+                if (!window.hold) return super.postMessage(...args);
+                window.waiting = this;
+                this.onmessage({ data: { stage: 1, ratio: 0 } });
+            }
+            terminate() {
+                document.body.dataset.terminated = 'true';
+                return super.terminate();
+            }
+        };
+        window.hold = true;
+    });
+    await chooseModels(page, frame, [triangleObj('待取消.obj'), triangleObj('队列.obj')]);
+    await frame.locator('#status').filter({ hasText: '解码' }).waitFor();
+    assert.ok(await frame.locator('#cancel-import').isVisible());
+    assert.equal(await frame.locator('body').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    await frame.locator('#cancel-import').click();
+    assert.equal(await frame.locator('body').getAttribute('data-terminated'), 'true');
+    await canvas.evaluate(() => {
+        window.hold = false;
+        window.waiting.onmessage({ data: { error: '迟到结果' } });
+    });
+    await chooseModels(page, frame, [triangleObj('保留.obj')]);
+    await frame.locator('#model-name').filter({ hasText: '保留.obj' }).waitFor();
+    await chooseModels(page, frame, [{ name: '损坏'.repeat(50) + '.obj', mimeType: 'model/obj', buffer: Buffer.from('mtllib 1') }]);
+    await frame.locator('#status[data-error]').waitFor();
+    assert.equal(await frame.locator('#import-select option').count(), 1);
+    assert.equal(await frame.locator('body').evaluate(el => el.scrollWidth <= el.clientWidth), true);
+    await canvas.evaluate(() => { window.hold = true; });
+    await chooseModels(page, frame, [triangleObj('切换账号.obj')]);
+    await frame.locator('#status').filter({ hasText: '解码' }).waitFor();
+    await page.evaluate(() => {
+        window.Pivot.legacy.currentUser = { id: 7 };
+        document.dispatchEvent(new window.CustomEvent('pivot:app-shown'));
+    });
+    assert.equal(await page.locator('#modeling-3d-view iframe').count(), 0);
+}, { models: true, modelFeatures: features, viewport: { width: 360, height: 740 } }));
+
+test('三维工作台框选和删除多个导入模型，取消后仍可选择单项', { timeout: 45000 }, async () => fixture(async ({ page }) => {
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const frame = await createModelProject(page, '框选', 'empty');
+    await chooseModels(page, frame, [triangleObj('对象一.obj'), triangleObj('对象二.obj')]);
+    await frame.locator('#status').filter({ hasText: '已导入 2 个' }).waitFor();
+    const box = frame.locator('#select-box');
+    const drag = async () => {
+        await box.click();
+        const rect = await frame.locator('canvas').boundingBox();
+        await page.mouse.move(rect.x + 4, rect.y + rect.height - 4);
+        await page.mouse.down();
+        await page.mouse.move(rect.x + rect.width - 4, rect.y + 4, { steps: 6 });
+        await page.mouse.up();
+        await frame.locator('#status').filter({ hasText: '已框选 2 个' }).waitFor({ timeout: 4000 });
+    };
+    await drag();
+    await frame.locator('canvas').press('Escape');
+    assert.equal(await frame.locator('#remove-import').textContent(), '移除');
+    await drag();
+    await frame.locator('#remove-import').click();
+    assert.ok(await frame.locator('#save').isDisabled());
+    assert.match(await frame.locator('#stats').textContent(), /空白画布/);
+}, { models: true, modelFeatures: features }));
+
+test('三维工作台缺少 WebGL 2 时给出兼容指引并禁止导入', { timeout: 30000 }, async () => fixture(async ({ page }) => {
+    await page.addInitScript(() => {
+        if (window.parent !== window) window.HTMLCanvasElement.prototype.getContext = () => null;
+    });
+    await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
+    const frame = await createModelProject(page, '禁用硬件加速', 'empty');
+    await frame.locator('#status[data-error]').filter({ hasText: 'WebGL 2' }).waitFor({ timeout: 6000 });
+    assert.ok(await frame.locator('#open').isDisabled());
+}, { models: true, modelFeatures: features }));
+
 test('三维建模从应用中心卡片打开，六种格式均经确认导出，五种可重新打开', { timeout: 110000 }, async () => fixture(async ({ page, calls }) => {
     const errors = [];
     const external = [];
@@ -1027,14 +1751,15 @@ test('三维建模从应用中心卡片打开，六种格式均经确认导出�
         await frame.locator('#width').fill('72');
         await frame.locator('#diameter').fill('80');
         await frame.locator('#generate').click();
-        assert.match(await status.textContent(), /工具直径/);
+        assert.match(await status.textContent(), /布尔工具必须位于构件宽深范围内/);
         assert.match(await frame.locator('#stats').textContent(), /80 × 16 × 48/);
         await frame.locator('#diameter').fill('20');
         await frame.locator('#generate').click();
+        await frame.locator('#stats').filter({ hasText: '72 × 16 × 48' }).waitFor({ timeout: 6000 });
         await frame.locator('#scale').fill('2');
         await frame.locator('#angle').fill('90');
         await frame.locator('#transform').click();
-        assert.match(await frame.locator('#stats').textContent(), /96 × 32 × 144/);
+        await frame.locator('#stats').filter({ hasText: '96 × 32 × 144' }).waitFor({ timeout: 6000 });
         await frame.locator('#wire').click();
         assert.equal(await frame.locator('#wire').getAttribute('aria-pressed'), 'true');
         const results = {};
@@ -1078,13 +1803,13 @@ test('三维建模从应用中心卡片打开，六种格式均经确认导出�
                 await chooseModels(page, frame, [file]);
             }
             await frame.locator('#model-name').filter({ hasText: file.name }).waitFor({ timeout: 5000 });
-            assert.match(await frame.locator('#stats').textContent(), /96 × 32 × 144/);
+            await frame.locator('#stats').filter({ hasText: '96 × 32 × 144' }).waitFor({ timeout: 6000 });
         }
         await chooseModels(page, frame, [{ name: '坏文件.glb', mimeType: types.glb, buffer: Buffer.from('glTF') }]);
         await frame.locator('#status[data-error]').filter({ hasText: '坏文件.glb' }).waitFor({ timeout: 3000 });
         assert.equal(await frame.locator('#model-name').textContent(), results.ply.name);
         assert.equal(projectWrites.length, 1);
-        assert.equal(projectWrites[0].parameters.shape, 'cube');
+        assert.equal(projectWrites[0].parameters.nodes[0].shape, 'cube');
         assert.deepEqual(external, []);
         assert.deepEqual(errors, []);
         await frame.locator('#back-projects').click();
@@ -1188,15 +1913,15 @@ test('三维工作台按选中对象连续编辑，保存重开后恢复历史�
     page.on('pageerror', error => errors.push(error.message));
     const shape = { shape: 'cube', dimensions: [2, 3, 4], color: [0, 0, 1] };
     await page.route('**/api/apps/modeling-3d/capabilities', route => route.fulfill({ json: { enabled: true, online: 1 } }));
-    await page.route('**/api/apps/modeling-3d/scenes/*', route => route.fulfill({ json: { parameters: shape, sessionId: 'studio-session' } }));
+    await page.route('**/api/apps/modeling-3d/scenes/*', route => route.fulfill({ json: { parameters: require('../client/common/sandbox-model-scene').create([shape]), sessionId: 'studio-session' } }));
     await page.route('**/api/apps/modeling-3d/assistant', route => {
         const body = route.request().postDataJSON();
         turns.push(body);
-        const model = body.parameters;
-        const target = model.parts[0];
-        if (turns.length === 1) target.color = [1, 0, 0];
-        else target.metallic = 0.9;
-        return route.fulfill({ json: { parameters: model, selected: 1, answer: '已修改选中的长方体。' } });
+        const changes = turns.length === 1 ? { color: [1, 0, 0] } : { metallic: 0.9 };
+        return route.fulfill({ json: { answer: '请确认选中长方体的改动。', patch: {
+            patchId: 'edit-' + turns.length, baseRevision: body.baseRevision, operationCount: 1,
+            operations: [{ op: 'update', id: body.selectedId, changes }]
+        } } });
     });
     await page.route('**/api/chat', route => {
         submissions.push(route.request().postDataJSON());
@@ -1240,38 +1965,38 @@ test('三维工作台按选中对象连续编辑，保存重开后恢复历史�
     await parts.selectOption('1');
     assert.equal(await parts.inputValue(), '1');
     assert.equal(await frame.locator('#width').inputValue(), '2');
+    await click('save-project');
+    await frame.locator('#status').filter({ hasText: '已保存第 1 版' }).waitFor({ timeout: 5000 });
     for (const prompt of ['改成红色', '改成金属材质']) {
         await frame.locator('#instruction').fill(prompt);
         await click('submit-ai');
-        await frame.locator('#submit-ai:enabled').waitFor({ timeout: 5000 });
+        await click('apply-patch');
+        await frame.locator('#status').filter({ hasText: '补丁已保存为第 ' + (turns.length + 1) + ' 版' }).waitFor({ timeout: 5000 });
     }
     assert.equal(turns.length, 2);
     assert.equal(turns[0].modelId, '202');
     assert.equal(turns[1].modelId, '202');
-    assert.deepEqual(turns.map(turn => turn.selected), [1, 1]);
-    assert.equal(turns[0].parameters.dimensions[0], 3);
-    assert.equal(turns[0].parameters.parts[0].dimensions[0], 2);
-    assert.deepEqual(turns[1].parameters.parts[0].color, [1, 0, 0]);
+    assert.deepEqual(turns.map(turn => turn.baseRevision), [1, 2]);
+    assert.equal(turns[0].selectedId, turns[1].selectedId);
+    assert.ok(turns.every(turn => !turn.parameters && !turn.selectedId.startsWith('draft_')));
     assert.equal(turns[1].history.length, 2);
     await click('undo');
     assert.equal(await frame.locator('#metallic').inputValue(), '0');
     await click('redo');
     assert.equal(await frame.locator('#metallic').inputValue(), '0.9');
-    await click('save-project');
-    await frame.locator('#status').filter({ hasText: '已保存第 1 版' }).waitFor({ timeout: 5000 });
     await click('remove-part');
     await click('save-project');
-    await frame.locator('#status').filter({ hasText: '已保存第 2 版' }).waitFor({ timeout: 5000 });
+    await frame.locator('#status').filter({ hasText: '已保存第 4 版' }).waitFor({ timeout: 5000 });
     await page.locator('#apps-back-btn').click();
     await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
     const row = page.locator('.m3d-projects-table tbody tr').filter({ hasText: '对话模型' });
-    await row.getByText('v2', { exact: true }).waitFor({ timeout: 5000 });
+    await row.getByText('第 4 版', { exact: true }).waitFor({ timeout: 5000 });
     await row.locator('[data-m3d-open]').click();
     await frame.locator('#save:enabled').waitFor({ timeout: 12000 });
     await click('toggle-inspector');
     assert.equal(await parts.locator('option').count(), 1);
     await frame.locator('#project-history summary').click();
-    await frame.getByLabel('选择历史版本').selectOption('1');
+    await frame.getByLabel('选择历史版本').selectOption('3');
     await click('restore-revision');
     assert.equal(await parts.locator('option').count(), 2);
     await frame.locator('#blender-section summary').click();
@@ -1284,6 +2009,9 @@ test('三维工作台按选中对象连续编辑，保存重开后恢复历史�
     await page.locator('#confirm-ok-btn').click({ timeout: 3000 });
     await frame.locator('#job-text').filter({ hasText: '已保存到本机' }).waitFor({ timeout: 5000 });
     assert.deepEqual(approvals, [{ ...binding, approve: true }]);
+    assert.equal(submissions[0].modelingScene.parameters.dimensions[0], 3);
+    assert.equal(submissions[0].modelingScene.parameters.parts[0].dimensions[0], 2);
+    assert.deepEqual(submissions[0].modelingScene.parameters.parts[0].color, [1, 0, 0]);
     assert.equal(submissions[0].modelingScene.parameters.parts[0].metallic, 0.9);
     assert.equal(submissions[0].modelingScene.output, 'glb');
     assert.equal(submissions[0].modelId, '202');
@@ -1294,6 +2022,65 @@ test('三维工作台按选中对象连续编辑，保存重开后恢复历史�
     await page.locator('#confirm-ok-btn').click({ timeout: 3000 });
     await page.locator('.m3d-projects-empty').waitFor({ timeout: 5000 });
     assert.deepEqual(errors, []);
+}, { models: true }));
+
+test('静帧工作台按设备过滤选项，提交当前相机，重开可继续轮询并停止', { timeout: 80000 }, async () => fixture(async ({ page }) => {
+    const requests = [], cancellations = [];
+    const caps = { version: 1, cycles: true, eeveeNext: true, oidn: true, exr: true, optix: false,
+        maxSamples: 512, maxResolution: '3840x2160' };
+    await page.route('**/api/apps/modeling-3d/capabilities', route => route.fulfill({ json: { online: 1, enabled: true, longRender: true, renderCaps: caps } }));
+    await page.route('**/api/apps/modeling-3d/scenes/*', route => route.fulfill({ json: {
+        parameters: require('../client/common/sandbox-model-scene').create([{ shape: 'cube', dimensions: [4, 6, 8], location: [9, 10, 11] }]), sessionId: 'still-session' } }));
+    await page.route('**/api/chat', route => {
+        requests.push(route.request().postDataJSON());
+        return route.fulfill({ contentType: 'text/event-stream', body: 'data: {"type":"agent_handoff","runId":"still-run"}\n\ndata: [DONE]\n\n' });
+    });
+    await page.route('**/api/agents/runs/still-run/chat-feed*', route => route.fulfill({ json: {
+        run: { session_id: 'still-session', application: 'blender', terminal: !!cancellations.length, statusText: '执行中',
+            stillProgress: cancellations.length ? { stage: 'cancelled', message: '已取消' } : { stage: 'rendering', message: '正在渲染' } }
+    } }));
+    await page.route('**/api/agents/runs/still-run/cancel', route => {
+        cancellations.push(route.request().postDataJSON());
+        return route.fulfill({ json: { success: true } });
+    });
+    await page.addScriptTag({ url: '/chat/engine-streaming.js' });
+    const open = () => page.evaluate(() => window.Pivot.moduleApi('workspaces.implementations').openAppsWorkbench({ app: 'modeling-3d', runId: 'source' }));
+    await open();
+    const frame = page.frameLocator('#modeling-3d-view iframe');
+    const el = id => frame.locator('#' + id);
+    await frame.locator('#save:enabled').waitFor({ timeout: 18000 });
+    await el('toggle-inspector').click();
+    await frame.locator('#blender-section summary').click();
+    await el('blender-format').selectOption('still-exr');
+    await el('still-resolution').selectOption('3840x2160');
+    assert.equal(await el('still-samples').locator('option').count(), 2);
+    assert.equal(await el('still-denoiser').locator('[value="optix"]').count(), 0);
+    await el('still-engine').selectOption('eevee_next');
+    assert.ok(await el('still-denoiser').isDisabled());
+    await el('still-engine').selectOption('cycles');
+    await el('include-blend').check();
+    for (const width of [1280, 390]) {
+        await page.setViewportSize({ width, height: 844 });
+        await el('run-blender').scrollIntoViewIfNeeded();
+        assert.ok(await el('blender').evaluate(node => node.scrollWidth <= node.clientWidth + 1));
+    }
+    await el('run-blender').click();
+    await el('job-text').filter({ hasText: '正在渲染' }).waitFor({ timeout: 8000 });
+    const { modelingScene: scene, content } = requests[0];
+    assert.equal(content, '三维建模 · 输出 EXR + BLEND');
+    assert.equal(scene.still.denoiser, 'oidn');
+    assert.equal(scene.includeBlend, true);
+    assert.ok(scene.still.camera.target.every((n, i) => Math.abs(n - (9 + i)) < 1e-6));
+    assert.equal(scene.still.camera.aspect, 16 / 9);
+    assert.equal(scene.parameters.still, undefined);
+    await page.evaluate(() => window.Pivot.moduleApi('apps.modeling3d').suspend());
+    await open();
+    await el('job-text').filter({ hasText: '正在渲染' }).waitFor({ timeout: 10000 });
+    await el('cancel').click();
+    await page.locator('#confirm-ok-btn').click();
+    await el('job-text').filter({ hasText: '已取消' }).waitFor({ timeout: 6000 });
+    assert.equal(requests.length, 1);
+    assert.equal(cancellations.length, 1);
 }, { models: true }));
 
 test('三维模型窄屏可操作，账号切换后无法继续下载', { timeout: 50000 }, async () => fixture(async ({ page }) => {
@@ -1310,7 +2097,7 @@ test('三维模型窄屏可操作，账号切换后无法继续下载', { timeou
     await frame.locator('#shape').selectOption('round');
     await frame.locator('#operation').selectOption('add');
     await frame.locator('#generate').click();
-    assert.match(await frame.locator('#stats').textContent(), /80 × 28 × 80/);
+    await frame.locator('#stats').filter({ hasText: '80 × 28 × 80' }).waitFor({ timeout: 6000 });
     await frame.locator('#save').click();
     await frame.locator('[data-export-format="glb"]').click();
     await page.locator('#confirm-ok-btn').waitFor({ timeout: 8000 });

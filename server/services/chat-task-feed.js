@@ -70,6 +70,10 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
     if (normalized.after > highWater) throw Object.assign(new Error('任务记录已变化，请重新加载执行过程。'), { status: 409, code: 'CHAT_TASK_CURSOR_AHEAD' });
     const tenant = await (dependencies.resolveTenantContext || resolveTenantContext)(user);
     const status = String(row.status || 'queued');
+    const stillProgress = tenant.resolvable && row.chat_application === 'blender' && row.modeling_still
+        ? await require('./blender-still-tasks').progress(user.id, tenant.tenantId, runId, status) : null;
+    const stillStatus = stillProgress && (status === 'executing' || ['uncertain', 'failed', 'cancelled'].includes(stillProgress.stage))
+        ? stillProgress.message : '';
     const recovery = require('./agent-verification-policy').recoveryView(status, row.recovery && parseObject(row.recovery), row.transaction_status);
     const verification = presentVerification(row);
     if (recovery && status === 'needs_input') {
@@ -131,6 +135,7 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
         version: 1,
         progress: require('./agent-round-progress').buildRunProgress(row),
         run: {
+            ...(stillProgress ? { stillProgress } : {}),
             ...(row.workspace_turn ? { workspaceMode: row.workspace_turn.mode, workspaceIncomplete, workspaceProgress, workspaceAction, turnChanges, workspaceTiming, workspaceSource: row.workspace_turn.sourceRunId,
                 workspaceImages: row.workspace_turn.attachments?.filter(ref => ref.image).map(ref => ref.id) } : {}),
             modelQueueMessage: TERMINAL.has(status) || WAITING.has(status) ? '' : require('./model-request-monitor').taskQueueMessage(user, row.id),
@@ -140,7 +145,7 @@ async function getChatTaskFeed(runId, user, options = {}, dependencies = {}) {
                 && parseObject(row.verification_report || row.legacy_verification).semanticVerification?.verifier === 'blender_receipts'
                 && ['cube', 'sphere', 'cylinder'].includes(row.modeling_shape) ? { modelingScene: true } : {}),
             title: safeTaskText(taskDisplayTitle(row.title), 160), status, ...(recovery ? { recovery } : {}),
-            statusText: recovery?.label || (workspaceIncomplete ? verification.label : status === 'completed' && applicationJobs.length
+            statusText: stillStatus || recovery?.label || (workspaceIncomplete ? verification.label : status === 'completed' && applicationJobs.length
                 ? '已提交应用处理' : STATUS_LABELS[status] || '正在确认任务状态'),
             final_answer: recovery && status === 'awaiting_commit' ? '' : sanitizeUserVisibleText(row.final_answer || ''), error_message: safeTaskText(row.error_message, 500),
             created_at: row.created_at, updated_at: row.updated_at, started_at: row.started_at, completed_at: row.completed_at,

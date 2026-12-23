@@ -1,0 +1,110 @@
+{
+    "architect": {
+        "size": 8478136,
+        "digest": "536a2eb82707e3af3d18bf10cc7a40e3491c15ae81953ea69933c6526fd75943"
+    },
+    "atrium": {
+        "size": 2013820,
+        "digest": "c7ffb08a98cdc41c57017a51681054cf2c8a07a9a5d8460aed20e0e13b288abb"
+    },
+    "deer": {
+        "size": 1430384,
+        "digest": "e199d70c3b234ca2555746abc317a748f1a04a3b25224ab013a7dcebfcd21661"
+    },
+    "director": {
+        "size": 8188456,
+        "digest": "69044d5873ae95e8fe3dfa6b34c293ee2bb9601429f0b9ceec719a2eca2fcf7d"
+    },
+    "envoy": {
+        "size": 7901484,
+        "digest": "0ffaba49a185be23d292dffd0b14a390ccce91ac418e88685385b0bb02570488"
+    },
+    "gate": {
+        "size": 2263604,
+        "digest": "900ea07c3618977734e324cb19358dfd95d300aa095a6f7e5c361cb275859312"
+    },
+    "guard": {
+        "size": 1572428,
+        "digest": "2c206640533f8f876f4c63d55f0eee5c890985387378e090ec4f4567b5ed7ea1"
+    },
+    "hall": {
+        "size": 3271008,
+        "digest": "982cb58feadaae10a446e7f534f9841acb2e9926805f44c0f4b1974f08873853"
+    },
+    "house": {
+        "size": 2203852,
+        "digest": "569d2a38bb98e0a2251555304b21a2e67bb112f1feec84ab8b8643c92860359a"
+    },
+    "lady": {
+        "size": 7843748,
+        "digest": "60efb6582238b291a9147e470798f0b7c5ae9a26fd194eab7be40491a619c38b"
+    },
+    "oak": {
+        "size": 1048792,
+        "digest": "9b8ec1fc21141124d13c2a9c910fd41478aa58b3fb23b65194d7ebcf43c1292e"
+    },
+    "office": {
+        "size": 1713620,
+        "digest": "bba5adb4b784e16d95f2e8d892d513d0875e14d83cab0ff5cc92222300c01c42"
+    },
+    "palace": {
+        "size": 2243396,
+        "digest": "4126620a5cc00c0979f42ea5744937d76940a7ad791eaea5ee64414c459be4c7"
+    },
+    "pavilion": {
+        "size": 2167640,
+        "digest": "3df6674abbe5d2114edaaf04f544fe8a6a529ba205d5bd626c17f11f4a7de8b7"
+    },
+    "tower": {
+        "size": 2482044,
+        "digest": "43a1099fdc29e2ca50c2ab0bbd1863bd76732e8af8de597cfb5e22df3798f8fe"
+    },
+    "villa": {
+        "size": 1177220,
+        "digest": "aaf7e2e8ba4e6a429cb93d5c2c8bd689792ceb8765556884f65df7bf2616f958"
+    },
+    "modern_buildings_2": {
+        "size": 6511587,
+        "digest": "c2b47a5512dea864210a5a24bf1ee54e3bceb5ce89c69fcfd73a70d7ad6eb01d"
+    },
+    "studio_small_09": {
+        "size": 1615248,
+        "digest": "e7cfda5f4e98e623db12b8bfd0184e048488e4855d9c83e2751fb44a32e80c45"
+    },
+    "host": {
+        "size": 9739296,
+        "digest": "9c36fee8e72dd911ae3c805169a32a4ca3bbd9ca621413dd5c4a52a23613704f"
+    },
+    "guest": {
+        "size": 9054828,
+        "digest": "2a1fc52b3d6c16469e088e37f8aa09c76d6fb3659efb6fb6cfc30d3f120c8aee"
+    },
+    "loft": {
+        "size": 1434432,
+        "digest": "e229d77c6eebfd52dc0e269f36addba5016fd6a3c9ea158fcf8ace28c995e133"
+    },
+    "armchair": {
+        "size": 724780,
+        "digest": "6fd4d443d895410e30eaa159f4b3085ab9b1e2b0e9d77109dc81af438905aca6"
+    },
+    "tea": {
+        "size": 947772,
+        "digest": "ba29e9ce3bbb28fb8ad8aa5dd148eb1a561908339db371597511e62e2e4ba678"
+    },
+    "settee": {
+        "size": 1087204,
+        "digest": "552465253d8e0104822f86c1aa2a2eaa5e05330547ff63bf712caeaa70b7db85"
+    },
+    "endtable": {
+        "size": 860220,
+        "digest": "3fd38e3e3a203f71c07703e106ef0d00849822df2b7e668029bb1ca224019edc"
+    },
+    "pendant": {
+        "size": 230988,
+        "digest": "db427cd746d4a6bf0bb79d8af12d44e60da512e181b9f9b2aad613b0f46b156c"
+    },
+    "shanghai_bund": {
+        "size": 6467753,
+        "digest": "ed4be21489e86a915bc872072e7e6d83c163a2d2fbb1c260979f7b9224a3322b"
+    }
+}

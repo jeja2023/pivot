@@ -2,6 +2,7 @@
 
 const { isBlenderTool, outputTool, previousModel } = require('./chat-blender');
 const { normalizeBlenderTask } = require('./local-blender-tools');
+const { matchesReceipt, suitableDevices, stillLabel, failures } = require('./blender-still');
 const { filterRunToolCatalog, refreshDiscoveryScope } = require('./agent-tool-discovery-scope');
 const { createPromptSection, manifestForSections } = require('./agent-prompt-registry');
 const { resolveApprovalKey } = require('./agent-approval-grants');
@@ -50,7 +51,7 @@ async function extractParameters(context, deps, tools, scene, previous) {
         ].join('\n')
     });
     const fields = Object.assign({}, ...tools.map(tool => tool.input_schema.properties));
-    for (const key of ['deviceId', 'format', 'sourceDigest']) delete fields[key];
+    for (const key of ['deviceId', 'format', 'sourceDigest', 'still']) delete fields[key];
     const messages = [
         { role: 'system', content: section.content },
         { role: 'user', content: JSON.stringify({ fields, required: revise ? ['objectName'] : ['shape', 'dimensions'],
@@ -116,6 +117,7 @@ async function executeOperation(context, deps, tool, input, step, transactionId)
         await deps.recordAgentToolCall({ runId: run.id, userId: user.id, stepId, toolName: name, input, stepContext,
             policyDecision: error.category === 'policy' ? 'denied' : 'allow', status: 'error', entrypoint: 'agent',
             output: { code: error.code }, durationMs, contextHash: stepContext.contextHash });
+        if (input.still && Object.hasOwn(failures, error.code)) error.blenderMessage = failures[error.code];
         throw error;
     }
     await deps.assertRunNotCancelled(run.id);
@@ -129,7 +131,7 @@ async function executeOperation(context, deps, tool, input, step, transactionId)
     return { tool: name, input, output };
 }
 
-function receiptFor(item, output) {
+function receiptFor(item, output, workspace) {
     if (item.tool !== outputTool(output) || item.error || item.output?.isError) return null;
     const result = item.output?.structuredContent;
     if (output === 'inspect') {
@@ -137,6 +139,11 @@ function receiptFor(item, output) {
             && Array.isArray(result.objects) ? result : null;
     }
     const format = output === 'revise' ? 'blend' : output;
+    if (workspace?.still) {
+        if (!matchesReceipt(result, format, workspace.parameters, workspace.still)) return null;
+        return result;
+    }
+    if (format === 'exr' || item.input?.still || result?.renderParameterDigest) return null;
     const file = result?.output;
     if (result?.format !== format || (item.tool.endsWith('.export') && item.input?.format !== format)
         || file?.retained !== true || !Number.isSafeInteger(file.bytes) || file.bytes <= 0 || file.bytes > 64 * 1024 * 1024
@@ -154,7 +161,7 @@ function verifyBlenderReceipts(runId, bridge, observations) {
     const evidence = [];
     const modelDigests = new Set();
     for (const output of bridge.blenderOutputs) {
-        const record = records.find(item => receiptFor(item, output));
+        const record = records.find(item => receiptFor(item, output, bridge.modelingScene));
         if (!record) {
             const label = { inspect: '场景检查', revise: '修改副本' }[output] || output.toUpperCase();
             missing.push('缺少' + label + '的本机回执');
@@ -173,6 +180,10 @@ function verifyBlenderReceipts(runId, bridge, observations) {
         } else {
             modelDigests.add(result.modelParameterDigest);
             summary.push('已保存到本机：' + result.output.fileName + '（' + result.output.bytes + ' 字节）。');
+            if (bridge.modelingScene?.still) {
+                if (output !== 'blend') summary.push(stillLabel(bridge.modelingScene.still));
+                summary.push('SHA-256　' + result.output.digest);
+            }
         }
     }
     if (modelDigests.size > 1) missing.push('预览和交付文件的建模参数不一致');
@@ -205,7 +216,7 @@ async function runBlenderTurn(context, deps) {
     let recipe = metadata.blenderRecipe;
     let scene;
     for (const [index, output] of bridge.blenderOutputs.entries()) {
-        const completed = observations.find(item => receiptFor(item, output));
+        const completed = observations.find(item => receiptFor(item, output, bridge.modelingScene));
         if (completed) {
             if (output === 'inspect') scene = completed.output.structuredContent;
             continue;
@@ -216,7 +227,8 @@ async function runBlenderTurn(context, deps) {
         // 仅继承已核验的几何参数。设备、授权批次、审批和回执都由本次操作独立取得。
         const previous = bridge.modelingScene || (bridge.previousModelId && await previousModel(run.session_id, user.id, bridge.previousModelId));
         if (bridge.previousModelId && !previous) stop('上次建模记录已不可用，请重新说明模型参数。');
-        const deviceId = chooseDevice(tools, recipe?.deviceId);
+        const still = bridge.modelingScene?.still;
+        const deviceId = chooseDevice(tools, recipe?.deviceId || (still && bridge.modelingScene.deviceId));
         const tool = tools.find(item => item.name === outputTool(output));
         const activationId = tool.input_schema.localActivations?.find(([id]) => id === deviceId)?.[1];
         if (!activationId || (recipe && recipe.activationId !== activationId)) stop('Blender 授权已变化，请重新发送要求并确认。');
@@ -226,10 +238,17 @@ async function runBlenderTurn(context, deps) {
                 ? previous.parameters : await extractParameters(context, deps, tools, scene, previous);
         }
         const input = operationInput(output, deviceId, recipe.parameters, scene);
+        let renderCaps;
+        if (still) {
+            const devices = tool.input_schema.renderDevices || [];
+            renderCaps = suitableDevices(devices, still, recipe.parameters).find(device => device.deviceId === deviceId)?.renderCaps;
+            if (!require('./modeling-3d').stillEnabled() || !renderCaps) stop('静帧能力或授权已变化，请刷新连接后重新提交。');
+            input.still = still;
+        }
         const adapterVersion = tool.input_schema.sceneDevices?.includes(deviceId) ? 2 : 1;
         const booleanVersion = tool.input_schema.booleanDevices?.includes(deviceId) ? 1 : undefined;
         if (!booleanVersion && (input.cutters || input.parts?.some(part => part.cutters))) stop('请升级完整桌面客户端并刷新 Blender 授权后使用布尔运算。');
-        try { normalizeBlenderTask(tool.name.slice(6), input, { adapterVersion, activationId, booleanVersion }); }
+        try { normalizeBlenderTask(tool.name.slice(6), input, { adapterVersion, activationId, booleanVersion, renderCaps }); }
         catch (_) { stop('参数不符合本机 Blender 的要求，请核对形状、尺寸和材质后重试。'); }
         await deps.setRunMetadata(run.id, { blenderRecipe: recipe });
         await deps.assertRunNotCancelled(run.id);
@@ -239,7 +258,7 @@ async function runBlenderTurn(context, deps) {
         }
         const record = await executeOperation(context, deps, tool, input, index + 1, transaction.id);
         if (!record) return;
-        const result = receiptFor(record, output);
+        const result = receiptFor(record, output, bridge.modelingScene);
         if (!result) stop('本机回执不完整，请核对本机结果，避免重复操作。');
         observations.push(record);
         if (output === 'inspect') scene = result;

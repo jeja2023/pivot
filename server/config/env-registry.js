@@ -8,6 +8,13 @@ const REGISTRY_END = '# <<< PIVOT_TYPED_CONFIG_REGISTRY <<<';
 const ROOT = path.resolve(__dirname, '../..');
 
 const ENV_CONFIG_REGISTRY = Object.freeze({
+    PIVOT_MODEL_COMPRESSION: { group: '三维建模', type: 'boolean', defaultValue: true, description: '允许内嵌 Draco 和 Meshopt 压缩 GLB 的离线校验和导入。' },
+    PIVOT_MODEL_QUALITY: { group: '三维建模', type: 'boolean', defaultValue: true, description: '启用轻量、标准、专业画质与模型声明的代理。显式实例不受画质开关影响。' },
+    PIVOT_MODEL_CEILING: { group: '三维建模', type: 'enum', defaultValue: 'standard', values: ['legacy', 'light', 'standard', 'professional'], description: 'GLB 安全上限档位，默认 standard（100 MiB、200 万面），独立于用户画质。' },
+    PIVOT_MODEL_ASSETS: { group: '三维建模', type: 'boolean', defaultValue: true, description: '允许按账号浏览、读取和使用已授权的资产版本及地形。' },
+    PIVOT_MODEL_RENDER_QUEUE: { group: '三维建模', type: 'boolean', defaultValue: false, description: '启用三维项目的独立 GPU 静帧队列，需部署渲染工作进程。' },
+    PIVOT_MODEL_RENDER_SLOTS: { group: '三维建模', type: 'integer', defaultValue: 2, min: 1, max: 32, description: '所有 GPU 工作进程共享的并发上限，每账号同时最多运行一项。' },
+    PIVOT_MODEL_LONG_RENDER: { group: '三维建模', type: 'boolean', defaultValue: true, description: '启用已授权本机 Blender 的异步静帧和配套工程，按实测能力开放至 4K，须逐次审批。' },
     PIVOT_PPT_MASTER_PAGE_CONCURRENCY: { group: 'PPT 制作', type: 'integer', defaultValue: 1, min: 1, max: 6, description: '单个任务同时精排的页数，自部署模型建议从单路开始。' },
     MODEL_AUXILIARY_TIMEOUT_MS: { group: '模型服务', type: 'integer', defaultValue: 120000, min: 1000, max: 600000, description: '辅助模型等待时间（毫秒），用于标题、意图判断、记忆抽取、动作审查、经验提取、向量生成和能力验证。' },
     PIVOT_AGENT_EMPTY_SEARCH_LIMIT: { group: '工具发现', type: 'integer', defaultValue: 4, min: 2, max: 12, description: '同一目标、目录和用户修订下累计空搜索次数上限；业务调用成功或用户修订后重置，达到上限暂停等待选择工具。' },

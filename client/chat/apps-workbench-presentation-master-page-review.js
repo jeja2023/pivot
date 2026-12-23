@@ -440,7 +440,8 @@
         if (!item || typeof item !== 'object') return '';
         if (item.visualPlan) return '规划全稿配色、背景和逐页构图';
         if (item.precisionPage) return `AI 精排第 ${item.precisionPage} 页`;
-        if (item.planPages && !item.inputKind) return `提交 ${item.planPages} 页制作清单`;
+        if (item.planPages && !item.inputKind) return item.planPageCount
+            ? `制作清单已登记 ${item.planPages}/${item.planPageCount} 页` : `提交 ${item.planPages} 页制作清单`;
         if (item.outcome === 'input_required') {
             const stages = { direction: '确认沟通方向', design: '确认最终页面与关键数据清单', template: '确认模板制作方案' };
             return item.inputKind === 'confirmation'
@@ -702,7 +703,7 @@
             const top = el('div', 'presentation-master-usage-item-head');
             const stepGroup = el('div', 'presentation-master-usage-step-group');
             stepGroup.appendChild(el('span', 'presentation-master-usage-step', `第 ${item.call || item.step} 次模型调用（步骤 ${item.step}）`));
-            const badge = OUTCOME_BADGES[item.outcome];
+            const badge = item.planPages && item.outcome === 'progressed' ? { text: '登记清单', tone: 'working' } : OUTCOME_BADGES[item.outcome];
             if (badge) stepGroup.appendChild(el('span', `presentation-master-task-badge ${badge.tone}`, badge.text));
             const timing = timingLabel(item);
             const timeEl = el('span', 'presentation-master-usage-time', timing.text);

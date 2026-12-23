@@ -14,6 +14,7 @@ const { isLocalWorkspaceConnectorTool, normalizeWorkspaceGrant, normalizeWorkspa
 const { isLocalDesktopControlTool, normalizeDesktopControlGrant, normalizeDesktopControlTask } = require('./local-desktop-control-tools');
 const { browserActions, requiresInteractiveGrant } = require('./local-interactive-tools');
 const { blenderDefinitions, blenderGrant, normalizeBlenderTask } = require('./local-blender-tools');
+const stillTasks = require('./blender-still-tasks');
 const projects = require('./workspace-project-bindings');
 const { verifyExecutionGrant } = require('./agent-execution-grant');
 const { consumeExecutionGrant } = require('./agent-execution-grant-ledger');
@@ -62,7 +63,8 @@ function normalizeConnectorGrants(value = {}) {
 }
 function connectorHeartbeatPayload({ nonce, deviceId, grants }) {
     const timed = grants?.local_workspace?.automaticAuthorization;
-    return `connector:${nonce}:${deviceId}` + (timed ? ':' + JSON.stringify(timed) : '');
+    const caps = grants?.local_blender?.renderCaps;
+    return `connector:${nonce}:${deviceId}` + (timed ? ':' + JSON.stringify(timed) : '') + (caps ? ':' + JSON.stringify(caps) : '');
 }
 function connectorClaimPayload({ nonce, deviceId, browserRuns }) {
     const base = 'connector-claim:' + nonce + ':' + deviceId;
@@ -73,7 +75,11 @@ function connectorClaimPayload({ nonce, deviceId, browserRuns }) {
     }
     return base + ':' + JSON.stringify(browserRuns);
 }
-function connectorResultPayload({ nonce, deviceId, taskId, claimToken }) { return `connector-result:${nonce}:${deviceId}:${taskId}:${claimToken}`; }
+function connectorResultPayload({ nonce, deviceId, taskId, claimToken, renderStage, result }) {
+    const suffix = result?.renderParameterDigest ? ':' + require('./agent-approval-grants').approvalInputHash(result)
+        : renderStage ? ':' + renderStage : '';
+    return `connector-result:${nonce}:${deviceId}:${taskId}:${claimToken}` + suffix;
+}
 
 async function heartbeatConnector(user, input = {}) {
     const tenant = await assertTenantContext(user);
@@ -347,7 +353,10 @@ async function createConnectorTask(toolName, input = {}, user, options = {}) {
     const now = getBeijingTimestamp();
     const ttlSeconds = ['local_browser', 'local_blender', 'local_workspace', 'local_desktop_control'].includes(grantType) ? LOCAL_BROWSER_TASK_TTL_SECONDS : CONNECTOR_TASK_TTL_SECONDS;
     const expiresAt = getBeijingTimestamp(new Date(Date.now() + ttlSeconds * 1000));
-    await execute(`
+    if (grantType === 'local_blender' && safeInput.still) {
+        await stillTasks.enqueue({ tenantId: tenant.tenantId, userId: user.id, deviceId, toolName, id, inputJson,
+            runId: safeInput.runId, digest: hash(inputJson), expiresAt, now }, safeInput, user);
+    } else await execute(`
         INSERT INTO agent_local_connector_tasks (id, tenant_id, user_id, device_id, grant_type, tool_name, input_json, input_digest, state, expires_at, created_at, updated_at)
         VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, ?, 'pending', ?, ?, ?)
     `, [id, tenant.tenantId, user.id, deviceId, grantType, String(toolName), inputJson, hash(inputJson), expiresAt, now, now]);
@@ -409,7 +418,8 @@ async function claimNextTask(user, input) {
     const token = crypto.randomBytes(32).toString('hex');
     // 本机浏览器可能需要用户在可见窗口完成登录；使用与任务同级的长租约，
     // 避免登录尚未完成时被 60 秒通用租约错误回收。
-    const leaseSeconds = ['local_browser', 'local_blender', 'local_workspace', 'local_desktop_control'].includes(candidate.grant_type) ? LOCAL_BROWSER_TASK_TTL_SECONDS : CONNECTOR_LEASE_SECONDS;
+    const leaseSeconds = candidate.grant_type === 'local_blender' && parseJson(candidate.input_json).still ? 45
+        : ['local_browser', 'local_blender', 'local_workspace', 'local_desktop_control'].includes(candidate.grant_type) ? LOCAL_BROWSER_TASK_TTL_SECONDS : CONNECTOR_LEASE_SECONDS;
     const lease = getBeijingTimestamp(new Date(Date.now() + leaseSeconds * 1000));
     const rows = await query(`
         UPDATE agent_local_connector_tasks
@@ -451,6 +461,7 @@ async function assertInteractiveCurrent(task, user, executor) {
         if (task.grant_type === 'local_blender' && run?.metadata?.chatBridge?.modelingScene) {
             await require('./modeling-3d').assertEnabled();
         }
+        if (task.grant_type === 'local_blender' && saved.still) stillTasks.assertCurrent(run, task, saved, metadata);
         if (!run || !['running', 'executing'].includes(run.status)) {
             throw connectorError('任务不在执行中，本机操作已停止。', 'LOCAL_CONNECTOR_RUN_STOPPED', 409);
         }
@@ -484,6 +495,9 @@ async function checkConnectorTask(user, taskId, input) {
         throw connectorError('执行租约已变化，请重新核对任务。', 'LOCAL_CONNECTOR_CLAIM_INVALID', 403);
     }
     await assertInteractiveCurrent(task, user);
+    if (task.grant_type === 'local_blender' && parseJson(task.input_json).still) {
+        await stillTasks.renew(task, hash(input.claimToken), input.renderStage);
+    }
 }
 
 async function completeConnectorTask(user, taskId, input = {}) {
@@ -491,11 +505,12 @@ async function completeConnectorTask(user, taskId, input = {}) {
     const deviceId = normalizeDeviceId(input.deviceId);
     const now = getBeijingTimestamp();
     if (input.success === false) {
+        const failure = await stillTasks.sanitizeStillFailure(taskId, tenant.tenantId, user.id, input.error);
         const updated = await execute(`
             UPDATE agent_local_connector_tasks SET state = 'failed', failure_code = ?, failure_reason = ?, claim_token_hash = NULL, lease_expires_at = NULL, updated_at = ?
             WHERE id = ? AND tenant_id = ? AND user_id = ? AND device_id = ? AND state = 'claimed' AND claim_token_hash = ?
               AND (grant_type NOT IN ('local_desktop_control', 'local_browser', 'local_blender', 'local_workspace') OR (lease_expires_at > ? AND expires_at > ?))
-        `, [String(input.error?.code || 'device_failed').slice(0, 80), String(input.error?.message || '桌面端执行失败。').slice(0, 2000), now, taskId, tenant.tenantId, user.id, deviceId, hash(input.claimToken || ''), now, now]);
+        `, [String(failure?.code || 'device_failed').slice(0, 80), String(failure?.message || '桌面端执行失败。').slice(0, 2000), now, taskId, tenant.tenantId, user.id, deviceId, hash(input.claimToken || ''), now, now]);
         if (updated !== 1) throw connectorError('连接器任务凭据无效或已被重新领取。', 'LOCAL_CONNECTOR_CLAIM_INVALID', 403);
         return { success: false };
     }
@@ -510,6 +525,9 @@ async function completeConnectorTask(user, taskId, input = {}) {
         }
         if (['local_browser', 'local_blender', 'local_desktop_control'].includes(task.grant_type)) await assertInteractiveCurrent(task, user, trx);
         let result = input.result ?? null;
+        if (task.grant_type === 'local_blender' && parseJson(task.input_json).still) {
+            result = stillTasks.receipt(task, parseJson(task.input_json), result);
+        }
         if (task.grant_type === 'local_workspace') {
             const current = await getConnectorGrant(user, deviceId, 'local_workspace', trx);
             if (!current) throw connectorError('工作区授权已撤销，请重新授权后检查。', 'LOCAL_CONNECTOR_GRANT_REQUIRED', 403);
@@ -545,7 +563,13 @@ async function waitForConnectorTask(taskId, user, timeoutMs = LOCAL_BROWSER_TASK
         if (task.state === 'completed') return parseJson(task.result_json, null);
         if (task.state === 'failed') throw connectorError(task.failure_reason || '桌面端执行失败。', task.failure_code || 'LOCAL_CONNECTOR_FAILED', 502);
         if (task.state === 'expired') throw connectorError('本机连接器任务已过期。', 'LOCAL_CONNECTOR_TIMEOUT', 504);
-        await new Promise(resolve => setTimeout(resolve, 250));
+        const still = task.grant_type === 'local_blender' && parseJson(task.input_json).still;
+        if (still && ((task.state === 'claimed' && new Date(task.lease_expires_at).getTime() <= Date.now())
+            || new Date(task.expires_at).getTime() <= Date.now())) {
+            await connectorRecovery.drain();
+            throw connectorError('本机静帧心跳超时，请核对本机文件。', 'LOCAL_CONNECTOR_EXECUTION_UNCERTAIN', 504);
+        }
+        await new Promise(resolve => setTimeout(resolve, still ? 1000 : 250));
     }
     throw connectorError('等待桌面连接器响应超时。', 'LOCAL_CONNECTOR_TIMEOUT', 504);
 }

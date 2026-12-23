@@ -28,6 +28,7 @@ const { listWorkspace } = require('./workspace-list');
 const { projectValidationDetails, projectErrorKeys } = require('./project-validation-diagnostics');
 const { checklistLimits } = require('./checklist-limits');
 const { batchGuidance, patchMissingBody } = require('./plan-batches');
+const { batchFailureSignature } = require('./plan-batch-range');
 const { imageReviewTurn } = require('./image-evidence');
 const production = require('./autonomous-production');
 const { createComponentAuthor, prepareAutonomousOutline } = require('./component-production');
@@ -163,7 +164,7 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
         } catch (failure) {
             const progress = progressFor(state);
             const designLimitReached = progress?.phase === 'design' && progress.calls >= progress.limit;
-            const diagnostic = { correctionKind: failure.correctionKind, bodyIssue: failure.bodyIssue, batchIssue: failure.batchIssue,
+            const diagnostic = { correctionKind: failure.correctionKind, bodyIssue: failure.bodyIssue, batchIssue: failure.batchIssue, batchRange: failure.batchRange,
                 citationPatchIgnored: failure.citationPatchIgnored, actionFieldIssues: failure.actionFieldIssues,
                 actionIndex: failure.actionIndex, actionType: failure.actionType, rejectedFields: failure.rejectedFields };
             const correctionReason = failure.correctionKind === 'action_fields' && failure.actionType === 'write'
@@ -248,7 +249,9 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
                 && issues.every(issue => previous.some(item => item.actionIndex === issue.actionIndex && item.actionType === issue.actionType
                     && issue.rejectedFields.every(field => item.rejectedFields.includes(field))));
             // 同一字段错误或完全相同的格式错误未见收敛时保持单次纠错避免原地循环；不同可修正问题及输出截断允许同轮最多纠正 3 次。
-            const failureSignature = `${failure.code || ''}|${failure.message || ''}`;
+            const failureSignature = failure.batchRange
+                ? batchFailureSignature(failure.batchRange, candidate.planPages)
+                : `${failure.code || ''}|${failure.message || ''}`;
             const repeatedSameFailure = Boolean(lastFailureSignature && failureSignature === lastFailureSignature
                 && failure.code !== 'PPT_MASTER_MODEL_TRUNCATED');
             const stuckFieldError = failure.correctionKind === 'action_fields' && Boolean(previous?.length) && !improved;
@@ -275,7 +278,7 @@ async function nextTurn(user, id, state, hooks, deps, inspection) {
             let message = formatRetries > 1
                 ? `模型操作格式或制作阶段不符，正在修正（第 ${formatRetries}/${MAX_FORMAT_RETRIES} 次）。`
                 : '模型操作格式或制作阶段不符，正在修正一次。';
-            if (failure.correctionKind || failure.pageCheck) message = failure.message;
+            if (failure.correctionKind || failure.pageCheck || failure.batchRange) message = failure.message;
             else if (state.pageRepair?.automatic) message = '修页操作未通过校验。请仅写回已选源页，复检、定稿和导出由宿主执行。';
             await hooks.checkpoint(state, { phase: 'authoring', message });
         }
@@ -457,7 +460,7 @@ async function drive(user, id, state, hooks, deps = {}) {
                 state.workflowProgress.finishBy = Math.max(finishBy, calls + 4);
             }
             const message = `已收集分批清单 ${turn.planBatch.pages.length}/${turn.planBatch.pageCount} 页，齐页后统一核对引文。`;
-            recordTurnDiagnostic(state, { outcome: 'progressed', planPages: turn.planBatch.pages.length });
+            recordTurnDiagnostic(state, { outcome: 'progressed', planPages: turn.planBatch.pages.length, planPageCount: turn.planBatch.pageCount });
             await hooks.checkpoint(state, { phase: 'authoring', message });
             continue;
         }

@@ -71,7 +71,9 @@
         if (item.pageRejected) return `第 ${item.precisionPage} 页${PAGE_ERROR_REASONS[item.errorCode] || '候选稿未通过'}，请在逐页检查中查看详情。`;
         const batchIssues = { range: '分批清单的起始页、批次大小或总页数不符', identity: '分批清单的项目或方案说明与前一批不一致',
             capacity: '分批清单累计条目超出整稿容量', stage: '当前阶段不能提交分批清单' };
-        if (Object.hasOwn(batchIssues, item.batchIssue)) return batchIssues[item.batchIssue] + (item.outcome === 'retry' ? '，已请求模型修正。' : '。');
+        if (Object.hasOwn(batchIssues, item.batchIssue)) {
+            return (item.fieldMessage || batchIssues[item.batchIssue] + '。') + (item.outcome === 'retry' ? '已请求模型修正。' : '');
+        }
         if (item.correctionKind === 'plan_body') return item.fieldMessage || '正文要点未通过校验。';
         if (item.correctionKind === 'action_fields') return item.fieldMessage || `同批第 ${item.actionIndex} 项制作动作含不支持的参数（${item.actionType}）。`;
         const project = (item.actions || []).find(entry => entry.projectIssues?.length);

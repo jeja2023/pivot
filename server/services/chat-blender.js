@@ -47,11 +47,12 @@ async function previousModel(sessionId, userId, expectedId) {
     if (!blenderRecipe?.parameters?.shape || taskVerification?.outcomeStatus !== 'verified'
         || taskVerification.semanticVerification?.verifier !== 'blender_receipts' || !taskVerification.semanticVerification.passed
         || !await turns.readTaskSource(run.id, userId)) return null;
-    return { id: run.id, output: chatBridge.blenderOutputs.at(-1), parameters: blenderRecipe.parameters };
+    const output = chatBridge.blenderOutputs.at(-1);
+    return { id: run.id, output: output === 'exr' ? 'png' : output, parameters: blenderRecipe.parameters };
 }
 
 function outputTool(output) {
-    const action = { blend: 'create', png: 'render', inspect: 'inspect', revise: 'revise' }[output] || 'export';
+    const action = { blend: 'create', png: 'render', exr: 'render', inspect: 'inspect', revise: 'revise' }[output] || 'export';
     return 'mcp.0.blender.' + action;
 }
 
@@ -74,12 +75,16 @@ async function resolveBlenderTurn(state, user, enabled) {
     if (state.modelingScene !== undefined) {
         try {
             await require('./modeling-3d').assertEnabled();
-            const { parameters, selected, output } = state.modelingScene;
-            require('./local-blender-tools').validateModelParameters(parameters);
+            const { parameters, selected, output, still, includeBlend, ...extra } = state.modelingScene;
+            if (Object.keys(extra).length) throw new Error();
+            require('./local-blender-tools').validateModelParameters(parameters, !still);
             if (!Number.isInteger(selected) || selected < 0 || selected > (parameters.parts?.length || 0)) throw new Error();
-            if (output !== undefined && (!['png', 'blend', 'glb', 'stl', 'obj'].includes(output)
-                || objective !== '三维建模 · 输出 ' + output.toUpperCase())) throw new Error();
-            workspace = { parameters, selected, output };
+            if (still !== undefined) {
+                if (!require('./modeling-3d').stillEnabled()) return clarify('本机静帧已关闭，请改用 PNG 预览或联系管理员。');
+                if (!['png', 'exr'].includes(output) || still.format !== output || typeof includeBlend !== 'boolean') throw new Error();
+            } else if (includeBlend !== undefined || output !== undefined && !['png', 'blend', 'glb', 'stl', 'obj'].includes(output)) throw new Error();
+            if (output !== undefined && objective !== '三维建模 · 输出 ' + output.toUpperCase() + (includeBlend ? ' + BLEND' : '')) throw new Error();
+            workspace = { parameters, selected, output, ...(still ? { still, includeBlend } : {}) };
         } catch (error) {
             return clarify(error.code === 'APP_DISABLED' ? '三维建模已关闭，请联系管理员。' : '场景或输出参数无效，请返回三维建模检查。');
         }
@@ -90,7 +95,8 @@ async function resolveBlenderTurn(state, user, enabled) {
     if (enabled && state.blenderMode && reuse && !previous) {
         return clarify('当前对话没有可复用的已完成模型，请先说明形状、尺寸和颜色。');
     }
-    const outputs = workspace?.output ? [workspace.output] : requestedOutputs(text, previous);
+    if (!workspace?.still && /\bexr\b|静帧|\b4k\b/i.test(text)) return clarify('请在三维建模工作台选择静帧档位，并核对当前机位后提交。');
+    const outputs = workspace?.output ? [workspace.output, ...(workspace.includeBlend ? ['blend'] : [])] : requestedOutputs(text, previous);
     if (outputs.includes('inspect') && outputs.some(output => !['inspect', 'revise'].includes(output))) {
         return clarify('现有场景仅支持检查和修改网格副本。渲染或导出会新建模型，请单独发送建模参数。');
     }
@@ -114,6 +120,12 @@ async function resolveBlenderTurn(state, user, enabled) {
     }
     if (!tools.every(name => catalog.some(tool => isBlenderTool(tool) && tool.name === name))) {
         return clarify('当前账号没有可用的对应 Blender 工具。请确认桌面端在线，在本机授权中心授权 Blender 并刷新工具。');
+    }
+    if (workspace?.still) {
+        const devices = catalog.find(tool => tool.name === outputTool(workspace.output)).input_schema?.renderDevices || [];
+        const candidates = require('./blender-still').suitableDevices(devices, workspace.still, workspace.parameters);
+        if (candidates.length !== 1 || devices.length !== 1) return clarify('静帧参数或设备能力不匹配，请只保留一台已授权的静帧设备在线，刷新连接后重新取景。');
+        workspace.deviceId = candidates[0].deviceId;
     }
     return { action: 'agent_run', application: 'blender', reasonCode: 'explicit_blender', objective, tools, outputs,
         ...(workspace && !outputs.includes('inspect') ? { workspace, reuseParameters: !!workspace.output || reuse }
@@ -144,6 +156,7 @@ async function createBlenderHandoff({ user, sessionId, userMessageId, visibleCon
         user, sessionId, chatAgent: true, title: 'Blender · ' + decision.objective, goal: 'Blender ' + decision.objective,
         modelId: modelCfg.id, dedupeKey: 'chat:' + sessionId + ':' + userMessageId,
         maxSteps, maxTokenBudget, retryLimit: 0, budgetConfig: { max_steps: maxSteps, max_tokens_total: maxTokenBudget },
+        ...(decision.workspace?.still ? { toolTimeoutMs: 600000 } : {}),
         toolPolicy: 'all', toolAllowlist: decision.tools, approvalPolicy: 'approve_all_mcp',
         networkPolicy: { enabled: false }, contextConfig: { mode: 'recent' },
         metadata: {

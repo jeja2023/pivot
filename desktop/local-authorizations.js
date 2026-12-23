@@ -329,7 +329,7 @@ function createLocalAuthorizationManager(options = {}) {
         assertLocalAuthorizationType(type);
         const now = new Date().toISOString();
         if (type === 'local_blender') {
-            return require('./local-blender').chooseBlender(showLocalAuthorizationDialog, confirmLocal);
+            return require('./local-blender').chooseBlender(showLocalAuthorizationDialog, confirmLocal, getUserDataPath());
         }
         if (type === 'local_browser') {
             return await chooseLocalBrowserAuthorization(chooseOptions, {
@@ -477,7 +477,7 @@ function createLocalAuthorizationManager(options = {}) {
                 }
             };
             await check();
-            const options = { toolName, input, grant, check, signal: combined, onOutput,
+            const options = { toolName, input, grant, check, signal: combined, onOutput, onStage: payload.onStage,
                 choose: async settings => {
                     await check();
                     const selected = await showLocalAuthorizationDialog(settings);
@@ -499,6 +499,7 @@ function createLocalAuthorizationManager(options = {}) {
                 try {
                     return await require('./local-blender').runBlender({ ...options, grant: { ...grant, adapterVersion: 2, booleanVersion: 1 }, signal, confirm: (message, detail) => confirmLocal(message, detail, signal), tempRoot: getUserDataPath() });
                 } catch (error) {
+                    if (input.still && Object.hasOwn(require('../server/services/blender-still').failures, error.code)) throw error;
                     if (!error.code && /^[\u4e00-\u9fff]/.test(error.message)) throw error;
                     throw new Error('Blender 操作未完成，请核对版本、授权和文件后重试。');
                 } finally { blenderController = null; }

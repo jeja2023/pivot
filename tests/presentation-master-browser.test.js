@@ -540,7 +540,9 @@ test('自主精排不依赖大纲编号展示精排、保底、重试及分批�
                 { page: 2, title: '后续计划', status: 'passed', renderMode: 'fallback', aiAttempts: 2, canRetry: true, fallbackReason: '源页不完整' }
             ],
             usageDiagnostics: [{ call: 1, step: 1, outcome: 'retry', batchIssue: 'range' },
-                { call: 2, step: 2, outcome: 'progressed', visualPlan: true }, { call: 3, step: 3, outcome: 'progressed', precisionPage: 1 }] };
+                { call: 2, step: 1, outcome: 'progressed', planPages: 4, planPageCount: 8 },
+                { call: 3, step: 2, outcome: 'retry', batchIssue: 'range', fieldMessage: '分批清单起始位置不符（收到 offset=5）。已登记 4/8 页，下一 offset=4。请从第 5 页继续，本批可提交 1 至 4 页。' },
+                { call: 4, step: 3, outcome: 'progressed', visualPlan: true }, { call: 5, step: 4, outcome: 'progressed', precisionPage: 1 }] };
         await page.route('**/master/tasks/fixture-task', route => route.fulfill({ json: { task } }));
         await page.locator('#presentation-master-start').click();
         const panel = page.locator('#presentation-master-status');
@@ -552,9 +554,16 @@ test('自主精排不依赖大纲编号展示精排、保底、重试及分批�
             await expect(panel.getByRole('button', { name: '重新 AI 精排第 2 页' })).toBeVisible();
             assert(await panel.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
         }
-        await panel.getByRole('button', { name: '查看每轮模型用量（共 3 轮）' }).click();
+        await panel.getByRole('button', { name: '查看每轮模型用量（共 5 轮）' }).click();
         const dialog = page.getByRole('dialog', { name: '每轮模型用量明细' });
         await expect(dialog).toContainText('分批清单的起始页、批次大小或总页数不符');
+        await expect(dialog).toContainText('制作清单已登记 4/8 页');
+        await expect(dialog).toContainText('收到 offset=5');
+        await expect(dialog).toContainText('下一 offset=4');
+        for (const width of [390, 1366]) {
+            await page.setViewportSize({ width, height: 768 });
+            assert(await dialog.evaluate(element => element.scrollWidth <= element.clientWidth + 1));
+        }
         await expect(dialog).toContainText('规划全稿配色');
         await expect(dialog).toContainText('AI 精排第 1 页');
     } finally { await context.close(); }
