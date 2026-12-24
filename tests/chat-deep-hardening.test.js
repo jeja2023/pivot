@@ -625,7 +625,9 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
             sampleMsg.className = 'message assistant';
             window.Pivot.legacy.PivotSafeHtml.setHtml(sampleMsg, '<div class="message-content"><div class="text-body">ok</div><div class="message-actions"><button type="button" class="action-btn btn-secondary">复制</button></div></div>');
             document.getElementById('message-container').appendChild(sampleMsg);
-            const actionsPosition = getComputedStyle(sampleMsg.querySelector('.message-actions')).position;
+            const actionsStyle = getComputedStyle(sampleMsg.querySelector('.message-actions'));
+            const actionsPosition = actionsStyle.position;
+            const actionsLeft = actionsStyle.left;
 
             // 用户消息编辑重发流程
             let deleted = false;
@@ -651,6 +653,7 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
                 retryRequest, editRequest: retriedArgs,
                 darkChartColorOk,
                 actionsPosition,
+                actionsLeft,
                 editorOpened,
                 deleted,
                 editedInputValue: document.getElementById('user-input').value
@@ -659,7 +662,8 @@ test('浏览器验证 Mermaid 防裁切与防误触发灯箱、移动端侧栏�
         assert.equal(uxHardening.switchedCritical, true);
         assert.equal(uxHardening.hasRetryAttachmentBtn, true);
         assert.equal(uxHardening.darkChartColorOk, true);
-        assert.equal(uxHardening.actionsPosition, 'static');
+        assert.equal(uxHardening.actionsPosition, 'relative');
+        assert.equal(uxHardening.actionsLeft, '0px');
         assert.equal(uxHardening.editorOpened, true);
         assert.equal(uxHardening.deleted, false);
         assert.deepEqual(uxHardening.retryRequest, { regenerate: true, regenerateMessageId: 77 });
