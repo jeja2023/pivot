@@ -1,15 +1,34 @@
 import * as THREE from 'three';
 import { scene, restoreGeometry } from './sandbox-model-construction.mjs';
 import { evaluate, primitive } from './sandbox-model-solids.mjs';
+import { finishes, surfacePixels } from './sandbox-model-surfaces.mjs';
 
 export const names = { cube: '长方体', cylinder: '圆柱体', sphere: '球体', rectangle: '矩形拉伸体', polygon: '多边形拉伸体' };
 export const defaultPart = () => ({ shape: 'cube', dimensions: [80, 48, 16], cutters: [{ operation: 'subtract', diameter: 24 }] });
 export const baseColor = [0.12, 0.42, 0.76];
 
-function mesh(spec, data) {
+function mesh(spec, data, surfaces) {
     const geometry = data ? restoreGeometry(data) : spec.cutters ? evaluate(spec) : primitive(spec);
-    const material = new THREE.MeshStandardMaterial({ color: new THREE.Color(...(spec.color || baseColor)),
-        metalness: spec.metallic ?? 0, roughness: spec.roughness ?? 0.45, side: THREE.DoubleSide });
+    const [, tint, metalness, roughness] = finishes[spec.surface] || ['', baseColor, 0, 0.45];
+    if (spec.surface && !surfaces.has(spec.surface)) {
+        const maps = {};
+        for (const [name, pixels] of Object.entries(surfacePixels(spec.surface))) {
+            const texture = new THREE.DataTexture(pixels, 256, 256);
+            if (name === 'map') texture.colorSpace = THREE.SRGBColorSpace;
+            texture.wrapS = texture.wrapT = THREE.RepeatWrapping;
+            texture.generateMipmaps = true;
+            texture.magFilter = THREE.LinearFilter;
+            texture.minFilter = THREE.LinearMipmapLinearFilter;
+            texture.needsUpdate = true;
+            maps[name] = texture;
+        }
+        // 绿色通道为粗糙度，蓝色通道固定为 1，保留构件金属度并与 GLB 共用同一张贴图。
+        maps.metalnessMap = maps.roughnessMap;
+        surfaces.set(spec.surface, maps);
+    }
+    const material = new THREE.MeshStandardMaterial({ color: new THREE.Color(...(spec.color || tint)),
+        metalness: spec.metallic ?? metalness, roughness: spec.roughness ?? roughness,
+        ...surfaces.get(spec.surface), side: THREE.DoubleSide });
     const rotation = new THREE.Euler(...(spec.rotation || [0, 0, 0]).map(THREE.MathUtils.degToRad), 'ZYX');
     let object;
     if (spec.type === 'Instance') {
@@ -35,6 +54,7 @@ export function buildScene(parameters, release, buffers, resources) {
     root.rotation.x = -Math.PI / 2;
     const parts = scene.visible(scene.validate(parameters));
     const groups = new Map();
+    const surfaces = new Map();
     const nodes = new Map(parameters.nodes.map(n => [n.id, n]));
     function parent(id) {
         if (!id) return root;
@@ -50,7 +70,7 @@ export function buildScene(parameters, release, buffers, resources) {
     }
     try {
         parts.forEach((spec, index) => {
-            const object = scene.external(spec) ? resources.get(spec.id) : mesh(spec, buffers?.get(spec.id));
+            const object = scene.external(spec) ? resources.get(spec.id) : mesh(spec, buffers?.get(spec.id), surfaces);
             if (scene.external(spec)) {
                 if (scene.resource(spec)) root.hasResources = true;
                 else root.hasSet = true;

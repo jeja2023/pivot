@@ -7,7 +7,12 @@
     const limits = Object.freeze({ nodes: 512, instances: 4096, depth: 16, operations: 32, edges: 48, bytes: 256 * 1024 });
     const common = ['id', 'type', 'name', 'parentId', 'visible'];
     const fields = policy.modelProperties(true);
-    const solid = ['shape', 'dimensions', 'location', 'rotation', 'color', 'roughness', 'metallic', 'cutters', 'points'];
+    const solid = ['shape', 'dimensions', 'location', 'rotation', 'color', 'roughness', 'metallic', 'cutters', 'points', 'surface'];
+    const surfaces = Object.freeze(['oak', 'walnut', 'marble', 'concrete', 'brass', 'steel', 'canvas', 'ceramic']);
+    const motions = Object.freeze(['auto', 'idle', 'nod', 'present', 'wave', 'walk', 'sit']);
+    const actorFields = Object.freeze(['emotion', 'speaking', 'motion', 'gaze', 'strength', 'cues', 'start', 'end']);
+    const lightingFields = Object.freeze(['environment', 'intensity', 'exposure', 'shadows']);
+    const bounded = (value, min, max) => Number.isFinite(value) && value >= min && value <= max;
     const owns = (value, key) => Object.prototype.hasOwnProperty.call(value, key);
     const identifier = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,80}$/.test(value);
     function check(valid, message = '场景字段或数值无效，请检查节点、尺寸和材质。') {
@@ -52,6 +57,7 @@
 
     function validateSolid(item) {
         const { shape, dimensions, cutters } = item;
+        if (owns(item, 'surface')) check(surfaces.includes(item.surface), '请从内置材质库选择表面材质。');
         for (const key of ['dimensions', 'location', 'rotation', 'color', 'roughness', 'metallic']) {
             if (owns(item, key) || key === 'dimensions') field(item[key], fields[key]);
         }
@@ -110,7 +116,32 @@
     const furniture = ['armchair', 'tea', 'settee', 'pendant', 'endtable'];
     const sets = [...cast, ...furniture, 'loft', 'hall', 'palace', 'house', 'pavilion', 'tower', 'guard', 'gate', 'office', 'atrium', 'oak', 'villa', 'deer'];
     const environments = ['modern_buildings_2', 'studio_small_09', 'shanghai_bund'];
+    const pieceNames = Object.freeze({
+        atrium: '现代接待大厅', hall: '宫殿内景', loft: '临江会客厅', armchair: '皮质扶手椅', tea: '圆茶几与绿植',
+        settee: '双人沙发', pendant: '玻璃吊灯', endtable: '边几与花器', host: '现代女主持', guest: '现代男嘉宾',
+        office: '写字楼', villa: '住宅', gate: '牌楼', tower: '古塔', pavilion: '凉亭', palace: '宫殿', house: '院落',
+        oak: '乔木', deer: '鹿', guard: '侍卫', architect: '女建筑师', director: '男主管', lady: '古装女子', envoy: '朝臣'
+    });
+    function validateActor(item) {
+        check(emotions.includes(item.emotion) && typeof item.speaking === 'boolean'
+            && (!owns(item, 'motion') || motions.includes(item.motion))
+            && (!owns(item, 'gaze') || ['auto', 'front', 'left', 'right'].includes(item.gaze))
+            && (!owns(item, 'strength') || bounded(item.strength, 0, 1))
+            && (!owns(item, 'start') || bounded(item.start, 0, 60))
+            && (!owns(item, 'end') || bounded(item.end, 0, 60))
+            && (item.start ?? 0) < (item.end ?? 60), '请检查动作、视线和表演起止时间。');
+        if (!owns(item, 'cues')) return;
+        check(Array.isArray(item.cues) && item.cues.length <= 1200, '口型轨道最多可记录 1200 个片段。');
+        let prior = 0;
+        for (const cue of item.cues) {
+            check(Array.isArray(cue) && cue.length === 4 && bounded(cue[0], prior, 60) && bounded(cue[1], 0, 60)
+                && cue[1] > cue[0] && ['A', 'O', 'M', 'F'].includes(cue[2]) && bounded(cue[3], 0, 1),
+            '口型片段需按时间排序且不能重叠，使用 A、O、M 或 F，强度为 0 至 1。');
+            prior = cue[1];
+        }
+    }
     function environmentMap(visible, sky) {
+        if (sky === 'night') return 'shanghai_bund';
         if (visible.some(n => n.model === 'loft')) return sky === 'day' ? 'modern_buildings_2' : 'shanghai_bund';
         return visible.some(n => ['office', 'villa'].includes(n.model)) ? 'modern_buildings_2' : 'studio_small_09';
     }
@@ -133,9 +164,9 @@
             const shared = [...common, 'location', 'rotation', 'scale'];
             if (piece(item)) {
                 const actor = cast.includes(item.model);
-                keys(item, [...shared, 'model', 'edition', ...(actor ? ['emotion', 'speaking'] : [])], ['type', 'id']);
-                check(sets.includes(item.model) && item.edition === 1 && (!actor ||
-                    emotions.includes(item.emotion) && typeof item.speaking === 'boolean'), '角色、表演或布景版本无效，请重新选择。');
+                keys(item, [...shared, 'model', 'edition', ...(actor ? actorFields : [])], ['type', 'id']);
+                check(sets.includes(item.model) && item.edition === 1, '角色、表演或布景版本无效，请重新选择。');
+                if (actor) validateActor(item);
             } else {
                 keys(item, [...shared, 'assetId', 'version', 'digest'], ['type', 'id']);
                 reference(item);
@@ -166,22 +197,30 @@
             field(camera.fov, policy.stillSchema.properties.camera.properties.fov);
             check(Math.hypot(...camera.position.map((v, k) => v - camera.target[k])) >= 0.001);
         }
-        keys(light, ['id', 'type', 'preset']);
+        keys(light, ['id', 'type', 'preset', ...lightingFields]);
+        check((!owns(light, 'environment') || environments.includes(light.environment) || light.environment === 'none')
+            && (!owns(light, 'intensity') || bounded(light.intensity, 0, 3))
+            && (!owns(light, 'exposure') || bounded(light.exposure, 0.25, 3))
+            && (!owns(light, 'shadows') || ['off', 'soft', 'sharp'].includes(light.shadows)), '请检查环境贴图、光照强度、曝光或阴影选项。');
         check(identifier(light.id) && light.type === 'Light' && camera?.id !== light.id);
         field(light.preset, policy.environment.lighting);
     }
     // 漫游关键帧沿用项目坐标，空路线表示按当前包围盒自动环绕。
     function validateTour(tour) {
         const fields = ['points', 'height', 'fps', 'seconds', 'sky'];
-        keys(tour, fields, fields);
+        keys(tour, [...fields, 'aperture'], fields);
+        if (owns(tour, 'aperture')) check(tour.aperture === 0 || bounded(tour.aperture, 1.4, 22), '光圈应为 1.4 至 22，设为 0 关闭景深。');
         check([720, 1080, 2160, 4320].includes(tour.height) && [24, 30].includes(tour.fps)
             && Number.isInteger(tour.seconds) && tour.seconds >= 1 && tour.seconds <= 60
-            && ['day', 'dusk', 'dawn'].includes(tour.sky), '请检查视频分辨率、帧率、光照和时长（1 至 60 秒）。');
+            && ['day', 'dusk', 'dawn', 'night'].includes(tour.sky), '请检查视频分辨率、帧率、光照和时长（1 至 60 秒）。');
         check(Array.isArray(tour.points) && tour.points.length !== 1 && tour.points.length <= 24,
             '请选择自动环绕，或记录 2 至 24 个漫游机位。');
         let moved = false;
         for (const point of tour.points) {
-            keys(point, ['position', 'target', 'fov']);
+            keys(point, ['position', 'target', 'fov', 'span', 'transition', 'focus']);
+            check((!owns(point, 'span') || bounded(point.span, 0.1, 60))
+                && (!owns(point, 'transition') || ['spline', 'linear', 'ease', 'cut'].includes(point.transition))
+                && (!owns(point, 'focus') || bounded(point.focus, 0.01, 1e6)), '请检查镜头时长权重、过渡和对焦距离。');
             vector(point.position, 3, 1e7);
             vector(point.target, 3, 1e6);
             field(point.fov, policy.stillSchema.properties.camera.properties.fov);
@@ -202,6 +241,7 @@
         let objects = 0, tools = 0, triangles = 0, vertices = 0, decoded = 0, resources = 0, terrains = 0;
         let images = 0, textures = 0, primitives = 0, encoded = 0;
         let studioBytes = 0, actors = 0;
+        const maps = new Set();
         for (const item of value.nodes) {
             const copies = validateNode(item);
             check(!byId.has(item.id) && item.id !== value.camera?.id && item.id !== value.light.id, '节点标识重复，请重新打开项目。');
@@ -231,6 +271,7 @@
                 encoded += measured?.encoded || 0;
                 continue;
             }
+            if (item.surface) maps.add(item.surface);
             const faces = measured?.triangles ?? ({ sphere: 2976, cylinder: 256, polygon: (item.points?.length || 0) * 4 - 4 }[item.shape] || 12);
             const size = measured?.vertices ?? (item.shape === 'cube' || item.shape === 'rectangle' ? 24 : faces * 3);
             triangles += copies * faces;
@@ -244,6 +285,9 @@
                 check(cur?.type === 'Group' && ++depth <= limits.depth, '父组无效、循环引用或嵌套超过 16 层，请检查分组。');
             }
         }
+        decoded += maps.size * 3 * 256 * 256 * 4;
+        images += maps.size * 3;
+        textures += maps.size * 3;
         check(images <= budget.images && textures <= budget.textures && primitives <= budget.primitives && encoded <= budget.decoded,
             '资产组合超出贴图、图元或文件预算，请减少引用。');
         const memory = decoded * 2 + triangles * 32 + encoded;
@@ -276,6 +320,7 @@
         for (const item of visible(value)) {
             check(!resource(item), '本机交接不读取受控资产，请使用服务器渲染或隐藏资产和地形。');
             check(!piece(item), '内置影视资产请在漫游视频中出片。');
+            check(!item.surface, '本机基础构件交接不包含纹理，请导出 GLB、使用服务器渲染或先改为纯色。');
             const copies = count(item);
             check(parts.length + copies <= policy.limits.objects && item.shape !== 'polygon' && !item.cutters?.some(t => t.shape),
                 '本机交接只支持最多 16 个基础构件和圆柱工具，请隐藏其他组或导出网格。');
@@ -294,7 +339,8 @@
     }
     const api = Object.freeze({ validate, validateTour, inspect, validateNode, resource, external, piece, cast: Object.freeze(cast),
         sets: Object.freeze(sets), environments: Object.freeze(environments), environmentMap, pieceBudget,
-        emotions: Object.freeze(emotions), reference, check, identifier, keys, create, toBlender, visible, count, offset, limits, solid });
+        surfaces, motions, actorFields, lightingFields, pieceNames, emotions: Object.freeze(emotions),
+        reference, check, identifier, keys, create, toBlender, visible, count, offset, limits, solid });
     if (node) module.exports = api;
     else if (scope.Pivot?.exposeModule) scope.Pivot.exposeModule('chat.modelScene', api);
     else scope.PivotModelScene = api;

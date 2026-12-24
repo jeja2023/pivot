@@ -1,4 +1,5 @@
 import { scene } from './sandbox-model-construction.mjs';
+import { showPerformance, readPerformance } from './sandbox-model-cinema.mjs';
 
 const el = id => document.getElementById(id);
 const draftId = () => 'draft_' + Array.from(crypto.getRandomValues(new Uint32Array(4))).join('_');
@@ -95,6 +96,7 @@ export function editor(numberField, readNumber, names) {
     shapes.addEventListener('change', () => { el('polygon-field').hidden = shapes.value !== 'polygon'; });
     function show(model, selected) {
         const item = model.nodes[selected];
+        showPerformance(item, model.light);
         const group = item?.type === 'Group';
         const resource = scene.external(item);
         groupHidden.forEach(child => { child.hidden = group || resource && !['location-group', 'rotation-group'].includes(child.id); });
@@ -155,7 +157,9 @@ export function editor(numberField, readNumber, names) {
                 step: kind.value === 'floors' ? readNumber('array-step') : [0, 1, 2].map(i => readNumber('array-step-' + i)) };
         }
         const nodes = model.nodes.map(n => n === before ? item : n);
-        return scene.validate({ ...model, unit: el('scene-unit').value, nodes, light: { ...model.light, preset: el('node-light').value } });
+        const light = { ...model.light, preset: el('node-light').value };
+        readPerformance(item, light, readNumber);
+        return scene.validate({ ...model, unit: el('scene-unit').value, nodes, light });
     }
     return { show, read };
 }

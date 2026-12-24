@@ -87,6 +87,7 @@
             const spec = movie || input.settings.still;
             const detail = '第 ' + input.revision + ' 版 · ' + spec.resolution + ' · ' + spec.samples + ' 次采样 · '
                 + spec.format.toUpperCase() + (high ? ' · 高模' : ' · 标准')
+                + (input.settings.frame != null ? ' · 已保存路线第 ' + (input.settings.frame + 1) + ' 帧' : '')
                 + (movie ? ' · ' + movie.seconds + ' 秒 · ' + movie.fps + ' 帧/秒，按已保存路线逐帧渲染，可能耗时较长' : '')
                 + '。服务器保存结果 24 小时。';
             if (await confirm('提交服务器 GPU 渲染？', detail, null, { confirmVariant: 'primary' }) && active() && !signal.aborted) {
@@ -126,6 +127,45 @@
             setTimeout(() => URL.revokeObjectURL(link.href), 30000);
         }
         return null;
+    }
+
+    // 子页只能提供固定尺寸的像素，PNG 容器和下载名由宿主生成，确认后再核对当前项目。
+    async function saveStill(data, projectId, active, signal, confirm) {
+        const { height, pixels, frame, revision } = data;
+        const width = height * 16 / 9;
+        if (!projectId || data.projectId !== projectId || ![1080, 2160].includes(height)
+            || !(pixels instanceof Uint8ClampedArray) || pixels.length !== width * height * 4
+            || !Number.isSafeInteger(frame) || frame < 0 || frame >= 1800 || !Number.isSafeInteger(revision) || revision < 1) {
+            throw new Error('静帧内容或版本无效，请重新渲染。');
+        }
+        const canvas = document.createElement('canvas');
+        canvas.width = width;
+        canvas.height = height;
+        let file;
+        try {
+            canvas.getContext('2d').putImageData(new globalThis.ImageData(pixels, width, height), 0, 0);
+            file = await new Promise(resolve => canvas.toBlob(resolve, 'image/png'));
+        } finally { canvas.width = canvas.height = 1; }
+        if (!file?.size || file.size > 64 * 1048576) throw new Error('图片编码失败或超过 64 MiB，请降低分辨率。');
+        if (!active() || signal.aborted || !await confirm('下载本机渲染的 PNG 静帧？',
+            '第 ' + revision + ' 版 · 第 ' + (frame + 1) + ' 帧 · ' + width + ' × ' + height + ' · '
+                + (file.size / 1048576).toFixed(2) + ' MiB。', null, { confirmVariant: 'primary' })) return false;
+        if (!active() || signal.aborted) return false;
+        const row = await api('apps.modelingProjects').access(active, 'open', { id: projectId }, signal);
+        const scene = api('chat.modelScene');
+        const value = row.versions[row.versions.length - 1]?.parameters;
+        const tour = value?.tour;
+        if (row.id !== projectId || revision !== row.revision || !value
+            || frame >= (tour ? tour.seconds * tour.fps : 144) || scene.visible(value).some(scene.resource)) {
+            throw new Error('项目版本或可见资产已变化，请重新打开项目后出片。');
+        }
+        if (!active() || signal.aborted) return false;
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(file);
+        link.download = 'Pivot-v' + revision + '-frame-' + (frame + 1) + '.png';
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+        return true;
     }
 
     function bind({ signal, active, post, owner, options }) {
@@ -356,6 +396,17 @@
         let preparingMovie = false;
         async function handle(data) {
             if (!active()) return;
+            if (data.action === 'still') {
+                if (preparingMovie || signal.aborted) return;
+                preparingMovie = true;
+                try {
+                    const current = () => active() && owner === window.Pivot.legacy.currentUser?.id;
+                    send('still', { approved: await saveStill(data, projectId, current, signal, confirm) });
+                } catch (error) {
+                    send('still', { error: /[\u3400-\u9fff]/.test(error.message) ? error.message : '静帧生成失败，请降低分辨率后重试。' });
+                } finally { preparingMovie = false; }
+                return;
+            }
             if (data.action === 'movie') {
                 if (preparingMovie || signal.aborted) return;
                 preparingMovie = true;
@@ -363,10 +414,11 @@
                     const current = () => active() && !signal.aborted && owner === window.Pivot.legacy.currentUser?.id;
                     const tour = api('chat.modelScene').validateTour(data.tour);
                     const { makeMovie } = await import('../common/modeling-tour-mp4.mjs');
-                    const movie = await makeMovie(tour, data.frames, current);
+                    if (data.dialogue != null && !(data.dialogue instanceof File)) throw new Error('请重新选择本机对白。');
+                    const movie = await makeMovie(tour, data.frames, current, data.dialogue);
                     if (!current()) return;
                     const detail = [tour.height * 16 / 9 + ' × ' + tour.height, tour.fps + ' 帧/秒', tour.seconds + ' 秒',
-                        (movie.size / 1048576).toFixed(1) + ' MiB', 'MP4（VP9，无声）'].join(' · ');
+                        (movie.size / 1048576).toFixed(1) + ' MiB', data.dialogue ? 'MP4（VP9，含所选 WAV 对白原声）' : 'MP4（VP9，无声）'].join(' · ');
                     const approved = await confirm('下载漫游视频？', detail, null, { confirmVariant: 'primary' });
                     if (!current()) return;
                     if (approved) {
@@ -397,10 +449,17 @@
                         if (!projectId || input.projectId !== projectId) throw new Error('请重新打开当前项目。');
                         const selected = modelId();
                         if (!selected) throw new Error('请在 AI 助手中选择视觉模型。');
-                        const ok = await confirm('将试拍画面和参考图发送给所选视觉模型？',
-                            '本次发送 ' + input.references.length + ' 张压缩参考图、3 张试拍帧及镜头和角色参数，使用模型额度。请确认有权使用这些图片。');
-                        if (!ok || !active() || combined.signal.aborted) throw new Error('已取消画面比对。');
+                        if (!Array.isArray(input.references) || input.references.length > 3 || input.frames?.length !== 3
+                            || input.originalFrames && input.originalFrames.length !== 3) throw new Error('请重新采集试拍画面。');
+                        const name = modelMetaById.get(selected)?.name || '所选视觉模型';
+                        const ok = await confirm('向“' + name + '”发送第 ' + (input.round || 1) + ' 轮试拍画面？',
+                            '本次发送第 ' + input.baseRevision + ' 版的 3 张试拍帧'
+                            + (input.originalFrames ? '、3 张优化前画面' : '')
+                            + (input.references.length ? '、' + input.references.length + ' 张压缩参考图' : '')
+                            + '及镜头、灯光和角色参数。会使用模型额度，不发送原声。每轮单独确认，建议不会自动保存。');
+                        if (!ok || !active() || combined.signal.aborted || modelId() !== selected) throw new Error('已取消画面比对。');
                         value = await request(root + '/review', combined.signal, { ...input, modelId: selected });
+                        if (combined.signal.aborted || !active() || modelId() !== selected) throw new Error('本轮模型或页面已变化，请重新检查。');
                     } else value = await resources(data, projectId, combined.signal, active, confirm);
                     send('resource', { ticket, value });
                 } catch (error) {
@@ -416,6 +475,7 @@
                     if (job?.sessionId && job.key) { operation = job; sessionId ||= job.sessionId; void follow(); }
                 } catch (_) { /* 无可恢复的运行 */ }
                 if (options.runId) await loadScene();
+                else if (options.draft) send('draft', { draft: options.draft });
                 else if (options.openProjectId) {
                     const row = await projects.access(active, 'open', { id: options.openProjectId }, signal);
                     send('project', { row, opening: true, autoTour: options.autoTourRevision === row.revision && row.revision === 1 });
@@ -467,6 +527,14 @@
                     projectId = row.id;
                     send('project', { row, sceneRevision: data.sceneRevision });
                 } else if (data.action === 'patch') {
+                    if (!projectId && options.draft && data.patch?.baseRevision === 0) {
+                        const row = await projects.access(active, 'save', { name: options.draft.name, initialPatch: data.patch }, signal);
+                        if (row.revision !== 1) throw new Error('项目已创建且有后续修改，请从列表打开最新版本。');
+                        projectId = row.id;
+                        send('patch', { revision: data.revision, created: row, autoTour: options.draft.movie,
+                            receipt: { patchId: data.patch.patchId, version: row.versions[0], revision: row.revision } });
+                        return;
+                    }
                     if (!projectId || projectId !== data.projectId) throw new Error('请重新打开当前项目。');
                     const receipt = await request(root + '/projects/' + encodeURIComponent(projectId) + '/patches', signal, data.patch);
                     if (!receipt.version || receipt.currentRevision !== receipt.revision) throw new Error('补丁已保存，项目又有新版本，请重新打开。');
@@ -476,9 +544,11 @@
                     assistant = new AbortController();
                     const combined = createCombinedAbortSignal([signal, assistant.signal]);
                     try {
-                        if (!projectId || data.projectId !== projectId) throw new Error('请先保存当前项目。');
+                        const creating = !projectId && options.draft && data.baseRevision === 0;
+                        if (!creating && (!projectId || data.projectId !== projectId)) throw new Error('请先保存当前项目。');
                         const value = await request(root + '/assistant', combined.signal, {
-                            projectId, baseRevision: data.baseRevision, selectedId: data.selectedId,
+                            ...(creating ? { create: true } : { projectId }), baseRevision: data.baseRevision, selectedId: data.selectedId,
+                            selectedIds: data.selectedIds, pendingPatch: data.pendingPatch,
                             instruction: data.instruction, history: data.history, modelId: modelId(), thinkingEffort: selectedThinkingEffort || undefined
                         });
                         if (!combined.signal.aborted) send('suggestion', { value, revision: data.revision });

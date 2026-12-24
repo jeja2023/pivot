@@ -1,12 +1,17 @@
 /* 三维场景编辑器只处理参数。原始网格及本机文件路径不通过消息传递。 */
+import { sceneTree, batchChange } from './sandbox-model-scene-tree.mjs';
+import { assistantPanel } from './sandbox-model-assistant.mjs';
 import { hitTest } from './sandbox-model-interaction.mjs';
 import { policy } from './sandbox-model-budget.mjs';
 import { stillPanel } from './sandbox-model-still.mjs';
 import { tourPanel } from './sandbox-model-tour.mjs';
 import { library } from './sandbox-model-library.mjs';
 import { prepareResources } from './sandbox-model-resources.mjs';
+import { readEnvironment } from './sandbox-model-environment.mjs';
+import { cinemaControls } from './sandbox-model-cinema.mjs';
+import { finishes } from './sandbox-model-surfaces.mjs';
 import { construct, scene } from './sandbox-model-construction.mjs';
-import { editor, appendNode, groupNode, nodeTitle, patchSummary, rememberCamera, restoreCamera } from './sandbox-model-scene-editor.mjs';
+import { editor, appendNode, groupNode, nodeTitle, rememberCamera, restoreCamera } from './sandbox-model-scene-editor.mjs';
 import * as THREE from 'three';
 import { names, buildScene, defaultPart, baseColor, transformScene } from './geometry.mjs';
 
@@ -79,10 +84,12 @@ function geometryFields(spec) {
     if (scene.external(spec)) return;
     el('shape').value = shapeNames[spec.shape];
     ['width', 'depth', 'height'].forEach((id, index) => { el(id).value = spec.dimensions[index]; });
-    el('color').value = '#' + new THREE.Color(...(spec.color || baseColor)).getHexString();
+    el('surface').value = spec.surface || '';
+    const [, tint, metal, rough] = finishes[spec.surface] || ['', baseColor, 0, 0.45];
+    el('color').value = '#' + new THREE.Color(...(spec.color || tint)).getHexString();
     syncColorHex(el('color').value);
-    el('roughness').value = spec.roughness ?? 0.45;
-    el('metallic').value = spec.metallic ?? 0;
+    el('roughness').value = spec.roughness ?? rough;
+    el('metallic').value = spec.metallic ?? metal;
     const first = spec.cutters?.[0];
     el('operation').value = first?.operation || 'none';
     el('cutter-kind').value = first?.shape || 'cylinder';
@@ -121,13 +128,13 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
     const compact = document.body.classList.contains('preview-only');
     const still = stillPanel(camera, controls);
     const nodeEditor = editor(numberField, readNumber, names);
-    let calculation, proposal;
-    const discard = () => { proposal = null; el('pending-patch').hidden = true; };
+    let calculation, assistant, draft;
+    let selection = [];
     el('cancel-build').onclick = () => calculation?.abort();
     el('cutter-kind').onchange = toolShape;
     window.addEventListener('pagehide', () => calculation?.abort(), { once: true });
     let model, group, selected = 0, revision = 0, project, dirty = false, busy = false, running = false;
-    let previous = [], next = [], history = [], pendingEdit = false, loading = document.body.dataset.loading === 'true';
+    let previous = [], next = [], pendingEdit = false, loading = document.body.dataset.loading === 'true';
     let importChanges = [], importIndex = 0;
     const importHistories = new Map();
     let importedDirty = false;
@@ -137,32 +144,91 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
     const action = (id, fn) => { el(id).onclick = attempt(fn); };
     const tour = tourPanel({ camera, controls, send, status, applyEdits,
         review: (input, signal) => panels.rpc('review', input, signal),
+        deliver: settings => panels.deliver(settings),
         suggest: async (value, version) => {
-            if (proposal) throw new Error('请先处理现有建模建议。');
+            if (assistant.proposal) throw new Error('请先处理现有建模建议。');
             await receive({ type: 'studio-suggestion', revision: version, value });
-            setAssistantOpen(true);
+            if (assistant.proposal) setAssistantOpen(true);
         },
         environment: async (signal, sky) => {
-            if (!group?.hasSet) return null;
-            return panels.rpc('lighting', { edition: 1, model: scene.environmentMap(scene.visible(model), sky) }, signal);
+            const map = model?.light.environment;
+            if (map === 'none' || !map && !group?.hasSet) return null;
+            return panels.rpc('lighting', { edition: 1, model: map || scene.environmentMap(scene.visible(model), sky) }, signal);
         },
-        current: () => ({ model, project, dirty: dirty || pendingEdit, proposal, source: movieSource().source, version: revision, restricted: !!group?.hasResources,
-            locked: !!calculation || busy || loading || movieSource().importing }),
+        current: () => ({ model, project, dirty: dirty || pendingEdit, proposal: assistant?.proposal, source: movieSource().source, version: revision,
+            queue: !el('queue-panel').hidden, restricted: !!group?.hasResources,
+            locked: !!calculation || busy || loading || !!assistant?.drawing || movieSource().importing }),
         applyTour: route => render({ ...model, tour: route }, selected)
     });
-    const panels = library({ send, action, camera, controls, status,
-        current: () => ({ model, project, dirty: dirty || pendingEdit, update }),
-        async append(spec) {
+    async function append(spec) {
+        await applyEdits();
+        const result = appendNode(model, selected, spec);
+        if (!model.nodes.length && scene.piece(spec)) result.unit = 'm';
+        await render(result, model.nodes.length);
+    }
+    cinemaControls({ action, append, readNumber, numberField, status, current: () => model?.nodes[selected] });
+    const panels = library({ send, action, camera, controls, status, append,
+        current: () => ({ model, project, dirty: dirty || pendingEdit || !!assistant?.proposal, routeChanged: tour.changed, update }) });
+    const snapshot = () => ({ model, selected, ids: selection.slice() });
+    const lockedScene = () => !!calculation || busy || loading || !!assistant?.drawing;
+    const tree = sceneTree({
+        action, numberField, readNumber, status, names,
+        async select(ids) {
+            if (lockedScene() || assistant.proposal?.originalShown) return;
             await applyEdits();
-            await render(appendNode(model, selected, spec), model.nodes.length);
+            const index = model.nodes.findIndex(n => n.id === ids[0]);
+            if (index >= 0) focus(index, ids);
+        },
+        async edit(command, value) {
+            if (lockedScene() || assistant.proposal) return;
+            const ids = selection.slice();
+            await applyEdits();
+            const result = batchChange(model, ids, command, value);
+            const index = command === 'group' ? result.nodes.length - 1 : command === 'delete' ? 0 : selected;
+            await render(result, index, 'edit', ['group', 'delete'].includes(command) ? [] : ids);
+            status('已更新所选 ' + ids.length + ' 个节点，可撤销或保存。');
         }
     });
-    const snapshot = () => ({ model, selected });
-    const clearConversation = () => { discard(); history = []; el('conversation').replaceChildren(); };
+    function saveProject() {
+        remote('save', { id: project?.id, revision: project?.revision,
+            parameters: model, name: project?.name || el('project-title').textContent, sceneRevision: revision });
+    }
+    assistant = assistantPanel({
+        action, update, remote, send, status, applyEdits, resize: syncInstructionHeight, save: saveProject,
+        open: () => setAssistantOpen(true), play: route => tour.preview(route),
+        choose() {
+            setInspectorOpen(true);
+            el('scene-panel').open = true;
+            el('tree-search').focus();
+        },
+        current: () => ({ ...snapshot(), project: project || draft, revision, dirty: dirty || pendingEdit,
+            locked: lockedScene() || movieSource().importing, restricted: !!group?.hasResources }),
+        capture: () => rememberCamera(model, camera, controls).camera,
+        async paint(parameters, ids, original) {
+            const index = Math.max(0, parameters.nodes.findIndex(n => n.id === ids[0]));
+            await render(parameters, index, 'preview', ids);
+            // 同一机位查看尺寸、材质差异，镜头修改则采用建议中的新机位。
+            if (original.model.nodes.length && JSON.stringify(parameters.camera) === JSON.stringify(original.model.camera)) {
+                restoreCamera(original.camera, camera, controls);
+                draw();
+            }
+        }
+    });
     function update() {
-        const locked = !!calculation || busy;
-        tour.update(locked || loading);
+        const pending = assistant.proposal;
+        const locked = lockedScene() || !!pending;
+        assistant.sync(lockedScene());
+        tree.sync(model, selection, lockedScene() || !!pending?.originalShown, !!pending);
         panels.update(locked);
+        tour.update(locked);
+        el('set-library').hidden = !model;
+        el('set-controls').disabled = locked;
+        if (pending || assistant.drawing) el('save').disabled = true;
+        else if (model && group && el('save').dataset.previewLocked) {
+            el('save').disabled = !!group.userData.empty || !!group.hasResources || !!group.hasSet;
+            delete el('save').dataset.previewLocked;
+        }
+        if (pending || assistant.drawing) el('save').dataset.previewLocked = 'true';
         el('undo').disabled = locked || (model ? !previous.length : importIndex === 0);
         el('redo').disabled = locked || (model ? !next.length : importIndex >= importChanges.length - 1);
         el('properties').disabled = locked || (!model && loading);
@@ -174,8 +240,6 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
         const noHandoff = !!group?.hasResources || !!group?.hasSet;
         el('blender').disabled = !model || !!group?.userData.empty || noHandoff || locked || running;
         el('blender-section').hidden = !model || group?.userData.empty && !model.nodes.length || noHandoff;
-        el('submit-ai').disabled = !model || locked || !!proposal;
-        el('apply-patch').disabled = el('discard-patch').disabled = locked;
         el('save-project').disabled = !model || locked;
         el('restore-revision').disabled = locked;
         el('to-chat').disabled = locked || noHandoff || (!model && !running);
@@ -183,9 +247,10 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
         el('open').disabled = el('file').disabled = loading || locked;
         el('cancel-build').hidden = !calculation;
     }
-    let outline;
+    const outlines = [];
     function clearOutline() {
-        if (outline) { outline.removeFromParent(); release(outline); outline = null; }
+        for (const outline of outlines) { outline.removeFromParent(); release(outline); }
+        outlines.length = 0;
     }
     function syncInspectorMode(mode) {
         if (el('empty-properties')) el('empty-properties').hidden = mode !== 'empty';
@@ -194,7 +259,9 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
         if (el('transform-section')) el('transform-section').hidden = mode !== 'parametric';
         if (el('blender-section')) el('blender-section').hidden = mode !== 'parametric';
     }
-    function focus(index) {
+    function focus(index, ids = []) {
+        const id = model.nodes[index]?.id;
+        selection = id ? [id, ...ids.filter(key => key !== id && model.nodes.some(n => n.id === key))] : [];
         if (!model.nodes.length) {
             selected = 0;
             pendingEdit = false;
@@ -217,54 +284,70 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
         parts.forEach((item, i) => partSelect.add(new Option(nodeTitle(item, i, names), String(i))));
         partSelect.value = String(index);
         clearOutline();
-        const target = group.getObjectByProperty('nodeId', part.id);
-        if (parts.length > 1 && !compact && target && group.parent) {
-            outline = new THREE.BoxHelper(target, new THREE.Color(getComputedStyle(document.body).getPropertyValue('--primary').trim()));
-            group.parent.parent.parent.add(outline);
+        if (parts.length > 1 && !compact && group.parent) {
+            for (const key of selection) {
+                const target = group.getObjectByProperty('nodeId', key);
+                if (!target) continue;
+                const outline = new THREE.BoxHelper(target, new THREE.Color(getComputedStyle(document.body).getPropertyValue('--primary').trim()));
+                group.parent.parent.parent.add(outline);
+                outlines.push(outline);
+            }
         }
         draw();
         update();
     }
-    async function render(parameters, index = 0, mode = 'edit') {
+    async function render(parameters, index = 0, mode = 'edit', ids = []) {
         if (calculation) throw new Error('请等待计算完成或取消计算。');
-        let buffers, resources;
-        if (parameters.nodes.some(n => n.cutters || scene.external(n))) {
+        let buffers, resources, hdr;
+        const map = parameters.light.environment;
+        const useMap = map && map !== 'none';
+        if (useMap || parameters.nodes.some(n => n.cutters || scene.external(n))) {
             calculation = new AbortController();
             update();
             status(parameters.nodes.some(n => n.cutters) ? '正在计算布尔工具…' : '正在核对受控资源…');
             try {
                 buffers = await construct(parameters, calculation.signal, (n, total) => status('布尔运算 ' + n + ' / ' + total));
+                if (useMap) {
+                    hdr = await readEnvironment(await panels.rpc('lighting', { edition: 1, model: map }, calculation.signal));
+                    if (calculation.signal.aborted) throw new Error('已取消环境加载。');
+                }
                 resources = await prepareResources(parameters, buffers, calculation.signal, panels.rpc, { camera, controls, draw, status, terrainChanged });
+            } catch (error) {
+                hdr?.dispose();
+                throw error;
             } finally {
                 calculation = null;
                 loading = false;
                 update();
             }
         }
-        const object = buildScene(parameters, release, buffers, resources);
+        let object;
         try {
+            object = buildScene(parameters, release, buffers, resources);
             const single = parameters.nodes.length === 1 && parameters.nodes[0].type === 'Primitive';
             show(object, object.userData.empty ? '空白画布' : single ? names[parameters.nodes[0].shape] : '组合模型');
-        } catch (error) { release(object); throw error; }
-        discard();
+        } catch (error) { release(object); hdr?.dispose(); throw error; }
         importedDirty = false;
         importHistories.clear();
-        light(parameters.light.preset);
+        light(parameters.light, hdr);
         el('lighting').value = parameters.light.preset;
         restoreCamera(parameters.camera, camera, controls);
         for (const resource of resources?.values() || []) resource.startTerrain?.();
-        if (mode === 'reset') { previous = []; next = []; clearConversation(); }
-        else if (mode === 'edit') {
-            if (model) previous = [...previous, snapshot()].slice(-50);
-            next = [];
+        if (mode !== 'preview') {
+            if (mode === 'reset') { previous = []; next = []; assistant.reset(); }
+            else if (mode === 'edit' || mode === 'commit') {
+                const before = mode === 'commit' ? assistant.proposal.original : snapshot();
+                if (before.model) previous = [...previous, { model: before.model, selected: before.selected, ids: before.ids }].slice(-50);
+                next = [];
+            }
+            tour.sync(parameters.tour, mode === 'reset' || mode === 'travel');
+            dirty = mode !== 'reset' && mode !== 'commit';
+            revision++;
         }
         model = parameters;
         group = object;
-        tour.sync(model.tour, mode === 'reset' || mode === 'travel');
-        dirty = mode !== 'reset';
-        revision++;
         loading = false;
-        focus(Math.max(0, Math.min(index, model.nodes.length - 1)));
+        focus(Math.max(0, Math.min(index, model.nodes.length - 1)), ids);
         if (object.userData.empty && model.nodes.length) status('没有可见构件，请在对象属性中显示节点或添加对象。');
     }
     function formPart() {
@@ -292,12 +375,13 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
             else delete part.color;
         }
         if (cutters.length) part.cutters = cutters;
+        if (el('surface').value) part.surface = el('surface').value;
         return part;
     }
     async function applyEdits(force = false) {
         if (calculation) throw new Error('请等待计算完成或取消计算。');
         if (!pendingEdit && !force) return;
-        if (model?.nodes[selected]) await render(nodeEditor.read(model, selected, formPart), selected);
+        if (model?.nodes[selected]) await render(nodeEditor.read(model, selected, formPart), selected, 'edit', selection);
     }
     async function travel(from, to, delta) {
         if (!model) {
@@ -311,7 +395,7 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
         } else if (from.length) {
             const current = snapshot();
             const target = from[from.length - 1];
-            await render(target.model, target.selected, 'travel');
+            await render(target.model, target.selected, 'travel', target.ids);
             from.pop();
             to.push(current);
         }
@@ -401,6 +485,7 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
         if (activeId) select.value = activeId;
     }
     function imported(payload = {}) {
+        draft = null;
         clearOutline();
         const wasParametric = !!model;
         model = group = null;
@@ -419,7 +504,8 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
         importChanges = current?.states || [initial];
         importIndex = current?.index ?? 0;
         importedDirty = true;
-        clearConversation();
+        selection = [];
+        assistant.reset();
         setProject(null);
         syncInspectorMode('imported');
         syncImportList(items, payload.activeId);
@@ -435,10 +521,7 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
     }
     action('save-project', async () => {
         await applyEdits();
-        discard();
-        if (!model) return;
-        remote('save', { id: project?.id, revision: project?.revision,
-            parameters: model, name: project?.name || el('project-title').textContent, sceneRevision: revision });
+        if (model && !assistant.proposal) saveProject();
     });
     el('part-select').onchange = attempt(async () => {
         // 提交先前的编辑会重建下拉选项，须提前记住用户刚选择的对象。
@@ -523,7 +606,6 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
     action('generate', () => applyEdits(true));
     el('properties').oninput = event => {
         if (event.target === el('part-select')) return;
-        discard();
         syncColorHex(el('color').value);
         pendingEdit = true;
         update();
@@ -538,7 +620,6 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
     };
     el('operation').onchange = () => { el('diameter-field').hidden = el('operation').value === 'none'; };
     action('add-cutter', () => {
-        discard();
         if (el('operation').value === 'none') { el('operation').value = 'subtract'; el('diameter-field').hidden = false; }
         else addTool({ operation: 'subtract', diameter: Math.min(readNumber('width'), readNumber('depth')) / 6 });
         pendingEdit = true;
@@ -562,7 +643,7 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
     let pointer;
     canvas.addEventListener('pointerdown', event => { pointer = [event.clientX, event.clientY]; });
     canvas.addEventListener('pointerup', event => {
-        if (calculation || busy || !pointer || Math.hypot(event.clientX - pointer[0], event.clientY - pointer[1]) > 4 || compact) return;
+        if (lockedScene() || assistant.proposal?.originalShown || !pointer || Math.hypot(event.clientX - pointer[0], event.clientY - pointer[1]) > 4 || compact) return;
         if (!group) {
             const info = selectImportedAt?.(event);
             if (info) {
@@ -577,42 +658,8 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
         let target = hit?.object;
         while (target && !target.nodeId) target = target.parent;
         const index = target ? model.nodes.findIndex(n => n.id === target.nodeId) : -1;
-        if (index >= 0) attempt(async () => { await applyEdits(); focus(index); })();
+        if (index >= 0) void tree.choose(target.nodeId, event.ctrlKey || event.metaKey || event.shiftKey);
     });
-    const addMessage = (role, content) => {
-        const item = document.createElement('p');
-        item.className = role;
-        const who = document.createElement('strong');
-        who.textContent = role === 'user' ? '我' : '助手';
-        item.append(who, document.createTextNode(content));
-        const log = el('conversation');
-        log.append(item);
-        if (log.childElementCount > 24) log.firstElementChild.remove();
-        log.scrollTop = log.scrollHeight;
-        history = [...history, { role, content }].slice(-6);
-    };
-    action('discard-patch', () => { discard(); update(); status('已放弃建议，原场景未变。'); });
-    action('apply-patch', () => {
-        if (!proposal || proposal.revision !== revision || dirty || pendingEdit) throw new Error('场景已变化，请重新发送要求。');
-        remote('patch', { patch: proposal.patch, revision, projectId: project.id });
-        status('正在校验并保存补丁…');
-    });
-    action('submit-ai', async () => {
-        const instruction = el('instruction').value.trim();
-        if (!instruction || !model || busy) return;
-        await applyEdits();
-        if (dirty || !project) throw new Error('请先保存手动改动，再基于该版本发送要求。');
-        remote('assistant', { instruction, revision, projectId: project.id, baseRevision: project.revision,
-            selectedId: model.nodes[selected]?.id ?? null,
-            history: history.map(item => ({ role: item.role, content: item.content.slice(0, 500) })) });
-        addMessage('user', instruction);
-        el('instruction').value = '';
-        syncInstructionHeight();
-        el('submit-ai').hidden = true;
-        el('stop-ai').hidden = false;
-        status('助手正在处理选中对象…');
-    });
-    el('instruction').oninput = syncInstructionHeight;
     let modelMeta = new Map();
     const thinkingOrder = ['off', 'low', 'high', 'xhigh'];
     const thinkingLabels = { off: '无', low: '低', high: '高', xhigh: '极高' };
@@ -702,6 +749,8 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
     const setInspectorOpen = open => {
         const drawer = el('inspector-drawer');
         const btn = el('toggle-inspector');
+        if (open && window.innerWidth <= 960) setAssistantOpen(false);
+        if (!open) tour.hideInspection();
         drawer.inert = !open;
         drawer.dataset.open = String(open);
         if (btn) btn.setAttribute('aria-pressed', String(Boolean(open)));
@@ -709,18 +758,19 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
     const setAssistantOpen = open => {
         const panel = el('assistant');
         const btn = el('toggle-ai');
+        if (open && window.innerWidth <= 960) setInspectorOpen(false);
         if (panel) panel.hidden = !open;
+        document.body.classList.toggle('assistant-open', open);
         if (btn) btn.setAttribute('aria-pressed', String(Boolean(open)));
         if (open) el('instruction')?.focus();
     };
     action('toggle-inspector', () => setInspectorOpen(el('inspector-drawer')?.dataset.open !== 'true'));
-    action('close-inspector', () => setInspectorOpen(false));
+    action('close-inspector', () => { setInspectorOpen(false); el('toggle-inspector').focus(); });
     action('toggle-ai', () => setAssistantOpen(Boolean(el('assistant')?.hidden)));
-    action('close-ai', () => setAssistantOpen(false));
-    el('instruction').onkeydown = event => {
-        if (event.key === 'Enter' && !event.isComposing && !event.shiftKey) { event.preventDefault(); el('submit-ai').click(); }
-    };
-    action('stop-ai', () => send('stop-ai'));
+    action('close-ai', () => { setAssistantOpen(false); el('toggle-ai').focus(); });
+    window.addEventListener('resize', () => {
+        if (window.innerWidth <= 960 && !el('assistant').hidden) setInspectorOpen(false);
+    });
     const handoff = () => model ? scene.toBlender(model, model.nodes[selected]?.id) : {};
     action('to-chat', async () => {
         if (model) await applyEdits();
@@ -742,18 +792,18 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
     });
     for (const id of ['approve', 'reject', 'cancel', 'refresh']) action(id, () => remote(id));
     const receive = async data => {
-        if (data.type === 'studio-movie') return tour.result(data);
+        if (data.type === 'studio-movie' || data.type === 'studio-still') return tour.result(data);
         panels.receive(data);
         if (data.type === 'studio-error') {
             loading = false;
-            status(data.message, true);
+            if (assistant.sending || assistant.proposal) assistant.failure(data.message);
+            else status(data.message, true);
             update();
         }
         if (data.type === 'studio-idle') {
             busy = false;
-            el('submit-ai').hidden = false;
-            el('stop-ai').hidden = true;
             update();
+            assistant.idle();
         }
         if (data.type === 'studio-connection') {
             still.connect(data);
@@ -776,7 +826,15 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
         if (data.type === 'studio-import-allowed') {
             el('file')?.click();
         }
+        if (data.type === 'studio-draft' && loading) {
+            draft = { name: data.draft.name, revision: 0 };
+            await render(scene.create(), 0, 'reset');
+            setProjectTitle(draft.name);
+            setAssistantOpen(true);
+            return assistant.receive({ revision, value: data.draft.reply, instruction: data.draft.instruction });
+        }
         if (data.type === 'studio-project') {
+            draft = null;
             const latest = data.row.versions[data.row.versions.length - 1];
             const changed = !data.opening && (data.sceneRevision !== revision || pendingEdit);
             if (data.opening) await render(latest.parameters, 0, 'reset');
@@ -785,15 +843,21 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
                 // 服务器签发的正式标识同时替换画布、撤销和重做栈的草稿引用。
                 const rekey = n => ({ ...n, id: map[n.id] || n.id, ...(n.parentId ? { parentId: map[n.parentId] || n.parentId } : {}) });
                 for (const entry of [...previous, ...next]) {
+                    entry.ids = entry.ids.map(id => map[id] || id);
                     entry.model = { ...entry.model, nodes: entry.model.nodes.map(rekey), light: rekey(entry.model.light),
                         camera: entry.model.camera && rekey(entry.model.camera) };
                 }
                 model = latest.parameters;
-                group.traverse(node => { if (map[node.nodeId]) node.nodeId = map[node.nodeId]; });
-                focus(selected);
+                group.traverse(node => {
+                    if (map[node.nodeId]) node.nodeId = map[node.nodeId];
+                    const actor = node.userData.role;
+                    if (actor && map[actor.id]) node.userData.role = { ...actor, id: map[actor.id] };
+                });
+                focus(selected, selection.map(id => map[id] || id));
             }
             dirty = changed;
             setProject(data.row);
+            assistant.saved(changed);
             if (data.opening && model?.tour) {
                 tour.show();
                 setInspectorOpen(true);
@@ -804,16 +868,21 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
         }
         if (data.type === 'studio-patch') {
             const result = data.receipt;
-            if (!proposal || result.patchId !== proposal.patch.patchId || result.revision !== project.revision + 1
+            const proposal = assistant.proposal;
+            if (!proposal || result.patchId !== proposal.patch.patchId || result.revision !== (project || draft)?.revision + 1
                 || data.revision !== revision || pendingEdit) return status('项目已变化，请重新打开并核对最新版本。', true);
             const parameters = result.version.parameters;
-            const index = parameters.nodes.findIndex(n => n.id === (result.selectedId || model.nodes[selected]?.id));
-            try { await render(parameters, Math.max(0, index)); }
-            catch { return status('补丁已保存，预览未完成。可重试同一补丁或重新打开项目。', true); }
+            const ids = selection.map(id => parameters.nodes[model.nodes.findIndex(n => n.id === id)]?.id).filter(Boolean);
+            const index = parameters.nodes.findIndex(n => n.id === (proposal.preview ? ids[0] : result.selectedId || model.nodes[selected]?.id));
+            try { await render(parameters, Math.max(0, index), 'commit', proposal.preview ? ids : []); }
+            catch { return assistant.failure('补丁已保存，预览未完成。可重试同一补丁或重新打开项目。'); }
             dirty = false;
-            setProject({ ...project, revision: result.revision, versions: [...project.versions, result.version].slice(-30) });
+            draft = null;
+            setProject(data.created || { ...project, revision: result.revision, versions: [...project.versions, result.version].slice(-30) });
             if (parameters.tour) tour.show();
-            status('补丁已保存为第 ' + result.revision + ' 版。撤销后保存可恢复。');
+            assistant.committed(result.revision);
+            update();
+            if (data.autoTour && parameters.tour) el('tour-export').click();
         }
         if (data.type === 'studio-scene') {
             if (!loading) return;
@@ -823,20 +892,7 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
             update();
             if (data.output && !compact) prepareOutput(data.output);
         }
-        if (data.type === 'studio-suggestion') {
-            if (data.revision !== revision || !model || pendingEdit) return status('场景已变化，未应用较早的建议。请按当前模型重试。', true);
-            const value = data.value;
-            addMessage('assistant', value.answer);
-            if (value.patch && project && value.patch.baseRevision === project.revision) {
-                proposal = { patch: value.patch, revision };
-                el('patch-summary').textContent = patchSummary(model, value.patch, names);
-                el('pending-patch').hidden = false;
-                el('apply-patch').textContent = '应用并保存（' + value.patch.operationCount + ' 步）';
-                update();
-                return status('建议待确认，应用后将在服务器保存新版本。');
-            }
-            status('已收到助手回复。');
-        }
+        if (data.type === 'studio-suggestion') return assistant.receive(data);
         if (data.type === 'studio-job') {
             const first = !running || data.approval && el('approve').hidden;
             running = !!data.busy;
@@ -868,9 +924,16 @@ export function startStudio({ show, release, status, readNumber, draw, canvas, c
     }
     function requestLeave(action) {
         tour.cancel();
-        send(action, { dirty: dirty || pendingEdit || importedDirty, imported: importedDirty });
+        send(action, { dirty: dirty || pendingEdit || importedDirty || !!assistant.proposal, imported: importedDirty });
     }
     send('ready');
-    return { imported, applyEdits, requestImport, activateImported, hasSavedCamera: () => !!model?.camera,
+    return { imported, applyEdits, requestImport, activateImported, hasSavedCamera: () => !!model?.camera || !!assistant.proposal,
+        previewing: () => !!assistant.proposal || assistant.drawing,
+        closePanel() {
+            if (!el('inspection-view').hidden) { el('inspection-back').click(); return true; }
+            if (!el('assistant').hidden) { el('close-ai').click(); return true; }
+            if (el('inspector-drawer').dataset.open === 'true') { el('close-inspector').click(); return true; }
+            return false;
+        },
         requestBack: () => requestLeave('back-projects') };
 }

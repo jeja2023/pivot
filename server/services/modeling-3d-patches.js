@@ -48,7 +48,7 @@ function validatePatch(patch) {
     try { return digest(patch); } catch { ensureScene(false); }
 }
 
-function applyPatch(source, patch) {
+function applyPatch(source, patch, { preview = false } = {}) {
     validatePatch(patch);
     const value = globalThis.structuredClone(scene.validate(source));
     const refs = new Map();
@@ -67,7 +67,9 @@ function applyPatch(source, patch) {
         value.nodes.push(item);
         selectedId = item.id;
     }
-    for (const step of patch.operations) {
+    const aliases = new Map();
+    for (const [index, step] of patch.operations.entries()) {
+        const start = value.nodes.length;
         switch (step.op) {
         case 'buildFilm':
             keys(step, ['op', 'plan'], ['plan']);
@@ -76,7 +78,7 @@ function applyPatch(source, patch) {
             break;
         case 'place':
             keys(step, ['op', 'node', 'ref'], ['node']);
-            keys(step.node, ['model', 'name', 'emotion', 'speaking', 'location', 'rotation', 'scale', 'parentId'], ['model']);
+            keys(step.node, ['model', 'name', ...scene.actorFields, 'location', 'rotation', 'scale', 'parentId'], ['model']);
             append({ type: 'SetPiece', id: randomUUID(), edition: 1, ...step.node }, step.ref);
             break;
         case 'buildWorld':
@@ -100,10 +102,10 @@ function applyPatch(source, patch) {
             const item = target(step.id);
             const changes = step.changes;
             keys(changes, ['name', 'visible', 'parentId', ...(scene.external(item) ? ['location', 'rotation', 'scale'] : scene.solid),
-                ...(scene.piece(item) && scene.cast.includes(item.model) ? ['emotion', 'speaking'] : [])]);
+                ...(scene.piece(item) && scene.cast.includes(item.model) ? scene.actorFields : [])]);
             ensureScene(Object.keys(changes).length);
             for (const [key, v] of Object.entries(changes)) {
-                if (v === null && ['parentId', 'cutters', 'points'].includes(key)) delete item[key];
+                if (v === null && ['parentId', 'cutters', 'points', 'surface', 'cues', 'start', 'end'].includes(key)) delete item[key];
                 else item[key] = key === 'parentId' ? target(v).id : v;
             }
             selectedId = item.id;
@@ -147,11 +149,31 @@ function applyPatch(source, patch) {
             }
             break;
         case 'setLight':
-            keys(step, ['op', 'preset'], ['preset']);
-            value.light.preset = step.preset;
+            keys(step, ['op', 'preset', ...scene.lightingFields]);
+            ensureScene(Object.keys(step).length > 1);
+            for (const key of ['preset', ...scene.lightingFields]) {
+                if (step[key] === null && key !== 'preset') delete value.light[key];
+                else if (owns(step, key)) value.light[key] = step[key];
+            }
             break;
         }
+        // 续编只能引用本批前序步骤实际创建的节点。预览使用稳定别名，正式提交仍签发新标识。
+        for (let i = start; i < value.nodes.length; i++) {
+            const id = value.nodes[i].id;
+            const alias = 'preview_' + index + '_' + (i - start);
+            ensureScene(!source.nodes.some(n => n.id === alias));
+            refs.set(alias, id);
+            aliases.set(id, alias);
+        }
         // 中间步骤同样校验，防止非法字段在后续删除时逃过检查并写入回执。
+        scene.validate(value);
+    }
+    if (preview) {
+        for (const n of value.nodes) {
+            if (aliases.has(n.id)) n.id = aliases.get(n.id);
+            if (aliases.has(n.parentId)) n.parentId = aliases.get(n.parentId);
+        }
+        selectedId = aliases.get(selectedId) || selectedId;
         scene.validate(value);
     }
     return { parameters: value, selectedId };

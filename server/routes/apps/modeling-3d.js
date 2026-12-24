@@ -72,7 +72,9 @@ function registerModelingRoutes(router, { authMiddleware, logAction }) {
     router.post(root + '/review', limit, mutation(logAction, async (req, res, signal) => {
         const result = await require('../../services/modeling-3d-review').review(req.user, req.body, signal);
         await studio.assertEnabled();
-        logAction(req, '三维试拍画面比对', '项目 ' + req.body.projectId + ' 第 ' + result.revision + ' 版');
+        logAction(req, '三维试拍画面比对', '项目 ' + req.body.projectId + ' 第 ' + result.revision + ' 版，第 ' + result.round
+            + ' 轮，参考图 ' + req.body.references.length + ' 张，发现 ' + result.findings.length + ' 项'
+            + (result.patch ? '，待确认补丁 ' + result.patch.patchId + '，共 ' + result.patch.operationCount + ' 步' : '，未生成修改'));
         res.json(result);
     }));
     router.post(root + '/assistant', limit, mutation(logAction, async (req, res, signal) => {

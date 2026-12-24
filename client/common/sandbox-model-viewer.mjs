@@ -213,6 +213,7 @@ function show(object, name) {
         if (byId('model-name')) byId('model-name').textContent = name;
         if (byId('stats')) byId('stats').textContent = '空白画布 · 0 个三角面';
         if (byId('save')) byId('save').disabled = true;
+        quality.fit(new THREE.Box3().setFromCenterAndSize(center, new THREE.Vector3(2, 0, 0)));
         if (byId('scale')) byId('scale').value = 1;
         if (byId('angle')) byId('angle').value = 0;
         draw();
@@ -280,6 +281,8 @@ async function replaceModel(file, signal) {
         itemGroup.position.copy(pivot);
         itemGroup.add(offset);
         if (!subject?.userData?.isImportedScene) {
+            quality.lighting();
+            scene.children.find(n => n.isHemisphereLight).intensity = 1.35;
             if (subject) {
                 scene.remove(subject);
                 release(subject);
@@ -341,7 +344,7 @@ async function replaceModel(file, signal) {
 }
 
 async function save(format) {
-    if (!subject || subject.userData.noMeshExport || byId('save').disabled) return;
+    if (!subject || subject.userData.noMeshExport || byId('save').disabled || studio.previewing()) return;
     const ticket = revision;
     const outputLimits = policy.budget(flags, format);
     if (subject.userData.triangles > outputLimits.triangles) {
@@ -466,6 +469,7 @@ document.addEventListener('keydown', event => {
     }
     if (event.key === 'Escape') {
         if (!byId('cancel-build').hidden) return byId('cancel-build').click();
+        if (studio?.closePanel()) return;
         if (!document.body.classList.contains('preview-only') && studio?.requestBack) studio.requestBack();
         else window.parent.postMessage({ type: 'pivot-model-close', token: location.hash.slice(1) }, '*');
     }
@@ -561,9 +565,11 @@ try {
             subject.userData.triangles = measure(subject, limits).faces;
             updateStats();
         },
-        light(preset) {
+        light(settings, hdr) {
+            quality.lighting(settings, hdr);
             const values = { studio: [1.9, 0.72, 0.55], soft: [1.25, 1.1, 0.65], contrast: [2.8, 0.2, 0.8] };
-            [keyLight.intensity, fillLight.intensity, rimLight.intensity] = values[preset];
+            [keyLight.intensity, fillLight.intensity, rimLight.intensity] = values[settings.preset];
+            scene.children.find(n => n.isHemisphereLight).intensity = 1.35 * (settings.intensity ?? 1);
             draw();
         },
         pivot: () => subject.position.clone(),

@@ -18,7 +18,7 @@
 <meta name="pivot-model" content='${JSON.stringify(modelFlags)}'>
 <link rel="stylesheet" href="/common/sandbox-assets/model/theme.css">
 <link rel="stylesheet" href="/common/sandbox-assets/model/viewer.css">
-</head><body class="${theme}${options.preview ? ' preview-only' : ''}" data-source="${options.runId ? 'chat' : 'local'}" data-loading="${options.runId || options.openProjectId ? 'true' : 'false'}">
+</head><body class="${theme}${options.preview ? ' preview-only' : ''}" data-source="${options.runId ? 'chat' : 'local'}" data-loading="${options.runId || options.openProjectId || options.draft ? 'true' : 'false'}">
 <header>
     <div class="header-group project-bar">
         <button type="button" class="btn-secondary" id="back-projects" title="返回项目列表">
@@ -106,76 +106,32 @@
                 <strong id="model-name">正在加载模型…</strong>
                 <span id="stats"></span>
             </div>
-            <div id="assistant" class="assistant-popover" role="dialog" aria-label="AI 建模助手" hidden>
-                <div class="assistant-head">
-                    <strong class="assistant-title">
-                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l1.9 5.8L20 11l-6.1 2.2L12 19l-1.9-5.8L4 11l6.1-2.2z"/></svg>
-                        <span>AI 建模助手</span>
-                    </strong>
-                    <div class="assistant-meta">
-                        <div class="app-model-combo" id="model-combo">
-                            <select id="model-select" class="form-input app-model-combo-select" aria-label="选择大模型" title="选择用于建模助手的大模型" disabled><option value="">正在加载模型…</option></select>
-                            <div class="thinking-chip-wrap" id="thinking-control" hidden>
-                                <button type="button" class="btn-secondary app-thinking-chip" id="thinking-chip" aria-haspopup="dialog" aria-expanded="false" aria-label="思考程度：高" title="点击调节思考程度">
-                                    <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 18h6M10 22h4M15 14c.2-1 .7-1.7 1.5-2.5A5 5 0 1 0 7.5 11.5C8.3 12.3 8.8 13 9 14"/></svg>
-                                    <span id="thinking-chip-text">高</span>
-                                </button>
-                                <div id="thinking-popover" class="thinking-popover" role="dialog" aria-label="调节思考程度" hidden>
-                                    <div class="thinking-popover-head">
-                                        <div class="thinking-popover-titles">
-                                            <strong id="thinking-popover-title">思考 · 高</strong>
-                                            <span id="thinking-popover-model" class="thinking-popover-model"></span>
-                                        </div>
-                                        <button type="button" class="btn-secondary thinking-reset-icon" id="thinking-reset" title="恢复模型默认档位" aria-label="恢复模型默认档位">
-                                            <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 12a9 9 0 1 0 3-6.7L3 8"/><path d="M3 3v5h5"/></svg>
-                                        </button>
-                                    </div>
-                                    <div id="thinking-slider" class="thinking-slider" role="radiogroup" aria-label="思考程度滑块">
-                                        <div class="thinking-track" aria-hidden="true"><div class="thinking-fill"></div></div>
-                                        <div class="thinking-stops">
-                                            <button type="button" class="btn-secondary thinking-stop" role="radio" data-thinking-effort="off" data-effort-index="0" aria-label="无思考"><span class="thinking-dot" aria-hidden="true"></span></button>
-                                            <button type="button" class="btn-secondary thinking-stop" role="radio" data-thinking-effort="low" data-effort-index="1" aria-label="低档思考"><span class="thinking-dot" aria-hidden="true"></span></button>
-                                            <button type="button" class="btn-secondary thinking-stop" role="radio" data-thinking-effort="high" data-effort-index="2" aria-label="高档思考"><span class="thinking-dot" aria-hidden="true"></span></button>
-                                            <button type="button" class="btn-secondary thinking-stop" role="radio" data-thinking-effort="xhigh" data-effort-index="3" aria-label="极高档思考"><span class="thinking-dot" aria-hidden="true"></span></button>
-                                        </div>
-                                        <span class="thinking-thumb" aria-hidden="true"></span>
-                                    </div>
-                                    <div class="thinking-scale" aria-hidden="true">
-                                        <span data-effort-scale="off">无</span>
-                                        <span data-effort-scale="low">低</span>
-                                        <span data-effort-scale="high">高</span>
-                                        <span data-effort-scale="xhigh">极高</span>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                        <button type="button" class="btn-secondary btn-xs" id="close-ai" title="收起 AI 助手">收起</button>
-                    </div>
+            <button id="preview-badge" type="button" class="btn-secondary" hidden>建议预览 · 未保存</button>
+            <section id="inspection-view" aria-label="试拍画面" hidden>
+                <div class="inspection-tools">
+                    <strong id="inspection-caption" aria-live="polite"></strong>
+                    <button type="button" class="btn-secondary" id="inspection-before" hidden>查看原版</button>
+                    <button type="button" class="btn-secondary" id="inspection-back">返回编辑</button>
                 </div>
-                <div id="conversation" role="log" aria-live="polite"></div>
-                <div id="pending-patch" hidden>
-                    <span id="patch-summary" class="field-hint" role="status"></span>
-                    <button type="button" class="btn-primary" id="apply-patch">应用并保存</button>
-                    <button type="button" class="btn-secondary" id="discard-patch">放弃建议</button>
+                <img id="inspection-image" alt="当前试拍帧">
+                <div class="inspection-tools" id="inspection-positions">
+                    <button class="btn-secondary" type="button" data-shot="0">首帧</button>
+                    <button class="btn-secondary" type="button" data-shot="1">中帧</button>
+                    <button class="btn-secondary" type="button" data-shot="2">尾帧</button>
+                    <button class="btn-secondary" type="button" id="inspection-zoom">放大</button>
                 </div>
-                <div id="ask">
-                    <textarea id="instruction" class="form-input" rows="2" maxlength="2000" aria-label="建模要求" placeholder="描述新模型，或修改选中对象"></textarea>
-                    <button class="btn-primary" id="submit-ai" type="button">
-                        <svg class="ui-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m22 2-7 20-4-9-9-4Z"/><path d="M22 2 11 13"/></svg>
-                        <span>发送</span>
-                    </button>
-                    <button class="btn-danger-outline" id="stop-ai" type="button" hidden>停止</button>
-                </div>
-                <p class="assistant-hint" id="assistant-hint">先保存手动改动。发送时附上所选节点和场景摘要，确认应用后保存新版本。Enter 发送，Shift+Enter 换行。</p>
-            </div>
+            </section>
         </div>
     </section>
+    ${scope.Pivot.moduleApi('apps.modelingPanels').assistant}
     <aside id="inspector-drawer" class="inspector" inert aria-label="对象属性" data-open="false">
         <div class="inspector-head">
             <strong>对象属性</strong>
             <button type="button" class="btn-secondary btn-xs" id="close-inspector" title="收起对象属性">收起</button>
         </div>
         <div class="settings">
+            ${scope.Pivot.moduleApi('apps.modelingPanels').sceneTree}
+            ${scope.Pivot.moduleApi('apps.modelingPanels').collection}
             <details id="tour-panel" class="panel-section blender-details">
                 <summary>漫游视频 · MP4</summary>
                 <fieldset id="tour-settings" class="blender-inner">
@@ -198,20 +154,20 @@
                     <div class="pair">
                         <label>时长（秒）<input id="tour-seconds" class="form-input" type="number" min="1" max="60" value="12"></label>
                         <label>天空<select class="form-input" id="tour-sky"><option value="day">晴日</option>
-                            <option value="dawn">清晨</option><option value="dusk">日落</option></select></label>
+                            <option value="dawn">清晨</option><option value="dusk">日落</option><option value="night">夜景</option></select></label>
                     </div>
+                    ${scope.Pivot.moduleApi('apps.modelingPanels').shots}
                     <p class="field-hint" id="tour-info"></p>
                     <div class="pair">
                         <button type="button" id="tour-preview" class="btn-secondary">预览漫游</button>
                         <button type="button" id="tour-export" class="btn-primary">导出 MP4</button>
                     </div>
                     <button type="button" id="tour-keep" class="btn-secondary">将路线应用到项目</button>
-                    <label>画质参考（1 至 3 张）<input type="file" id="film-references" class="form-input" accept="image/jpeg,image/png" multiple></label>
-                    <button type="button" class="btn-secondary" id="film-compare">AI 对照参考图检查试拍</button>
-                    <p class="field-hint" id="film-feedback" role="status" hidden></p>
                     <p class="field-hint">先旋转、平移或缩放画布，再记录下一个机位。应用路线后点「保存」保留。视频由本浏览器逐帧生成，请勿关闭页面。</p>
                 </fieldset>
             </details>
+            ${scope.Pivot.moduleApi('apps.modelingPanels').inspection}
+            ${scope.Pivot.moduleApi('apps.modelingPanels').delivery}
             <details id="asset-panel" class="panel-section blender-details" hidden>
                 <summary>资产库与地形</summary>
                 <fieldset class="blender-inner" id="asset-controls">
@@ -308,7 +264,8 @@
                                 <option value="neutral">平静</option><option value="happy">微笑</option>
                                 <option value="thinking">沉思</option><option value="angry">愤怒</option><option value="sad">悲伤</option>
                             </select></label>
-                            <label class="inline-check"><input id="actor-speaking" type="checkbox">无声说话示意</label>
+                            <label class="inline-check"><input id="actor-speaking" type="checkbox">启用说话口型</label>
+                            ${scope.Pivot.moduleApi('apps.modelingPanels').performance}
                         </div>
                         <p class="field-hint" id="resource-label"></p>
                         <label>整体缩放<input class="form-input" id="resource-scale" type="number" min="0.001" max="1000" step="any" value="1"></label>
@@ -319,6 +276,7 @@
                         <button type="button" id="capture-camera" class="btn-secondary">记住机位</button>
                         <button type="button" id="clear-camera" class="btn-secondary">自动取景</button>
                     </div>
+                    ${scope.Pivot.moduleApi('apps.modelingPanels').lighting}
                 </div>
                 <label class="inline-field">
                     <span>形状</span>
@@ -346,6 +304,7 @@
                 </div>
                 <div class="field-group material-group">
                     <span class="group-label">外观材质</span>
+                    <label class="inline-field">表面纹理<select class="form-input" id="surface"><option value="">纯色</option></select></label>
                     <div class="material-grid">
                         <label>
                             <span>颜色</span>
@@ -494,6 +453,10 @@
             <button id="tour-stop" type="button" class="btn-secondary">停止</button>
         </div>
         <div class="workspace-modal-body"><div id="tour-display"></div>
+            <div class="pair" id="inspection-nav" hidden>
+                <button class="btn-secondary" id="inspection-prev" type="button">上一帧</button>
+                <button class="btn-secondary" id="inspection-next" type="button">下一帧</button>
+            </div>
             <progress id="tour-meter" aria-label="漫游进度" value="0" max="1"></progress>
         </div>
     </div>
@@ -824,7 +787,7 @@
         }
         content.classList.remove('hidden');
         back?.classList.remove('hidden');
-        api.setAppsTitle('三维建模', '项目永久保存在服务端（按账号隔离）。使用助手或 Blender 时仅提交文字与场景参数。');
+        api.setAppsTitle('三维建模', '项目按账号保存在服务端。本机检查不发送画面，AI 检查每轮确认后发送试拍帧和所选参考图。');
         api.setStoredAppsActiveApp('modeling-3d');
         if (source.runId) enterStudio(source);
         else showProjects();
@@ -851,7 +814,7 @@
         document.addEventListener('pivot:app-shown', close, { signal });
         scope.addEventListener('pagehide', close, { signal });
         try {
-            await Promise.all(['/common/sandbox-model-scene.js', '/chat/modeling-3d-bridge.js'].map(path => scope.Pivot.loadScriptOnce(path)));
+            await Promise.all(['/common/sandbox-model-scene.js', '/chat/modeling-3d-bridge.js', '/chat/modeling-3d-panels.js'].map(path => scope.Pivot.loadScriptOnce(path)));
             if (!active()) return close();
             const data = await scope.Pivot.moduleApi('apps.modelingBridge').request('/apps/modeling-3d/scenes/' + encodeURIComponent(options.runId), signal);
             if (!active() || data.sessionId !== options.sessionId) return close();

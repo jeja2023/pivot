@@ -4,10 +4,11 @@ import hashlib
 import json
 import math
 import runpy
+import struct
 from pathlib import Path
 
 import bpy
-from mathutils import Euler, Matrix, Vector
+from mathutils import Euler, Matrix, Vector, kdtree
 
 base = Path(__file__).resolve().parent
 shared = runpy.run_path(str(base / "common.py"))
@@ -61,11 +62,51 @@ def geometry(item):
         indices.fromfile(data, item["indices"])
     mesh = bpy.data.meshes.new("Pivot")
     mesh.from_pydata(list(zip(*[iter(pos)] * 3)), [], list(zip(*[iter(indices)] * 3)))
-    mesh.materials.append(shared["make_material"](item))
+    material = shared["make_material"](item)
+    mesh.materials.append(material)
+    if item.get("surface"):
+        coordinates = array.array("f")
+        with (base / (str(item["file"]) + ".mesh")).open("rb") as data:
+            data.seek(4 * (item["positions"] + item["indices"]))
+            coordinates.fromfile(data, 2 * len(mesh.vertices))
+        layer = mesh.uv_layers.new(name="UVMap")
+        for loop in mesh.loops:
+            offset = loop.vertex_index * 2
+            layer.data[loop.index].uv = (coordinates[offset], 1 - coordinates[offset+1])
+        surface_maps(material, item)
     if item.get("smooth"):
         mesh.polygons.foreach_set("use_smooth", [True] * len(mesh.polygons))
     mesh.update()
     return mesh
+
+
+def surface_maps(material, item):
+    tree = material.node_tree
+    shader = next(n for n in tree.nodes if n.type == "BSDF_PRINCIPLED")
+    for key in ("map", "normalMap", "roughnessMap"):
+        image = tree.nodes.new("ShaderNodeTexImage")
+        image.image = bpy.data.images.load(str(base / (item["surface"] + "-" + key + ".png")), check_existing=True)
+        if key != "map":
+            image.image.colorspace_settings.name = "Non-Color"
+        if key == "normalMap":
+            normal = tree.nodes.new("ShaderNodeNormalMap")
+            tree.links.new(image.outputs["Color"], normal.inputs["Color"])
+            tree.links.new(normal.outputs[0], shader.inputs["Normal"])
+        elif key == "roughnessMap":
+            split = tree.nodes.new("ShaderNodeSeparateColor")
+            tree.links.new(image.outputs["Color"], split.inputs[0])
+            mul = tree.nodes.new("ShaderNodeMath")
+            mul.operation = "MULTIPLY"
+            mul.inputs[1].default_value = item["roughness"]
+            tree.links.new(split.outputs[1], mul.inputs[0])
+            tree.links.new(mul.outputs[0], shader.inputs["Roughness"])
+        else:
+            tint = tree.nodes.new("ShaderNodeMixRGB")
+            tint.blend_type = "MULTIPLY"
+            tint.inputs[0].default_value = 1
+            tint.inputs[1].default_value = (*item["color"], 1)
+            tree.links.new(image.outputs["Color"], tint.inputs[2])
+            tree.links.new(tint.outputs[0], shader.inputs["Base Color"])
 
 
 def proxy(item):
@@ -104,6 +145,8 @@ def proxy(item):
     result = []
     for obj in meshes:
         mesh = obj.data.copy()
+        mesh["part"] = obj.name
+        mesh["origin"] = list(obj.matrix_world.translation)
         mesh.transform(obj.matrix_world, shape_keys=True)
         result.append(mesh)
     for obj in added:
@@ -111,21 +154,79 @@ def proxy(item):
     return result
 
 
-def performance(obj, item, t):
-    shapes = obj.data.shape_keys
-    if not shapes:
-        return
-    stress = max(0, math.sin(3.55*t + .55) + .25) if item.get("speaking") else 0
-    jaw = (.55 - .45*math.cos(t*21))*stress
-    pulse = abs((t + 1.46) % 3.45 - 1.725)
-    values = {"Eyes_Closed_Max": max(0, min(1, (0.109-pulse)/.095)),
-              "Eyes_Squint": .055 + .05*math.sin(t*2),
-              "Jaw_Lower": jaw*.27, "aa_02": jaw*.53, "ow_08": max(0, math.sin(t*9.8))*.32*stress,
-              "p_b_m_21": max(0, math.cos(t*21))*.2*stress, "f_v_18": max(0, math.sin(t*14))*.11*stress}
-    values[item["emotion"].capitalize()] = .42 + .16*math.sin(t*1.7)
-    for name, weight in values.items():
-        if name in shapes.key_blocks:
-            shapes.key_blocks[name].value = weight
+# 角色和摄影机共用浏览器生成的逐帧数据。骨骼以对象局部空间绑定，角色整体变换只应用一次。
+axis = Matrix.Rotation(math.pi/2, 4, 'X')
+
+
+def basis(angles):
+    return axis @ Euler(angles, 'ZYX').to_matrix().to_4x4() @ axis.inverted()
+
+
+def skeleton(item, body):
+    rig = bpy.data.objects.new("PivotRig", bpy.data.armatures.new("PivotRig"))
+    bpy.context.scene.collection.objects.link(rig)
+    rig.matrix_world = transform(item, item["locations"][0])
+    bpy.context.view_layer.objects.active = rig
+    bpy.ops.object.mode_set(mode="EDIT")
+    joints = request["joints"]
+    try:
+        for name, parent, x, y, z in joints:
+            bone = rig.data.edit_bones.new(name)
+            bone.head = (x, -z, y)
+            bone.tail = (x, .08-z, y)
+            if parent >= 0:
+                bone.parent = rig.data.edit_bones[joints[parent][0]]
+    finally:
+        bpy.ops.object.mode_set(mode="OBJECT")
+    groups = [body.vertex_groups.new(name=j[0]) for j in joints]
+    raw = (base / (str(item["file"]) + ".skin")).read_bytes()
+    rows = list(struct.iter_unpack("<11f", raw))
+    index = kdtree.KDTree(len(rows))
+    for i, row in enumerate(rows):
+        index.insert(row[:3], i)
+    index.balance()
+    for vertex in body.data.vertices:
+        _, i, distance = index.find(vertex.co)
+        if distance > .0001:
+            raise ValueError("人物蒙皮与当前素材不匹配。")
+        row = rows[i]
+        for k in range(3, 11, 2):
+            if row[k+1] > 0:
+                groups[int(row[k])].add([vertex.index], row[k+1], 'REPLACE')
+    modifier = body.modifiers.new("PivotRig", 'ARMATURE')
+    modifier.object = rig
+    return rig
+
+
+def performance(actor, frame):
+    item, rig, body, parts = actor
+    pose = item["poses"][frame]
+    world = transform(item, item["locations"][0])
+    matrices = []
+    for i, (name, parent, x, y, z) in enumerate(request["joints"]):
+        pivot = Matrix.Translation((x, -z, y))
+        local = basis(pose["rotations"][i])
+        if i == 0 or i == 2:
+            local.translation = axis @ Vector(pose["offset" if i == 0 else "collar"])
+        rig.pose.bones[name].matrix_basis = local
+        matrices.append((matrices[parent] if parent >= 0 else Matrix.Identity(4)) @ pivot @ local @ pivot.inverted())
+    for obj in parts:
+        shapes = obj.data.shape_keys
+        if shapes:
+            for name, weight in pose["weights"].items():
+                if name in shapes.key_blocks:
+                    shapes.key_blocks[name].value = max(0, min(1, weight))
+        if obj == body:
+            continue
+        name = obj.data["part"]
+        if name.startswith(("Braid", "Embroidery", "Jade", "Brooch", "SilkScarf", "Pin", "Neckband", "StandingCollar", "Edging")) or (name.startswith("Knot") and item["model"] in ("guest", "director")):
+            matrix = matrices[1] @ Matrix.Translation(axis @ Vector(pose["collar"]))
+        else:
+            matrix = matrices[2]
+            if name.startswith("VitIris"):
+                origin = Matrix.Translation(Vector(obj.data["origin"]))
+                matrix = matrix @ origin @ basis([pose["eyeX"], pose["eyeY"], 0]) @ origin.inverted()
+        obj.matrix_world = world @ matrix
 
 
 def film_lights(scene, actors, indoor):
@@ -135,7 +236,7 @@ def film_lights(scene, actors, indoor):
         texture = tree.nodes.new("ShaderNodeTexEnvironment")
         texture.image = bpy.data.images.load(str(base / "environment.hdr"))
         background = next(n for n in tree.nodes if n.type == "BACKGROUND")
-        background.inputs["Strength"].default_value = .28 if indoor else .64
+        background.inputs["Strength"].default_value = request["lighting"].get("intensity", .28 if indoor else .64)
         tree.links.new(texture.outputs["Color"], background.inputs["Color"])
     # 补光设在人物局部空间，适配缩放和朝向。材质只调整随包头部，不触碰用户代理。
     for item in actors:
@@ -164,7 +265,6 @@ def film_lights(scene, actors, indoor):
 
 def animate(scene, tour, performers, output):
     camera = scene.camera
-    points = tour["points"]
     fps = tour["fps"]
     count = tour["seconds"] * fps
     scene.frame_start, scene.frame_end = 1, count
@@ -179,30 +279,20 @@ def animate(scene, tour, performers, output):
     codec.constant_rate_factor = "HIGH"
     codec.audio_codec, codec.gopsize = "NONE", fps
     codec.use_autosplit = False
-    camera.data.dof.use_dof = bool(performers)
-    camera.data.dof.aperture_fstop = 3.2
+    camera.data.dof.use_dof = bool(tour.get("aperture", bool(performers)))
+    camera.data.dof.aperture_fstop = tour.get("aperture") or 3.2
     scene.render.film_transparent = False
 
     def frame(view, *_):
-        # 按帧位置插值，路径与浏览器采用相同的 Catmull-Rom 切线张力。
-        f = (view.frame_current - 1) / (count - 1) * (len(points) - 1)
-        i = min(len(points)-2, int(f))
-        t = f-i
-
-        def spline(key):
-            a, b = Vector(points[i][key]), Vector(points[i+1][key])
-            prev = Vector(points[i-1][key]) if i else 2*a-b
-            after = Vector(points[i+2][key]) if i+2 < len(points) else 2*b-a
-            return a + (b-a)*(3*t*t-2*t**3) + .42*((b-prev)*t*(1-t)**2 + (after-a)*t*t*(t-1))
-
-        camera.location = spline("position")
-        direction = spline("target") - camera.location
+        number = min(count - 1, max(0, view.frame_current - 1))
+        point = request["shots"][number]
+        camera.location = point["position"]
+        direction = Vector(point["target"]) - camera.location
         camera.rotation_euler = direction.to_track_quat("-Z", "Y").to_euler()
-        fov = points[i]["fov"] + (points[i+1]["fov"]-points[i]["fov"])*t*t*(3-2*t)
-        camera.data.lens = camera.data.sensor_height / (2*math.tan(math.radians(fov)/2))
-        camera.data.dof.focus_distance = max(.1, direction.length)
-        for obj, item in performers:
-            performance(obj, item, (view.frame_current-1)/fps)
+        camera.data.lens = camera.data.sensor_height / (2*math.tan(math.radians(point["fov"])/2))
+        camera.data.dof.focus_distance = point["focus"]
+        for actor in performers:
+            performance(actor, number)
 
     def progress(view, *_):
         (base / "frame.txt").write_text(str(view.frame_current), encoding="ascii")
@@ -226,7 +316,8 @@ def render():
     for item in request["items"]:
         if item.get("emotion"):
             actors.append(item)
-        if item.get("model") in ("hall", "atrium"):
+        parts = []
+        if item.get("model") in ("hall", "atrium", "loft"):
             indoor = item["model"]
         meshes = proxy(item) if item["proxy"] else [geometry(item)]
         for mesh in meshes:
@@ -238,9 +329,8 @@ def render():
                 obj = bpy.data.objects.new("Pivot", mesh)
                 bpy.context.scene.collection.objects.link(obj)
                 obj.matrix_world = transform(item, location)
-                if item.get("emotion") and mesh.shape_keys:
-                    performers.append((obj, item))
-                    performance(obj, item, 0)
+                if item.get("emotion"):
+                    parts.append(obj)
                     for material in mesh.materials:
                         if not material or not material.name.startswith("VitSkin") or not material.node_tree:
                             continue
@@ -249,6 +339,10 @@ def render():
                                 node.inputs["Subsurface Weight"].default_value = .23
                                 node.inputs["Subsurface Scale"].default_value = .003
                 models.append(obj)
+        if parts:
+            body = next(obj for obj in parts if obj.data["part"].split(".")[0] in ("Tailored", "Silk"))
+            performers.append((item, skeleton(item, body), body, parts))
+            performance(performers[-1], 0)
     bpy.context.view_layer.update()
     output = base / ("output.mp4" if request.get("tour") else "output." + request["still"]["format"])
     shared["render_preview"](models, output)
@@ -256,6 +350,25 @@ def render():
         raise RuntimeError("渲染设备已离线。")
     if indoor or actors or request.get("tour") or request.get("environment"):
         film_lights(bpy.context.scene, actors, indoor)
+    look = request.get("lighting", {})
+    scene = bpy.context.scene
+    scene.view_settings.exposure = math.log2(look.get("exposure", 1))
+    if not request.get("environment"):
+        scene.world.color = tuple(v * look.get("intensity", 1) for v in scene.world.color)
+    for lamp in scene.objects:
+        if lamp.type != 'LIGHT':
+            continue
+        lamp.data.use_shadow = look.get("shadows") != "off"
+        if lamp.data.type == 'AREA' and look.get("shadows") == "sharp":
+            lamp.data.size *= .08
+        if (request.get("tour") or request.get("frame") or {}).get("sky") == "night":
+            lamp.data.energy *= .46
+    if request.get("frame"):
+        shot = request["frame"]
+        scene.render.film_transparent = False
+        scene.camera.data.dof.use_dof = bool(shot["aperture"])
+        scene.camera.data.dof.aperture_fstop = shot["aperture"] or 3.2
+        scene.camera.data.dof.focus_distance = shot["focus"]
     if request.get("tour"):
         animate(bpy.context.scene, request["tour"], performers, output)
     else:

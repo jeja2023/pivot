@@ -479,6 +479,112 @@ test('内置影视素材与项目绑定，AI 编排现代或古装人物，视�
     assert.equal(await jobs.renew(job), 0);
 });
 
+test('三维画面复检按同一修订累加受限调整，不发送口型、不隐式保存、无效建议不改变场景', async t => {
+    const { user, other, manifest, save } = await setup(t);
+    const { review } = require('../server/services/modeling-3d-review');
+    const model = async () => ({ id: 4, supports_vision: 1 });
+    const value = scene.create([{ shape: 'cube', dimensions: [1, 1, 1] }]);
+    value.nodes.push({ id: 'draft_role', type: 'SetPiece', model: 'host', edition: 1, emotion: 'neutral',
+        speaking: true, cues: [[0, 1, 'M', 0.9]] });
+    const row = await projects.saveProject(user, { name: '视觉校样', parameters: value });
+    const frame = 'data:image/jpeg;base64,' + (await sharp(await png(160)).jpeg().toBuffer()).toString('base64');
+    const input = { frames: [frame, frame, frame], references: [], projectId: row.id, baseRevision: 1, goal: 'portrait' };
+    const role = row.versions[0].parameters.nodes[1].id;
+    const light = { op: 'setLight', exposure: 1.2, shadows: 'soft' };
+    const turn = async (request, operations) => review(user, request, null, { model, call: async ({ messages }) => {
+        const content = messages[1].content;
+        const data = JSON.parse(content.at(-1).text);
+        assert.equal(data.actors[0].cues, undefined);
+        assert.equal(data.editableTour, false);
+        assert.equal(content.filter(m => m.type === 'image_url').length, request.pendingPatch ? 6 : 3);
+        if (request.pendingPatch) assert.equal(data.lighting.exposure, 1.2);
+        const issue = { category: 'focus', frame: 'first', severity: 'notice', detail: '检查焦点。' };
+        return { content: JSON.stringify({ answer: '建议调整。', operations, findings: [issue, { ...issue, frame: 'invalid' }] }) };
+    } });
+    const first = await turn(input, [light]);
+    assert.equal(first.findings.length, 1);
+    assert.equal(first.preview.parameters.light.exposure, 1.2);
+    const next = { ...input, round: 2, pendingPatch: first.patch, originalFrames: input.frames };
+    const second = await turn(next, [{ op: 'update', id: role, changes: { gaze: 'front' } }]);
+    assert.equal(second.patch.operationCount, 2);
+    assert.equal(second.preview.parameters.nodes[1].gaze, 'front');
+    assert.deepEqual(second.preview.parameters.nodes[1].cues, [[0, 1, 'M', 0.9]]);
+    assert.equal((await turn(next, [light])).patch, undefined);
+    for (const step of [{ op: 'delete', id: role }, { op: 'update', id: role, changes: { cues: [] } },
+        { op: 'setLight', environment: 'none' }, { op: 'setTour', tour: { points: [] } }]) {
+        assert.equal((await turn(next, [step])).patch, undefined);
+        await assert.rejects(review(user, { ...next, pendingPatch: { ...first.patch, operations: [step] } }, null, { model }), { status: 400 });
+    }
+    assert.equal((await projects.openProject(user, row.id)).revision, 1);
+    await assert.rejects(review(other, next, null, { model }), { status: 404 });
+    for (const change of [{ round: 4 }, { originalFrames: [frame] }, { goal: 'invalid' }, { pendingPatch: null }]) {
+        await assert.rejects(review(user, { ...next, ...change }, null, { model }), { status: 400 });
+    }
+    const restricted = await project(user, await save(manifest()));
+    await assert.rejects(review(user, { ...input, projectId: restricted.id }, null, { model }), { status: 400 });
+    const abort = new AbortController();
+    abort.abort();
+    await assert.rejects(review(user, input, abort.signal, { model }), { name: 'AbortError' });
+    await assert.rejects(review(user, next, null, { model, call: async () => {
+        await projects.submitPatch(user, row.id, second.patch);
+        return { content: '{"answer":"较早的结果"}' };
+    } }), { status: 409 });
+});
+
+test('三维指定帧交付复核机位、时间、设备和角色动作，重复提交沿用任务', async t => {
+    const { user, workers, dir } = await setup(t);
+    const { frameCamera, shotAt } = await import('../client/common/sandbox-model-camera.mjs');
+    const { actingPose } = await import('../client/common/sandbox-model-performance.mjs');
+    const { assist } = require('../server/services/modeling-3d');
+    const proposal = await assist(user, { planner: 'film', create: true, baseRevision: 0, instruction: '现代大厅，女建筑师挥手，720p，2 秒' });
+    const row = await projects.saveProject(user, { name: '选帧', initialPatch: proposal.patch });
+    const snapshot = row.versions[0].parameters, frame = 24;
+    const request = submission(row);
+    request.settings = { frame, high: false, still: { ...still, format: 'exr', lighting: snapshot.light.preset, camera: frameCamera(snapshot.tour, frame) } };
+    await jobs.heartbeat(workers[0], { exr: true });
+    for (const bad of [-1, 48, 17, 0.5]) {
+        await assert.rejects(queue.submit(user, { ...request, settings: { ...request.settings, frame: bad } }), { status: 400 });
+    }
+    const saved = await queue.submit(user, request);
+    assert.equal(saved.frame, frame);
+    assert.equal((await queue.submit(user, request)).id, saved.id);
+    const job = await queue.claim(workers[0]);
+    const spec = await worker.prepare(dir, job, await queue.checkLease(job), new AbortController().signal);
+    const actor = snapshot.nodes.find(n => n.model === 'architect');
+    assert.deepEqual(spec.items.find(i => i.emotion).poses[0], actingPose(actor, 0, [actor], 1, 2));
+    assert.equal(spec.frame.focus, shotAt(snapshot.tour.points, 24 / 47).focus);
+    assert.equal(spec.tour, undefined);
+    assert.equal(spec.still.format, 'exr');
+    await queue.control(user, job.id, 'cancel');
+    await jobs.releaseStopped(job);
+});
+
+test('真实 Blender 按指定帧和对焦距离输出可读取的 EXR', {
+    skip: !process.env.PIVOT_TEST_BLENDER && '未指定本机 Blender 测试程序', timeout: 100000
+}, async t => {
+    const { dir } = await setup(t);
+    const { frameCamera } = await import('../client/common/sandbox-model-camera.mjs');
+    const { describeFilm, buildFilm } = require('../server/services/modeling-3d-film');
+    const snapshot = scene.create();
+    buildFilm(snapshot, describeFilm('现代大厅，女建筑师挥手，2 秒，720p'));
+    snapshot.tour.aperture = 2.8;
+    const frame = 24;
+    const settings = { high: false, frame, still: { ...still, format: 'exr', lighting: snapshot.light.preset,
+        resolution: '320x180', samples: 1, camera: frameCamera(snapshot.tour, frame) } };
+    const spec = await worker.prepare(dir, { snapshot, settings }, new Map(), new AbortController().signal);
+    await fs.writeFile(path.join(dir, 'request.json'), JSON.stringify(spec));
+    await fs.copyFile('desktop/blender-runner.py', path.join(dir, 'common.py'));
+    await fs.copyFile('scripts/modeling_gpu.py', path.join(dir, 'runner.py'));
+    await promisify(execFile)(process.env.PIVOT_TEST_BLENDER, ['--background', '--factory-startup', '--disable-autoexec', '--offline-mode',
+        '--python-exit-code', '1', '--python-expr',
+        "import runpy,bpy; fn=runpy.run_path('runner.py')['render']; fn.__globals__['gpu']=lambda:'CPU'; fn(); " +
+        "assert abs(bpy.context.scene.camera.data.dof.aperture_fstop-2.8)<.001; " +
+        "assert abs(bpy.context.scene.camera.data.dof.focus_distance-fn.__globals__['request']['frame']['focus'])<.001; " +
+        "assert tuple(bpy.data.images.load(str(fn.__globals__['base']/'output.exr')).size)==(320,180)"],
+    { cwd: dir, windowsHide: true, timeout: 82000 });
+    assert.equal((await fs.readFile(path.join(dir, 'output.exr'))).readUInt32LE(0), 20000630);
+});
+
 test('真实 Blender 从内置数字人项目生成短视频并逐帧解码核对', {
     skip: !process.env.PIVOT_TEST_BLENDER && '未指定本机 Blender 测试程序', timeout: 240000
 }, async t => {
@@ -487,8 +593,19 @@ test('真实 Blender 从内置数字人项目生成短视频并逐帧解码核�
     const movie = require('../server/services/modeling-3d-movie');
     const snapshot = scene.create();
     film.buildFilm(snapshot, film.describeFilm('现代办公大厅，女建筑师微笑说话，1 秒，720p'));
+    snapshot.nodes.push({ id: randomUUID(), type: 'Primitive', shape: 'cube', dimensions: [2, 1, 0.15],
+        location: [0, 0, -0.1], surface: 'oak' });
+    snapshot.light.shadows = 'soft';
+    snapshot.tour.points[0].transition = 'ease';
+    snapshot.tour.points[0].span = 2;
+    snapshot.tour.aperture = 4;
+    snapshot.nodes.find(n => n.model === 'architect').motion = 'wave';
     const config = { resolution: '320x180', samples: 1, fps: 24, seconds: 1 };
     const spec = await worker.prepare(dir, { snapshot, settings: { movie: config, high: false } }, new Map(), new AbortController().signal);
+    assert.equal(spec.shots.length, 24);
+    assert.equal(spec.joints.length, 13);
+    assert.equal(spec.items.find(n => n.model === 'architect').poses.length, 24);
+    assert.ok((await fs.stat(path.join(dir, 'oak-normalMap.png'))).size > 1000);
     await fs.writeFile(path.join(dir, 'request.json'), JSON.stringify(spec));
     await fs.copyFile('desktop/blender-runner.py', path.join(dir, 'common.py'));
     await fs.copyFile('scripts/modeling_gpu.py', path.join(dir, 'runner.py'));

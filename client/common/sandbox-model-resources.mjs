@@ -108,7 +108,7 @@ export async function prepareResources(parameters, buffers, signal, rpc, view) {
             if (scene.piece(item)) {
                 const { loadSetPiece } = await import('./sandbox-model-film.mjs');
                 view.status('正在装载内置影视模型…');
-                resources.set(item.id, await loadSetPiece(item, rpc, signal));
+                resources.set(item.id, await loadSetPiece(item, rpc, signal, parameters.nodes.indexOf(item)));
                 continue;
             }
             const { assetId, version, digest, type } = item;

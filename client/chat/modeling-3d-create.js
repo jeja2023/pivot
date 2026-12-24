@@ -47,6 +47,7 @@
 
         shapeSelect.addEventListener('change', () => {
             const isAi = ['ai', 'world', 'film'].includes(shapeSelect.value);
+            previewBtn.hidden = !isAi;
             promptLabel.hidden = !isAi;
             const builtin = shapeSelect.value === 'world';
             nameInput.placeholder = isAi ? '留空使用场景描述命名' : '例如：轴承座安装板';
@@ -61,7 +62,7 @@
 
         const planHint = createEl('p', 'field-hint', '风格化街区，最多六类地块。可选楼群、住宅、湖泊、森林、牧场、花园、广场、田野。支持沿街、航拍或环绕，1 至 60 秒，最高 8K。');
         planHint.hidden = true;
-        const filmHint = createEl('p', 'field-hint', '使用内置模型，支持现代大厅、商务街区、宫殿和园林。可描述单双人、表情和镜头。口型仅作无声示意，请检查试拍效果。');
+        const filmHint = createEl('p', 'field-hint', '可描述主持与嘉宾、点头、挥手、行走、夜景和镜头。支持现代大厅、临江会客厅、商务街区、宫殿和园林。先预览可继续编排动作与对白口型。');
         filmHint.hidden = true;
         const exportOption = createEl('label', 'inline-check');
         const exportTour = createEl('input', '');
@@ -75,7 +76,12 @@
         const footer = createEl('div', 'm3d-create-footer');
         let pendingCreation;
         const cancelBtn = createBtn('取消', 'btn-secondary', () => overlay.remove());
-        const submitBtn = createBtn('创建项目', 'btn-primary', async () => {
+        const previewBtn = createBtn('先预览', 'btn-secondary', () => create(true));
+        previewBtn.id = 'm3d-preview';
+        previewBtn.hidden = true;
+        previewBtn.title = '进入工作台继续调整，确认后创建项目';
+        const submitBtn = createBtn('创建项目', 'btn-primary', () => create(false));
+        async function create(preview) {
             const shape = shapeSelect.value;
             const instruction = promptInput.value.trim();
             const described = ['ai', 'world', 'film'].includes(shape);
@@ -87,7 +93,9 @@
                 (described ? promptInput : nameInput).focus();
                 return;
             }
-            submitBtn.disabled = true;
+            const trigger = preview ? previewBtn : submitBtn;
+            if (trigger.disabled) return;
+            submitBtn.disabled = previewBtn.disabled = true;
             errorMsg.hidden = true;
             try {
                 let parameters, initialPatch;
@@ -97,7 +105,7 @@
                     && pendingCreation.name === name && pendingCreation.movie === movie) {
                     initialPatch = pendingCreation.patch;
                 } else if (described) {
-                    submitBtn.textContent = '正在生成…';
+                    trigger.textContent = '正在生成…';
                     const activeModelId = document.getElementById('model-selector')?.value || undefined;
                     const response = await apiFetch(API_BASE + '/apps/modeling-3d/assistant', {
                         signal: controller.signal,
@@ -118,7 +126,7 @@
                         throw new Error(reply.answer || 'AI 未生成可用几何模型，请补充尺寸或形状描述后重试。');
                     }
                     initialPatch = reply.patch;
-                    pendingCreation = { name, shape, movie, instruction, patch: initialPatch };
+                    pendingCreation = { name, shape, movie, instruction, patch: initialPatch, reply };
                 } else if (shape === 'cylinder') {
                     parameters = scene.create([{ shape: 'cylinder', dimensions: [40, 40, 32] }]);
                 } else if (shape === 'sphere') {
@@ -127,6 +135,13 @@
                     parameters = scene.create([{ shape: 'cube', dimensions: [80, 48, 16], cutters: [{ operation: 'subtract', diameter: 24 }] }]);
                 }
                 if (!overlay.isConnected || !active()) return;
+                if (preview) {
+                    const reply = pendingCreation?.reply;
+                    if (!reply?.preview) throw new Error('服务端未提供预览，请检查站点版本。');
+                    scene.validate(reply.preview.parameters);
+                    overlay.remove();
+                    return enterStudio({ draft: { name, movie, instruction, reply } });
+                }
                 const created = await projectsApi.access(active, 'save', { name, parameters, initialPatch }, controller.signal);
                 if (!active() || !overlay.isConnected) return;
                 overlay.remove();
@@ -137,12 +152,13 @@
             } catch (error) {
                 errorMsg.textContent = error?.message || '创建项目失败，请重试。';
                 errorMsg.hidden = false;
-                submitBtn.disabled = false;
+                submitBtn.disabled = previewBtn.disabled = false;
                 submitBtn.textContent = '创建项目';
+                previewBtn.textContent = '先预览';
             }
-        });
+        }
         submitBtn.id = 'm3d-create-submit';
-        footer.append(cancelBtn, submitBtn);
+        footer.append(cancelBtn, previewBtn, submitBtn);
 
         body.append(nameLabel, shapeLabel, promptLabel, planHint, filmHint, exportOption, errorMsg);
         modal.append(header, body, footer);

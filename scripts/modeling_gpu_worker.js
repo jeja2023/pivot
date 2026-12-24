@@ -23,14 +23,40 @@ function localPosition(camera, spec) {
     return p;
 }
 
+// Blender 导入时可能合并或重排顶点，用绑定姿态坐标重新匹配同一组蒙皮权重。
+async function skinWeights(dir, file, data) {
+    const { influences } = await import('../client/common/sandbox-model-performance.mjs');
+    const end = 20 + data.readUInt32LE(12);
+    const json = JSON.parse(data.toString('utf8', 20, end));
+    const body = json.nodes.find(node => ['Silk', 'Tailored'].includes(node.name));
+    const positions = json.accessors[json.meshes[body.mesh].primitives[0].attributes.POSITION];
+    const view = json.bufferViews[positions.bufferView];
+    scene.check(positions.type === 'VEC3' && positions.componentType === 5126 && positions.count <= 80000);
+    const rows = Buffer.alloc(positions.count * 44);
+    for (let i = 0; i < positions.count; i++) {
+        const offset = end + 8 + view.byteOffset + (positions.byteOffset || 0) + i * (view.byteStride || 12);
+        const x = data.readFloatLE(offset), y = data.readFloatLE(offset + 4), z = data.readFloatLE(offset + 8);
+        const weights = influences(x, y, body.name === 'Silk');
+        scene.check(weights.length <= 4);
+        [x, -z, y, ...weights.flat()].forEach((n, j) => rows.writeFloatLE(n, i * 44 + j * 4));
+    }
+    await fs.writeFile(path.join(dir, file + '.skin'), rows, { flag: 'wx' });
+}
+
 async function prepare(dir, job, resources, signal) {
     const { default: generate } = await import('../client/common/vendor/sandbox/model-codecs/solids.mjs');
     const { selectTiles, terrainMesh } = await import('../client/common/sandbox-model-terrain.mjs');
-    const { movie, high } = job.settings;
-    const still = movie ? require('../server/services/modeling-3d-movie').firstShot(job.snapshot, movie) : job.settings.still;
+    const { movie, high, frame: selectedFrame } = job.settings;
+    const { shotAt, frameCamera } = await import('../client/common/sandbox-model-camera.mjs');
+    const route = job.snapshot.tour;
+    const still = movie ? require('../server/services/modeling-3d-movie').firstShot(job.snapshot, movie)
+        : selectedFrame === undefined ? job.settings.still : { ...job.settings.still, camera: frameCamera(route, selectedFrame) };
     const items = [];
     const user = { id: job.user_id };
     const visible = scene.visible(job.snapshot);
+    const lighting = job.snapshot.light;
+    const { finishes, surfacePixels } = await import('../client/common/sandbox-model-surfaces.mjs');
+    const prepared = new Set();
     const solids = visible.filter(n => !scene.external(n));
     const generated = new Map(generate(solids, () => signal.throwIfAborted(), true).map(row => [row.id, row]));
     const measured = new Map([...resources].map(([id, asset]) => [id, asset.stats]));
@@ -41,19 +67,30 @@ async function prepare(dir, job, resources, signal) {
         for (let i = 1; i < scene.count(node); i++) locations.push(scene.offset(node.array, i).map((v, k) => locations[0][k] + v));
         const common = { locations, scale: node.scale || 1, rotation: node.rotation || [0, 0, 0] };
         const asset = resources.get(node.id);
-        async function mesh({ position, index }) {
+        async function mesh({ position, index, uv }) {
             const indices = index ? Uint32Array.from(index) : Uint32Array.from({ length: position.length / 3 }, (_, k) => k);
             const file = items.length;
+            const { surface } = node;
+            if (surface && !prepared.has(surface)) {
+                for (const [name, pixels] of Object.entries(surfacePixels(surface))) {
+                    signal.throwIfAborted();
+                    const png = await require('sharp')(pixels, { raw: { width: 256, height: 256, channels: 4 } }).png().toBuffer();
+                    await fs.writeFile(path.join(dir, surface + '-' + name + '.png'), png, { flag: 'wx' });
+                }
+                prepared.add(surface);
+            }
+            const [, tint, metal, rough] = finishes[surface] || [];
             await fs.writeFile(path.join(dir, file + '.mesh'), Buffer.concat([Buffer.from(position.buffer, position.byteOffset, position.byteLength),
-                Buffer.from(indices.buffer)]), { flag: 'wx' });
+                Buffer.from(indices.buffer), ...(surface ? [Buffer.from(uv.buffer, uv.byteOffset, uv.byteLength)] : [])]), { flag: 'wx' });
             items.push({ ...common, file, proxy: false, positions: position.length, indices: indices.length,
-                smooth: node.shape === 'sphere' || !!asset, color: asset ? [0.28, 0.46, 0.25] : node.color,
-                metallic: node.metallic, roughness: asset ? 1 : node.roughness });
+                smooth: node.shape === 'sphere' || !!asset, color: asset ? [0.28, 0.46, 0.25] : node.color ?? tint,
+                surface, metallic: node.metallic ?? metal, roughness: asset ? 1 : node.roughness ?? rough });
         }
         if (scene.piece(node)) {
             const data = await require('../server/services/modeling-3d-film').readPiece(node.model, node.edition);
             const file = items.length;
             await fs.writeFile(path.join(dir, file + '.glb'), data, { flag: 'wx' });
+            if (node.emotion) await skinWeights(dir, file, data);
             items.push({ ...common, file, proxy: true, high: false, model: node.model, emotion: node.emotion, speaking: node.speaking });
         } else if (asset?.terrain) {
             const tiles = selectTiles(asset.terrain, localPosition(still.camera.position, node));
@@ -68,23 +105,31 @@ async function prepare(dir, job, resources, signal) {
         } else await mesh(generated.get(node.id));
     }
     let environment;
-    if (visible.some(scene.piece)) {
-        environment = scene.environmentMap(visible, job.snapshot.tour?.sky);
+    if (lighting.environment !== 'none' && (lighting.environment || visible.some(scene.piece))) {
+        environment = lighting.environment || scene.environmentMap(visible, job.snapshot.tour?.sky);
         const hdr = await require('../server/services/modeling-3d-film').readPiece(environment, 1, true);
         await fs.writeFile(path.join(dir, 'environment.hdr'), hdr, { flag: 'wx' });
     }
     const actors = items.filter(i => i.emotion);
+    let joints, shots;
+    const count = movie ? movie.seconds * movie.fps : 1;
     if (actors.length) {
-        const { actingPose } = await import('../client/common/sandbox-model-performance.mjs');
-        const count = movie ? movie.seconds * movie.fps : 1;
+        const performance = await import('../client/common/sandbox-model-performance.mjs');
+        joints = performance.joints;
+        const cast = visible.filter(n => n.emotion);
         actors.forEach((actor, i) => {
-            const cast = actors.map(a => ({ location: a.locations[0], rotation: a.rotation, speaking: a.speaking }));
             actor.poses = Array.from({ length: count }, (_, frame) =>
-                actingPose(actor, i, cast, frame / (movie?.fps || 24), movie?.seconds || 1));
+                performance.actingPose(cast[i], i, cast, (selectedFrame ?? frame) / (route?.fps || 24), route?.seconds || 1));
         });
     }
-    return { action: 'queue', still: globalThis.structuredClone(still), items, environment,
-        ...(movie ? { tour: job.snapshot.tour } : {}) };
+    if (movie) {
+        shots = Array.from({ length: count }, (_, frame) => shotAt(job.snapshot.tour.points, frame / (count - 1)));
+    }
+    return { action: 'queue', still: globalThis.structuredClone(still), items, environment, lighting, joints, shots,
+        ...(movie ? { tour: route } : selectedFrame === undefined ? {} : {
+            frame: { focus: shotAt(route.points, selectedFrame / (route.seconds * route.fps - 1)).focus,
+                sky: route.sky, aperture: route.aperture ?? (actors.length ? 3.2 : 0) }
+        }) };
 }
 
 async function execute(executable, job, signal) {

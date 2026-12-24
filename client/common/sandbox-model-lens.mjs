@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 
 // 按每个像素的线性深度计算弥散圆。跨块采样预留相邻画面，避免离焦背景在 8K 拼接处被截断。
-export function portraitLens(renderer, width, height, outputHeight) {
+export function portraitLens(renderer, width, height, outputHeight, aperture = 3.2) {
     const pad = Math.ceil(outputHeight / 75) + 2;
     const w = width + 2 * pad, h = height + 2 * pad;
     const target = new THREE.WebGLRenderTarget(w, h, {
@@ -58,7 +58,7 @@ export function portraitLens(renderer, width, height, outputHeight) {
             const f = 0.012 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2));
             uniforms.limits.value.set(camera.near, camera.far);
             uniforms.focus.value = distance;
-            uniforms.scale.value = outHeight * f * f / (2 * 0.024 * 3.2 * Math.max(0.1, distance - f));
+            uniforms.scale.value = outHeight * f * f / (2 * 0.024 * aperture * Math.max(0.1, distance - f));
             camera.setViewOffset(outWidth, outHeight, x - pad, y - pad, w, h);
             renderer.setRenderTarget(target);
             try { renderer.render(scene, camera); }

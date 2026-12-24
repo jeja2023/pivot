@@ -137,6 +137,69 @@ async function setup(t) {
     return { user, admin };
 }
 
+test('三维助手只在确认后保存多轮预览，新对象引用、选择范围与项目版本均经过复核', async t => {
+    const { user, admin } = await setup(t);
+    const row = await projects.saveProject(user, { name: '多轮设计', parameters: scene.create([part]) });
+    const id = row.versions[0].parameters.nodes[0].id;
+    const input = { projectId: row.id, baseRevision: 1, selectedId: id, instruction: '可以帮我再添加一块底板吗？' };
+    const calls = [];
+    const ask = (extra, operations, actor = user) => assist(actor, { ...input, ...extra }, null, {
+        model: async () => ({ id: 8 }),
+        call: async ({ messages }) => {
+            calls.push(JSON.parse(messages[1].content));
+            return { content: JSON.stringify({ answer: '请确认调整。', operations }) };
+        }
+    });
+    const add = [{ op: 'add', ref: '$a', node: { ...part, name: '第二块底板' } }];
+    const first = await ask({}, add);
+    const second = first.preview.selectedId;
+    assert.match(second, /^preview_/);
+    assert.equal(first.preview.parameters.nodes.length, 2);
+    const next = { selectedId: second, selectedIds: [second, id], pendingPatch: first.patch, instruction: '把两块编为一组' };
+    const group = await ask(next, [{ op: 'group', ids: [id, second], name: '底板组' }]);
+    assert.equal(calls[1].pending.remaining, 31);
+    assert.deepEqual(calls[1].selection.map(n => n.id), [second, id]);
+    assert.equal(calls[1].selected.name, '第二块底板');
+    const continued = { selectedId: group.preview.selectedId, pendingPatch: group.patch, instruction: '隐藏刚才的分组' };
+    const last = await ask(continued, [{ op: 'update', id: continued.selectedId, changes: { visible: false } }]);
+    assert.equal(last.patch.operationCount, 3);
+    assert.equal(scene.visible(last.preview.parameters).length, 0);
+    assert.equal((await projects.openProject(user, row.id)).revision, 1);
+    for (const extra of [{ selectedIds: [id, id] }, { selectedIds: [id, 'foreign'] }, { selectedIds: [second] },
+        { selectedId: second }, { pendingPatch: { ...first.patch, baseRevision: 0 } },
+        { pendingPatch: patch(1, [{ op: 'delete', id: 'foreign' }]) }]) {
+        await assert.rejects(ask(extra, add), { status: 400 });
+    }
+    await assert.rejects(ask(next, add, admin), { status: 404 });
+    assert.equal(calls.length, 3);
+    for (const instruction of ['请问如何添加底板？', '不要修改，只给建议', '只给方案']) {
+        assert.equal((await ask({ instruction }, add)).patch, undefined);
+    }
+    const receipt = await projects.submitPatch(user, row.id, last.patch);
+    assert.equal(receipt.revision, 2);
+    const nodes = receipt.version.parameters.nodes;
+    assert.ok(nodes.every(n => !n.id.startsWith('preview_')));
+    assert.equal(nodes[0].parentId, nodes[2].id);
+    assert.equal(nodes[1].parentId, nodes[2].id);
+    assert.equal(nodes[2].visible, false);
+    assert.equal((await projects.submitPatch(user, row.id, last.patch)).replayed, true);
+    await assert.rejects(ask(next, add), { status: 409 });
+});
+
+test('内置试拍区分主持与嘉宾访谈和单人镜头，生成的角色能在确认前继续调整', () => {
+    const { describeFilm } = require('../server/services/modeling-3d-film');
+    const plan = describeFilm('临江会客厅，女主持与男嘉宾访谈，窗外夜景');
+    assert.equal(plan.second, true);
+    assert.equal(describeFilm('临江会客厅，女主持单人介绍嘉宾').second, false);
+    const base = empty();
+    const steps = [{ op: 'buildFilm', plan }];
+    const preview = patches.applyPatch(base, patch(1, steps), { preview: true });
+    const actors = preview.parameters.nodes.filter(n => scene.cast.includes(n.model));
+    assert.deepEqual(actors.map(n => n.model), ['host', 'guest']);
+    const result = patches.applyPatch(base, patch(1, [...steps, { op: 'update', id: actors[1].id, changes: { emotion: 'happy' } }]));
+    assert.equal(result.parameters.nodes.find(n => n.model === 'guest').emotion, 'happy');
+});
+
 test('一句话世界按描述建模，8K 时间线随项目持久化，重试和错误路线均不损坏已保存场景', async t => {
     const { user, admin } = await setup(t);
     const request = { create: true, baseRevision: 0, planner: 'builtin',

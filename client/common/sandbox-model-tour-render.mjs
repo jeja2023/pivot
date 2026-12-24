@@ -1,5 +1,7 @@
 import * as THREE from 'three';
 import { stageLighting } from './sandbox-model-film.mjs';
+import { readEnvironment } from './sandbox-model-environment.mjs';
+import { shotAt } from './sandbox-model-camera.mjs';
 import { portraitLens } from './sandbox-model-lens.mjs';
 
 const tick = () => new Promise(resolve => setTimeout(resolve, 0));
@@ -7,14 +9,13 @@ const vector = ([x, y, z]) => new THREE.Vector3(x, z, -y);
 const palettes = {
     day: [0x569fda, 0xe7f5fb, 0xfff0d5, 0xcbe3fa, 0x879267],
     dawn: [0x5788bc, 0xffddb9, 0xffd59b, 0xdfebff, 0x778d79],
+    night: [0x08132e, 0x213355, 0x95b9ef, 0x5b83b6, 0x343347],
     dusk: [0x5e689a, 0xffba80, 0xffb56a, 0xffddce, 0x947b72]
 };
 
 function pathCamera(tour, center, radius) {
     const camera = new THREE.PerspectiveCamera(44, 16 / 9);
     const points = tour.points;
-    const curve = key => new THREE.CatmullRomCurve3(points.map(p => vector(p[key])), false, 'catmullrom', 0.42);
-    const eye = curve('position'), look = curve('target');
     return t => {
         let target = center;
         if (!points.length) {
@@ -22,15 +23,15 @@ function pathCamera(tour, center, radius) {
             camera.position.set(Math.sin(angle) * 2.55, 1.38 + Math.cos(angle) * 0.24, Math.cos(angle) * 2.55)
                 .multiplyScalar(radius).add(center);
         } else {
-            eye.getPoint(t, camera.position);
-            target = look.getPoint(t);
-            const k = t * (points.length - 1);
-            const i = Math.min(points.length - 2, Math.floor(k));
-            camera.fov = THREE.MathUtils.lerp(points[i].fov, points[i + 1].fov, THREE.MathUtils.smoothstep(k - i, 0, 1));
+            const point = shotAt(points, t);
+            camera.position.copy(vector(point.position));
+            target = vector(point.target);
+            camera.fov = point.fov;
+            camera.focus = point.focus;
         }
         if (camera.position.distanceToSquared(target) < 1e-16) throw new Error('路线经过注视点，请调整机位后重试。');
         camera.near = radius / 20000;
-        camera.focus = camera.position.distanceTo(target);
+        if (!points.length) camera.focus = camera.position.distanceTo(target);
         camera.far = camera.position.distanceTo(center) + radius * 5;
         camera.lookAt(target);
         camera.updateProjectionMatrix();
@@ -39,11 +40,15 @@ function pathCamera(tour, center, radius) {
 }
 
 // 使用独立镜头和渲染目标。编辑器网格、选中框、拖动降采样和设备像素比均不参与出片。
-function stageFor(source, tour, width, height, environment) {
+function stageFor(source, tour, width, height, environment, look, actors) {
     const scene = new THREE.Scene();
     const object = source.clone();
     const materials = new Map();
     object.traverse(node => {
+        if (node.userData.role && actors) {
+            const role = actors.find(actor => actor.id === node.userData.role.id);
+            if (role) node.userData.role = role;
+        }
         if (node.userData.pivotDetail === 'proxy') node.visible = false;
         if (node.userData.pivotDetail === 'full') node.visible = true;
         if (!node.isMesh) return;
@@ -65,7 +70,7 @@ function stageFor(source, tour, width, height, environment) {
     if (!Number.isFinite(radius) || box.isEmpty()) throw new Error('无法确定场景范围，请显示模型并重新取景。');
     const cameraAt = pathCamera(tour, center, radius);
     const [zenith, horizon, sun, ambient, ground] = palettes[tour.sky];
-    const light = new THREE.DirectionalLight(sun, tour.sky === 'day' ? 2.05 : 2.5);
+    const light = new THREE.DirectionalLight(sun, tour.sky === 'night' ? 0.48 : tour.sky === 'day' ? 2.05 : 2.5);
     const direction = new THREE.Vector3(tour.sky === 'dawn' ? 0.8 : -0.7, tour.sky === 'day' ? 1.3 : 0.54, -0.95).normalize();
     light.position.copy(direction).multiplyScalar(radius * 3).add(center);
     light.target.position.copy(center);
@@ -96,9 +101,10 @@ function stageFor(source, tour, width, height, environment) {
     scene.add(sky);
     const renderer = new THREE.WebGLRenderer({ antialias: true, preserveDrawingBuffer: false });
     const w = Math.min(width, 1920), h = Math.min(height, 1080);
-    let lens;
+    let lens, film;
     const dispose = () => {
         lens?.dispose();
+        film?.dispose();
         environment?.dispose();
         for (const mat of materials.values()) mat.dispose();
         object.traverse(node => { if (node.isInstancedMesh) node.dispose(); });
@@ -110,29 +116,48 @@ function stageFor(source, tour, width, height, environment) {
     };
     try {
         renderer.setSize(w, h, false);
-        renderer.shadowMap.enabled = true;
-        renderer.shadowMap.type = THREE.PCFShadowMap;
+        renderer.shadowMap.enabled = look.shadows !== 'off';
+        light.shadow.radius = look.shadows === 'sharp' ? 1 : 3;
+        renderer.shadowMap.type = look.shadows === 'sharp' ? THREE.BasicShadowMap : THREE.PCFShadowMap;
         renderer.shadowMap.autoUpdate = false;
         renderer.shadowMap.needsUpdate = true;
-        const film = source.userData.hasFilmSet ? stageLighting(scene, object, light, hemisphere, renderer, tour.sky) : null;
+        film = source.userData.hasFilmSet ? stageLighting(scene, object, light, hemisphere, renderer, tour.sky) : null;
         if (environment) {
             scene.environment = environment;
             scene.environmentIntensity = film?.lounge ? (tour.sky === 'day' ? 0.28 : 0.78) : film?.portrait ? 0.32 : 0.46;
             if (environment.image.width === 2048) {
                 scene.background = environment;
+                // 会客厅的主窗朝负 Z，外滩全景的江面位于经度约 30°，反射和背景同步转向。
+                if (look.environment === 'shanghai_bund' || !look.environment && (tour.sky === 'night' || film?.lounge && tour.sky !== 'day')) {
+                    scene.backgroundRotation.y = scene.environmentRotation.y = 2.04;
+                }
                 scene.backgroundIntensity = tour.sky === 'day' ? 0.86 : film?.lounge ? 1.08 : 0.54;
                 sky.visible = false;
             }
         }
-        if (film?.portrait) lens = portraitLens(renderer, w, h, height);
+        if (look.intensity !== undefined) {
+            scene.environmentIntensity = look.intensity;
+            hemisphere.intensity *= look.intensity;
+        }
+        if (tour.sky === 'night') {
+            hemisphere.intensity *= 0.42;
+            scene.backgroundIntensity = 0.38;
+            light.color.setHex(0x88aaff);
+            light.intensity *= 0.65;
+        }
+        if (look.preset === 'soft') { light.intensity *= 0.8; hemisphere.intensity *= 1.15; }
+        if (look.preset === 'contrast') { light.intensity *= 1.35; hemisphere.intensity *= 0.6; }
+        if (look.exposure || environment) renderer.toneMapping = THREE.ACESFilmicToneMapping;
+        renderer.toneMappingExposure *= look.exposure ?? 1;
+        if (tour.aperture ?? film?.portrait) lens = portraitLens(renderer, w, h, height, tour.aperture);
         const gl = renderer.getContext();
         if (gl.drawingBufferWidth !== w || gl.drawingBufferHeight !== h) throw new Error('显存不足，不能按原始分辨率出片。');
         return {
             dispose,
-            async render(t, ctx, check) {
+            async render(t, ctx, check, seconds) {
                 const camera = cameraAt(t);
                 if (film) {
-                    film.animate(t * tour.seconds, tour.seconds);
+                    film.animate(seconds, tour.seconds);
                     renderer.shadowMap.needsUpdate = t === 0 || film.portrait;
                 }
                 sky.position.copy(camera.position);
@@ -201,7 +226,7 @@ async function encodeSecond(config, start, render, canvas, check) {
     } finally { if (encoder.state !== 'closed') encoder.close(); }
 }
 
-export async function playTour({ source, tour, screen, exporting, signal, progress, compare = false, lightMap }) {
+export async function playTour({ source, tour, screen, exporting, signal, progress, compare = false, lightMap, look = {}, onStart, actors, sample, still }) {
     const config = configFor(tour);
     const width = exporting ? config.width : screen.width, height = exporting ? config.height : screen.height;
     const check = () => { if (signal.aborted) throw new Error('已停止漫游。'); };
@@ -215,24 +240,13 @@ export async function playTour({ source, tour, screen, exporting, signal, progre
     const ctx = canvas.getContext('2d', { alpha: false, willReadFrequently: true });
     const small = screen.getContext('2d', { alpha: false });
     if (!ctx || !small) throw new Error('无法分配画布，请关闭其他页面后重试。');
-    let environment;
-    if (lightMap) {
-        const { HDRLoader } = await import('three/addons/loaders/HDRLoader.js');
-        const hdr = new HDRLoader().parse(lightMap.data);
-        if (![1024, 2048].includes(hdr.width) || hdr.height * 2 !== hdr.width) throw new Error('环境贴图尺寸错误，请重新加载。');
-        environment = new THREE.DataTexture(hdr.data, hdr.width, hdr.height, THREE.RGBAFormat, hdr.type);
-        environment.colorSpace = THREE.LinearSRGBColorSpace;
-        environment.minFilter = environment.magFilter = THREE.LinearFilter;
-        environment.flipY = true;
-        environment.mapping = THREE.EquirectangularReflectionMapping;
-        environment.needsUpdate = true;
-    }
-    const stage = stageFor(source, tour, width, height, environment);
+    const environment = await readEnvironment(lightMap);
+    const stage = stageFor(source, tour, width, height, environment, look, actors);
     const total = tour.fps * tour.seconds;
     const render = async i => {
         check();
         const t = i / (total - (tour.points.length ? 1 : 0));
-        await stage.render(t, ctx, check);
+        await stage.render(t, ctx, check, i / tour.fps);
         if (exporting) {
             small.drawImage(canvas, 0, 0, screen.width, screen.height);
             if (!i) {
@@ -245,22 +259,33 @@ export async function playTour({ source, tour, screen, exporting, signal, progre
         progress(i + 1, total);
     };
     try {
+        if (still !== undefined) {
+            if (!Number.isInteger(still) || still < 0 || still >= total) throw new Error('请选择时间轴内的帧。');
+            await render(still);
+            check();
+            return ctx.getImageData(0, 0, width, height).data;
+        }
         if (compare) {
             const shots = [];
             for (const i of [0, Math.floor(total / 2), total - 1]) {
                 await render(i);
+                sample?.(ctx, i);
                 shots.push(canvas.toDataURL('image/jpeg', 0.9));
                 await tick();
             }
             return shots;
         }
         if (!exporting) {
+            // 着色器首次编译可能较慢，首帧显示后才启动原声和预览时钟。
+            await render(0);
+            check();
+            await onStart?.();
             const start = performance.now();
             for (let i = 0; i < total;) {
-                await render(i);
                 do { await new Promise(resolve => requestAnimationFrame(resolve)); check(); }
                 while ((performance.now() - start) * tour.fps < (i + 1) * 1000);
                 i = Math.floor((performance.now() - start) * tour.fps / 1000);
+                if (i < total) await render(i);
             }
             return null;
         }

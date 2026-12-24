@@ -2,12 +2,13 @@ import * as THREE from 'three';
 import { check, schedule, abortIfNeeded } from './sandbox-model-budget.mjs';
 import { mountGltf } from './sandbox-model-mount.mjs';
 import { release } from './sandbox-model-interaction.mjs';
+import { rigActor } from './sandbox-model-rig.mjs';
 import { actingPose } from './sandbox-model-performance.mjs';
 import { scene as contract } from './sandbox-model-construction.mjs';
 
 // 仅解析站内随版本签发的嵌入式模型。常规模型导入仍走静态网格校验，用户文件不能选择此入口。
-export async function loadSetPiece(item, rpc, signal) {
-    const { model, edition, emotion, speaking } = item;
+export async function loadSetPiece(item, rpc, signal, order) {
+    const { model, edition } = item;
     const { data } = await rpc('set-piece', { model, edition }, signal);
     abortIfNeeded(signal);
     const bytes = new DataView(data);
@@ -30,7 +31,10 @@ export async function loadSetPiece(item, rpc, signal) {
         abortIfNeeded(signal);
         object.rotation.x = Math.PI / 2;
         object.userData.setModel = model;
-        if (contract.cast.includes(model)) object.userData.role = { emotion, speaking, location: item.location, rotation: item.rotation };
+        if (contract.cast.includes(model)) {
+            object.userData.role = item;
+            object.userData.castOrder = order;
+        }
         object.traverse(node => {
             if (!node.isMesh) return;
             const mat = node.material;
@@ -66,25 +70,9 @@ export function stageLighting(scene, object, light, ambient, renderer, sky) {
         if (contract.cast.includes(key) && node.userData.role) actors.push(node);
     });
     // 收集后再重组层次，避免遍历期间修改子树造成遗漏。
+    actors.sort((a, b) => a.userData.castOrder - b.userData.castOrder);
     const cast = actors.map(a => a.userData.role);
-    for (const node of actors) {
-        const faces = [], eyes = [], collars = node.children.filter(part => /^(SilkScarf|Neckband|Pin)/.test(part.name) || part.material?.name === 'Shirt');
-        const head = new THREE.Group();
-        head.position.set(0, 1.495, 0);
-        const parts = node.children.filter(n => !['Silk', 'Tailored', 'Linen', 'Collar', 'Shirt'].includes(n.material?.name)
-            && !/^(Braid|Embroidery|Jade|Brooch|SilkScarf|Pin)/.test(n.name));
-        for (const part of parts) {
-            part.traverse(child => {
-                if (child.morphTargetInfluences) faces.push(child);
-                if (child.material?.name === 'VitIris') eyes.push(child);
-            });
-            head.add(part);
-            part.position.sub(head.position);
-        }
-        node.add(head);
-        rigs.push({ head, faces, eyes, mobile: ['host', 'guest'].includes(node.userData.setModel),
-            collars: collars.map(part => ({ part, start: part.position.clone() })) });
-    }
+    for (const node of actors) rigs.push(rigActor(node));
     if (!models.size) return null;
     const lounge = models.has('loft');
     const indoors = models.has('hall') || models.has('atrium') || lounge;
@@ -132,14 +120,10 @@ export function stageLighting(scene, object, light, ambient, renderer, sky) {
             for (const [i, rig] of rigs.entries()) {
                 const pose = actingPose(cast[i], i, cast, t, duration);
                 for (const node of rig.faces) applyPose(node, pose.weights);
-                rig.head.rotation.set(pose.pitch, pose.yaw, pose.roll);
-                if (rig.mobile) {
-                    rig.head.position.set(0.028 * pose.shift, 0.009 * pose.breath, 0.007 * pose.shift + 0.008 * pose.breath);
-                    for (const { part, start } of rig.collars) part.position.copy(start).add(rig.head.position);
-                    rig.head.position.y += 1.495;
-                }
-                for (const eye of rig.eyes) eye.rotation.set(pose.eyeX, pose.eyeY, 0);
+                rig.pose(pose);
             }
-        }, portrait: rigs.length > 0, lounge
+        },
+        dispose() { for (const rig of rigs) rig.dispose(); },
+        portrait: rigs.length > 0, lounge
     };
 }

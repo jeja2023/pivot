@@ -3,18 +3,14 @@
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { check: ensureScene, keys, sets, cast, environments, emotions, validateTour } = require('../../client/common/sandbox-model-scene');
+const { check: ensureScene, keys, sets, cast, environments, emotions, motions, pieceNames, validateTour } = require('../../client/common/sandbox-model-scene');
 const { movieSettings } = require('./modeling-3d-world');
 const { sha } = require('./modeling-3d-assets');
 const index = require('../assets/film-v1/manifest.json');
 
 const locations = ['atrium', 'city', 'hall', 'court', 'garden', 'loft'];
 const shots = ['portrait', 'walk', 'wide'];
-const names = { atrium: '现代接待大厅', city: '商务街区', hall: '宫殿内景', court: '宫苑', garden: '园林', loft: '临江会客厅',
-    armchair: '皮质扶手椅', tea: '圆茶几与绿植', settee: '双人沙发', pendant: '玻璃吊灯', endtable: '边几与花器',
-    host: '现代女主持', guest: '现代男嘉宾',
-    office: '写字楼', villa: '住宅', gate: '牌楼', tower: '古塔', pavilion: '凉亭', palace: '宫殿', house: '院落',
-    oak: '乔木', deer: '鹿', guard: '侍卫', architect: '女建筑师', director: '男主管', lady: '古装女子', envoy: '朝臣' };
+const names = { ...pieceNames, city: '商务街区', court: '宫苑', garden: '园林' };
 
 // 只接受随版本发布的独立素材标识。所有文件在进入工作台或渲染进程前都与本地清单核对。
 async function readPiece(model, edition, environment = false) {
@@ -32,20 +28,23 @@ function describeFilm(text) {
     const period = !modern && /古[装代建筑]|皇|宫|朝堂|朝臣|汉服|大臣|明代|古镇|古风|古城|园林|庭院|侍卫/.test(text);
     const outside = /室外|庭院|外景|街|楼群|建筑群|航拍|古镇|古城|园林|公园|鹿|广场|园区|宫苑/.test(text)
         || /城市|写字楼|建筑外观|现代建筑|都市/.test(text) && !/室内|大厅|前台|办公室/.test(text);
-    const loft = !period && /会客厅|客厅|落地窗|访谈|江景|沙发|临江|公寓|起居室|休息室|工作室|洽谈室|茶几/.test(text);
+    const loft = !period && /会客厅|客厅|落地窗|访谈|江景|沙发|临江|公寓|起居室|休息室|工作室|洽谈室|茶几|坐姿|坐下|落座/.test(text);
     const place = loft ? 'loft' : period ? outside ? /鹿|园林|公园/.test(text) ? 'garden' : 'court' : 'hall' : outside ? 'city' : 'atrium';
     const woman = /女子|女性|女人|女孩|女主|女士|女[演员建筑师经理嘉宾]|姑娘|汉服|一男一女/.test(text);
     const person = !/无人(?!机)|不要人物|空镜|纯建筑|没有人/.test(text) &&
-        ((!outside && !loft) || woman || /人|男子|男士|角色|演员|大臣|朝臣|官员|皇帝|主角|对白|交谈|对话|访谈|嘉宾|男主|主持|男[建筑师经理]/.test(text));
-    const second = person && /两人|二人|两位|双人|交谈|对话|一男一女/.test(text);
+        ((!outside && !loft) || woman || /人|男子|男士|角色|演员|大臣|朝臣|官员|皇帝|主角|对白|交谈|对话|访谈|嘉宾|男主|主持|男[建筑师经理]|挥手|坐姿|落座|走路/.test(text));
+    const pair = /主持/.test(text) && /嘉宾/.test(text) || /女[士主]|女子/.test(text) && /男[士主]|男子/.test(text);
+    const second = person && !/单人|独自|只有一人|不要嘉宾|不要主持/.test(text)
+        && (pair || /两人|二人|两位|双人|交谈|对话|一男一女/.test(text));
     const lead = woman ? (period ? 'lady' : loft ? 'host' : 'architect') : (period ? 'envoy' : loft ? 'guest' : 'director');
     const emotion = /微笑|笑|喜悦|高兴/.test(text) ? 'happy' : /愤|怒|生气/.test(text) ? 'angry'
         : /悲|哀|伤感|难过/.test(text) ? 'sad' : /紧张|思考|凝重|沉思/.test(text) ? 'thinking' : 'neutral';
     const options = movieSettings(text);
-    if (/夜晚|夜幕|夜色|夜景|华灯|傍晚|晚上/.test(text)) options.sky = 'dusk';
+    const motion = /坐姿|坐在|坐下|落座/.test(text) ? 'sit' : /挥手|招手/.test(text) ? 'wave'
+        : /点头/.test(text) ? 'nod' : /走路|行走|向前走|迈步/.test(text) ? 'walk' : /讲解|演示手势/.test(text) ? 'present' : 'auto';
     if (!/(?:720|1080|2160|4320|3840|7680|[48]\s*k)/i.test(text)) options.height = 4320;
     if (!/\d+\s*秒/.test(text)) options.seconds = 8;
-    return { place, lead: person ? lead : 'none', second,
+    return { place, ...(person && motion !== 'auto' ? { motion } : {}), lead: person ? lead : 'none', second,
         speaking: person && !/沉默|不说话|不开口|不讲话|静默/.test(text) && /说|交谈|讲|开口|发言|对白|对话|访谈|介绍|讨论/.test(text),
         emotion, shot: /远景|航拍|鸟瞰/.test(text) && !/特写/.test(text) ? 'wide' : person && (loft || !outside || /特写|近景|推进/.test(text)) ? 'portrait' : 'walk',
         deer: !loft && /鹿/.test(text), ...options };
@@ -53,9 +52,11 @@ function describeFilm(text) {
 
 function buildFilm(value, plan) {
     const fields = ['place', 'lead', 'second', 'speaking', 'emotion', 'shot', 'deer', 'height', 'fps', 'seconds', 'sky'];
-    keys(plan, fields, fields);
+    keys(plan, [...fields, 'motion'], fields);
+    ensureScene(plan.motion === undefined || motions.includes(plan.motion));
     const { place, lead, second, speaking, emotion, shot, deer, height, fps, seconds, sky } = plan;
     const lounge = place === 'loft';
+    const seated = lounge && plan.motion === 'sit' && lead !== 'none';
     const indoor = lounge || ['hall', 'atrium'].includes(place);
     const modern = lounge || ['atrium', 'city'].includes(place);
     const actor = lead !== 'none';
@@ -74,8 +75,13 @@ function buildFilm(value, plan) {
         piece(place, 0, 0);
         if (lounge) {
             const parentId = add({ type: 'Group', name: '会客区陈设' });
-            piece('settee', -2.47, 2.72, 9, 1.28, { parentId });
-            piece('tea', -2.14, 1.39, 0, 0.96, { parentId });
+            if (seated) {
+                piece('settee', second ? 0.04 : -0.39, 0.135, 0, 1.06, { parentId });
+                piece('tea', -1.8, -0.82, 0, 0.91, { parentId });
+            } else {
+                piece('settee', -2.47, 2.72, 9, 1.28, { parentId });
+                piece('tea', -2.14, 1.39, 0, 0.96, { parentId });
+            }
             piece('armchair', -3.52, 0.76, 118, 1, { parentId });
             piece('armchair', 2.96, 1.8, -51, 1.05, { parentId });
             piece('endtable', 2.02, 2.66, -12, 1.04, { parentId });
@@ -124,11 +130,12 @@ function buildFilm(value, plan) {
     let selectedId;
     if (actor) {
         const parentId = add({ type: 'Group', name: '角色表演' });
-        selectedId = piece(lead, second ? -0.57 : 0, 0, second ? 55 : lounge ? 12 : 0, 1, { parentId, emotion, speaking });
+        const action = plan.motion ? { motion: plan.motion } : {};
+        selectedId = piece(lead, second ? -0.57 : 0, 0, seated ? 18 : second ? 55 : lounge ? 12 : 0, 1, { parentId, emotion, speaking, ...action });
         if (second) {
             const femaleLead = ['lady', 'architect', 'host'].includes(lead);
             const other = femaleLead ? (lounge ? 'guest' : modern ? 'director' : 'envoy') : (lounge ? 'host' : modern ? 'architect' : 'lady');
-            piece(other, 0.66, 0.1, -58, 1, { parentId, emotion: 'thinking', speaking });
+            piece(other, 0.66, seated ? 0 : 0.1, seated ? -18 : -58, 1, { parentId, emotion: 'thinking', speaking, ...(plan.motion === 'sit' ? action : {}) });
         }
     }
     const view = (position, target, fov) => ({ position, target, fov });
@@ -161,6 +168,20 @@ function buildFilm(value, plan) {
         points = [view([21, -33, 29], [0, 6, 4], 47), view([1, -25, 19], [0, 10, 4], 43), view([-17, -20, 15], [0, 11, 4], 40)];
     } else points = [view([0, -21, 5.1], [0, 3, 2], 48), view([-1, -11, 2.8], [0, 5, 2], 52),
         view([1.65, -3, 1.72], [0, 7, 2.7], 57), view([2.15, 2.1, 2.45], [0, 12, 4], 53)];
+    if (actor && plan.motion === 'sit') {
+        for (const point of points) {
+            point.position[2] -= 0.38;
+            point.target[2] -= 0.38;
+        }
+    }
+    if (actor && !second && plan.motion === 'walk') {
+        const distance = Math.max(1, Math.round(seconds * 0.84)) * 0.646;
+        const angle = (lounge ? 12 : 0) * Math.PI / 180;
+        points = [0, 0.5, 1].map(t => {
+            const dx = t * distance * Math.sin(angle), dy = -t * distance * Math.cos(angle);
+            return view([dx + 1.2, dy - 3.85, 1.3], [dx, dy, 0.94], 32);
+        });
+    }
     value.tour = validateTour({ points, height, seconds, fps, sky });
     value.unit = 'm';
     value.light.preset = 'soft';

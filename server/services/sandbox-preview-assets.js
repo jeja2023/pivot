@@ -16,6 +16,9 @@ const MODEL_ASSETS = Object.freeze({
     ...Object.fromEntries(['policy.js', 'formats.mjs', 'budget.mjs', 'codecs.mjs', 'gltf.mjs', 'worker.mjs',
         'import.mjs', 'export.mjs', 'mount.mjs', 'interaction.mjs', 'quality.mjs', 'still.mjs',
         'scene.js', 'solids.mjs', 'construction.mjs', 'scene-editor.mjs', 'terrain.mjs', 'resources.mjs', 'library.mjs',
+        'assistant.mjs', 'scene-tree.mjs', 'changes.mjs',
+        'surfaces.mjs', 'cinema.mjs', 'camera.mjs', 'rig.mjs', 'dialogue.mjs', 'environment.mjs',
+        'inspection.mjs', 'delivery.mjs',
         'tour.mjs', 'tour-render.mjs', 'film.mjs', 'lens.mjs', 'performance.mjs'].map(file =>
         ['model/sandbox-model-' + file, 'common/sandbox-model-' + file]))
 });

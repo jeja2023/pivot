@@ -29,7 +29,7 @@ export function library({ send, action, append, current, camera, controls, statu
                 send('abort-resource', { ticket: id });
                 done(null, '操作已取消或超时，请刷新后重试。');
             };
-            const timeout = setTimeout(abort, 60000);
+            const timeout = setTimeout(abort, op === 'review' ? 180000 : 60000);
             if (signal?.aborted) return abort();
             signal?.addEventListener('abort', abort, { once: true });
             pending.set(id, done);
@@ -47,7 +47,7 @@ export function library({ send, action, append, current, camera, controls, statu
         el('queue-submit').disabled = !devices?.workers || !visible.length;
         const tour = model?.tour;
         el('queue-film').hidden = !devices?.movie;
-        const canFilm = !!tour?.points.length && visible.length && (!high.checked || devices?.highMovie);
+        const canFilm = !!tour?.points.length && visible.length && (!high.checked || devices?.highMovie) && !current().routeChanged;
         el('queue-film-submit').disabled = !devices?.movie || !canFilm;
         el('queue-film-info').textContent = canFilm
             ? '使用已保存路线 · ' + tour.height + 'p · ' + tour.fps + ' 帧/秒 · ' + tour.seconds + ' 秒 · 无声 MP4'
@@ -118,7 +118,8 @@ export function library({ send, action, append, current, camera, controls, statu
         }
         button.hidden = !task;
         button.textContent = task === 'download' && job.format === 'mp4' ? '下载视频' : labels[task] || '';
-        el('job-detail').textContent = job ? [job.resolution, job.samples + ' 次采样', job.high && '高模', '已运行 ' + job.attempts + ' 次',
+        el('job-detail').textContent = job ? [job.resolution, job.frame != null && '第 ' + (job.frame + 1) + ' 帧',
+            job.samples + ' 次采样', job.high && '高模', '已运行 ' + job.attempts + ' 次',
             job.stage, job.reason, job.expiresAt && '到期 ' + new Date(job.expiresAt).toLocaleString('zh-CN')].filter(Boolean).join(' · ') : '还没有渲染记录。';
     }
     async function refresh(page = jobPage) {
@@ -180,12 +181,16 @@ export function library({ send, action, append, current, camera, controls, statu
     resolution.onchange();
     async function submit(movie) {
         const { project, model, dirty } = current();
-        if (submitting || dirty || !project || el(movie ? 'queue-film-submit' : 'queue-submit').disabled || queue.hidden) return;
+        if (submitting || dirty || !project || movie && current().routeChanged
+            || el(movie ? 'queue-film-submit' : 'queue-submit').disabled || queue.hidden) return;
         const still = { format: el('queue-format').value, resolution: resolution.value, samples: Number(el('queue-samples').value),
             lighting: model.light.preset, engine: 'cycles', denoiser: 'none', camera: cameraSnapshot(camera, controls) };
         const settings = movie ? { movie: { format: 'mp4', resolution: model.tour.height * 16 / 9 + 'x' + model.tour.height,
             fps: model.tour.fps, seconds: model.tour.seconds, samples: Number(el('queue-film-samples').value) } } : { still };
-        const input = { projectId: project.id, revision: project.revision, settings: { ...settings, high: el('queue-high').checked } };
+        return enqueue(project, { ...settings, high: el('queue-high').checked });
+    }
+    async function enqueue(project, settings) {
+        const input = { projectId: project.id, revision: project.revision, settings };
         const fingerprint = JSON.stringify(input);
         if (requestId?.fingerprint !== fingerprint) requestId = { fingerprint, id: Array.from(crypto.getRandomValues(new Uint32Array(5))).join('_') };
         submitting = true;
@@ -193,12 +198,29 @@ export function library({ send, action, append, current, camera, controls, statu
         try {
             const result = await rpc('submit', { ...input, id: requestId.id });
             requestId = null;
-            if (result) { status('已提交服务器渲染，可在队列中查看。'); history.value = ''; }
+            if (result) {
+                status('已提交服务器渲染，可在队列中查看。');
+                history.value = '';
+                queue.open = true;
+                queue.scrollIntoView({ block: 'nearest' });
+            }
         } finally {
             submitting = false;
             current().update();
             await refresh(1);
         }
+    }
+    async function deliver(settings) {
+        const { project, dirty, routeChanged } = current();
+        if (submitting || !project || queue.hidden || dirty || routeChanged) throw new Error('请检查项目版本、队列和保存状态。');
+        const ready = await rpc('jobs', { projectId: project.id, page: 1 });
+        if (project !== current().project || current().dirty || current().routeChanged || submitting || queue.hidden) {
+            throw new Error('项目已变化，请重新选择输出。');
+        }
+        if (!ready.workers || settings.movie && !ready.movie || settings.still?.format === 'exr' && !ready.exr) {
+            throw new Error('没有支持此格式的在线 GPU，请检查设备或选择本机出片。');
+        }
+        return enqueue(project, settings);
     }
     action('queue-submit', () => submit(false));
     action('queue-film-submit', () => submit(true));
@@ -215,7 +237,7 @@ export function library({ send, action, append, current, camera, controls, statu
         catalogTicket++;
         for (const done of pending.values()) done(null, '已离开项目。');
     }, { once: true });
-    return { rpc, update, receive(data) {
+    return { rpc, update, deliver, receive(data) {
         if (data.type === 'studio-resource') pending.get(data.ticket)?.(data.value, data.error);
         if (data.type === 'studio-connection') { capabilities = data; current().update(); }
     } };

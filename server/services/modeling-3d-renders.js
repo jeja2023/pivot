@@ -31,7 +31,9 @@ function renderSettings(input) {
         '请检查影片分辨率、时长、帧率和采样数。');
         return input;
     }
-    keys(input, ['still', 'high'], ['still', 'high']);
+    keys(input, ['still', 'high', 'frame'], ['still', 'high']);
+    if (input.frame !== undefined) ensureScene(Number.isInteger(input.frame) && input.frame >= 0 && input.frame < 1800,
+        '请检查静帧的时间轴位置。');
     ensureScene(typeof input.high === 'boolean');
     try { policy.validateStill(input.still, queueCaps); }
     catch { ensureScene(false, '请重新取景并选择服务器支持的 Cycles 静帧参数。'); }
@@ -42,7 +44,7 @@ function summary(row) {
     if (!row) unavailable();
     const { id, revision, status, attempts, reason, digest, expires_at, settings: { still, high, movie } } = row;
     if (movie) return { id, revision, status, stage: row.stage, attempts, reason, digest, expiresAt: expires_at, ...movie, high };
-    return { id, revision, status, stage: row.stage, attempts, reason, digest, expiresAt: expires_at, format: still.format, resolution: still.resolution,
+    return { id, revision, status, stage: row.stage, attempts, reason, digest, expiresAt: expires_at, frame: row.settings.frame, format: still.format, resolution: still.resolution,
         samples: still.samples, high };
 }
 
@@ -54,6 +56,15 @@ async function authorize(user, snapshot, config, db) {
             && config.movie.resolution === tour.height * 16 / 9 + 'x' + tour.height,
         '请将至少两个机位的路线和出片参数应用到项目，保存后再提交。');
     } else ensureScene(config.still.lighting === snapshot.light.preset, '项目灯光已变化，请重新打开项目后提交。');
+    if (config.frame !== undefined) {
+        const { frameCamera } = await import('../../client/common/sandbox-model-camera.mjs');
+        try {
+            const expected = frameCamera(snapshot.tour, config.frame);
+            const given = config.still.camera;
+            ensureScene(Object.keys(expected).every(key => [expected[key]].flat().every((v, i) =>
+                Math.abs(v - [given[key]].flat()[i]) <= 1e-8)));
+        } catch { ensureScene(false, '所选静帧与已保存路线不符，请刷新项目后重新选帧。'); }
+    }
     const found = await assets.resolve(user, snapshot.nodes, db);
     const visible = scene.visible(snapshot);
     ensureScene(!visible.some(scene.piece) || !config.high, '内置影视模型使用固定精度，请取消使用高模。');

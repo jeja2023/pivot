@@ -73,7 +73,7 @@ async function fixture(run, { models = false, modelFeatures, executablePath, vie
         app.post('/api/apps/modeling-3d/projects', (req, res) => {
             const { id, name, revision, initialPatch } = req.body;
             const { parameters, assigned } = initialPatch ? applyPatch(scene.create([], () => 'light'), initialPatch)
-                : id ? { parameters: scene.validate(req.body.parameters) } : assignIds(req.body.parameters, []);
+                : assignIds(req.body.parameters, modelProjects.get(id)?.versions || []);
             const now = Date.now();
             if (id && modelProjects.has(id)) {
                 const existing = modelProjects.get(id);
@@ -82,7 +82,7 @@ async function fixture(run, { models = false, modelFeatures, executablePath, vie
                 const versions = [...existing.versions, { revision: nextRev, updated: now, parameters }].slice(-30);
                 const updated = { id, name, revision: nextRev, updated: now, versions };
                 modelProjects.set(id, updated);
-                return res.json(updated);
+                return res.json({ ...updated, assigned });
             }
             const newId = id || ('proj-' + (modelProjects.size + 1));
             const created = { id: newId, name, revision: 1, updated: now, versions: [{ revision: 1, updated: now, parameters }] };
@@ -1057,6 +1057,30 @@ test('三维聊天内首次预览直接加载节点场景，关闭后释放视�
     assert.equal(await page.locator('.modeling-inline-preview iframe').count(), 0);
 }, { models: true }));
 
+test('三维画面检查逐轮确认、自动复拍、对比和单次保存', { timeout: 85000 }, () =>
+    fixture(({ page }) => require('./helpers/modeling-inspection').reviewFlow(page, createModelProject), { models: true }));
+
+test('三维渲染交付取消发送、窄屏 4K 静帧和服务器指定帧审批', { timeout: 85000 }, () =>
+    fixture(({ page }) => require('./helpers/modeling-inspection').deliveryFlow(page, createModelProject),
+        { models: true, viewport: { width: 390, height: 844 } }));
+
+test('三维材质库、环境贴图、阴影、GLB 导出和镜头编排', { timeout: 65000 }, () =>
+    fixture(({ page }) => require('./helpers/modeling-cinema').surfaces(page, createModelProject), { models: true }));
+
+test('三维内置人物骨骼、口型轨道与本机原声封装', { timeout: 200000 }, () =>
+    fixture(({ page }) => require('./helpers/modeling-cinema').actor(page, createModelProject),
+        { models: true, viewport: { width: 390, height: 844 } }));
+
+test('三维助手从新建项目先预览并细化，确认一次才写入首版', { timeout: 35000 }, () =>
+    fixture(async ({ page }) => require('./helpers/modeling-assistant').draftFlow(page), { models: true }));
+
+test('三维助手预览对比、失败恢复、连续修改、原子保存和撤销重做', { timeout: 55000 }, () =>
+    fixture(({ page }) => require('./helpers/modeling-assistant').previewFlow(page, createModelProject), { models: true }));
+
+for (const width of [1280, 390]) test('三维场景树多选、平移、编组、保存并发送和放弃预览 ' + width, { timeout: 60000 }, () =>
+    fixture(({ page }) => require('./helpers/modeling-assistant').multiSelection(page, createModelProject, width),
+        { models: true, viewport: { width, height: 844 } }));
+
 test('三维助手从空场景创建项目，只提交一次初始补丁', async () => fixture(async ({ page }) => {
     const writes = [], turns = [];
     const patch = { patchId: 'initial', baseRevision: 0, operationCount: 1, operations: [
@@ -1162,6 +1186,7 @@ test('三维现代角色试拍自动生成有表情的连续视频，使用已�
                 return route.fulfill({ json: { revision: 1, answer: '检查衣料。' } });
             });
             const reference = await require('sharp')({ create: { width: 512, height: 360, channels: 3, background: 'orange' } }).png().toBuffer();
+            await view.locator('#inspection-panel > summary').click();
             await view.locator('#film-references').setInputFiles({ name: '测试参考.png', mimeType: 'image/png', buffer: reference });
             await view.locator('#film-compare').click();
             await page.locator('#confirm-message').filter({ hasText: '试拍帧' }).waitFor({ timeout: 25000 });
@@ -1333,7 +1358,6 @@ for (const width of [1280, 360]) test('三维阶段 4 工作台加载代理、�
     const { proxy } = require('./helpers/modeling-scenes');
     const { terrainBudget, tileBytes } = await import('../client/common/sandbox-model-terrain.mjs');
     const { startMeasurement, interact } = require('./helpers/modeling-benchmark');
-    const parameters = require('../client/common/sandbox-model-scene').create([], () => 'light');
     const row = { name: '测试构件', assetId: 'asset', version: 1, digest: 'e'.repeat(64), type: 'AssetRef',
         source: '受控来源'.repeat(25), license: '内部使用', bytes: proxy().length, textures: [] };
     const rows = [row, { ...row, name: '山地', type: 'Terrain', assetId: 'hill' }];
@@ -1341,9 +1365,6 @@ for (const width of [1280, 360]) test('三维阶段 4 工作台加载代理、�
     const tiles = [], jobs = [];
     let saved, denied = false, interrupted = false, damaged = false;
     await page.route(base + 'capabilities', route => route.fulfill({ json: { online: 0, assets: true, renderQueue: true } }));
-    await page.route(base + 'projects/proj-1', route => route.fulfill({ json: {
-        id: 'proj-1', name: '地形项目', revision: 1, versions: [{ revision: 1, parameters }]
-    } }));
     await page.route(base + 'assets?*', route => route.fulfill(interrupted ? { status: 503, json: { error: '目录不可用' } } : { json: { rows } }));
     await page.route(base + 'preview', route => {
         if (denied) return route.fulfill({ status: 403, json: { error: '请重新核对资产授权' } });
@@ -1554,11 +1575,12 @@ test('三维工作台按稳定标识确认 AI 补丁，导出真实千实例，�
 test('三维窄屏编辑矩形工具、分组显隐与楼层阵列，取消计算保留旧网格', { timeout: 45000 }, async () => fixture(async ({ page }) => {
     const scene = require('../client/common/sandbox-model-scene');
     const parameters = scene.create([{ shape: 'cube', dimensions: [30, 20, 2],
-        color: [0.1111, 0.3333, 0.5432], cutters: [{ operation: 'subtract', diameter: 5 }] }], key => 'part' + key);
+        color: [0.1111, 0.3333, 0.5432], cutters: [{ operation: 'subtract', diameter: 5 }] }]);
     const writes = [];
-    await page.route('**/api/apps/modeling-3d/projects/proj-1', route => route.fulfill({ json: {
-        id: 'proj-1', name: '窄屏', revision: 1, versions: [{ revision: 1, parameters }]
-    } }));
+    await page.route('**/api/apps/modeling-3d/projects', route => {
+        const body = route.request().method() === 'POST' && route.request().postDataJSON();
+        return body && !body.id ? route.continue({ postData: JSON.stringify({ ...body, parameters }) }) : route.continue();
+    });
     page.on('request', r => { if (r.method() === 'POST' && r.url().endsWith('/projects')) writes.push(r.postDataJSON()); });
     await page.getByRole('button', { name: '打开三维建模', exact: true }).click();
     const view = await createModelProject(page, '窄屏');

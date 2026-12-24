@@ -30,7 +30,7 @@ function scan() {
     const files = fs.readdirSync(path.join(root, 'common')).filter(file => /^sandbox-.*\.m?js$/.test(file))
         .map(file => 'common/' + file);
     files.push('chat/apps-workbench-modeling-3d.js', 'chat/modeling-3d-projects.js', 'chat/modeling-3d-bridge.js',
-        'chat/modeling-3d-create.js', 'common/modeling-tour-mp4.mjs');
+        'chat/modeling-3d-create.js', 'chat/modeling-3d-panels.js', 'common/modeling-tour-mp4.mjs');
     const vendor = 'common/vendor/sandbox/';
     files.push(...['three/three.module.min.mjs', 'three-mesh-bvh/index.mjs', 'three-bvh-csg/index.mjs',
         'model-codecs/draco.mjs', 'model-codecs/meshopt.mjs', 'model-codecs/solids.mjs'].map(name => vendor + name));

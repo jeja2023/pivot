@@ -1,4 +1,5 @@
-// 宿主页只接收受限的 VP9 单轨样本。由宿主重建 MP4 索引，不接收子页面制作的任意容器或文件名。
+// 宿主重建 MP4 索引，只接收经检查的 VP9 帧和用户选定的可选 PCM 原声，不复制输入容器及元数据。
+import { readWave } from './sandbox-model-dialogue.mjs';
 const u32 = n => Uint8Array.of(n >>> 24, n >>> 16, n >>> 8, n);
 const u16 = n => Uint8Array.of(n >>> 8, n);
 const zeros = n => new Uint8Array(n);
@@ -14,7 +15,20 @@ function verify(value) {
     if (!value) throw new Error('漫游视频未通过格式或容量校验，请缩短时间并重新生成。');
 }
 
-export async function makeMovie(tour, frames, active) {
+function voiceTrack({ rate, channels, samples }, fps, offset, info) {
+    const count = samples.length / channels;
+    const track = box('tkhd', u32(3), zeros(8), u32(2), u32(0), u32(Math.ceil(count * fps / rate)),
+        zeros(12), u16(256), u16(0), ...matrix, zeros(8));
+    const media = full('mdhd', zeros(8), u32(rate), u32(count), u16(0x55c4), u16(0));
+    const handler = full('hdlr', u32(0), ascii('soun'), zeros(12), ascii('Pivot\0'));
+    const pcm = box('sowt', zeros(6), u16(1), zeros(8), u16(channels), u16(16), zeros(4), u16(rate), u16(0));
+    const table = box('stbl', full('stsd', u32(1), pcm), full('stts', u32(1), u32(count), u32(1)),
+        full('stsc', u32(1), u32(1), u32(count), u32(1)), full('stsz', u32(2 * channels), u32(count)),
+        full('stco', u32(1), u32(offset)));
+    return box('trak', track, box('mdia', media, handler, box('minf', full('smhd', zeros(4)), info, table)));
+}
+
+export async function makeMovie(tour, frames, active, dialogue) {
     const { height, fps, seconds } = tour;
     const width = height * 16 / 9;
     const count = seconds * fps;
@@ -44,9 +58,12 @@ export async function makeMovie(tour, frames, active) {
             } else verify(i % fps !== 0);
         }
     }
+    const voice = dialogue ? await readWave(dialogue) : null;
+    verify(active() && (!voice || (voice.samples.length <= seconds * voice.rate * voice.channels
+        && size + voice.samples.byteLength <= limit)));
     const header = box('ftyp', ascii('isom'), u32(512), ascii('isomiso6mp41'));
     const clock = [zeros(8), u32(fps), u32(count)];
-    const movie = full('mvhd', ...clock, u32(65536), u16(256), zeros(10), ...matrix, zeros(24), u32(2));
+    const movie = full('mvhd', ...clock, u32(65536), u16(256), zeros(10), ...matrix, zeros(24), u32(voice ? 3 : 2));
     const track = box('tkhd', u32(3), zeros(8), u32(1), u32(0), u32(count), zeros(16), ...matrix, u32(width * 65536), u32(height * 65536));
     const media = full('mdhd', ...clock, u16(0x55c4), u16(0));
     const handler = full('hdlr', u32(0), ascii('vide'), zeros(12), ascii('Pivot\0'));
@@ -59,6 +76,8 @@ export async function makeMovie(tour, frames, active) {
         full('stsz', u32(0), u32(count), sizes), full('stco', u32(1), u32(start)));
     const info = box('dinf', full('dref', u32(1), box('url ', u32(1))));
     const index = start => box('moov', movie, box('trak', track, box('mdia', media, handler,
-        box('minf', box('vmhd', u32(1), zeros(8)), info, table(start)))));
-    return new Blob([header, index(header.size + index(0).size + 8), box('mdat', ...frames)], { type: 'video/mp4' });
+        box('minf', box('vmhd', u32(1), zeros(8)), info, table(start)))),
+        ...(voice ? [voiceTrack(voice, fps, start + size, info)] : []));
+    return new Blob([header, index(header.size + index(0).size + 8),
+        box('mdat', ...frames, ...(voice ? [voice.samples] : []))], { type: 'video/mp4' });
 }

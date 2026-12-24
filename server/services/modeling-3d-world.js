@@ -5,7 +5,7 @@ const { check: ensureScene, keys, validateTour } = require('../../client/common/
 
 // 六块地从南向北排列。单元内部的构件预留车行道和人行道，漫游可沿中轴穿过各区。
 const plots = ['houses', 'towers', 'lake', 'forest', 'meadow', 'garden', 'square', 'field', 'clearing'];
-const skies = ['day', 'dawn', 'dusk'];
+const skies = ['day', 'dawn', 'dusk', 'night'];
 const animals = ['deer', 'horse', 'sheep', 'none'];
 const routes = ['avenue', 'flight', 'orbit'];
 const fields = ['plots', 'mountains', 'people', 'cars', 'animals', 'sky', 'route', 'height', 'seconds', 'fps', 'floors', 'season'];
@@ -29,7 +29,8 @@ function movieSettings(text) {
     const seconds = Number(text.match(/(\d+)\s*秒/)?.[1] || 12);
     const fps = Number(text.match(/(\d+)\s*(?:fps|帧)/i)?.[1] || 24);
     const height = has(/8\s*k|4320|7680/i) ? 4320 : has(/4\s*k|2160|3840/i) ? 2160 : has(/720/) ? 720 : 1080;
-    const sky = has(/落日|傍晚|黄昏|夕阳|晚霞|日落/) ? 'dusk' : has(/早晨|晨|黎明|日出/) ? 'dawn' : 'day';
+    const sky = has(/夜晚|夜幕|夜色|夜景|华灯|晚上/) ? 'night'
+        : has(/落日|傍晚|黄昏|夕阳|晚霞|日落/) ? 'dusk' : has(/早晨|晨|黎明|日出/) ? 'dawn' : 'day';
     return { seconds, fps, height, sky };
 }
 

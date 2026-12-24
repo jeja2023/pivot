@@ -1,10 +1,15 @@
 import { scene } from './sandbox-model-construction.mjs';
+import { storyboard } from './sandbox-model-cinema.mjs';
+import { restoreCamera } from './sandbox-model-scene-editor.mjs';
+import { inspectionPanel } from './sandbox-model-inspection.mjs';
+import { deliveryPanel } from './sandbox-model-delivery.mjs';
+import { readWave } from './sandbox-model-dialogue.mjs';
 
 const el = id => document.getElementById(id);
 
 async function references() {
     const files = Array.from(el('film-references').files);
-    if (!files.length || files.length > 3) throw new Error('请选择 1 至 3 张画质参考图。');
+    if (files.length > 3) throw new Error('最多选择 3 张画质参考图。');
     const out = [];
     for (const file of files) {
         if (!['image/jpeg', 'image/png'].includes(file.type) || file.size > 8 * 1048576) throw new Error('请选择不超过 8 MiB 的 JPEG 或 PNG 文件。');
@@ -22,52 +27,52 @@ async function references() {
     return out;
 }
 
-export function tourPanel({ camera, controls, status, send, current, applyEdits, applyTour, review, environment, suggest }) {
+export function tourPanel({ camera, controls, status, send, current, applyEdits, applyTour, review, environment, suggest, deliver }) {
     const panel = el('tour-panel'), modal = el('tour-player');
     const fields = ['height', 'fps', 'seconds', 'sky'];
     const display = el('tour-display'), stop = el('tour-stop');
-    let points = [], running, waiting = false, lastTour, changed = false;
-    const read = () => scene.validateTour({ points, height: Number(el('tour-height').value), seconds: Number(el('tour-seconds').value),
+    let running, waiting = false, lastTour, changed = false;
+    const delivery = deliveryPanel({ current, submit: deliver, status,
+        play: choice => play(choice.movie, false, choice.tour, choice.movie ? null : choice) });
+    const inspection = inspectionPanel({ current, review, suggest, status, deliver: delivery.open });
+    const shots = storyboard(camera, controls, edit, restoreCamera);
+    const read = () => scene.validateTour({ ...shots.read(), height: Number(el('tour-height').value), seconds: Number(el('tour-seconds').value),
         sky: el('tour-sky').value, fps: Number(el('tour-fps').value) });
     function update(locked) {
         const { model, source, restricted } = current();
-        el('tour-settings').disabled = locked || !source || !!running || waiting;
+        el('tour-settings').disabled = locked || !source || !!running || waiting || !!current().proposal;
         el('tour-export').disabled = restricted;
         el('tour-preview').disabled = restricted;
-        el('film-compare').disabled = restricted || !model || !!current().proposal;
-        el('film-references').disabled = restricted || !model;
-        if (changed || current().dirty || String(current().project?.revision) !== el('film-feedback').dataset.revision) {
-            el('film-feedback').hidden = true;
-        }
+        const busy = locked || !!running || waiting;
+        inspection.update(busy, changed);
+        delivery.update(busy, changed);
         el('tour-keep').disabled = !model;
-        el('tour-record').disabled = points.length >= 24;
-        el('tour-remove').disabled = el('tour-orbit').disabled = !points.length;
+        el('tour-record').disabled = shots.count >= 24;
+        el('tour-remove').disabled = el('tour-orbit').disabled = !shots.count;
         el('tour-path').textContent = !source ? '先添加或导入模型。' : restricted ? '请先隐藏受控资产与地形，再制作本地视频。'
-            : (points.length ? '自定义路线 · ' + points.length + ' 个机位' : '自动环绕 · 一周') + (changed ? ' · 未应用' : '');
+            : (shots.count ? '自定义路线 · ' + shots.count + ' 个机位' : '自动环绕 · 一周') + (changed ? ' · 未应用' : '');
         const height = Number(el('tour-height').value);
         const frames = Number(el('tour-seconds').value) * Number(el('tour-fps').value);
-        el('tour-info').textContent = height * 16 / 9 + ' × ' + height + ' · ' + frames + ' 帧 · VP9 无声'
+        el('tour-info').textContent = height * 16 / 9 + ' × ' + height + ' · ' + frames + ' 帧 · VP9 ' + (el('tour-voice').files.length ? '含对白' : '无声')
             + (height === 4320 ? '。8K 每帧分 16 块渲染，耗时较长，建议先预览。' : '。')
             + (!model ? '本地文件的路线仅本次有效。' : '');
     }
     const refresh = () => update(current().locked);
+    el('tour-voice').onchange = refresh;
+    el('voice-clear').onclick = () => { el('tour-voice').value = ''; refresh(); };
     function reset(tour) {
         const value = tour || { points: [], height: 1080, fps: 24, sky: 'day', seconds: 12 };
-        points = value.points.slice();
         for (const name of fields) el('tour-' + name).value = value[name];
+        shots.reset(value);
         changed = false;
         lastTour = tour;
         refresh();
     }
     function edit() { changed = true; refresh(); }
     for (const name of fields) el('tour-' + name).oninput = edit;
-    el('tour-record').onclick = () => {
-        const vector = v => [v.x, -v.z, v.y];
-        if (points.length < 24) points.push({ position: vector(camera.position), target: vector(controls.target), fov: camera.fov });
-        edit();
-    };
-    el('tour-remove').onclick = () => { points.pop(); edit(); };
-    el('tour-orbit').onclick = () => { points = []; edit(); };
+    el('tour-record').onclick = shots.record;
+    el('tour-remove').onclick = shots.remove;
+    el('tour-orbit').onclick = shots.orbit;
     el('tour-reset').onclick = () => reset(current().model?.tour);
     el('tour-keep').onclick = async () => {
         try {
@@ -87,28 +92,48 @@ export function tourPanel({ camera, controls, status, send, current, applyEdits,
         if (event.key === 'Escape') cancel();
         if (event.key === 'Tab') { event.preventDefault(); stop.focus(); }
     }, true);
-    async function play(exporting, compare = false) {
+    async function play(exporting, compare = false, draft, still = null) {
         if (running || waiting || current().locked) return;
+        if (current().proposal && (!draft || exporting || compare)) return;
         const controller = new AbortController();
         running = controller;
+        refresh();
         let timedOut = false;
         const timer = setTimeout(() => { timedOut = true; controller.abort(); }, 2 * 60 * 60 * 1000);
         const focus = document.activeElement;
+        let audio, audioUrl;
         const siblings = Array.from(document.querySelectorAll('body > header,body > main,body > footer'));
         try {
-            const tour = read();
-            if (compare && (changed || current().dirty || !current().project || !current().model?.tour)) {
+            const fallback = { points: [], height: 720, fps: 24, seconds: 6, sky: 'day' };
+            const tour = draft ? scene.validateTour(draft) : compare ? current().model?.tour || fallback : read();
+            const dialogue = !compare && !still && el('tour-voice').files[0];
+            const owner = current().project?.id;
+            if (dialogue) {
+                const { samples, rate, channels } = await readWave(dialogue);
+                if (samples.length > tour.seconds * rate * channels) throw new Error('原声长于视频，请增加漫游时长或移除原声。');
+                if (!exporting) {
+                    audioUrl = URL.createObjectURL(dialogue);
+                    audio = new Audio(audioUrl);
+                }
+            }
+            const initial = current();
+            if (compare && (changed || initial.dirty || !initial.project || !initial.model)) {
                 throw new Error('请先将路线应用到项目，保存所有改动后再检查。');
             }
-            const images = compare ? await references() : null;
+            const images = compare === 'ai' ? await references() : [];
+            if (controller.signal.aborted) return;
+            if (compare && (current().dirty || current().version !== initial.version || current().project !== initial.project
+                || current().proposal || changed)) throw new Error('试拍条件已变化，请重新检查。');
             await applyEdits();
             const { source, restricted, version, project } = current();
-            if (restricted || !source || current().locked) throw new Error('请先完成导入或编辑，并隐藏受控资产和地形。');
+            if (controller.signal.aborted || project?.id !== owner || restricted || !source || current().locked) {
+                throw new Error('请先完成导入或编辑，并隐藏受控资产和地形。');
+            }
             refresh();
             const screen = document.createElement('canvas');
             screen.id = 'tour-screen';
-            screen.width = 960;
-            screen.height = 540;
+            screen.width = still ? still.height * 16 / 9 : 960;
+            screen.height = still ? still.height : 540;
             screen.setAttribute('aria-label', '漫游画面');
             display.replaceChildren(screen);
             el('tour-meter').value = 0;
@@ -117,29 +142,39 @@ export function tourPanel({ camera, controls, status, send, current, applyEdits,
             siblings.forEach(node => { node.inert = true; });
             stop.focus();
             const { playTour } = await import('./sandbox-model-tour-render.mjs');
-            const lightMap = await environment(controller.signal, tour.sky);
-            const frames = await playTour({ source, tour, screen, exporting, compare, lightMap, signal: controller.signal,
-                progress(i, total, retry) {
-                    if (version !== current().version || source !== current().source) cancel();
-                    el('tour-meter').value = i / total;
-                    el('tour-progress').textContent = (retry ? '重试当前片段' : exporting ? '生成视频' : '预览漫游') + ' · ' + i + ' / ' + total + ' 帧';
-                } });
-            if (controller.signal.aborted || source !== current().source || version !== current().version) throw new Error('场景已变化。');
+            const progress = (i, total, retry) => {
+                if (version !== current().version || source !== current().source) cancel();
+                el('tour-meter').value = i / total;
+                el('tour-progress').textContent = (retry ? '重试当前片段' : still ? '渲染静帧' : exporting ? '生成视频' : '预览漫游') + ' · ' + i + ' / ' + total + ' 帧';
+            };
+            const common = { source, screen, signal: controller.signal };
             if (compare) {
-                el('tour-progress').textContent = '等待确认和视觉模型比对…';
-                const result = await review({ frames, references: images, projectId: project.id, baseRevision: project.revision }, controller.signal);
-                if (controller.signal.aborted || version !== current().version || result.revision !== current().project?.revision) {
-                    throw new Error('场景已有改动，请重新比对。');
-                }
-                const output = el('film-feedback');
-                output.dataset.revision = String(result.revision);
-                output.textContent = '第 ' + result.revision + ' 版三帧试拍建议（仍须复核成片）\n' + result.answer;
-                output.hidden = false;
-                el('film-references').value = '';
-                if (result.patch) await suggest(result, version);
-                else status('请在漫游视频中查看参考图比对建议。');
+                await inspection.run({ signal: controller.signal, images, ai: compare === 'ai',
+                    progress: text => { el('tour-progress').textContent = text; },
+                    async capture(candidate, sample) {
+                        const route = candidate.tour || fallback;
+                        const lightMap = await environment(controller.signal, route.sky);
+                        let count = 0;
+                        return playTour({ ...common, tour: route, lightMap, exporting: false, compare: true, sample,
+                            actors: scene.visible(candidate).filter(n => scene.cast.includes(n.model)), look: candidate.light,
+                            progress() { el('tour-meter').value = ++count / 3; } });
+                    }
+                });
+                return;
+            }
+            const lightMap = await environment(controller.signal, tour.sky);
+            const frames = await playTour({ ...common, tour, exporting, still: still?.frame, lightMap, look: current().model?.light, progress,
+                onStart: audio ? async () => {
+                    try { await audio.play(); }
+                    catch { throw new Error('浏览器未能播放所选原声，请检查播放权限或移除原声。'); }
+                } : undefined });
+            if (controller.signal.aborted || source !== current().source || version !== current().version) throw new Error('场景已变化。');
+            if (still) {
+                send('still', { pixels: frames, height: still.height, frame: still.frame, projectId: project.id, revision: project.revision });
+                waiting = true;
+                status('静帧已生成，请在工作台确认下载。');
             } else if (frames) {
-                send('movie', { tour, frames });
+                send('movie', { tour, frames, dialogue });
                 waiting = true;
                 status('正在核对视频，请在工作台确认下载。');
             } else status('预览结束。');
@@ -148,6 +183,8 @@ export function tourPanel({ camera, controls, status, send, current, applyEdits,
                 /[\u3400-\u9fff]/.test(error.message) ? error.message : '视频生成失败，请检查可用内存、硬件加速及浏览器编码能力。', timedOut || !controller.signal.aborted);
         } finally {
             clearTimeout(timer);
+            audio?.pause();
+            if (audioUrl) URL.revokeObjectURL(audioUrl);
             running = null;
             display.replaceChildren();
             modal.hidden = true;
@@ -157,20 +194,27 @@ export function tourPanel({ camera, controls, status, send, current, applyEdits,
         }
     }
     el('tour-preview').onclick = () => play(false);
-    el('film-references').onchange = () => { el('film-feedback').hidden = true; };
-    el('film-compare').onclick = () => play(false, true);
+    el('film-local').onclick = () => play(false, 'local');
+    el('film-compare').onclick = () => play(false, 'ai');
     el('tour-export').onclick = () => play(true);
     reset();
     return {
-        update, cancel,
+        update, cancel, hideInspection: inspection.hideView, preview: draft => play(false, false, draft),
+        get changed() { return changed; },
         sync(tour, force) {
+            if (force) {
+                el('tour-voice').value = '';
+                el('film-references').value = '';
+                inspection.clear();
+            }
             if (force || lastTour !== tour && JSON.stringify(lastTour) !== JSON.stringify(tour)) reset(tour);
         },
         show() { panel.open = true; },
         result(data) {
             waiting = false;
             refresh();
-            status(data.error || (data.approved ? '已提交漫游视频下载。' : '已取消下载。'), !!data.error);
+            const title = data.type === 'studio-still' ? '静帧' : '漫游视频';
+            status(data.error || (data.approved ? '已提交' + title + '下载。' : '已取消下载。'), !!data.error);
         }
     };
 }

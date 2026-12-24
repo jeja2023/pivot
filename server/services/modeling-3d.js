@@ -68,7 +68,8 @@ async function assist(user, input, signal, deps = {}) {
     try { value = JSON.parse(result.content); } catch { value = null; }
     if (!value || result.truncated || typeof value.answer !== 'string' || !value.answer.trim()) throw invalid('建模建议不完整，请简化要求后重试。', 422);
     const reply = { answer: value.answer.trim().slice(0, 2500) };
-    if (isPlanOnlyRequest(input.instruction) || /(?:不要|先别|禁止|无需)(?:实际|直接)?(?:操作|改|执行|生成|导出|保存)|^(?:如何|怎样|怎么|为什么|解释|请问)|[?？]$/u.test(currentRequestText(input.instruction))) return reply;
+    const text = currentRequestText(input.instruction).replace(/^(?:请问|麻烦问一下)[，,\s]*/u, '');
+    if (isPlanOnlyRequest(input.instruction) || /(?:不要|先别|禁止|无需|不用)(?:实际|直接)?(?:操作|改|执行|生成|导出|保存|创建|动手)|^(?:如何|怎样|怎么|为什么|解释|能否解释|是否支持|支持哪些)|(?:可行吗|能实现吗|可以吗|支持吗|是多少)[?？]?$/u.test(text)) return reply;
     if (!input.create) await require('./modeling-3d-projects').currentScene(user, input.projectId, input.baseRevision);
     return incremental.suggestion(source, input, value, reply);
 }
