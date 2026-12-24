@@ -45,7 +45,8 @@ test('聊天知识问答等待补充时保留答案，继续同一运行只复�
     const initialReads = detailReads;
     await page.waitForTimeout(1400);
     expect(detailReads).toBe(initialReads);
-    await card.getByRole('button', { name: '从上次执行位置继续任务', exact: true }).click();
+    const controlBar = page.locator('#chat-task-control-dock [data-task-control-run-id="run-knowledge-wait"]');
+    await controlBar.getByRole('button', { name: '从上次执行位置继续任务', exact: true }).click();
     await expect(card).toHaveCount(1);
     await expect(card).toContainText('补充后的知识库答案');
     expect(detailReads).toBe(initialReads + 1);
