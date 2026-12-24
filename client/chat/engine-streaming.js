@@ -569,6 +569,9 @@ function getInteractiveCardPreservationKey(card) {
         if (card.dataset.codePending === 'true') return '';
         return `preview\0${card.dataset.codeLanguage || 'html'}\0${source}`;
     }
+    if (card.hasAttribute('data-chat-office') && card.dataset.incomplete === 'false') {
+        return `office\0${card.dataset.chatOffice}\0${source}`;
+    }
     return '';
 }
 
@@ -669,11 +672,12 @@ function patchTopLevelBlocks(textBody, html, startAt = 0) {
     return true;
 }
 
-// 在流式/终态重渲染前保留已完成的 Mermaid/SVG/HTML 预览卡片，避免重复销毁 iframe 或释放 Blob 导致闪烁。
+// 终态重绘保留已完成的预览，避免重建隔离页或重置用户选中的工作表。
+const completedInteractiveCards = '[data-mermaid-card][data-mermaid-pending="false"], [data-code-preview][data-code-pending="false"], [data-chat-office][data-incomplete="false"]';
 function collectCompletedInteractiveCards(root) {
     const preserved = new Map();
     if (!root?.querySelectorAll) return preserved;
-    root.querySelectorAll('[data-mermaid-card][data-mermaid-pending="false"], [data-code-preview][data-code-pending="false"]').forEach(card => {
+    root.querySelectorAll(completedInteractiveCards).forEach(card => {
         const key = getInteractiveCardPreservationKey(card);
         if (!key) return;
         const queue = preserved.get(key) || [];
@@ -685,8 +689,8 @@ function collectCompletedInteractiveCards(root) {
 
 function restoreCompletedInteractiveCards(root, preserved) {
     if (!root?.querySelectorAll || !preserved || preserved.size === 0) return;
-    const candidates = [...root.querySelectorAll('[data-mermaid-card][data-mermaid-pending="false"], [data-code-preview][data-code-pending="false"]')];
-    if (root.matches?.('[data-mermaid-card][data-mermaid-pending="false"], [data-code-preview][data-code-pending="false"]')) {
+    const candidates = [...root.querySelectorAll(completedInteractiveCards)];
+    if (root.matches?.(completedInteractiveCards)) {
         candidates.unshift(root);
     }
     candidates.forEach(nextCard => {
@@ -725,6 +729,7 @@ function renderStreamingAssistantContent(textBody, statsEl, content, tokenCount,
         const thoughtState = rememberThoughtStateBeforeRender(textBody);
         renderStreamingMarkdown(textBody, content, (source, fragment, thoughtOffset) =>
             renderAiMessage(source, true, thoughtState.openStates, { fragment, thoughtOffset }));
+        window.Pivot?.moduleApi?.('chat.office')?.render?.(textBody);
         restoreThoughtStateAfterRender(textBody, thoughtState);
         rememberPlainStreamingText(textBody, content);
     }

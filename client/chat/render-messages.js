@@ -433,6 +433,7 @@ function setMessageActionId(messageContent, id) {
 
     message.dataset.messageId = String(messageId);
     messageContent.dataset.messageId = String(messageId);
+    window.Pivot?.moduleApi?.('chat.presentations')?.render?.(messageContent);
     actions.querySelectorAll('[data-message-id]').forEach(button => {
         button.dataset.messageId = String(messageId);
     });
@@ -511,9 +512,9 @@ function toggleMessageHandoffPopover(trigger) {
     const messageContent = trigger.closest('.message-content');
     const rawText = String(messageContent?._rawMessageContent || messageContent?.querySelector('.text-body')?.innerText || '').trim();
     const apps = [
-        { id: 'presentations', label: '制作 PPT' },
-        { id: 'mindmaps', label: '生成思维导图' },
-        { id: 'official-writing', label: '公文写作' }
+        { id: 'presentations', label: '制作 PPT', icon: '<rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/>' },
+        { id: 'mindmaps', label: '生成思维导图', icon: '<rect x="3" y="9" width="5" height="6" rx="1"/><rect x="16" y="4" width="5" height="5" rx="1"/><rect x="16" y="15" width="5" height="5" rx="1"/><path d="M8 12h4v-5.5h4M12 12v5.5h4"/>' },
+        { id: 'official-writing', label: '公文写作', icon: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><path d="M14 2v6h6M8 13h8M8 17h5"/>' }
     ].filter(app => isStandaloneAppEnabledForHandoff(app.id));
     if (!apps.length) {
         window.Pivot.legacy.showToast?.('暂无可用的目标应用', 'warning');
@@ -530,7 +531,7 @@ function toggleMessageHandoffPopover(trigger) {
         btn.className = 'btn-secondary btn-xs chat-message-handoff-item';
         btn.setAttribute('role', 'menuitem');
         btn.dataset.messageHandoffApp = app.id;
-        btn.textContent = app.label;
+        PivotSafeHtml.setHtml(btn, `<svg class="chat-message-handoff-icon" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${app.icon}</svg><span>${escapeCodeHtml(app.label)}</span>`);
         btn.addEventListener('click', () => {
             closeMessageHandoffPopover();
             void window.Pivot.moduleApi('chat.attachments')?.handoffChatContentToApp?.(app.id, { text: rawText });
@@ -539,6 +540,11 @@ function toggleMessageHandoffPopover(trigger) {
     });
     const actionsEl = trigger.closest('.message-actions') || messageContent;
     actionsEl?.appendChild(popover);
+    if (actionsEl && actionsEl.classList.contains('message-actions')) {
+        const triggerRect = trigger.getBoundingClientRect();
+        const actionsRect = actionsEl.getBoundingClientRect();
+        popover.style.left = `${Math.max(0, Math.round(triggerRect.left - actionsRect.left))}px`;
+    }
 }
 
 document.addEventListener('click', (event) => {

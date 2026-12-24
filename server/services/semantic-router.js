@@ -18,6 +18,8 @@ const { getPrimaryTenantId } = require('./enterprise-access');
 const { getCapabilityDecision } = require('./chat-capability-decision');
 const { resolveChatRequestScope, constrainChatDecision, toolAllowedByRequestScope } = require('./chat-request-scope');
 const { currentRequestText } = require('./chat-request-constraints');
+const { explicitlyRequestsKnowledgeSearch } = require('./chat-knowledge-request');
+const { requestedToolIdentifier } = require('./chat-mcp-intent');
 
 const MAX_ROUTE_OVERRIDE_COLLECTIONS = 50;
 const MAX_ROUTE_OVERRIDE_TOOLS = 100;
@@ -114,14 +116,8 @@ function isConversationOnlyPrompt(prompt = '') {
         && !/(?:制度|流程|规定|政策|手册|资料库|知识库|数据库|数据表|文件|报表|工具|mcp)/iu.test(text);
 }
 
-function explicitlyRequestsKnowledgeSearch(prompt = '') {
-    if (!/(?:知识库|资料库|文档库|knowledge\s*base)/iu.test(prompt)) return false;
-    const text = currentRequestText(prompt);
-    return /^(?:(?:请|帮我|麻烦|先)\s*)*(?:(?:从|在|到|根据|依据|参照|用|使用)\s*(?:本单位|本公司|公司|内部)?(?:的)?(?:知识库|资料库|文档库)(?:中|里)?\s*(?:查|搜索|检索|找|回答|解释|说明|核对|引用|[，,:：])|(?:查|查询|查阅|查找|搜索|检索)\s*(?:一下)?(?:本单位|本公司|公司|内部)?(?:的)?(?:知识库|资料库|文档库))|^(?:please\s+)?(?:search|query|look\s+up|retrieve\s+from|answer\s+from)\s+(?:the\s+|our\s+)?knowledge\s*base\b/iu.test(text);
-}
-
 function requiresKnowledgeRetrieval(prompt = '') {
-    const text = normalizeRoutePrompt(prompt);
+    const text = normalizeRoutePrompt(currentRequestText(prompt));
     if (!text || isConversationOnlyPrompt(text)) return false;
     const explicitKnowledgeRequest = /(?:知识库|资料库|文档库|内部资料|公司资料).{0,24}(?:检索|查询|查找|查阅|搜索|依据|引用|回答)|(?:检索|查询|查找|查阅|搜索|依据|引用).{0,24}(?:知识库|资料库|文档库|内部资料|公司资料|制度|规定|政策|手册)/iu.test(text);
     const explicitEnglishKnowledgeRequest = /\b(?:search|look\s*up|retrieve|use|cite|answer\s+from)\b.{0,48}\b(?:knowledge\s*base|internal\s+(?:docs?|polic(?:y|ies)|handbook)|documentation)\b|\b(?:knowledge\s*base|internal\s+(?:docs?|polic(?:y|ies)|handbook))\b.{0,48}\b(?:search|look\s*up|retrieve|use|cite)\b/iu.test(text);
@@ -161,7 +157,10 @@ function isChartTool(tool = {}) {
 
 function toolRuleScore(tool, prompt, overrides = {}) {
     const fullName = String(tool?.fullName || '');
-    if (overrides.tools.includes(fullName)) return 1;
+    if (overrides.tools?.includes(fullName)) return 1;
+    const identifier = requestedToolIdentifier(prompt);
+    if (identifier && (identifier === fullName || identifier === tool.name)) return 1;
+    if (tool.name === 'render_diagram' && /绘图工具|画图工具|思维导图|流程图|Mermaid|PlantUML|Graphviz/iu.test(prompt)) return 0.98;
     const strongData = detectStrongDataQueryIntent(prompt);
     const report = detectReportFileInventoryIntent(prompt);
     const browser = detectBrowserVisitIntent(prompt);
@@ -241,13 +240,14 @@ function classifyChatRouteAdmission({ prompt, state = {}, config = {} } = {}) {
     const hasExplicitScope = explicitScope.cacheKey !== 'all';
     const routeEnabled = config.enabled !== false && state.autoRouteEnabled !== false;
     const ruleRequestsRetrieval = routeEnabled && config.autoRagEnabled && !config.shadowMode && !overrides.excludeRag
-        && explicitlyRequestsKnowledgeSearch(state.modelContent || prompt);
+        && (state.knowledgeFollowUp === true || explicitlyRequestsKnowledgeSearch(state.modelContent || prompt));
     const hasUserExplicitRagRequest = hasExplicitScope || state.ragPreference === 'enabled' || overrides.forceRag || ruleRequestsRetrieval;
     const hasExplicitRagRequest = hasUserExplicitRagRequest || getCapabilityDecision(state)?.knowledge === 'required';
-    const explicitToolIntent = cleanPrompt ? detectExplicitMcpCapabilityIntent(cleanPrompt) : false;
+    const explicitToolIntent = detectExplicitMcpCapabilityIntent(state.modelContent || prompt);
     const semantic = getCapabilityDecision(state);
     const toolRequested = overrides.tools.length > 0 || (semantic ? semantic.tools === 'read_only' || semantic.tools === 'task' : explicitToolIntent);
-    const knowledgeRequested = semantic && semantic.knowledge !== 'auto' ? semantic.knowledge === 'required' : requiresKnowledgeRetrieval(cleanPrompt);
+    const knowledgeRequested = semantic && semantic.knowledge !== 'auto' ? semantic.knowledge === 'required'
+        : requiresKnowledgeRetrieval(state.modelContent || prompt);
 
     if (hasExplicitRagRequest || overrides.tools.length) {
         return { tier: 'explicit', reasonCode: hasExplicitRagRequest ? 'explicit_rag_request' : 'explicit_tool_override',
@@ -319,6 +319,7 @@ function buildRouteMetadata(plan = {}) {
         rag: {
             ...(plan.rag?.knowledgeEvidence ? { knowledgeEvidence: plan.rag.knowledgeEvidence } : {}),
             ...(plan.rag?.citations?.length ? { citations: plan.rag.citations.slice(0, 20) } : {}),
+            ...(plan.rag?.previousTurns ? { previousTurns: plan.rag.previousTurns } : {}),
             action: String(plan.rag?.action || 'skip'),
             confidence: Number(plan.rag?.confidence || 0),
             reasonCode: String(plan.rag?.reasonCode || ''),
@@ -473,7 +474,7 @@ function createSemanticRouter(deps = {}) {
         let embeddingDurationMs = 0;
         let embeddingError = '';
         const knowledgeRequested = admission.knowledgeRequested;
-        const explicitToolIntent = cleanPrompt ? detectExplicitMcpCapabilityIntent(cleanPrompt) : false;
+        const explicitToolIntent = detectExplicitMcpCapabilityIntent(state.modelContent || prompt);
         const toolRequested = admission.toolRequested;
         // 路由本身是按需增强，不是每一轮对话的前置成本。普通问答不读取
         // 目录、不计算 embedding，也不把“可能有工具”转换为授权弹窗。
@@ -644,14 +645,16 @@ function createSemanticRouter(deps = {}) {
                     logger.warn({ err: error.message, userId: user?.id }, '工具自适应路由失败，已回退现有工具候选链路');
                     // 目录异常不等于用户需要工具。只有本轮已明确提出外部能力
                     // 请求，才保留授权/执行入口；其余情况直接回答。
-                    tools.action = state.mcpEnabled ? 'propose' : explicitToolIntent ? 'candidate_only' : 'skip';
+                    tools.action = state.mcpEnabled ? 'propose' : explicitToolIntent || overrides.tools.length ? 'candidate_only' : 'skip';
                     tools.candidateTools = state.mcpEnabled ? legacyTools : [];
                 }
             }
         }
 
-        if (!tools.candidates.length && tools.candidateTools.length) {
-            tools.candidates = tools.candidateTools.slice(0, config.maxToolCandidates).map(tool => ({
+        // 目录评分不可用或自动发现已关闭时，@ 选择仍可请求确认，未确认前不产生执行候选。
+        const visibleCandidates = tools.action === 'candidate_only' && overrides.tools.length ? legacyTools : tools.candidateTools;
+        if (!tools.candidates.length && visibleCandidates.length) {
+            tools.candidates = visibleCandidates.slice(0, config.maxToolCandidates).map(tool => ({
                 fullName: String(tool?.fullName || ''),
                 name: String(tool?.name || tool?.fullName || ''),
                 confidence: tools.confidence,

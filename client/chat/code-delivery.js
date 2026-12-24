@@ -125,7 +125,7 @@ async function deliverCodeBlock(button, local) {
 async function saveCodeBlockToDesktop(button) { return deliverCodeBlock(button, true); }
 async function downloadCodeBlock(button) { return deliverCodeBlock(button, false); }
 
-async function downloadRendition(rendition, filename = '', current = () => true) {
+async function readRenditionFile(rendition, current, maxBytes = Infinity) {
     const response = await apiFetch(`${API_BASE}/agents/renditions/${encodeURIComponent(rendition.id)}/download-token`, {
         method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
     });
@@ -134,8 +134,20 @@ async function downloadRendition(rendition, filename = '', current = () => true)
     if (!response.ok || !issued.token) throw new Error(issued.error || '获取下载许可失败，请重新查看文件状态。');
     const file = await apiFetch(`${API_BASE}/agents/renditions/${encodeURIComponent(rendition.id)}/download?token=${encodeURIComponent(issued.token)}`);
     if (!file.ok) throw new Error('读取结果文件失败，请重新查看文件状态。');
+    if (Number(file.headers.get('Content-Length')) > maxBytes) {
+        await file.body?.cancel();
+        throw new Error('文件超过预览上限，请在工作台打开。');
+    }
     const blob = await file.blob();
     if (!current()) return null;
+    if (blob.size > maxBytes) throw new Error('文件超过预览上限，请在工作台打开。');
+    return { blob, headers: file.headers };
+}
+
+async function downloadRendition(rendition, filename = '', current = () => true) {
+    const file = await readRenditionFile(rendition, current);
+    if (!file || !current()) return null;
+    const { blob } = file;
     let target = filename || `产物-${rendition.id}`;
     const headerName = file.headers.get('Content-Disposition')?.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
     if (headerName) { try { target = decodeURIComponent(headerName); } catch (_) { } }
@@ -153,6 +165,7 @@ async function downloadRendition(rendition, filename = '', current = () => true)
 
 window.Pivot.exposeModule('chat.codeDelivery', {
     downloadCodeBlock,
+    readRenditionFile,
     downloadRendition,
     queueRenditionToDesktop,
     saveCodeBlockToDesktop

@@ -38,11 +38,12 @@ function ticketKey(secret) {
 function createPreviewConfig(rendition, user, options = {}) {
     const config = options.config || configuration();
     if (!config) return null;
-    if (rendition.format !== 'docx' || rendition.status !== 'ready') throw new Error('当前文件不支持 ONLYOFFICE 文档预览。');
+    if (!['docx', 'xlsx'].includes(rendition.format) || rendition.status !== 'ready') throw new Error('当前文件不支持 ONLYOFFICE 文档预览。');
+    const { documentType, fileType } = SUPPORTED_ATTACHMENT_EXTENSIONS[rendition.format];
     const ticket = jwt.sign({ purpose: 'onlyoffice-read', userId: user.id, renditionId: rendition.id, tokenVersion: Number(user.token_version || 0) }, ticketKey(config.secret), { algorithm: 'HS256', expiresIn: 300, audience: 'pivot-onlyoffice' });
     // 每次会话使用不同 key，避免服务端复用旧的授权文件缓存。
     const key = crypto.randomBytes(24).toString('hex');
-    const editor = { documentType: 'word', document: { fileType: 'docx', key, title: '文档预览.docx',
+    const editor = { documentType, document: { fileType, key, title: '文档预览.' + fileType,
         url: `${config.base}/api/agents/onlyoffice/file?token=${encodeURIComponent(ticket)}`,
         permissions: { edit: false, download: false, print: false, copy: false, review: false } },
     editorConfig: { mode: 'view', lang: 'zh-CN', user: { id: String(user.id) }, customization: { autosave: false, forcesave: false } },

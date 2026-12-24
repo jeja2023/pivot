@@ -117,7 +117,8 @@ async function fixture(run, { models = false, modelFeatures, executablePath, vie
         <link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.shell.css">
         ${models ? '<link rel="stylesheet" href="/chat/chat.workspace.apps.css">' : ''}
         ${['/common/vendor/marked.min.js', '/common/vendor/purify.min.js', '/chat/pivot-core.js', '/chat/safe-html.js', '/common/code-formats.js',
-        '/common/sandbox-edition.js', '/common/sandbox-library-catalog.js', '/common/sandbox-office.js', '/common/sandbox-model-policy.js', '/common/sandbox-delivery.js', '/common/sandbox-preview-telemetry.js', '/common/sandbox-offline-runtime.js', '/chat/render-code-preview.js', '/chat/artifact-renderer.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js', ...modelScripts].map(src => `<script defer src="${src}"></script>`).join('')}
+        '/common/sandbox-edition.js', '/common/sandbox-library-catalog.js', '/common/sandbox-office.js', '/common/sandbox-presentation.js', '/common/chat-presentation.js', '/chat/presentation-viewer.js', '/chat/render-presentation.js',
+        '/common/chat-office.js', '/common/sandbox-documents.js', '/chat/office-viewer.js', '/chat/render-office.js', '/common/sandbox-model-policy.js', '/common/sandbox-delivery.js', '/common/sandbox-preview-telemetry.js', '/common/sandbox-offline-runtime.js', '/chat/render-code-preview.js', '/chat/artifact-renderer.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js', ...modelScripts].map(src => `<script defer src="${src}"></script>`).join('')}
         </head><body>${modelMarkup}<div id="confirm-container" class="modal-overlay hidden"><h2 id="confirm-title"></h2><p id="confirm-message"></p>
             <button id="confirm-ok-btn">确认</button><button id="modal-confirm-cancel">取消</button></div>${inputPromptMarkup}<main class="text-body" id="answer"></main><p id="notice"></p></body></html>`));
     app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
@@ -153,6 +154,41 @@ async function show(page, language, content, streaming = false) {
         window.Pivot.legacy.renderPivotCharts(root);
     }, { language, content, streaming });
 }
+
+test('对话文稿在桌面与窄屏直接预览，支持键盘翻页、讲稿、全屏与停止播放', async () => fixture(async ({ page }) => {
+    const source = JSON.stringify({ title: '项目进展', slides: [
+        { title: '季度项目', points: ['从目标到落地'] },
+        { title: '重点工作', points: ['评估进度', '确认验收'], speakerNotes: '说明验收安排。' },
+        { title: '未来计划', points: ['推进下一阶段'] }
+    ] });
+    await show(page, 'pivot-ppt', source, true);
+    assert.equal(await page.locator('.chat-ppt').count(), 0);
+    await show(page, 'pivot-ppt', source);
+    const viewer = page.locator('.chat-ppt');
+    const slide = viewer.locator('.chat-ppt-stage canvas');
+    await slide.waitFor({ timeout: 3000 });
+    assert.equal(await viewer.locator('.chat-ppt-strip button').count(), 3);
+    await viewer.press('ArrowRight');
+    assert.match(await slide.getAttribute('aria-label'), /重点工作/);
+    await viewer.getByText('讲稿备注').click();
+    assert.equal(await viewer.getByText('说明验收安排。').isVisible(), true);
+    await viewer.getByText('播放', { exact: true }).click();
+    await viewer.getByText('暂停', { exact: true }).click();
+    await viewer.getByText('全屏', { exact: true }).click();
+    await page.waitForFunction(() => Boolean(document.fullscreenElement), null, { timeout: 3000 });
+    await viewer.press('End');
+    assert.equal(await viewer.locator('.chat-ppt-page').textContent(), '3 / 3');
+    await viewer.getByText('退出全屏').click();
+    for (const width of [1280, 375]) {
+        await page.setViewportSize({ width, height: 800 });
+        await viewer.locator('[data-slide="0"]').click();
+        assert.equal(await viewer.evaluate(box => box.scrollWidth <= box.clientWidth + 1), true);
+        assert.ok((await slide.boundingBox()).height > 135);
+    }
+    await show(page, 'pivot-ppt', '{"title":"不完整"}');
+    assert.equal(await viewer.count(), 0);
+    assert.match(await page.locator('.chat-ppt-block').textContent(), /1 至 40 页/);
+}));
 
 async function openCodeMoreMenu(page) {
     await page.locator('[data-code-more]').click();
@@ -833,6 +869,49 @@ test('扩展兼容库在沙箱和单文件中渲染图表、画板、图标、�
     });
 }));
 
+test('历史 PptxGenJS 下载按钮先打开本地预览，返回网页、撤销导入和切换账号都不产生下载', { timeout: 30000 }, async () => fixture(async ({ page }) => {
+    const downloads = [], outbound = [], errors = [];
+    page.on('download', item => downloads.push(item));
+    page.on('request', request => {
+        if (request.url().includes('/api/apps/presentations')) outbound.push(request.url());
+    });
+    page.on('pageerror', error => errors.push(error.message));
+    const source = `<button id="old">生成PPT文件</button>
+        <script src="pptxgenjs"></script><script>
+        document.querySelector('#old').onclick=async()=>{
+            const doc = new PptxGenJS();
+            const first = doc.addSlide();
+            first.addText('旧版文稿',{x:1,y:1,w:5,h:1});
+            first.addShape(doc.ShapeType.rect,{x:1,y:2,w:3,h:1,fill:{color:'23A993'}});
+            doc.addSlide().addTable([['季度','进度'],['一季度','完成']],{x:1,y:1,w:6,h:3});
+            await doc.writeFile({fileName:'历史文稿.pptx'});
+        };</script>`;
+    await show(page, 'html', source);
+    await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    const frame = page.frameLocator('.code-preview-frame-interactive');
+    const generate = frame.locator('#old');
+    await generate.click();
+    const card = page.locator('.chat-ppt');
+    await card.locator('.chat-ppt-stage canvas').waitFor({ timeout: 6000 });
+    await card.getByText('下一页').click();
+    await card.locator('.chat-ppt-stage canvas').waitFor({ timeout: 3000 });
+    await card.getByText('原稿编辑').click();
+    await page.locator('#modal-confirm-cancel').click();
+    assert.deepEqual(outbound, []);
+    await card.getByText('返回网页').click();
+    await generate.waitFor({ state: 'visible' });
+    await page.waitForTimeout(1050);
+    await generate.click();
+    await card.locator('.chat-ppt-stage canvas').waitFor({ timeout: 6000 });
+    await card.getByText('下载 PPTX').click();
+    await page.locator('#confirm-ok-btn').waitFor();
+    await page.evaluate(() => { window.Pivot.legacy.currentUser = { id: 88 }; document.body.setAttribute('data-theme', 'dark'); });
+    await page.locator('#confirm-ok-btn').click();
+    await card.waitFor({ state: 'detached', timeout: 3000 });
+    assert.deepEqual(downloads, []);
+    assert.deepEqual(errors, []);
+}));
+
 const officeExample = `<output></output><button id="xlsx">导出工作簿</button>
 <button id="docx">导出文档</button><button id="pptx">导出演示</button><button id="sheet">导出表</button>
 <script src="exceljs"></script><script src="xlsx"></script><script src="read-excel-file"></script>
@@ -851,6 +930,7 @@ const officeExample = `<output></output><button id="xlsx">导出工作簿</butto
     await again.xlsx.load(await light.arrayBuffer());
     const doc = new docx.Document({sections:[{children:[new docx.Paragraph('离线文档')]}]});
     const slides = new PptxGenJS(); slides.addSlide().addText('离线演示',{x:1,y:1,w:5,h:1});
+    slides.addSlide().addText('第二页',{x:1,y:2,w:6,h:1});
     const presentation = await slides.write({outputType:'blob'});
     const word = await docx.Packer.toBlob(doc);
     document.querySelector('#xlsx').onclick=()=>saveAs(new Blob([binary]), '工作簿.xlsx');
@@ -875,6 +955,21 @@ test('办公兼容库跨库读写并在宿主确认后下载 XLSX、DOCX、PPTX'
             const action = view.locator('#' + id);
             if (embedded) {
                 await action.click({ timeout: 5000 });
+                if (id === 'pptx') {
+                    const viewer = page.locator('.chat-ppt');
+                    await viewer.locator('.chat-ppt-stage canvas').waitFor({ timeout: 5000 });
+                    assert.equal(await page.locator('#confirm-container').isVisible(), false);
+                    assert.equal(await viewer.locator('.chat-ppt-page').textContent(), '1 / 2');
+                    await viewer.getByText('下一页').click();
+                    assert.equal(await viewer.locator('.chat-ppt-page').textContent(), '2 / 2');
+                    await viewer.getByText('下载 PPTX').click();
+                } else {
+                    const viewer = page.locator('.chat-office');
+                    await viewer.getByText(id === 'docx' ? '离线文档' : '示例', { exact: true }).first().waitFor({ timeout: 5000 });
+                    assert.equal(await page.locator('#confirm-container').isVisible(), false);
+                    if (id !== 'docx') assert.equal(await viewer.locator('tr').nth(1).locator('td').last().textContent(), '42');
+                    await viewer.getByText(id === 'docx' ? '下载 DOCX' : '下载 XLSX').click();
+                }
                 await page.locator('#confirm-ok-btn').waitFor({ timeout: 5500 }).catch(async error => {
                     throw new Error(name + ' 未出现确认框，' + await page.locator('#notice').textContent(), { cause: error });
                 });
@@ -884,6 +979,7 @@ test('办公兼容库跨库读写并在宿主确认后下载 XLSX、DOCX、PPTX'
                 (embedded ? page.locator('#confirm-ok-btn') : action).click({ timeout: 5000 })
             ]);
             assert.equal(file.suggestedFilename(), name);
+            if (embedded) await page.getByText('返回网页', { exact: true }).click();
             const bytes = await fs.readFile(await file.path());
             const archive = await JSZip.loadAsync(bytes);
             assert.ok(archive.file(part));
@@ -917,6 +1013,44 @@ test('办公兼容库的 ESM 入口保留默认导出与命名导出', { timeout
     </script>`, async view => {
         assert.equal(await view.locator('output:not(:empty)').textContent({ timeout: 13000 }), 'true/63/true');
     });
+}));
+
+test('办公预览在无效数据时保留源码，不把普通代码块当作文件', async () => fixture(async ({ page }) => {
+    await show(page, 'pivot-word', '{"title":"文稿","blocks":[]}');
+    assert.equal(await page.locator('.chat-office').count(), 0);
+    assert.equal(await page.locator('[data-chat-office] pre').isVisible(), true);
+    await show(page, 'pivot-excel', '{"title":"台账","sheets":[');
+    assert.match(await page.locator('[data-chat-office] [role=status]').textContent(), /不完整/);
+    await show(page, 'xlsx', '{"title":"示例"}');
+    assert.equal(await page.locator('.code-block').count(), 1);
+    assert.equal(await page.locator('[data-chat-office]').count(), 0);
+}));
+
+test('工作簿轻量预览保留稀疏位置，跳过隐藏表，提示无缓存公式、空表和超限截断', async () => fixture(async ({ page }) => {
+    const XLSX = require('@e965/xlsx');
+    const book = XLSX.utils.book_new();
+    const sheet = XLSX.utils.aoa_to_sheet([['编号', '原值', '说明'], [], ['001', null, '<b>文字</b>']]);
+    sheet.B3 = { t: 'n', f: '1+2' };
+    sheet.A201 = { t: 's', v: '第201行' };
+    sheet['!ref'] = 'A1:C201';
+    XLSX.utils.book_append_sheet(book, sheet, '明细');
+    XLSX.utils.book_append_sheet(book, XLSX.utils.aoa_to_sheet([]), '空表');
+    XLSX.utils.book_append_sheet(book, sheet, '隐藏表');
+    XLSX.utils.book_set_sheet_visibility(book, 2, XLSX.utils.consts.SHEET_HIDDEN);
+    const bytes = XLSX.write(book, { type: 'buffer', bookType: 'xlsx', bookSST: true });
+    await page.evaluate(async bytes => {
+        const office = window.Pivot.moduleApi('chat.sandboxOffice');
+        const file = new Blob([new Uint8Array(bytes)], { type: office.formats.xlsx.type });
+        if (!await office.validate(file, 'xlsx')) throw new Error('文件校验失败。');
+        const data = await window.Pivot.moduleApi('chat.sandboxDocuments').read(file, 'xlsx');
+        window.Pivot.moduleApi('chat.officeViewer').workbook(document.getElementById('answer'), data);
+    }, Array.from(bytes));
+    assert.equal(await page.getByRole('tab').count(), 2);
+    assert.deepEqual(await page.locator('tr').nth(2).locator('td').allTextContents(), ['001', '〔公式无缓存值〕', '<b>文字</b>']);
+    assert.equal(await page.locator('td b').count(), 0);
+    assert.match(await page.locator('.chat-office-count').innerText(), /仅展示部分/);
+    await page.getByRole('tab', { name: '空表' }).click();
+    assert.equal(await page.locator('.attachment-preview-empty').innerText(), '该工作表为空');
 }));
 
 test('办公导出拒绝伪造格式、超限目录、宏和不匹配的文档部件', { timeout: 45000 }, async () => fixture(async ({ page }) => {

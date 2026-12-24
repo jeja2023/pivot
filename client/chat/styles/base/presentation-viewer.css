@@ -1,0 +1,119 @@
+.message.assistant .message-content:has(.chat-ppt-block) {
+    width: min(96%, 1160px);
+    max-width: min(96%, 1160px);
+}
+.chat-ppt-block, .chat-ppt-host, .chat-ppt {
+    min-width: 0;
+    max-width: 100%;
+    overflow-wrap: anywhere;
+}
+.chat-ppt-block pre[hidden], .chat-ppt [hidden] { display: none !important; }
+.chat-ppt {
+    background: var(--surface);
+    color: var(--text-main);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    overflow: hidden;
+    line-height: 1.5;
+    container-type: inline-size;
+}
+.chat-ppt-head, .chat-ppt-controls, .chat-ppt-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    padding: 10px 12px;
+}
+.chat-ppt-head { border-bottom: 1px solid var(--border); }
+.chat-ppt-title { min-width: 0; flex: 1; }
+.chat-ppt-badge { font-size: 0.8rem; color: var(--primary); font-weight: 600; }
+.chat-ppt-body {
+    display: grid;
+    grid-template-columns: minmax(84px, 15%) minmax(0, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    background: var(--surface-muted);
+    gap: 10px;
+    padding: 10px;
+}
+.chat-ppt-stage {
+    display: grid;
+    place-items: center;
+    position: relative;
+    aspect-ratio: 16 / 9;
+    min-width: 0;
+    width: 100%;
+    align-self: center;
+    overflow: hidden;
+    text-align: center;
+    background: var(--surface);
+}
+.chat-ppt-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.chat-ppt-stage .chat-ppt-hint {
+    position: absolute;
+    bottom: 0;
+    padding: 3px 8px;
+    font-size: 0.8rem;
+    background: var(--surface);
+    color: var(--text-muted);
+}
+.chat-ppt-strip {
+    position: relative;
+    min-width: 0;
+    overflow: auto;
+    overscroll-behavior: contain;
+    height: 0;
+    min-height: 100%;
+    scrollbar-width: thin;
+}
+.chat-ppt-strip .btn-secondary {
+    display: block;
+    position: relative;
+    width: 100%;
+    height: auto;
+    min-height: 0;
+    padding: 2px;
+    margin-bottom: 8px;
+    background: var(--surface);
+    border: 2px solid var(--border);
+}
+.chat-ppt-strip .btn-secondary[aria-current="true"] { border-color: var(--primary); }
+.chat-ppt-strip canvas { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; }
+.chat-ppt-strip span {
+    position: absolute;
+    bottom: 0;
+    right: 0;
+    padding: 0 4px;
+    background: var(--surface-muted);
+    color: var(--text-main);
+    font-size: 0.75rem;
+}
+.chat-ppt-controls { justify-content: center; font-variant-numeric: tabular-nums; }
+.chat-ppt-page { min-width: 4.5em; text-align: center; }
+.chat-ppt-actions { border-top: 1px solid var(--border); }
+.chat-ppt-notice, .chat-ppt-notes, .chat-ppt-editor {
+    font-size: 0.85rem;
+    color: var(--text-muted);
+    padding: 6px 12px 10px;
+}
+.chat-ppt-notes summary { cursor: pointer; }
+.chat-ppt-notes[open] { max-height: 22rem; overflow: auto; }
+.chat-ppt-notes strong { display: block; margin-top: 8px; color: var(--text-main); }
+.chat-ppt-script { white-space: pre-wrap; }
+.chat-ppt-editor label { display: grid; gap: 4px; margin-block: 8px; }
+.chat-ppt-editor textarea { width: 100%; resize: vertical; }
+.chat-ppt-editor .chat-ppt-actions { padding-inline: 0; }
+.chat-ppt:fullscreen { display: flex; flex-direction: column; border: 0; border-radius: 0; }
+.chat-ppt:fullscreen .chat-ppt-body { display: flex; flex: 1; min-height: 0; }
+.chat-ppt:fullscreen .chat-ppt-stage { height: 100%; aspect-ratio: auto; }
+.chat-ppt:fullscreen :is(.chat-ppt-strip, .chat-ppt-editor, .chat-ppt-head, .chat-ppt-actions, .chat-ppt-notice, .chat-ppt-notes) { display: none; }
+@media (max-width: 720px) {
+    .message.assistant .message-content:has(.chat-ppt-block) { width: calc(100% - 44px); max-width: calc(100% - 44px); }
+}
+@container (max-width: 610px) {
+    .chat-ppt-body { display: flex; flex-direction: column-reverse; gap: 6px; padding: 6px; }
+    .chat-ppt-strip { display: flex; gap: 6px; height: auto; min-height: 0; }
+    .chat-ppt-strip .btn-secondary { flex: 0 0 78px; margin-bottom: 0; }
+    .chat-ppt-controls, .chat-ppt-actions { gap: 5px; padding: 8px; }
+    .chat-ppt-controls button, .chat-ppt-actions button { padding-inline: 7px; }
+    .chat-ppt-page { min-width: 3em; }
+}

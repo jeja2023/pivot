@@ -107,8 +107,9 @@ function formatMcpToolsForPlanner(tools) {
         name: tool.fullName,
         server: cleanCapabilityDisplayName(tool.serverName),
         tool: tool.name,
-        description: tool.description || '',
-        input_schema: tool.input_schema || { type: 'object' }
+        title: tool.displayTitle || tool.title || '',
+        description: tool.description || tool.displayDescription || '',
+        input_schema: tool.input_schema || tool.inputSchema || { type: 'object' }
     }));
 }
 

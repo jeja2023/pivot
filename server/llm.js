@@ -654,9 +654,13 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
     }
     options.signal?.throwIfAborted();
     const attachments = await loadContextAttachments(contextMessages, userId, sessionId, allowances);
+    const previousAnswer = contextMessages.at(-2);
+    const priorRag = previousAnswer?.role === 'assistant' && !previousAnswer.is_summary
+        ? require('./services/agent-validators').parseJsonObject(previousAnswer.route_metadata)?.rag : null;
     options.onHistoryWindow?.({
         priorSourceLength: String(priorSource?.content || '').length,
-            knowledgeEvidence: require('./services/chat-knowledge-history').collectMessageKnowledgeEvidence(contextMessages),
+        previousKnowledgeTurns: priorRag?.action === 'retrieve' ? 1 + (Number(priorRag.previousTurns) || 0) : 0,
+        knowledgeEvidence: require('./services/chat-knowledge-history').collectMessageKnowledgeEvidence(contextMessages),
         candidateMessages: ordered.length, selectedMessages: contextMessages.length, selectedAttachments: attachments.size
     });
     const documentBudget = { maxPerFile, remaining: Number.isFinite(recentMessages.remainingTokens) ? Math.floor(recentMessages.remainingTokens / 2) : Infinity };

@@ -673,7 +673,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         });
     }));
 
-    require('./presentation-read').registerPresentationReads(router, authMiddleware);
+    require('./presentation-read').registerPresentationReads(router, authMiddleware, { writeLog, requestAbortSignal });
     router.patch('/apps/presentations/:id', authMiddleware, asyncHandler(async (req, res) => {
         const presentation = await updatePresentationMetadata(req.user, req.params.id, req.body || {});
         writeLog(req, '更新PPT演示文稿信息', `文稿: ${presentation.id}`);

@@ -144,63 +144,6 @@ async function renderAttachmentOfficePreview(content, config) {
     activeAttachmentOfficeEditor = editor;
 }
 
-function renderAttachmentExcelPreview(content, excelData) {
-    const { sheets = [] } = excelData || {};
-    if (!sheets.length) {
-        PivotSafeHtml.setHtml(content, '<div class="attachment-preview-empty">工作簿中没有数据。</div>');
-        return;
-    }
-    const container = document.createElement('div');
-    container.className = 'attachment-excel-container';
-
-    const tabsBar = document.createElement('div');
-    tabsBar.className = 'attachment-excel-tabs';
-
-    const sheetContainer = document.createElement('div');
-    sheetContainer.className = 'attachment-excel-sheet-wrapper';
-
-    function showSheet(index) {
-        tabsBar.querySelectorAll('.attachment-excel-tab').forEach((tab, i) => {
-            tab.classList.toggle('is-active', i === index);
-        });
-        const currentSheet = sheets[index];
-        if (!currentSheet || !currentSheet.rows || !currentSheet.rows.length) {
-            PivotSafeHtml.setHtml(sheetContainer, '<div class="attachment-preview-empty">该工作表为空</div>');
-            return;
-        }
-        const rowsHtml = currentSheet.rows.map((row, rIdx) => {
-            const isHeader = rIdx === 0;
-            const cells = row.map(cell => {
-                const tag = isHeader ? 'th' : 'td';
-                return `<${tag}>${escapePreviewHtml(cell)}</${tag}>`;
-            }).join('');
-            return `<tr><td class="excel-row-num">${rIdx + 1}</td>${cells}</tr>`;
-        }).join('');
-
-        const tableHtml = `
-            <table class="attachment-excel-table">
-                <tbody>${rowsHtml}</tbody>
-            </table>
-            ${currentSheet.isTruncated ? `<div class="attachment-excel-truncated-hint">仅展示前 ${currentSheet.rows.length} 行数据</div>` : ''}
-        `;
-        PivotSafeHtml.setHtml(sheetContainer, tableHtml);
-    }
-
-    sheets.forEach((sheet, idx) => {
-        const tabBtn = document.createElement('button');
-        tabBtn.type = 'button';
-        tabBtn.className = 'attachment-excel-tab' + (idx === 0 ? ' is-active' : '');
-        tabBtn.textContent = sheet.name || `Sheet${idx + 1}`;
-        tabBtn.addEventListener('click', () => showSheet(idx));
-        tabsBar.appendChild(tabBtn);
-    });
-
-    container.appendChild(tabsBar);
-    container.appendChild(sheetContainer);
-    content.replaceChildren(container);
-    showSheet(0);
-}
-
 async function renderOfficeOrDocPreview(content, url, { seq, signal } = {}) {
     renderAttachmentPreviewLoading(content, '正在准备文档预览…');
     const response = await apiFetch('/api/attachments/preview-config', {
@@ -222,7 +165,7 @@ async function renderOfficeOrDocPreview(content, url, { seq, signal } = {}) {
         return;
     }
     if (data.mode === 'excel' && data.excel) {
-        renderAttachmentExcelPreview(content, data.excel);
+        window.Pivot.moduleApi('chat.officeViewer').workbook(content, data.excel);
         return;
     }
     if ((data.mode === 'doc' || data.mode === 'html') && typeof data.html === 'string') {

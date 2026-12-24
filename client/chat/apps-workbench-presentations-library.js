@@ -256,7 +256,9 @@
 
     async function openRequestedDocument(options, { openPresentation, nativeEditor, openCreateModal, creation }) {
         if (options?.presentationId) await openPresentation(options.presentationId);
-        else if (options?.masterTaskId) {
+        else if (options?.localPptx && options.localPptx instanceof File && /\.pptx$/iu.test(options.localPptx.name)) {
+            await nativeEditor().open({ localFile: options.localPptx, title: options.localPptx.name.slice(0, -5) });
+        } else if (options?.masterTaskId) {
             await window.Pivot.moduleApi('apps.presentations.master').openDraft(options.masterTaskId, null, 'editor', { preferEditor: true });
         } else if (options?.nativeDocumentId) {
             await nativeEditor().open({ nativeDocumentId: options.nativeDocumentId, title: options.title || '' });

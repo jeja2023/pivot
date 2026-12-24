@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const { currentUserText } = require('./chat-request-constraints');
+const { currentUserText, currentRequestText } = require('./chat-request-constraints');
 const { resolveChatRequestScope } = require('./chat-request-scope');
 
 const TASK_STATE_SCHEMA_VERSION = 1;
@@ -34,7 +34,7 @@ function inferToolIntent(query) {
 }
 
 function inferEvidenceNeeds(query) {
-    const value = text(query, MAX_QUERY_LENGTH);
+    const value = text(currentRequestText(query), MAX_QUERY_LENGTH);
     const needs = [];
     const draftingOnly = /(?:写|撰写|起草|生成|润色|改写|翻译|总结|制定|设计).{0,48}(?:制度|规定|政策|流程|手册|文档|材料|方案|申请|邮件|通知)/iu.test(value);
     const explicitKnowledge = /(?:知识库|资料库|文档库)|(?:依据|查阅|检索|查询|引用).{0,20}(?:制度|规定|政策|手册)/iu.test(value);
@@ -99,7 +99,7 @@ function normalizeTaskState(value = {}, fallback = {}) {
     return state;
 }
 
-function buildStructuredTaskState({ prompt = '', previousState = null, scope = {}, routeOverrides = {} } = {}) {
+function buildStructuredTaskState({ prompt = '', retrievalQuery = '', previousState = null, scope = {}, routeOverrides = {} } = {}) {
     const currentQuestion = text(currentUserText(prompt), MAX_QUERY_LENGTH);
     const previous = normalizeTaskState(previousState || {});
     const toolIntent = inferToolIntent(currentQuestion);
@@ -108,13 +108,13 @@ function buildStructuredTaskState({ prompt = '', previousState = null, scope = {
         status: 'active',
         goal: currentQuestion || previous.goal,
         currentQuestion,
-        retrievalQuery: currentQuestion,
+        retrievalQuery: retrievalQuery || currentQuestion,
         constraints: [
             ...((currentQuestion.match(/(?:只要|仅需|仅限|不要|必须|限定|截止|按)[^，。；\n]{1,120}/gu) || [])),
             ...(Array.isArray(routeOverrides?.constraints) ? routeOverrides.constraints : [])
         ],
         entities: extractEntities(currentQuestion),
-        evidenceNeeds: inferEvidenceNeeds(currentQuestion),
+        evidenceNeeds: inferEvidenceNeeds(prompt),
         scope: scope && Object.keys(scope).length ? scope : previous.scope,
         toolIntent,
         pendingQuestions: []

@@ -245,8 +245,10 @@
 
 .message.user .message-content {
     max-width: min(82%, 640px);
-    padding: 10px 14px;
-    border-radius: 14px;
+    padding: 6px 11px;
+    font-size: 0.87rem;
+    line-height: 1.48;
+    border-radius: 12px;
     background: var(--user-bubble-bg);
     color: var(--text-main);
     border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
@@ -287,7 +289,10 @@
     color: var(--text-main);
     border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
     box-shadow: none;
-    border-radius: 14px;
+    padding: 6px 11px;
+    font-size: 0.87rem;
+    line-height: 1.48;
+    border-radius: 12px;
 }
 
 .user-message-text-body > :first-child {
@@ -373,7 +378,9 @@
 
 /* 助手底栏：最新一条常驻，历史回复悬停/聚焦/交互态淡入且固定占位避免跳动 */
 .message.assistant .message-actions {
-    position: static;
+    position: relative;
+    left: auto;
+    right: auto;
     order: 10;
     flex: 0 0 auto;
     margin: 10px 0 0;

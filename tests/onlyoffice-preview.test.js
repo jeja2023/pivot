@@ -41,6 +41,11 @@ test('ONLYOFFICE 未启用时保留本地预览，启用后生成受约束的签
     assert.throws(() => verifyReadTicket(preview.editor.token, { config }));
     assert.throws(() => verifyReadTicket(ticket + 'x', { config }));
     assert.throws(() => createPreviewConfig({ ...rendition, format: 'pdf' }, user, { config }));
+    const book = createPreviewConfig({ ...rendition, format: 'xlsx' }, user, { config });
+    assert.equal(book.editor.documentType, 'cell');
+    assert.equal(book.editor.document.fileType, 'xlsx');
+    assert.equal(book.editor.document.permissions.download, false);
+    assert.equal(book.editor.editorConfig.mode, 'view');
     assert.notEqual(createPreviewConfig({ ...rendition, content_digest: 'b'.repeat(64) }, user, { config }).editor.document.key, preview.editor.document.key);
 });
 
@@ -101,6 +106,9 @@ test('Excel 本地直接预览服务正确提取工作表与多行多列数据',
         assert.deepEqual(result.sheets[0].rows[1], ['张三', '28', '技术部']);
         assert.equal(result.sheets[1].name, '绩效统计');
         assert.deepEqual(result.sheets[1].rows[1], ['Q1', '95']);
+        const narrow = extractExcelPreviewData(tempFile, { maxCols: 2 });
+        assert.equal(narrow.sheets[0].isTruncated, true);
+        assert.equal(narrow.sheets[1].isTruncated, false);
     } finally {
         if (fs.existsSync(tempFile)) fs.unlinkSync(tempFile);
     }

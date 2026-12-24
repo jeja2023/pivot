@@ -10,6 +10,7 @@ const {
     scheduleMemoryExtraction
 } = require('./long-term-memory');
 const { summarizeRagContextSources } = require('./chat-rag-context');
+const { knowledgeSearchText } = require('./chat-knowledge-request');
 const { getModelContextBudget } = require('./context-budget');
 const { MAX_CHAT_AGENT_GOAL_LENGTH, parseJsonObject } = require('./agent-validators');
 const { logger } = require('../logger');
@@ -159,7 +160,8 @@ async function prepareChatAgentContext({
     if (ragEnabled && queryText && typeof retrieveContext === 'function'
         && (typeof isRagEnabled !== 'function' || isRagEnabled())) {
         try {
-            ragContext = await retrieveContext(userId, queryText, null, { user, scope: ragScope }) || '';
+            const topic = knowledgeSearchText(queryText);
+            ragContext = topic ? await retrieveContext(userId, topic, null, { user, scope: ragScope }) || '' : '';
             ragSummary = summarizeRagContextSources(ragContext);
         } catch (error) {
             logger.warn({ userId, err: error.message }, '普通聊天 Agent 知识库检索失败');

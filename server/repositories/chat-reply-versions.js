@@ -140,4 +140,11 @@ async function listReplyVersions({ sessionId, userId, messageId, beforeRevision 
     nextBeforeRevision: history.length > page.length ? page.at(-1).revision : null };
 }
 
-module.exports = { getReplyTarget, listReplyVersions, replaceReply, saveReplyCandidate, listReplyCandidates, chooseReplyCandidate };
+async function findReplyDocumentForUpdate(trx, { target, sessionId, userId, note, title, content }) {
+    await lockReplyTarget(trx, { target, sessionId, userId });
+    return trx.queryOne(`SELECT id FROM agent_artifacts WHERE user_id = ? AND run_id IS NULL
+        AND type = 'document' AND note = ? AND title = ? AND content = ? AND COALESCE(status, 'active') <> 'deleted'
+        ORDER BY id DESC LIMIT 1`, [userId, note, title, content]);
+}
+
+module.exports = { getReplyTarget, findReplyDocumentForUpdate, listReplyVersions, replaceReply, saveReplyCandidate, listReplyCandidates, chooseReplyCandidate };

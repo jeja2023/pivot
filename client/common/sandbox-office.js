@@ -55,7 +55,7 @@
         return entries;
     }
 
-    async function xml(entry, max) {
+    async function unpack(entry, max) {
         if (!entry?.size || entry.size > max) return null;
         let bytes = entry.bytes;
         if (entry.method === 8) {
@@ -73,6 +73,12 @@
             } finally { await reader.cancel(); }
             if (offset !== bytes.length) return null;
         }
+        return bytes;
+    }
+
+    async function xml(entry, max) {
+        const bytes = await unpack(entry, max);
+        if (!bytes) return null;
         const text = decoder.decode(bytes);
         if (/<!DOCTYPE|<!ENTITY/i.test(text)) return null;
         const doc = new DOMParser().parseFromString(text, 'application/xml');
@@ -108,7 +114,7 @@
         }
     }
 
-    const api = { formats, validate, directory };
+    const api = { formats, validate, directory, xml, unpack };
     if (typeof module === 'object' && module.exports) module.exports = api;
     else scope.Pivot.exposeModule('chat.sandboxOffice', api);
 })(globalThis);

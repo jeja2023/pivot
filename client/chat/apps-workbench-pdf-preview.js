@@ -129,7 +129,7 @@
             if (sheet.isTruncated) {
                 const hint = document.createElement('div');
                 hint.className = 'attachment-excel-truncated-hint';
-                hint.textContent = `仅展示前 ${rows.length} 行数据，请点击下载查看完整工作簿`;
+                hint.textContent = '仅展示部分数据，请点击下载查看完整工作簿。';
                 nodes.push(hint);
             }
             sheetWrapper.replaceChildren(...nodes);

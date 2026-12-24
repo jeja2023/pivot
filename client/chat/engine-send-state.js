@@ -189,6 +189,14 @@
             }
             const restored = window.Pivot.moduleApi('chat.uxComposer')?.retryRestored?.(snapshot);
             if (restored) return restored;
+            if (chatMode === 'normal' && !continuationKind && !generations.busy?.()) {
+                const revision = window.Pivot.moduleApi('chat.presentations')?.pageRevision?.(snapshot);
+                if (revision) {
+                    if (!await revision) return false;
+                    consume(snapshot);
+                    return true;
+                }
+            }
         }
         return generations.run(async generation => {
             const statusHint = String(sendOptions.statusHint || '').trim();

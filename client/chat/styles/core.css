@@ -3,7 +3,9 @@
 @import url("./base/sidebar.css");
 @import url("./base/chat-shell.css");
 @import url("./base/markdown.css");
+@import url("./base/presentation-viewer.css");
 @import url("./base/mermaid.css");
 @import url("./base/input.css");
 @import url("./base/attachments.css");
+@import url("./base/office-viewer.css");
 @import url("./base/announcements-shell.css");

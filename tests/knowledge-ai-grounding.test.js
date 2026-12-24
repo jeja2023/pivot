@@ -39,6 +39,25 @@ test('知识库短追问会结合上一轮问题生成完整检索式', () => {
     assert.equal(plan.followUpResolved, true);
     assert.match(plan.rewrittenQuery, /差旅报销审批流程/);
     assert.match(plan.rewrittenQuery, /期限/);
+    assert.ok(plan.retrievalQueries.every(item => item.includes('期限')));
+});
+
+test('新业务问题不因字数短而继承历史，检索前缀可去除且保留完整业务标题', () => {
+    const history = [{ role: 'user', content: '公司差旅报销标准是什么？' }, { role: 'assistant', content: '答复' }];
+    for (const [question, subject] of [
+        ['请从知识库查一下写字楼管理办法', '写字楼管理办法'],
+        ['从知识库查ZX001', 'ZX001'],
+        ['根据知识库写一份培训总结', '培训总结'],
+        ['请使用知识库总结一下入职须知', '入职须知'],
+        ['知识库里查一下开户条件', '开户条件'],
+        ['婚假有几天？', '婚假有几天？'],
+        ['@人事 婚假几天？', '婚假几天？']
+    ]) {
+        const plan = buildKnowledgeRetrievalPlan({ question, history });
+        assert.equal(plan.followUpResolved, false, question);
+        assert.equal(plan.rewrittenQuery, subject);
+        assert.ok(plan.retrievalQueries.every(item => !item.includes('报销')));
+    }
 });
 
 test('子查询只复用与其对应的向量，一路失败不会丢失其他来源', async () => {
@@ -151,6 +170,23 @@ test('知识库严格回答核验拒绝在已引用结论旁夹带未引用事�
     assert.equal(result.grounding.accepted, false);
     assert.equal(result.grounding.status, 'citation_required');
     assert.equal(result.grounding.unsupportedClaims[0].reason, 'missing_citation');
+});
+
+test('首次语义核验和修复复核均收到当前问题，不接受只符合旧主题的答复', async () => {
+    const questions = [];
+    const answer = '出差住宿标准按城市分级执行。[引用 1]';
+    const question = '报销申请期限是什么？';
+    const result = await verifyKnowledgeAnswerWithRepair({
+        question, answer, modelCfg: { id: 1 }, user: { id: 1 }, enabled: true,
+        ragContext: '[引用 1 | citation:kb:1:v1:b1 | 来源:差旅制度]: 出差住宿标准按城市分级执行。',
+        callModel: async ({ source, messages }) => {
+            if (source === 'knowledge_citation_repair') return { content: answer };
+            questions.push(JSON.parse(messages[1].content).question);
+            return { content: JSON.stringify({ claims: [{ index: 1, supported: false, sourceIds: [1] }] }) };
+        }
+    });
+    assert.deepEqual(questions, [question, question]);
+    assert.equal(result.grounding.accepted, false);
 });
 
 test('知识库语义复核拒绝模型判定不被来源蕴含的结论', async () => {

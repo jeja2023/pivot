@@ -20,12 +20,15 @@ function safeJsonParse(value, fallback) {
 const parseTurnDecision = value => safeJsonParse(value, {});
 
 async function latestKnowledgeScope(sessionId, userId, beforeMessageId) {
+    // 只观察紧邻的上一条用户消息，不能跳过无资料范围的新话题再继承旧专题。
     const row = await queryOne(`SELECT t.decision->'knowledgeScope' AS scope FROM chat_conversation_turns t
         JOIN sessions s ON s.id = t.session_id AND s.user_id = t.user_id AND s.deleted_at IS NULL
-        JOIN messages m ON m.id = t.user_message_id AND m.user_id = t.user_id AND m.deleted_at IS NULL
-        WHERE t.session_id = ? AND t.user_id = ? AND t.user_message_id < ? AND t.decision->'knowledgeScope' IS NOT NULL
-        ORDER BY t.user_message_id DESC LIMIT 1`, [sessionId, userId, beforeMessageId]);
-    return row ? parseTurnDecision(row.scope) : null;
+        WHERE t.session_id = ? AND t.user_id = ? AND t.user_message_id = (
+            SELECT m.id FROM messages m WHERE m.session_id = ? AND m.user_id = ?
+                AND m.role = 'user' AND m.deleted_at IS NULL AND m.id < ? ORDER BY m.id DESC LIMIT 1
+        )
+        ORDER BY t.updated_at DESC, t.id DESC LIMIT 1`, [sessionId, userId, sessionId, userId, beforeMessageId]);
+    return row?.scope == null ? null : parseTurnDecision(row.scope);
 }
 
 function decisionAudit(value = {}) {

@@ -532,6 +532,17 @@ customRenderer.code = (code, infostring, _escaped) => {
     const normalizedLanguage = language.toLowerCase();
     const extension = window.Pivot?.moduleApi?.('chat.codeFormats')?.extensionForLanguage?.(normalizedLanguage);
     const pending = markdownIsStreaming && !/(?:^|\n)\s*(?:`{3,}|~{3,})\s*$/.test(raw.trimEnd());
+    const formats = window.Pivot?.moduleApi?.('chat.officeData')?.formats;
+    if (formats && Object.hasOwn(formats, normalizedLanguage) && window.Pivot.moduleApi('chat.office')?.render) {
+        const fence = raw.trimStart().match(/^(`{3,}|~{3,})/)?.[1];
+        const end = raw.trimEnd().split('\n').at(-1).trim();
+        const incomplete = !fence || !end.startsWith(fence) || !/^(`+|~+)$/.test(end);
+        const waiting = markdownIsStreaming && incomplete;
+        return `<div class="chat-office-block" data-chat-office="${normalizedLanguage}" data-incomplete="${incomplete}" data-code-pending="${waiting}"><p role="status">${waiting ? '正在接收文稿…' : '正在准备文稿…'}</p><pre hidden><code>${escapeCodeHtml(code)}</code></pre></div>`;
+    }
+    if (normalizedLanguage === 'pivot-ppt' && window.Pivot?.moduleApi?.('chat.presentations')?.render) {
+        return `<div class="chat-ppt-block" data-chat-ppt data-code-pending="${pending}"><p role="status">${pending ? '正在接收逐页内容…' : '正在准备文稿…'}</p><pre hidden><code>${escapeCodeHtml(code)}</code></pre></div>`;
+    }
     if (['mermaid', 'mmd', 'svg'].includes(normalizedLanguage) || extension === 'svg') {
         const diagram = window.Pivot?.moduleApi?.('chat.mermaid');
         if (diagram?.markup) return diagram.markup(code, { language: extension === 'svg' ? 'svg' : normalizedLanguage, resultFiles: markdownHasDiagramFiles, pending });

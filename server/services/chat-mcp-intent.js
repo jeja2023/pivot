@@ -1,3 +1,15 @@
+const { currentRequestText } = require('./chat-request-constraints');
+
+// 只有本轮明确的调用指令可以限定工具，不能从示例、附件和引用中选取目标。
+function requestedToolIdentifier(prompt = '') {
+    const command = currentRequestText(String(prompt).replace(/(调用|执行|使用|运行|工具)\s*`([a-z][a-z0-9_.-]+)`/giu, '$1 $2'));
+    const match = command.match(/^(?:请|帮我|麻烦|直接|现在|再|就|优先|\s)*(调用|运行|执行|使用|用|call\s+|use\s+)(?:本系统中的?|当前可用的?|现有的?|工具|MCP工具|\s)*([a-z][a-z0-9]*(?:[_.-][a-z0-9]+)+)(?![a-z0-9_.-])/iu);
+    if (!match || /(?:示例|教程|什么意思|如何调用|怎么用)/u.test(command)) return '';
+    // “使用 Node.js”或“使用 report.csv”本身不指向工具。
+    if (/^(?:用|使用|use)/iu.test(match[1]) && !/工具|\bmcp\./iu.test(command) && !match[2].includes('_')) return '';
+    return match[2];
+}
+
 function createMcpIntentHelpers(deps = {}) {
     const {
         cleanCapabilityDisplayName,
@@ -35,6 +47,7 @@ function createMcpIntentHelpers(deps = {}) {
     }
 
     function requiresDocumentArtifact(userPrompt = '') {
+        if (require('./chat-presentation-intent').chatPresentationIntent(userPrompt) || require('./chat-office-intent').chatOfficeIntent(userPrompt)) return false;
         const prompt = String(userPrompt || '').toLowerCase();
         return /(?:导出|下载|保存|创建|生成|输出|制作).{0,24}(?:\.docx\b|\.pdf\b|\.xlsx?\b|文件|附件|文档)/i.test(prompt)
             || /(?:使用|套用).{0,24}(?:报告|文档)?模板/i.test(prompt);
@@ -143,7 +156,8 @@ function createMcpIntentHelpers(deps = {}) {
     }
 
     function detectExplicitMcpCapabilityIntent(userPrompt = '') {
-        const prompt = String(userPrompt || '').toLowerCase();
+        const prompt = currentRequestText(userPrompt).toLowerCase();
+        if (/(?:如何|怎么|教学|介绍|举例|不要|不用|无需|禁止|先别)\s*(?:再|实际|直接)?\s*(?:使用|调用|运行|执行)/u.test(prompt)) return false;
         if (isInstructionalOrCodeRequest(prompt)) return false;
         if (/^(?:请(?:帮我)?)?(?:写|编写|生成|起草|提供|润色|解释|优化).*(?:sql|代码|语句|脚本|demo)[片段示例演示]*$/i.test(prompt.trim())) {
             return false;
@@ -154,15 +168,16 @@ function createMcpIntentHelpers(deps = {}) {
         }
         const wantsDataOperation = /查询|查找|统计|计数|列出|读取|筛选|调用|请求|执行|运行|获取|发送|提交|访问|select\s|show\s|describe\s|count\s|\bquery\b|\bfind\b|\blist\b|\bread\b|\bfetch\b|\bcall\b|\bexecute\b|\brun\b|\bvisit\b/i.test(prompt)
             && /数据库|数据表|数据库表|sql\b|集合|collections?|api|接口|webhook/i.test(prompt);
-        const explicitToolExecution = /(?:调用|执行|运行|使用).{0,18}(?:工具|工具库|能力库|\bmcp\b)|\b(?:use|call|execute|run)\b.{0,24}\b(?:tool|tools|mcp)\b/i.test(prompt);
-        return detectStrongDataQueryIntent(userPrompt)
-            || detectReportFileInventoryIntent(userPrompt)
-            || requiresExternalChartRendering(userPrompt)
-            || requiresDocumentArtifact(userPrompt)
-            || requiresExternalOperation(userPrompt)
+        const explicitToolExecution = /(?:调用|执行|运行|使用).{0,32}(?:工具|工具库|能力库|\bmcp\b)|\b(?:use|call|execute|run)\b.{0,24}\b(?:tool|tools|mcp)\b/i.test(prompt);
+        return detectStrongDataQueryIntent(prompt)
+            || detectReportFileInventoryIntent(prompt)
+            || requiresExternalChartRendering(prompt)
+            || requiresDocumentArtifact(prompt)
+            || requiresExternalOperation(prompt)
             || wantsDataOperation
-            || detectBrowserVisitIntent(userPrompt)
-            || explicitToolExecution;
+            || detectBrowserVisitIntent(prompt)
+            || explicitToolExecution
+            || Boolean(requestedToolIdentifier(userPrompt));
     }
 
     // 从用户自然语言中尝试提取表名
@@ -252,9 +267,13 @@ function createMcpIntentHelpers(deps = {}) {
         if (!raw) return null;
         const exact = tools.find(tool => tool.fullName === raw);
         if (exact) return exact;
-        const matches = tools.filter(tool => tool.name === raw || String(tool.fullName || '').endsWith(`.${raw}`));
+        // 只兼容旧提示中的字面占位符。其他服务标识、子串和末段同名不能串到另一工具。
+        const shortName = raw.replace(/^mcp\.server\./u, '');
+        if (/^mcp\./iu.test(shortName)) return null;
+        const matches = tools.filter(tool => (tool.name || tool.fullName?.replace(/^mcp\.\d+\./u, '')) === shortName);
         if (matches.length <= 1) return matches[0] || null;
-        return matches.find(tool => toolMatchesPromptSource(tool, userPrompt)) || null;
+        const named = matches.filter(tool => toolMatchesPromptSource(tool, userPrompt));
+        return named.length === 1 ? named[0] : null;
     }
 
     function preferLocalDeviceTool(tools = [], matcher = () => false) {
@@ -388,23 +407,27 @@ function createMcpIntentHelpers(deps = {}) {
         return '已收到本机文件目录授权，但 mcp.0.reports.list_files 没有进入治理后的工具列表，请检查该工具是否被禁用。';
     }
 
-    function filterMcpToolsForChatIntent(tools, userPrompt = '') {
+    function filterMcpToolsForChatIntent(tools, userPrompt = '', selectedNames = []) {
         const browserIntent = detectBrowserVisitIntent(userPrompt);
-        if (detectReportFileInventoryIntent(userPrompt)) {
-            return filterReportFileInventoryTools(tools, userPrompt);
-        }
+        const selected = new Set(selectedNames);
+        const identifier = selected.size ? '' : requestedToolIdentifier(userPrompt);
+        if (detectReportFileInventoryIntent(userPrompt)) tools = filterReportFileInventoryTools(tools, userPrompt);
         const intent = getMcpToolIntent(userPrompt);
         return tools.filter(tool => {
             const name = String(tool.name || tool.fullName || '');
+            if (selected.size && !selected.has(tool.fullName)) return false;
+            if (identifier && identifier !== tool.fullName && identifier !== name) return false;
             if (/^mcp\.0\.blender\./.test(tool.fullName || name) || tool.serverType === 'blender') return false;
             if (isLocalBrowserMcpTool(tool)) return browserIntent && /(?:^|\.)browser\.(?:open|inspect|screenshot)$/.test(name);
+            if (selected.size || identifier) return true;
             if (name.startsWith('viz.')) return intent.wantsChart || intent.wantsReport;
             if (name.startsWith('report.')) return intent.wantsReport;
             return true;
         });
     }
 
-    function filterMcpToolsForPlanner(tools, userPrompt = '') {
+    function filterMcpToolsForPlanner(tools, userPrompt = '', selectedNames = []) {
+        if (selectedNames.length || requestedToolIdentifier(userPrompt)) return tools;
         const intent = getMcpToolIntent(userPrompt);
         const hasDataResultTool = tools.some(isDataResultMcpTool);
         if (!intent.wantsChart || !hasDataResultTool) return tools;
@@ -440,4 +463,4 @@ function createMcpIntentHelpers(deps = {}) {
     };
 }
 
-module.exports = { createMcpIntentHelpers };
+module.exports = { createMcpIntentHelpers, requestedToolIdentifier };

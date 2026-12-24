@@ -1,51 +1,56 @@
 'use strict';
 
 const { buildRagRequiredTerms } = require('./rag-tokenizer');
-
-const FOLLOW_UP_RE = /^(?:那|那这个|这个|这个流程|这个规则|该规则|该流程|上述|上面|其|它|他们|这个期限|具体呢|然后|还要|还包括|是否)(?:[^\n]{0,32})[？?！!。]?$|^(?:期限|条件|材料|流程|责任|处罚|例外|标准|范围|时间|要求)(?:呢|是什么|如何|有哪些)?[？?！!。]?$/u;
+const { currentUserText, currentRequestText } = require('./chat-request-constraints');
+const { isKnowledgeFollowUp, knowledgeSearchText } = require('./chat-knowledge-request');
 
 function normalizeKnowledgeQuestion(value, maxLength = 4000) {
     return String(value || '').replace(/\s+/g, ' ').trim().slice(0, maxLength);
 }
 
-function isLikelyKnowledgeFollowUp(value) {
-    const text = normalizeKnowledgeQuestion(value, 160).replace(/\s+/g, '');
-    return text.length > 0 && (text.length <= 18 || FOLLOW_UP_RE.test(text));
-}
-
-function getPreviousUserQuestion(history = [], currentQuestion = '') {
+function previousTopic(history, currentQuestion, includesCurrent, depth) {
     const messages = Array.isArray(history) ? history : [];
-    let skipCurrent = true;
-    for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const topics = [];
+    let latest = true;
+    for (let index = messages.length - 1; index >= 0 && topics.length < depth; index--) {
         const message = messages[index];
-        if (message?.role !== 'user') continue;
-        const text = normalizeKnowledgeQuestion(message.content, 1200);
-        if (!text || text.includes('PIVOT_RAG_CONTEXT_BEGIN') || text.includes('PIVOT_RAG_INSUFFICIENT_BEGIN')) continue;
-        if (skipCurrent && text === normalizeKnowledgeQuestion(currentQuestion, 1200)) { skipCurrent = false; continue; }
-        skipCurrent = false;
-        return text;
+        if (message?.role !== 'user' || message.is_summary) continue;
+        const text = currentUserText(message.content);
+        if (latest && (includesCurrent || normalizeKnowledgeQuestion(text) === currentQuestion)) {
+            latest = false;
+            continue;
+        }
+        latest = false;
+        // 空附件和被引用的操作指令不能变成后续问题的检索主题。
+        if (!currentRequestText(text) || /PIVOT_(?:RAG|MCP)_/u.test(text)) break;
+        topics.unshift(normalizeKnowledgeQuestion(text, 1200));
+        if (!isKnowledgeFollowUp(text)) return topics;
     }
-    return '';
+    return topics;
 }
 
-function buildKnowledgeRetrievalPlan({ question = '', history = [] } = {}) {
-    const currentQuestion = normalizeKnowledgeQuestion(question);
-    const previousQuestion = getPreviousUserQuestion(history, currentQuestion);
-    const followUp = isLikelyKnowledgeFollowUp(currentQuestion) && Boolean(previousQuestion);
+function buildKnowledgeRetrievalPlan({ question = '', history = [], includesCurrent = false, previousTurns = 1 } = {}) {
+    const originalQuery = normalizeKnowledgeQuestion(question);
+    const currentQuestion = normalizeKnowledgeQuestion(knowledgeSearchText(question)) || originalQuery;
+    const topics = previousTurns > 0 && isKnowledgeFollowUp(question)
+        ? previousTopic(history, originalQuery, includesCurrent, Math.min(previousTurns, 4)) : [];
+    const previousQuestion = topics[0] || '';
+    const followUp = Boolean(previousQuestion);
     const rewrittenQuery = followUp
-        ? normalizeKnowledgeQuestion(`${previousQuestion}；追问：${currentQuestion}`, 4000)
+        ? normalizeKnowledgeQuestion([...topics.map(item => knowledgeSearchText(item).slice(0, 800)), currentQuestion].join(' '))
         : currentQuestion;
-    const subQueries = rewrittenQuery
-        .split(/[；;。]|(?:并且|以及|分别)/u)
+    // 只拆本轮的复合问题。追问中的旧主题不再单独检索，避免旧资料挤占新问题的引用。
+    const subQueries = currentQuestion.split(/[；;。]|(?:并且|以及|分别)/u)
         .map(item => normalizeKnowledgeQuestion(item, 800))
         .filter(item => item.length >= 6);
-    const requiredTerms = buildRagRequiredTerms(rewrittenQuery);
+    const requiredTerms = buildRagRequiredTerms(currentQuestion);
     const retrievalQueries = [...new Set([rewrittenQuery, ...requiredTerms, ...subQueries].filter(Boolean))].slice(0, 3);
     return {
-        originalQuery: currentQuestion,
+        originalQuery,
         rewrittenQuery,
         previousQuestion,
         followUpResolved: followUp,
+        previousTurns: topics.length,
         requiredTerms,
         retrievalQueries
     };

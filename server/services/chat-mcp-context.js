@@ -1,4 +1,8 @@
+const { randomUUID } = require('node:crypto');
 const { trackModelRequest } = require('./model-request-monitor');
+const { planChatMcpTool } = require('./chat-mcp-planner');
+const { buildDiagramAnswer } = require('./chat-offline-diagram');
+const { getModelContextBudget, estimateMessagesTokens } = require('./context-budget');
 const {
     buildModelHeaders,
     buildResponsesUrl,
@@ -12,9 +16,7 @@ const {
     cleanCapabilityDisplayName,
     extractModelText,
     extractRowsFromMcpResult,
-    formatMcpToolsForPlanner,
-    isDataResultMcpTool,
-    parsePlannerJson
+    isDataResultMcpTool
 } = require('./chat-route-helpers');
 const { forwardChatCompletion } = require('./model-forwarder');
 const { acquireModelCapacity } = require('./model-runtime');
@@ -24,6 +26,7 @@ const { defaultToolPolicyEngine } = require('./tool-policy-engine');
 const { createMcpIntentHelpers } = require('./chat-mcp-intent');
 
 const MCP_CHAT_TOOL_TITLES = {
+    'render_diagram': '绘图',
     'db.list_tables': '列出数据表',
     'db.count_tables': '统计数据表数量',
     'db.describe_table': '查看表结构',
@@ -83,8 +86,8 @@ function pruneMcpPlannerCandidates(tools = [], taskState = null) {
         if (tool?.localDevice?.online === true) value += 5;
         return value;
     };
-    return source.slice().sort((left, right) => score(right) - score(left)
-        || String(left?.fullName || left?.name || '').localeCompare(String(right?.fullName || right?.name || '')))
+    // 同分时沿用路由相关性，避免按服务编号重排后裁掉靠前的候选。
+    return source.slice().sort((left, right) => score(right) - score(left))
         .slice(0, MAX_MCP_PLANNER_CANDIDATES);
 }
 
@@ -103,8 +106,9 @@ function normalizeMcpToolShortName(tool) {
 function getMcpActionName(tool) {
     const shortName = normalizeMcpToolShortName(tool);
     const readableName = shortName.split('.').pop().replace(/[_-]+/g, ' ').trim();
-    return String(tool?.displayTitle || '').trim()
-        || MCP_CHAT_TOOL_TITLES[shortName]
+    const displayTitle = String(tool?.displayTitle || '').trim();
+    return (displayTitle !== '自定义工具' && displayTitle)
+        || MCP_CHAT_TOOL_TITLES[shortName] || displayTitle
         || cleanCapabilityDisplayName(tool?.title || '')
         || readableName
         || '工具';
@@ -332,54 +336,23 @@ async function maybeBuildChartAfterDataTool({ selected, result, intentTools, use
     return compactText(extractMcpResultText(chartResult, writeSse), 12000);
 }
 
-function buildChatMcpPlannerMessages(_history, userPrompt, tools, taskState = null) {
-    const structuredTask = taskState && typeof taskState === 'object' ? {
-        goal: taskState.goal || '',
-        currentQuestion: taskState.currentQuestion || userPrompt,
-        retrievalQuery: taskState.retrievalQuery || userPrompt,
-        constraints: Array.isArray(taskState.constraints) ? taskState.constraints.slice(0, 12) : [],
-        evidenceNeeds: Array.isArray(taskState.evidenceNeeds) ? taskState.evidenceNeeds.slice(0, 8) : [],
-        toolIntent: taskState.toolIntent || {}
-    } : null;
-    return [
-        {
-            role: 'system',
-            content: [
-                '你是 Pivot 普通对话里的工具库工具调度器。',
-                '你只能返回严格 JSON，不要返回 Markdown、解释或多余文本。',
-                'Schema: {"action":"none|tool","tool":"mcp.server.tool","input":{},"reason":"简短中文原因"}',
-                '核心原则：只要用户的请求可以通过可用工具列表中的能力来完成，就必须选择 action=tool，不要返回 action=none。主模型无法自行查询数据库、访问外部数据或生成真正的交互式图表，你返回 none 会导致主模型编造数据或生成无效代码。',
-                '数据查询类工具的使用门槛很低——用户只要提到了查数据、统计、分组、汇总、列出、筛选、分析数据库/表格内容，且存在 db.* 或 reports.query_* 等合适的工具，就应当选择。你不知道表结构或数据内容不是拒绝的理由——先用 SELECT * LIMIT 1 或 describe_table 探索，或根据用户描述的表名/字段名编写合理的 SQL 尝试执行。',
-                '不要主动扩展用户意图：用户只要求查询、列出、筛选或统计数据时，只能选择数据查询类工具，不要选择可视化、图表或报告工具。',
-                '只有用户明确要求图表、画图、可视化、趋势图、柱状图、折线图、饼图等展示时，才可以选择 viz.* 工具。',
-                '当用户同时要求查询数据库/报表并生成图表时，优先选择数据查询工具；系统会在查询结果返回后自动调用图表生成能力。',
-                '只有用户明确要求生成报告、报表、周报、月报或固定格式文档时，才可以选择 report.* 工具。',
-                'mcp.0.browser.* 仅可在用户明确要求打开或访问其消息中给出的 http/https 网站时选择。必须使用 Schema 提供的 deviceId、browserId；不得猜测、扩展或替换 URL。',
-                '一轮最多选择一个工具。数据库查询必须保持只读，只生成 SELECT/WITH/SHOW/DESCRIBE/EXPLAIN 等读取类输入。',
-                '仅当用户问题与任何可用工具都完全无关时（如闲聊、写作建议、纯知识问答），才返回 {"action":"none","reason":"不需要工具库"}。',
-                '可用工具库工具:',
-                compactText(formatMcpToolsForPlanner(tools), 18000)
-            ].join('\n')
-        },
-        {
-            role: 'user',
-            content: [
-                '结构化任务状态（仅使用本对象进行工具规划，不读取完整聊天记录）:',
-                compactText(structuredTask || { currentQuestion: userPrompt }, 6000),
-                '',
-                '用户本轮问题:',
-                userPrompt
-            ].join('\n')
-        }
-    ];
-}
-
 async function callChatMcpPlanner(modelCfg, messages, user = null, options = {}) {
     let signal = options.signal || null;
     if (signal?.aborted) {
         throw Object.assign(new Error('工具规划已取消'), { name: 'AbortError', code: 'ABORT_ERR' });
     }
     const modelName = modelCfg.model_name || modelCfg.name || 'default';
+    const requested = options.diagram ? 2400 : 600;
+    const limit = Number(modelCfg.max_tokens);
+    let maxTokens = limit > 0 ? Math.min(requested, limit) : requested;
+    const inputTokens = estimateMessagesTokens(messages);
+    const budget = getModelContextBudget(modelCfg, { maxOutputTokens: maxTokens });
+    if (!budget.unbounded && inputTokens > budget.inputBudget) {
+        maxTokens = Math.min(maxTokens, budget.reservedOutputTokens - (inputTokens - budget.inputBudget));
+        if (maxTokens < 1 || inputTokens > getModelContextBudget(modelCfg, { maxOutputTokens: maxTokens }).inputBudget) {
+            throw Object.assign(new Error('工具规划上下文过长，请缩短输入或减少所选工具。'), { code: 'CONTEXT_LENGTH_EXCEEDED' });
+        }
+    }
     const headers = buildModelHeaders(modelCfg, { acceptJson: true });
     let releaseQuota = () => {};
     const monitored = trackModelRequest(modelCfg, { signal, user, source: 'chat_mcp' });
@@ -387,7 +360,7 @@ async function callChatMcpPlanner(modelCfg, messages, user = null, options = {})
     let releaseCapacity;
     try {
         if (user?.id && modelCfg?.id && Number(modelCfg.daily_token_limit || 0) > 0) {
-            releaseQuota = await ensureModelQuota(user, modelCfg, messages, 600, { signal });
+            releaseQuota = await ensureModelQuota(user, modelCfg, messages, maxTokens, { signal });
         }
         releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass });
         const recordPlannerTokens = (data) => {
@@ -409,7 +382,7 @@ async function callChatMcpPlanner(modelCfg, messages, user = null, options = {})
                         input: convertChatMessagesToResponsesInput(messages),
                         stream: false,
                         store: false,
-                        max_output_tokens: 600
+                        max_output_tokens: maxTokens
                     },
                     signal
                 });
@@ -430,8 +403,7 @@ async function callChatMcpPlanner(modelCfg, messages, user = null, options = {})
                 messages,
                 stream: false,
                 temperature: 0,
-                max_tokens: 600,
-                // 工具调用决策要的是结构化判断，600 tokens 预算容不下思维链。
+                max_tokens: maxTokens,
                 ...buildThinkingControlPayload(modelCfg)
             },
             signal
@@ -444,17 +416,11 @@ async function callChatMcpPlanner(modelCfg, messages, user = null, options = {})
     }
 }
 
-function buildMcpMissingToolHint(tools, reason = '') {
-    const toolNames = tools.slice(0, 8).map(t => t.name || t.fullName || '').filter(Boolean);
-    const availability = toolNames.length
-        ? `当前可用工具：${toolNames.join('、')}。`
-        : '当前没有可用的工具库工具缓存。';
-    const note = reason ? `无法调用的原因：${reason}。` : '无法调用的原因：没有匹配用户请求的工具库工具。';
+function buildMcpMissingToolHint(reason) {
     return [
-        '本轮用户请求需要工具库工具，但当前没有匹配的工具库工具，因此未实际调用。',
-        availability,
-        note,
-        '请直接告诉用户当前缺少对应工具库工具，无法完成该类实时查询、数据库查询或外部工具调用；不要把未调用原因描述成用户请求不需要工具，也不要编造工具结果。'
+        '本轮用户请求需要工具库工具，但本轮允许范围内没有匹配的工具库工具，因此未实际调用。',
+        reason,
+        '如实说明本轮限制，继续回答可独立完成的部分。不能断言全系统缺少该工具，不能模拟调用或编造工具结果。'
     ].join('\n');
 }
 
@@ -465,9 +431,16 @@ function getAxiosStatusCode(error) {
 function buildMcpFailureMessage(error, stage = 'planning') {
     const statusCode = getAxiosStatusCode(error);
     if (stage === 'planning') {
+        if (error.code === 'CONTEXT_LENGTH_EXCEEDED') return '工具规划上下文过长，请缩短输入或减少所选工具。';
         if (statusCode === 429) return '工具规划模型暂时被限流，已跳过本轮工具调用，请稍后重试。';
         if (statusCode === 401 || statusCode === 403) return '工具规划模型鉴权失败，已跳过本轮工具调用，请检查当前聊天模型配置。';
         return '工具规划暂时失败，已跳过本轮工具调用。';
+    }
+    if (error.code === 'AGENT_APPROVAL_REQUIRED') return '当前工具需要审批，请在「自动化 → 工作流」中选用该工具并按提示审批。';
+    if (error.code === 'TOOL_INPUT_INVALID') return '工具参数不符合要求，请核对输入内容后重试。';
+    if (error.code === 'TOOL_POLICY_DENIED') return '当前策略不允许这次调用，请核对工具权限和调用范围。';
+    if (['TOOL_NOT_AVAILABLE', 'TOOL_REFERENCE_STALE', 'MCP_TOOL_NOT_CACHED'].includes(error.code)) {
+        return '工具状态或权限已变化，请刷新工具目录并重新选择。';
     }
     if (statusCode === 429) return '工具服务请求过多，本轮工具调用暂未完成，请稍后重试。';
     if (statusCode === 401 || statusCode === 403) return '工具服务鉴权失败，请检查工具库连接配置。';
@@ -519,7 +492,7 @@ async function executeDeterministicMcpFallback({ fallback, intentTools, userProm
             resultText
         ]);
     } catch (fallbackErr) {
-        log?.warn?.({ err: fallbackErr.message }, logLabel);
+        log?.warn?.({ code: fallbackErr.code }, logLabel);
         if (requireResult) throw fallbackErr;
         return null;
     }
@@ -536,14 +509,14 @@ function buildMcpFailureHint(error, stage = 'planning') {
     }
     return [
         '本轮已开启工具库，但工具执行阶段失败，因此没有可用的工具结果。',
-        `失败原因：${statusText}。`,
-        '请向用户说明工具调用暂时不可用，不要编造工具调用结果。'
+        buildMcpFailureMessage(error, stage),
+        '请如实说明上面的失败原因，不能模拟调用、编造结果或声称工具不存在。'
     ].join('\n');
 }
 
-async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, user, writeSse, log, localMcpBridgeDebug = null, signal = null, taskState = null }) {
+async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, user, writeSse, log, localMcpBridgeDebug = null, signal = null, taskState = null, selectedNames = [] }) {
     const executionScope = taskState?.toolIntent?.automaticReadScope || null;
-    const explicitToolIntent = taskState?.toolIntent?.requiresTool === true || detectExplicitMcpCapabilityIntent(userPrompt);
+    const explicitToolIntent = selectedNames.length > 0 || taskState?.toolIntent?.requiresTool === true || detectExplicitMcpCapabilityIntent(userPrompt);
     if (!tools.length) {
         const reason = explicitToolIntent && detectReportFileInventoryIntent(userPrompt)
             ? localBridgeReportMissingReason(tools, user, userPrompt, localMcpBridgeDebug)
@@ -554,9 +527,9 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
             message: explicitToolIntent ? (reason || '没有可用的工具库工具，无法完成本轮工具调用') : '没有可用的工具库工具缓存',
             reason
         }));
-        return explicitToolIntent ? buildMcpMissingToolHint([], reason || '没有可用的工具库工具缓存') : '';
+        return explicitToolIntent ? buildMcpMissingToolHint(reason || '没有可用的工具库工具缓存') : '';
     }
-    const intentTools = filterMcpToolsForChatIntent(tools, userPrompt);
+    const intentTools = filterMcpToolsForChatIntent(tools, userPrompt, selectedNames);
     if (!intentTools.length) {
         const reason = explicitToolIntent && detectReportFileInventoryIntent(userPrompt)
             ? localBridgeReportMissingReason(tools, user, userPrompt, localMcpBridgeDebug)
@@ -570,14 +543,14 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
             reason
         }));
         if (explicitToolIntent) {
-            return buildMcpMissingToolHint(tools, reason || '没有匹配用户请求的工具库工具');
+            return buildMcpMissingToolHint(reason || '没有匹配用户请求的工具库工具');
         }
         return '';
     }
     let mcpStage = 'planning';
     try {
         writeSse(JSON.stringify({ type: 'mcp', status: 'planning', message: '正在判断是否需要调用工具库工具' }));
-        const plannerTools = pruneMcpPlannerCandidates(filterMcpToolsForPlanner(intentTools, userPrompt), taskState);
+        const plannerTools = pruneMcpPlannerCandidates(filterMcpToolsForPlanner(intentTools, userPrompt, selectedNames), taskState);
         if (!plannerTools.length) {
             const reason = explicitToolIntent && detectReportFileInventoryIntent(userPrompt)
                 ? localBridgeReportMissingReason(tools, user, userPrompt, localMcpBridgeDebug)
@@ -591,7 +564,7 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
                 reason
             }));
             return explicitToolIntent
-                ? buildMcpMissingToolHint(intentTools, reason || '工具过滤后没有适合本轮请求的工具')
+                ? buildMcpMissingToolHint(reason || '工具过滤后没有适合本轮请求的工具')
                 : '';
         }
         mcpStage = 'planning';
@@ -631,28 +604,14 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
             if (context) return context;
             mcpStage = 'planning';
         }
-        const plannerText = await callChatMcpPlanner(modelCfg, buildChatMcpPlannerMessages(history, userPrompt, plannerTools, taskState), user, { signal });
-        const plan = parsePlannerJson(plannerText);
-        const plannedTool = plan?.action === 'tool' ? resolvePlannerTool(plan.tool, plannerTools, userPrompt) : null;
-        if (!plan || plan.action !== 'tool' || !plannedTool) {
-            // 规划器返回 none 或解析失败时，先尝试确定性回退，避免模型把可查询数据误判成普通问答。
-            const reportFallback = buildDeterministicReportFallback(userPrompt, plannerTools);
-            if (reportFallback) {
-                mcpStage = 'execution';
-                const context = await executeDeterministicMcpFallback({
-                    fallback: reportFallback,
-                    executionScope,
-                    signal,
-                    intentTools,
-                    userPrompt,
-                    user,
-                    writeSse,
-                    log,
-                    logLabel: '回退报表目录查询失败'
-                });
-                if (context) return context;
-            }
-            if (detectStrongDataQueryIntent(userPrompt)) {
+        const decision = await planChatMcpTool({
+            history, userPrompt, tools: plannerTools, taskState, selectedNames, resolvePlannerTool,
+            callPlanner: (messages, diagram) => callChatMcpPlanner(modelCfg, messages, user, { signal, diagram })
+        });
+        signal?.throwIfAborted();
+        const { plan, selected } = decision;
+        if (!selected) {
+            if (decision.allowDataFallback && detectStrongDataQueryIntent(userPrompt)) {
                 const dataFallback = buildDeterministicDataFallback(userPrompt, plannerTools);
                 if (dataFallback) {
                     mcpStage = 'execution';
@@ -665,19 +624,19 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
                         user,
                         writeSse,
                         log,
-                        logLabel: '回退数据查询也失败'
+                        logLabel: '回退数据查询也失败',
+                        requireResult: true
                     });
                     if (context) return context;
                 }
             }
-            if (explicitToolIntent) {
-                writeSse(JSON.stringify({ type: 'mcp', status: 'skipped', message: '没有匹配用户请求的工具库工具，无法完成本轮工具调用' }));
-                return buildMcpMissingToolHint(plannerTools, plan?.reason || '规划器未选择工具，且没有可确定执行的匹配工具');
+            if (explicitToolIntent || decision.targeted || decision.diagram) {
+                writeSse(JSON.stringify({ type: 'mcp', status: 'skipped', message: decision.message }));
+                return { answer: decision.message };
             }
             writeSse(JSON.stringify({ type: 'mcp', status: 'skipped', message: '本轮不需要调用工具库工具' }));
             return '';
         }
-        const selected = plannedTool;
         const trace = buildMcpTracePayload(selected);
         writeSse(JSON.stringify({
             type: 'mcp',
@@ -687,8 +646,19 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
         }));
         mcpStage = 'execution';
         if (signal?.aborted) return '';
-        const execution = await executeChatMcpTool(selected, plan.input || {}, user, { source: 'chat', executionScope, signal, allowLocalBrowser: isLocalBrowserMcpTool(selected) && detectBrowserVisitIntent(userPrompt) });
+        const stepId = 'chat-tool:' + randomUUID();
+        const execution = await executeChatMcpTool(selected, plan.input || {}, user, {
+            source: 'chat', stepId, executionScope, signal,
+            allowLocalBrowser: isLocalBrowserMcpTool(selected) && detectBrowserVisitIntent(userPrompt)
+        });
+        signal?.throwIfAborted();
         const result = execution.result;
+        if (selected.name === 'render_diagram' && result?.structuredContent?.pivotArtifact?.kind === 'diagram') {
+            const answer = await buildDiagramAnswer(result, { user, stepId, input: plan.input });
+            signal?.throwIfAborted();
+            writeSse(JSON.stringify({ type: 'mcp', status: 'done', ...trace, message: '绘图已完成。' }));
+            return { answer, completed: true };
+        }
         let resultText = compactText(extractMcpResultText(result, writeSse), 18000);
         const chartText = await maybeBuildChartAfterDataTool({ selected, result, intentTools, userPrompt, user, writeSse, executionScope });
         if (chartText) {
@@ -709,13 +679,15 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
             resultText
         ]);
     } catch (e) {
-        log?.warn?.({ err: e.message, statusCode: getAxiosStatusCode(e), stage: mcpStage }, '普通对话工具库调用失败');
+        if (signal?.aborted) throw e;
+        log?.warn?.({ code: e.code, statusCode: getAxiosStatusCode(e), stage: mcpStage }, '普通对话工具库调用失败');
         const message = buildMcpFailureMessage(e, mcpStage);
         writeSse(JSON.stringify({
             type: 'mcp',
             status: 'error',
             message
         }));
+        if (selectedNames.length || e.code === 'AGENT_APPROVAL_REQUIRED') return { answer: message };
         return buildMcpFailureHint(e, mcpStage);
     }
 }

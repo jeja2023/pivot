@@ -108,7 +108,7 @@
             dlBtn.title = '下载原文件';
             dlBtn.addEventListener('click', () => {
                 const delivery = window.Pivot.moduleApi('chat.codeDelivery');
-                delivery?.downloadRendition?.(artifact.rendition, artifact.title);
+                delivery?.downloadRendition?.(artifact.rendition, artifact.title, () => activePreview?.panel === panel && owner === currentUserKey());
             });
             actions.appendChild(dlBtn);
         }
@@ -134,7 +134,9 @@
         return { panel, body, sequence };
     }
 
-    function previewIsCurrent(preview) { return activePreview?.panel === preview.panel && preview.sequence === previewSequence; }
+    function previewIsCurrent(preview) {
+        return activePreview?.panel === preview.panel && preview.sequence === previewSequence && activePreview.owner === currentUserKey();
+    }
 
     function closeRunPreview(runId, artifactIds) {
         if (activePreview?.runId === runId) closeResultPreview();
@@ -167,10 +169,13 @@
         if (action === 'open-mindmap' && artifact.type === 'mindmap') return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'mindmaps', artifactId: artifact.id });
         if (action === 'open-official' && artifact.officialDocumentId) return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'official-writing', docId: artifact.officialDocumentId });
         if (action === 'preview') {
+            if (artifact.rendition?.ready && String(artifact.rendition.format).toLowerCase() === 'pptx') {
+                return await previewPresentationRendition(artifact, button, entry.runId);
+            }
             if (artifact.rendition?.ready && ['svg', 'png', 'jpg', 'jpeg', 'webp', 'gif'].includes(String(artifact.rendition.format || '').toLowerCase())) {
                 return await previewImageRendition(artifact, button, entry.runId);
             }
-            if (artifact.rendition?.ready && String(artifact.rendition.format || '').toLowerCase() === 'docx') {
+            if (artifact.rendition?.ready && ['docx', 'xlsx'].includes(String(artifact.rendition.format || '').toLowerCase())) {
                 return await previewDocumentRendition(artifact, button, entry.runId);
             }
             if (typeof window.Pivot.openArtifact === 'function') return window.Pivot.openArtifact(artifact.id);
@@ -209,6 +214,30 @@
         setTimeout(() => URL.revokeObjectURL(url), 1000);
     }
 
+    async function previewPresentationRendition(artifact, trigger, runId) {
+        const preview = createResultPreview(artifact, trigger, runId);
+        const owner = currentUserKey();
+        const current = () => previewIsCurrent(preview) && currentUserKey() === owner;
+        const notice = createNoticeElement('正在核对演示文件…');
+        preview.body.appendChild(notice);
+        try {
+            const { readRenditionFile } = window.Pivot.moduleApi('chat.codeDelivery');
+            const file = await readRenditionFile(artifact.rendition, current, 16 * 1024 * 1024);
+            if (!file || !current()) return;
+            const office = window.Pivot.moduleApi('chat.sandboxOffice');
+            if (!await office.validate(file.blob, 'pptx')) throw new Error('该文件不支持轻量预览，请在 PPT 制作中打开或下载原文件。');
+            const deck = await window.Pivot.moduleApi('chat.sandboxPresentation').read(file.blob);
+            if (!current()) return;
+            const { viewer, dispose } = window.Pivot.moduleApi('chat.presentationViewer');
+            const view = viewer(preview.body, current);
+            activePreview.cleanup = () => dispose(preview.body);
+            await view.show({ ...deck, title: artifact.title, badge: 'PPTX 本地预览' });
+            view.notice.textContent = '本地近似预览 · 字体、母版、复杂对象和动画以原文件为准。';
+        } catch (error) {
+            if (current()) setNoticeText(notice, error.message || '演示文稿预览失败，请稍后重试。', true);
+        }
+    }
+
     async function previewDocumentRendition(artifact, trigger, runId) {
         const preview = createResultPreview(artifact, trigger, runId);
         const notice = createNoticeElement('正在加载文档预览…');
@@ -220,7 +249,30 @@
             const configData = await configResponse.json().catch(() => ({}));
             if (!configResponse.ok) throw new Error(configData.error || '无法准备文档预览。');
             if (!previewIsCurrent(preview)) return;
-            if (configData.onlyoffice) return await previewWithOnlyOffice(artifact, configData.onlyoffice, preview, notice);
+            if (configData.onlyoffice) {
+                try { return await previewWithOnlyOffice(artifact, configData.onlyoffice, preview, notice); }
+                catch (_) {
+                    if (!previewIsCurrent(preview)) return;
+                    preview.body.replaceChildren(notice);
+                    setNoticeText(notice, '文档服务连接失败，正在读取内容预览…');
+                }
+            }
+            if (String(artifact.rendition.format).toLowerCase() === 'xlsx') {
+                const current = () => previewIsCurrent(preview);
+                const { readRenditionFile } = window.Pivot.moduleApi('chat.codeDelivery');
+                const file = await readRenditionFile(artifact.rendition, current, 16 * 1024 * 1024);
+                if (!file || !current()) return;
+                if (!await window.Pivot.moduleApi('chat.sandboxOffice').validate(file.blob, 'xlsx')) throw new Error('工作簿不支持轻量预览，请下载原文件查看。');
+                if (!current()) return;
+                const controller = new AbortController();
+                activePreview.cleanup = () => controller.abort();
+                const book = await window.Pivot.moduleApi('chat.sandboxDocuments').read(file.blob, 'xlsx', controller.signal);
+                if (!current()) return;
+                window.Pivot.moduleApi('chat.officeViewer').workbook(preview.body, book);
+                setNoticeText(notice, book.notice);
+                preview.body.prepend(notice);
+                return;
+            }
             const response = await apiFetch(`${API_BASE}/agents/renditions/${encodeURIComponent(artifact.rendition.id)}/document-preview`);
             const data = await response.json().catch(() => ({}));
             if (!response.ok || typeof data.html !== 'string') throw new Error(data.error || '文档预览暂不可用，请稍后重试。');
@@ -476,6 +528,7 @@
     }
 
     window.addEventListener?.('pagehide', closeResultPreview);
+    document.addEventListener?.('pivot:chat-session-changing', closeResultPreview);
     document.addEventListener?.('pivot:app-shown', () => {
         if (activePreview && activePreview.owner !== currentUserKey()) closeResultPreview();
     });

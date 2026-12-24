@@ -4,6 +4,8 @@ const repository = require('../repositories/knowledge');
 const { normalizeRetrievalScope } = require('./rag-index/retrieval-scope-builder');
 const { attachCitationKeys } = require('./rag-index/citation-keys');
 const { logger } = require('../logger');
+const { currentRequestText } = require('./chat-request-constraints');
+const { refersToKnowledgeScope } = require('./chat-knowledge-request');
 
 const CATALOG_LIMIT = 100;
 
@@ -36,9 +38,9 @@ async function resolveConversationKnowledgeScope({ question = '', history = [], 
         ...(state.routeOverrides?.collections?.length ? { collectionIds: state.routeOverrides.collections } : {}),
         ...(state.routeOverrides?.tagNames?.length ? { tagNames: state.routeOverrides.tagNames } : {}) });
     if (explicit.cacheKey !== 'all' || state.routeOverrides?.excludeRag || state.routeOverrides?.tools?.length) return { scope: explicit };
-    const currentMention = mentionToken(question);
-    const refersToPrevious = /(?:这个|该|上述|上面|当前|此)(?:的)?(?:知识库|专题库|专题|资料库)/u.test(question);
-    const token = currentMention || (refersToPrevious ? mentionToken(previousUserQuestion(history, question)) : '');
+    const currentMention = mentionToken(currentRequestText(question));
+    const refersToPrevious = refersToKnowledgeScope(question);
+    const token = currentMention || (refersToPrevious ? mentionToken(currentRequestText(previousUserQuestion(history, question))) : '');
     if (!token) return { scope: explicit, unresolvedReference: refersToPrevious };
     const collections = await listCollections(user);
     const matches = (collections || []).filter(item => String(item.name || '').trim().toLocaleLowerCase() === token.toLocaleLowerCase());

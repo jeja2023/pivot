@@ -29,7 +29,11 @@ function linearFlow(source) {
 }
 
 function readDiagramRequest(prompt) {
-    const text = currentUserText(prompt);
+    const raw = currentUserText(prompt);
+    const text = raw.replace(/^(?:请|帮我|直接|现在|\s)*(?:调用|使用|用)\s*(?:本系统中的?)?\s*(?:绘图工具|画图工具|render_diagram(?:\s*工具)?)\s*/iu, '');
+    if (text !== raw && /^(?:绘制|画图|画出来|渲染)[。！!\s]*$/u.test(text)) {
+        return { followUp: true, allowPlanning: true };
+    }
     if (text.length > 70000 || !/(?:流程(?:示意)?图|Mermaid|PlantUML|Graphviz|SVG)/iu.test(text)) return null;
     const request = currentRequestText(text);
     if (!request || /[?？]|(?:不要|不用|无需|先别|禁止|别)(?:实际|真的|直接|再|给我|自动)?(?:画|生成|渲染|调用|用工具)|(?:只|仅)(?:要|给|输出|提供|生成|写)?(?:\s*Mermaid\s*)?(?:源码|代码|示例)/iu.test(request)) return null;
@@ -54,19 +58,24 @@ async function prepareDiagramInput(request, { state, user, userMessageId }, deps
     const readPrevious = deps.getRegenerationSource || require('../repositories/sessions').getRegenerationSource;
     const previous = await readPrevious(state.sessionId, user.id, null, { beforeMessageId: userMessageId });
     const source = currentUserText(previous?.content);
+    if (request.allowPlanning) {
+        // 泛指的重绘请求只能直接复用明确的图形输入，普通段落交给规划器理解。
+        return readDiagramRequest(source)?.input || readDiagramRequest('渲染\n' + source)?.input;
+    }
     return readDiagramRequest(source)?.input || linearFlow(source);
 }
 
-async function buildDiagramAnswer(result, { stepId, user }, deps) {
+async function buildDiagramAnswer(result, { stepId, user, input }, deps = {}) {
     if (result?.structuredContent?.pivotArtifact?.kind !== 'diagram') throw new Error('绘图工具未返回 SVG 产物。');
+    const title = /^\s*mindmap\b/iu.test(input?.source) ? '思维导图' : '流程图';
     const materialize = deps.materialize || require('./tool-result-artifacts').materializeToolArtifact;
     const output = await materialize({ ...result, structuredContent: { pivotArtifact: {
-        kind: 'diagram', svg: result.structuredContent.pivotArtifact.svg, title: '流程图'
+        kind: 'diagram', svg: result.structuredContent.pivotArtifact.svg, title
     } } }, user, { stepId });
     const renditionId = String(output.renditionId || '');
     if (output.format !== 'svg' || !/^[1-9]\d{0,18}$/u.test(renditionId)) throw new Error('SVG 文件未登记。');
     const url = `/api/agents/renditions/${renditionId}`;
-    return `已生成流程图。\n\n![流程图](${url}/image-preview)\n\n[下载 SVG](${url}/download)`;
+    return `已生成${title}。\n\n![${title}](${url}/image-preview)\n\n[下载 SVG](${url}/download)`;
 }
 
 module.exports = { readDiagramRequest, prepareDiagramInput, buildDiagramAnswer };

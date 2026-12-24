@@ -175,6 +175,25 @@ test('授权后只调用一次指定工具并使用同一审计标识登记可�
     assert.deepEqual(materialize[1].structuredContent.pivotArtifact, { kind: 'diagram', svg: '<svg/>', title: '流程图' });
 });
 
+test('绘图工具指令复用本轮或上一条明确源码，普通段落交给规划器，不能从标签猜测授权', async () => {
+    const source = 'mindmap\n  root((项目))\n    调研\n    实施';
+    const fence = '\n```mermaid\n' + source + '\n```';
+    const command = '直接使用本系统中的绘图工具绘制';
+    const selected = { tools: [diagram.fullName] };
+    for (const modelContent of ['@绘图 ' + command + fence, '@绘图 ' + command, '调用 render_diagram 渲染' + fence]) {
+        const turn = fixture({ state: { modelContent, routeOverrides: selected }, previous: fence });
+        const result = await turn.run();
+        assert.match(result.answer, /已生成思维导图/);
+        assert.deepEqual(turn.calls.filter(([step]) => step === 'execute').map(call => call[2]), [{ source, diagram_type: 'mermaid' }]);
+    }
+    const ordinary = fixture({ state: { modelContent: command }, previous: '项目需要调研，然后实施。' });
+    assert.equal(await ordinary.run(), null);
+    assert.deepEqual(ordinary.calls.map(call => call[0]), ['catalog', 'previous']);
+    const other = fixture({ state: { modelContent: '@绘图 ' + command + fence, routeOverrides: { tools: ['mcp.17.other'] } } });
+    assert.equal(await other.run(), null);
+    assert.deepEqual(other.calls, []);
+});
+
 test('指代只读取同会话中的上一条用户消息，缺少步骤时不调用工具', async () => {
     const state = { modelContent: '把这三步画成流程图' };
     const previous = fixture({ state, previous: '提交 → 审核 → 归档' });

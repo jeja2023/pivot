@@ -1,0 +1,386 @@
+/* global apiFetch */
+(function (scope) {
+    'use strict';
+    const api = name => scope.Pivot.moduleApi(name);
+    const { viewer, node, button, sandboxHost } = api('chat.presentationViewer');
+    const legacy = scope.Pivot.legacy;
+    const endpoint = '/api/apps/presentations';
+    const mounted = new WeakMap();
+
+    function draftView(data, root, pages) {
+        const style = getComputedStyle(root);
+        const color = key => style.getPropertyValue('--' + key).trim();
+        async function draw(canvas, i, signal) {
+            const ctx = canvas.getContext('2d');
+            canvas.width = 1280; canvas.height = 720;
+            if (pages?.[i]) {
+                // 图片文档不共享宿主 DOM。绝不把文稿或服务返回的 SVG 写进页面。
+                const url = URL.createObjectURL(new Blob([pages[i]], { type: 'image/svg+xml' }));
+                try {
+                    const image = new scope.Image();
+                    image.src = url;
+                    await image.decode();
+                    if (!signal.aborted) ctx.drawImage(image, 0, 0, canvas.width, canvas.height);
+                    return '';
+                } finally { URL.revokeObjectURL(url); }
+            }
+            const slide = data.slides[i];
+            const cover = slide.layout === 'cover' || slide.layout === 'section';
+            const accent = color('primary'), ink = color('text-main');
+            ctx.fillStyle = color('surface'); ctx.fillRect(0, 0, 1280, 720);
+            ctx.fillStyle = color('surface-subtle'); ctx.fillRect(0, 588, 1280, 132);
+            ctx.fillStyle = accent; ctx.fillRect(78, 72, 74, 7);
+            ctx.font = 'bold 22px sans-serif';
+            ctx.fillText(String(i + 1).padStart(2, '0') + '    /    ' + data.slides.length, 80, 666);
+            ctx.fillStyle = color('text-muted'); ctx.textAlign = 'right';
+            ctx.fillText(data.title, 1200, 666, 905);
+            ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+            function lines(value, size, width, weight) {
+                ctx.font = weight + ' ' + size + 'px sans-serif';
+                const rows = [];
+                for (const paragraph of value.split('\n')) {
+                    let row = '', used = 0;
+                    for (const char of paragraph) {
+                        const advance = ctx.measureText(char).width;
+                        if (used + advance > width && row) { rows.push(row); used = 0; row = ''; }
+                        row += char; used += advance;
+                    }
+                    rows.push(row);
+                }
+                return rows;
+            }
+            let size = cover ? 66 : 50;
+            const start = cover && slide.points.length <= 1 ? 200 : 112;
+            let titleLines;
+            do { titleLines = lines(slide.title, size, 1120, 700); if (titleLines.length * size <= 108) break; size -= 2; } while (size > 22);
+            ctx.fillStyle = ink;
+            titleLines.forEach((line, row) => ctx.fillText(line, 80, start + row * size * 1.23));
+            const top = start + size * 1.23 * titleLines.length + 40;
+            const two = slide.layout === 'two-column';
+            const middle = Math.ceil(slide.points.length / 2);
+            const cols = two ? [slide.points.slice(0, middle), slide.points.slice(middle)] : [slide.points];
+            let clipped = false;
+            cols.forEach((points, column) => {
+                let font = cover ? 34 : 31, rows;
+                for (; font >= 15; font--) {
+                    rows = points.map(point => lines(point, font, two ? 478 : 1060, 400));
+                    if (rows.reduce((height, item) => height + item.length * font * 1.33 + 19, 0) <= 605 - top) break;
+                }
+                const x = 80 + column * 570;
+                let y = top;
+                rows.forEach((items, n) => {
+                    if (y > 590) { clipped = true; return; }
+                    if (!cover) {
+                        ctx.fillStyle = accent;
+                        ctx.fillText(String(n + 1 + column * middle).padStart(2, '0'), x, y);
+                    }
+                    ctx.fillStyle = ink;
+                    for (const line of items) {
+                        if (y > 590) { clipped = true; break; }
+                        ctx.fillText(line, x + (cover ? 0 : 57), y);
+                        y += font * 1.33;
+                    }
+                    y += 19;
+                });
+            });
+            return clipped ? '文字较多，请展开逐页文字查看完整内容。' : '';
+        }
+        return { title: data.title, badge: '文稿草稿', slides: data.slides.map(s => ({ ...s, description: s.points.join('。') })), draw };
+    }
+
+    async function request(url, { method, body, signal, image, key } = {}) {
+        const response = await apiFetch(endpoint + url, {
+            signal, cache: 'no-store', method: method || (body ? 'POST' : 'GET'),
+            ...(body ? { headers: { 'Content-Type': 'application/json', ...(key ? { 'Idempotency-Key': key } : {}) }, body: JSON.stringify(body) } : {})
+        });
+        if (!response.ok) {
+            const data = await response.json().catch(() => ({}));
+            throw new Error(data.error?.message || data.error || (response.status === 409 ? '版本已变化，请刷新文稿后重试。' : '文稿暂不可用，请稍后重试。'));
+        }
+        return image ? response.blob() : response.json();
+    }
+
+    const textItems = slide => slide.elements.filter(e => e.type === 'text' && e.visible !== false && !e.locked);
+    const version = doc => ({ baseVersion: doc.version, baseDigest: doc.contentDigest });
+    function documentView(doc) {
+        return {
+            title: doc.title, badge: '文稿库 · 版本 ' + doc.version,
+            slides: doc.content.slides.map(slide => {
+                const texts = textItems(slide).map(e => e.content.text);
+                return { title: texts[0], description: texts.slice(1).join('。'), speakerNotes: slide.speakerNotes };
+            }),
+            async draw(canvas, index, signal) {
+                const url = '/' + encodeURIComponent(doc.id) + '/chat-preview/' + index + '?version=' + doc.version + '&digest=' + doc.contentDigest;
+                const blob = await request(url, { signal, image: true });
+                if (blob.type !== 'image/png') throw new Error('未能读取演示页，请刷新文稿。');
+                const image = await scope.createImageBitmap(blob);
+                try {
+                    canvas.width = image.width; canvas.height = image.height;
+                    canvas.getContext('2d').drawImage(image, 0, 0);
+                } finally { image.close(); }
+            }
+        };
+    }
+
+    function init(card, source, data) {
+        const owner = legacy.currentUser?.id;
+        const sessionId = legacy.currentSessionId;
+        const host = node('div', 'chat-ppt-host');
+        card.append(host);
+        const view = viewer(host, () => owner === legacy.currentUser?.id && sessionId === legacy.currentSessionId
+            && card.querySelector('code')?.textContent === source);
+        const { actions, signal, notice, valid } = view;
+        const id = () => Number(card.closest('.message-content[data-message-id],.message[data-message-id]')?.dataset.messageId);
+        let doc, busy = false, editor, linked = 0, templateVersion;
+        let visible = !scope.IntersectionObserver;
+        const readout = node('details', 'chat-ppt-notes');
+        readout.append(node('summary', '', '逐页文字'));
+        view.box.append(readout);
+        function display(deck) {
+            readout.replaceChildren(readout.firstChild);
+            deck.slides.forEach((s, i) => readout.append(node('strong', '', (i + 1) + ' · ' + (s.title || '')), node('div', 'chat-ppt-script', s.description)));
+            return view.show(deck);
+        }
+        void display(draftView(data, card));
+
+        async function run(operation, message) {
+            if (!valid() || busy) return;
+            busy = true;
+            view.box.setAttribute('aria-busy', 'true');
+            view.stop();
+            notice.textContent = message;
+            const inputs = [...view.box.querySelectorAll('button,textarea')].filter(el => !el.disabled);
+            for (const el of inputs) el.disabled = true;
+            try {
+                if (document.fullscreenElement === view.box) await document.exitFullscreen();
+                if (valid()) await operation();
+            } catch (error) {
+                if (valid()) notice.textContent = error.message || '操作未完成，请重试。';
+            } finally {
+                busy = false;
+                view.box.removeAttribute('aria-busy');
+                for (const el of inputs) el.disabled = false;
+                if (valid()) view.sync();
+            }
+        }
+        async function refresh(create) {
+            const messageId = id();
+            if (!messageId || !sessionId) throw new Error('请等待回复保存后再操作，或在原会话中打开文稿。');
+            const result = await request('/chat/document', { body: { source, messageId, sessionId, create, templateVersion }, signal });
+            if (!valid() || messageId !== id()) throw new Error('原回复已变化，请重新打开。');
+            linked = messageId;
+            doc = result.presentation;
+            if (doc) {
+                await display(documentView(doc));
+                save.textContent = '刷新文稿';
+                notice.textContent = result.created ? '已保存到文稿库。预览和下载使用同一版本。' : '已加载最新保存版本。';
+            } else {
+                templateVersion = result.templateVersion;
+                await display(draftView(data, card, result.pages));
+                save.textContent = '保存到文稿库';
+                notice.textContent = '已按工作台模板预览 · 编辑或导出时保存到文稿库。';
+            }
+            return doc;
+        }
+        const ensureSaved = async () => doc || await refresh(true);
+        const save = button('保存到文稿库', () => run(async () => {
+            if (editor && !await legacy.showConfirm('刷新文稿', '尚未保存的本页修改会被丢弃。继续刷新吗？')) { notice.textContent = '已保留修改。'; return; }
+            if (!valid()) return;
+            await refresh(!doc);
+            editor?.remove(); editor = null;
+        }, '正在读取文稿…'));
+        function edit(index, slide, message) {
+            editor?.remove();
+            const base = doc;
+            const panel = editor = node('div', 'chat-ppt-editor');
+            panel.append(node('strong', '', '编辑第 ' + (index + 1) + ' 页'));
+            const fields = [];
+            function field(label, value, update, max) {
+                const wrap = node('label', '');
+                const input = node('textarea', 'form-input');
+                input.value = value || ''; input.maxLength = max; input.rows = 2;
+                wrap.append(node('span', '', label), input);
+                panel.append(wrap);
+                fields.push(() => update(input.value));
+            }
+            textItems(slide).forEach((entry, i) => field('文本 ' + (i + 1), entry.content.text, value => { entry.content.text = value; }, 2400));
+            field('讲稿备注', slide.speakerNotes, value => { slide.speakerNotes = value; }, 4000);
+            const row = node('div', 'chat-ppt-actions');
+            row.append(button('保存本页', () => run(async () => {
+                if (base !== doc || editor !== panel) throw new Error('版本已变化，请刷新文稿后重试。');
+                fields.forEach(commit => commit());
+                const content = structuredClone(base.content);
+                content.slides[index] = slide;
+                const result = await request('/' + encodeURIComponent(base.id) + '/content', {
+                    method: 'PUT', body: { ...version(base), content, note: '对话修改第 ' + (index + 1) + ' 页' }, signal
+                });
+                if (!valid()) return;
+                doc = result.presentation;
+                panel.remove(); editor = null;
+                await display(documentView(doc));
+                notice.textContent = '第 ' + (index + 1) + ' 页已保存。';
+            }, '正在保存本页…'), true), button('取消', () => { panel.remove(); editor = null; notice.textContent = '已保留原稿。'; }));
+            panel.append(row);
+            view.box.append(panel);
+            notice.textContent = message;
+            panel.querySelector('textarea')?.focus();
+        }
+        function action(label, task, primary = false) {
+            return button(label, () => run(async () => {
+                if (editor) throw new Error('请先保存本页修改或取消编辑。');
+                const index = view.index();
+                const file = await ensureSaved();
+                if (valid()) await task(file, index);
+            }, '正在准备文稿…'), primary);
+        }
+        function editable(file, index) {
+            const slide = file.content.slides[index];
+            if (!slide || slide.review?.status === 'approved') throw new Error('该页已批准或已移除，请在工作台核对后再修改。');
+            return slide;
+        }
+        const manual = action('编辑本页', (file, i) => edit(i, structuredClone(editable(file, i)), '修改只作用于所选页面。'));
+        async function rewrite(i, initial = '', model = document.getElementById('model-selector')?.value) {
+            if (editor) throw new Error('请先保存本页修改或取消编辑。');
+            const active = doc?.content || data;
+            if (!active.slides[i]) throw new Error('页码超出范围，请核对文稿页数。');
+            if (!model) throw new Error('请先选择对话模型。');
+            const instruction = await legacy.showInputPrompt({ title: '改写第 ' + (i + 1) + ' 页', value: initial,
+                message: '《' + active.title + '》' + (doc ? '' : '将先保存到文稿库。') + '核对改写建议后再保存本页。', multiline: true, maxLength: 2000, okText: '生成建议' });
+            if (!valid() || !instruction?.trim()) { notice.textContent = '已取消改写。'; return; }
+            const file = await ensureSaved();
+            if (!valid()) return;
+            const slide = editable(file, i);
+            if (view.index() !== i) await view.go(i);
+            if (!valid()) return;
+            notice.textContent = '正在生成单页建议…';
+            const result = await request('/ai/rewrite', { body: { model, presentationId: file.id, title: file.title, topic: file.title, slide: { id: slide.id }, instruction },
+                signal, key: 'chat-ppt-' + (scope.crypto.randomUUID?.() || Date.now() + '-' + Math.random().toString(36).slice(2)) });
+            if (!valid()) return;
+            const proposal = result.proposal?.presentation?.slides?.[0];
+            if (!proposal) throw new Error('未返回可用页面，原稿未变。');
+            edit(i, { ...proposal, id: slide.id, index: i }, '这是 AI 改写建议，保存后才会替换本页。');
+            return true;
+        }
+        const ai = button('AI 改写本页', () => run(() => rewrite(view.index()), '准备改写本页…'));
+        const open = action('工作台精修', async file => {
+            await api('workspaces.navigation').openAppsWorkbench({ app: 'presentations', presentationId: file.id });
+            if (valid()) notice.textContent = '已保存到文稿库。返回后可刷新文稿查看最新修改。';
+        });
+        const download = format => action('下载 ' + format.toUpperCase(), async file => {
+            if (!await legacy.showConfirm('下载演示文稿', '导出《' + file.title + '》第 ' + file.version + ' 版为 ' + format.toUpperCase() + ' 文件？')) {
+                notice.textContent = '已取消下载。'; return;
+            }
+            if (!valid()) return;
+            notice.textContent = '正在导出已保存的版本…';
+            const result = await request('/' + encodeURIComponent(file.id) + '/export', { body: { ...version(file), format, includeNotes: true }, signal });
+            if (!valid()) return;
+            await api('chat.codeDelivery').downloadRendition(result.rendition, file.title + '.' + format, valid);
+            if (valid()) notice.textContent = '已提交下载请求。';
+        }, format === 'pptx');
+        actions.append(save, manual, ai, open, download('pptx'), download('pdf'), download('html'));
+        function load() {
+            if (visible && valid() && id() && sessionId && linked !== id() && !busy) {
+                linked = id();
+                void run(() => refresh(false), '正在检查已保存版本…');
+            }
+        }
+        notice.textContent = '本地预览 · 编辑或导出时保存到 PPT 制作并按模板排版。';
+        mounted.set(card, { load, valid, revision: async (i, snapshot) => {
+            if (busy || !valid()) {
+                legacy.showToast?.('文稿正在加载或已失效，请稍后重试。', 'warning');
+                return false;
+            }
+            let proposed = false;
+            await run(async () => { proposed = await rewrite(i, snapshot.content, snapshot.modelId); }, '准备改写指定页…');
+            return proposed && valid();
+        } });
+        // 长会话只加载进入视口的文稿。返回对话后再核对工作台版本，保留尚未提交的输入。
+        if (scope.IntersectionObserver) {
+            const observer = new scope.IntersectionObserver(entries => {
+                visible = entries.at(-1).isIntersecting;
+                if (!visible) { view.stop(); return; }
+                load();
+            });
+            observer.observe(card);
+            signal.addEventListener('abort', () => observer.disconnect(), { once: true });
+        }
+        const workspace = new scope.MutationObserver(() => {
+            if (document.body.dataset.activeWorkspace !== 'chat') { view.stop(); return; }
+            if (doc && valid() && !editor && !busy) { linked = 0; load(); }
+        });
+        workspace.observe(document.body, { attributes: true, attributeFilter: ['data-active-workspace'] });
+        signal.addEventListener('abort', () => workspace.disconnect(), { once: true });
+        load();
+    }
+
+    function render(root) {
+        for (const card of root.querySelectorAll?.('[data-chat-ppt]') || []) {
+            if (card.dataset.codePending === 'true' || !card.querySelector('pre code')) continue;
+            const existing = mounted.get(card);
+            if (existing?.valid()) { existing.load(); continue; }
+            card.querySelector('.chat-ppt-host')?.remove();
+            const source = card.querySelector('pre code').textContent;
+            try {
+                const data = api('chat.presentationData').parse(source);
+                card.querySelector('pre').hidden = true;
+                card.querySelector('[role="status"]')?.remove();
+                init(card, source, data);
+            } catch (error) {
+                card.querySelector('pre').hidden = false;
+                const status = card.querySelector('[role="status"]');
+                if (status) status.textContent = error.message;
+            }
+        }
+    }
+    async function sandbox(frame, file, name, current, download) {
+        const { root, back } = sandboxHost(frame);
+        const view = viewer(root, current);
+        const edit = button('原稿编辑', async () => {
+            view.stop();
+            if (document.fullscreenElement === view.box) await document.exitFullscreen();
+            if (!await legacy.showConfirm('导入 PPT 制作', '将此 PPTX 上传到当前站点并在原稿工作台编辑，需要已启用的原稿服务。继续吗？') || !view.valid()) return;
+            try {
+                await api('workspaces.navigation').openAppsWorkbench({ app: 'presentations', localPptx: new File([file], name, { type: file.type }) });
+            } catch (_) { if (view.valid()) view.notice.textContent = '无法打开工作台，请检查应用是否启用。'; }
+        });
+        view.actions.append(back, edit, button('下载 PPTX', async () => {
+            view.stop();
+            if (document.fullscreenElement === view.box) await document.exitFullscreen();
+            if (view.valid()) await download(view.valid);
+        }, true));
+        view.notice.textContent = '正在本地读取演示文稿…';
+        try {
+            const parsed = await api('chat.sandboxPresentation').read(file);
+            if (!view.valid()) return;
+            await view.show({ ...parsed, title: name, badge: 'PPTX 本地预览' });
+            view.notice.textContent = '本地近似预览 · 字体、母版、复杂对象和动画以原文件为准。';
+        } catch (error) {
+            if (view.valid()) {
+                view.box.querySelector('.chat-ppt-controls').hidden = true;
+                view.box.querySelector('.chat-ppt-stage').textContent = '无法预览该文稿。';
+                view.notice.textContent = error.message || '请下载文件或在工作台打开。';
+            }
+        }
+    }
+    // 仅将紧接唯一文稿的明确单页请求带入改写框。保留普通问答、附件、其他来源与任务的发送流程。
+    function pageRevision(snapshot) {
+        if (!snapshot.sessionId || snapshot.quote || snapshot.attachments.length || snapshot.blenderMode || snapshot.content.length > 2000
+            || snapshot.ragPreference === 'enabled' || snapshot.mcpEnabled
+            || Object.values(snapshot.ragScope || {}).some(value => Array.isArray(value) ? value.length : value)
+            || Object.values(snapshot.routeOverrides || {}).some(value => Array.isArray(value) ? value.length : value)) return null;
+        const text = snapshot.content.trim();
+        const match = text.match(/^(?:请|帮我|麻烦|把|将|\s)*(?:(?:修改|改写|重写|重新生成|优化|精简|调整|美化)(?:一下)?\s*)?(?:这份|上面这份|当前)?(?:PPTX?|幻灯片|演示文稿)?(?:的)?\s*第\s*([1-9]\d?)\s*页/iu);
+        if (!match || !/修改|改写|重写|重新生成|优化|精简|调整|美化|改成|换成|改为/u.test(text)
+            || /[?？]|怎么|如何|不要|不用|不需要|为何|解释|知识库|查询|搜索|联网|执行|下载|导出|发送|工具|其他页|整份|全部|所有页|[，、到至和与]\s*\d+\s*页/u.test(text)
+            || /第\s*\d+\s*页/u.test(text.slice(match[0].length))) return null;
+        const latest = Array.from(document.querySelectorAll('#message-container .message')).at(-1);
+        const cards = latest?.matches('.assistant') && latest.querySelectorAll('[data-chat-ppt]');
+        if (cards?.length !== 1) return null;
+        const virtual = api('chat.messageVirtualizer');
+        if (virtual?.isActive?.() && (virtual.hasNewer() || Number(virtual.getRecords().at(-1)?.id) !== Number(latest.dataset.messageId))) return null;
+        const state = mounted.get(cards[0]);
+        if (!state?.valid()) return null;
+        return state.revision(Number(match[1]) - 1, snapshot);
+    }
+    scope.Pivot.exposeModule('chat.presentations', { render, sandbox, pageRevision });
+})(window);

@@ -333,10 +333,10 @@
     },
     {
       "file": "server/repositories/chat-reply-versions.js",
-      "count": 14,
-      "rationale": "使用参数绑定查询会话归属、重答目标和原用户消息。在会话、回合与回复行锁内检查请求租约和旧版本号，原子保存历史并更新当前回复。历史版本通过当前会话归属和知识依据复核后读取。 锁定归属明确的原回复和提问，按版本检查并发替换。候选按原回复版本查询，采用前复核资料权限并在同一事务存档和换版。",
-      "verification": "tests/chat-reply-versions-http.test.js 覆盖成功写入、失败保留、幂等重放、跨账号拒绝和历史定位。 tests/chat-reply-versions-http.test.js 覆盖并发、跨账号读取、并排候选和手动采用。",
-      "reviewedAt": "2026-12-12"
+      "count": 15,
+      "rationale": "使用参数绑定核对会话、重答目标和原提问。在会话、回合与回复行锁内检查租约和版本号，原子存档并更新回复。历史和候选均复核资料权限。对话文稿在同一会话锁内按账号、消息版本、格式、标题和完整内容查找未删除的独立文档，只返回匹配的单个编号，渲染时重新鉴权。",
+      "verification": "tests/chat-reply-versions-http.test.js 覆盖重答并发、历史和候选采用。tests/chat-office.test.js 覆盖文稿重复导出、跨账号、跨会话及内容不符拒绝。",
+      "reviewedAt": "2026-12-24"
     },
     {
       "file": "server/repositories/knowledge-run-evidence.js",

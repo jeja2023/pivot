@@ -10,7 +10,6 @@ const {
 } = require('./context-budget');
 const { getRequestOrigin, resolveRagQueryContent } = require('./chat-route-helpers');
 const {
-    buildRagInsufficientContextMessage,
     injectRagContextBeforeLatestUser,
     retrieveChatKnowledgeQueries,
     summarizeRagContextSources
@@ -24,13 +23,14 @@ const { getCapabilityDecision } = require('./chat-capability-decision');
 const { isAutomaticReadTool } = require('./chat-capability-scope');
 const { resolveResponsePreferences } = require('./agent-response-preferences');
 const { detectExplicitMcpCapabilityIntent, maybeBuildMcpChatContext } = require('./chat-mcp-context');
+const { requestedToolIdentifier } = require('./chat-mcp-intent');
 const { resolveRoutePlan, buildRouteMetadata, buildRouteSseEvent, explicitlyRequestsKnowledgeSearch, requiresKnowledgeRetrieval, filterChatToolOverrides, normalizeRouteOverrides } = require('./semantic-router');
 const { retrieveWikiContext } = require('./knowledge-wiki');
 const { buildKnowledgeRetrievalPlan } = require('./knowledge-query-planner');
 const { buildKnowledgeCatalogAnswer, buildKnowledgeOverviewContext, isKnowledgeCatalogQuestion, isKnowledgeOverviewQuestion, resolveConversationKnowledgeScope } = require('./chat-knowledge-catalog');
 const { buildAgentAuditFields, buildWorldStatePrompt } = require('./agent-step-context');
 const { createPersistedChatStepContext } = require('./chat-context-state-store');
-const { currentUserText } = require('./chat-request-constraints');
+const { currentUserText, currentRequestText } = require('./chat-request-constraints');
 const { resolveChatRequestScope, constrainChatDecision, toolAllowedByRequestScope, requestScopeInstructions } = require('./chat-request-scope');
 const {
     buildLongTermMemoryContextMessage,
@@ -39,6 +39,8 @@ const {
     recordMemoryUsage
 } = require('./long-term-memory');
 const { buildStructuredTaskState } = require('./structured-task-state');
+const { chatPresentationIntent, presentationInstruction } = require('./chat-presentation-intent');
+const { chatOfficeIntent, officeInstruction } = require('./chat-office-intent');
 const {
     applyChatLanguageInstruction,
     applyChatNoThinkSoftSwitch,
@@ -136,21 +138,24 @@ async function assembleChatContext({
     require('./chat-intent-fallback').restrictIntentFallbackState(state);
     let { sessionId, userId, modelId, modelContent, ragEnabled, ragScope, mcpEnabled, mcpToolAllowlist } = state;
     const requestPrompt = currentUserText(modelContent);
-    const catalogQuestion = isKnowledgeCatalogQuestion(requestPrompt);
-    const overviewQuestion = isKnowledgeOverviewQuestion(requestPrompt);
+    const command = currentRequestText(requestPrompt);
+    const catalogQuestion = isKnowledgeCatalogQuestion(command);
+    const overviewQuestion = isKnowledgeOverviewQuestion(command);
     const { getAgentProfile, buildAgentProfileContext } = require('./agent-profile');
     const loadProfile = () => getAgentProfile(userId).catch(() => null);
     const profilePromise = state.ephemeralVoice || catalogQuestion || overviewQuestion ? null : loadProfile();
     let contextCompacted = false;
     let priorSourceLength;
+    let previousKnowledgeTurns = 0;
     let historyKnowledgeEvidence = null;
     let historyMetrics = {};
     const historyStartedAt = Date.now();
     let history = await getContext(sessionId, userId, modelCfg, { user: req.user, signal, maxMessageId, session,
         restoreArchivedHistory: state.regenerate || Boolean(state.editMessageId), draftUserMessage: state.editMessageId ? modelContent : '',
         onCompacted() { contextCompacted = true; },
-        onHistoryWindow({ priorSourceLength: sourceLength, knowledgeEvidence, ...metrics }) {
+        onHistoryWindow({ priorSourceLength: sourceLength, previousKnowledgeTurns: priorTurns, knowledgeEvidence, ...metrics }) {
             priorSourceLength = sourceLength;
+            previousKnowledgeTurns = priorTurns || 0;
             historyKnowledgeEvidence = knowledgeEvidence;
             historyMetrics = metrics;
         }
@@ -164,7 +169,7 @@ async function assembleChatContext({
     if (state.intentDecision) state = { ...state, intentDecision: constrainChatDecision(state.intentDecision, requestScope) };
     // 临时语音的本轮文本未落库，必须显式加入请求；也不能进入持久任务上下文。
     if (state.ephemeralVoice) return require('./chat-voice-context').buildEphemeralVoiceContext(state, history, modelCfg);
-    const hasKnowledgeReference = /知识库|专题库|专题|资料库/u.test(requestPrompt) || /^\s*@/u.test(requestPrompt)
+    const hasKnowledgeReference = /知识库|专题库|专题|资料库/u.test(command) || /^\s*@/u.test(command)
         || hasRagScopeFilter(ragScope) || Boolean(state.routeOverrides?.collections?.length);
     if (ragEnabled && state.routeOverrides?.excludeRag !== true && (hasKnowledgeReference || catalogQuestion || overviewQuestion)) {
         try {
@@ -174,7 +179,7 @@ async function assembleChatContext({
                 state = { ...state, ragScope, routeOverrides: { ...state.routeOverrides, collections: ragScope.collectionIds, forceRag: true } };
             }
             const canUseKnowledge = typeof isRagEnabled === 'function' && isRagEnabled();
-            if (resolved.unresolvedReference && (resolved.unresolvedMention || catalogQuestion || overviewQuestion)) {
+            if (resolved.unresolvedReference) {
                 return { catalogAnswer: '无法确定所指的知识库专题，请通过 @ 选择一个当前账号可访问的专题后重试。', catalogUnavailable: true, routePlan: null };
             }
             if (catalogQuestion && (hasKnowledgeReference || resolved.scope.collectionIds.length) && canUseKnowledge && !state.routeOverrides?.tools?.length) {
@@ -207,33 +212,42 @@ async function assembleChatContext({
     if (scopeInstructions.length) history = [{ role: 'system', content: scopeInstructions.join('\n') + '\n未提供或未经核实的外部事实须说明不确定，不得虚构检索或分析结果。' }, ...history];
     const capabilityDecision = getCapabilityDecision(state);
     const path = capabilityDecision && state.intentDecision?.executionPath;
-    const direct = path === 'direct' && !state.routeOverrides?.tools?.length && !state.routeOverrides?.forceRag;
     const singleRead = path === 'single_read' && !state.routeOverrides?.tools?.length;
     let pendingMemoryUsage = null;
     const effectiveThinking = resolveEffectiveThinkingState(modelCfg, state.thinkingEffort);
     const disableChatThinking = effectiveThinking.disableChatThinking;
-    // 检索只使用本轮结构化任务状态中的 currentQuestion/retrievalQuery，
-    // 不把完整聊天记录直接作为知识库或工具路由查询。完整 history 仅用于最终回答上下文。
+    // 路由只使用本轮问题，工具规划阶段再按需读取追问指向的短文本。
     const effectiveUserPrompt = resolveRagQueryContent(state.intentDecision?.correction?.retrievalQuery || capabilityDecision?.retrievalQuery || requestPrompt, history);
+    const explicitRagScope = hasRagScopeFilter(state.ragScope) || Boolean(state.routeOverrides?.collections?.length
+        || state.routeOverrides?.docIds?.length || state.routeOverrides?.tagNames?.length);
+    // 只沿用上一轮实际检索过的连续问题，变更范围时从本次提问重新开始。
+    const resetTopic = requestScope.excludeKnowledge || (explicitRagScope && !state.continuesKnowledgeScope);
+    const retrievalPlan = buildKnowledgeRetrievalPlan({
+        question: effectiveUserPrompt, history, includesCurrent: true,
+        previousTurns: resetTopic ? 0 : previousKnowledgeTurns
+    });
     const taskState = buildStructuredTaskState({
         prompt: effectiveUserPrompt || modelContent,
+        retrievalQuery: retrievalPlan.rewrittenQuery,
         previousState: state.taskState || null,
         scope: state.ragScope || {},
         routeOverrides: state.routeOverrides || {}
     });
-    if (explicitlyRequestsKnowledgeSearch(requestPrompt) && !taskState.evidenceNeeds.includes('knowledge_base')) {
-        taskState.evidenceNeeds.push('knowledge_base');
-    }
-    const baseRetrievalQuery = taskState.retrievalQuery || effectiveUserPrompt || modelContent;
     if (capabilityDecision) {
         taskState.toolIntent = { ...taskState.toolIntent, requiresTool: capabilityDecision.tools !== 'none', requestedCapabilities: capabilityDecision.requestedCapabilities,
             ...(Array.isArray(state.automaticReadCapabilities) ? { automaticReadScope: { capabilities: capabilityDecision.requestedCapabilities,
                 excludeKnowledge: requestScope.excludeKnowledge, excludeWeb: requestScope.excludeWeb, excludeData: requestScope.excludeData === true, sourceMessageId: state.intentDecision?.sourceMessageId || null } } : {}) };
-        if (capabilityDecision.knowledge === 'required') taskState.evidenceNeeds = [...new Set([...taskState.evidenceNeeds, 'knowledge_base'])];
     }
-    if (requestScope.excludeKnowledge || capabilityDecision?.knowledge === 'none') taskState.evidenceNeeds = taskState.evidenceNeeds.filter(need => need !== 'knowledge_base');
-    const retrievalPlan = buildKnowledgeRetrievalPlan({ question: baseRetrievalQuery, history });
-    const retrievalQuery = retrievalPlan.rewrittenQuery || baseRetrievalQuery;
+    const explicitSearch = explicitlyRequestsKnowledgeSearch(requestPrompt);
+    const knowledgeFollowUp = retrievalPlan.followUpResolved;
+    const requiredRag = !requestScope.excludeKnowledge && (explicitRagScope || state.ragPreference === 'enabled'
+        || state.routeOverrides?.forceRag === true || explicitSearch || knowledgeFollowUp || capabilityDecision?.knowledge === 'required');
+    if (requiredRag && !taskState.evidenceNeeds.includes('knowledge_base')) taskState.evidenceNeeds.push('knowledge_base');
+    if (requestScope.excludeKnowledge || (!requiredRag && capabilityDecision?.knowledge === 'none')) {
+        taskState.evidenceNeeds = taskState.evidenceNeeds.filter(need => need !== 'knowledge_base');
+    }
+    const direct = path === 'direct' && !state.routeOverrides?.tools?.length && !requiredRag;
+    const retrievalQuery = taskState.retrievalQuery;
     const memoryQuery = retrievalQuery;
     // 词法查询可预取。向量请求仍等待路由，避免澄清或工具授权分支额外调用模型。
     const memoryLookup = memoryQuery ? require('./long-term-memory/memory-retrieval-query')
@@ -244,17 +258,19 @@ async function assembleChatContext({
     // 工具目录的可见性、治理与白名单在路由前完成；路由器只能缩小该集合，
     // 永远不能重新引入无权或用户未允许的工具。
     const requestedToolOverrides = Array.isArray(state.routeOverrides?.tools) && state.routeOverrides.tools.length > 0;
-    const toolRoutingRequested = !direct && state.routeOverrides?.excludeTools !== true && (requestedToolOverrides || (capabilityDecision ? capabilityDecision.tools !== 'none' : detectExplicitMcpCapabilityIntent(retrievalQuery)));
-    const explicitRagScope = hasRagScopeFilter(state.ragScope) || Boolean(state.routeOverrides?.collections?.length
-        || state.routeOverrides?.docIds?.length || state.routeOverrides?.tagNames?.length);
-    const ragRoutingRequested = (!direct || explicitRagScope) && state.routeOverrides?.excludeRag !== true && (explicitRagScope || state.routeOverrides?.forceRag === true
-        || (capabilityDecision && capabilityDecision.knowledge !== 'auto' ? capabilityDecision.knowledge === 'required' : requiresKnowledgeRetrieval(retrievalQuery)));
+    const identifier = !requestedToolOverrides && requestedToolIdentifier(requestPrompt);
+    const toolRoutingRequested = !direct && state.routeOverrides?.excludeTools !== true
+        && (requestedToolOverrides || (capabilityDecision ? capabilityDecision.tools !== 'none' : detectExplicitMcpCapabilityIntent(requestPrompt)));
+    const ragRoutingRequested = !requestScope.excludeKnowledge && (requiredRag || (!direct
+        && (capabilityDecision && capabilityDecision.knowledge !== 'auto' ? capabilityDecision.knowledge === 'required' : requiresKnowledgeRetrieval(requestPrompt))));
     let accessibleMcpTools = [];
+    let toolCatalogFailed = false;
     if (toolRoutingRequested) {
         try {
             const capabilityFiltered = await filterMcpToolsByCapability(await listCachedMcpTools(null, req.user), req.user);
             accessibleMcpTools = filterChatMcpToolsByAllowlist(capabilityFiltered, mcpToolAllowlist).filter(tool => toolAllowedByRequestScope(tool, requestScope));
             accessibleMcpTools = filterChatToolOverrides(accessibleMcpTools, normalizeRouteOverrides(state.routeOverrides));
+            if (identifier) accessibleMcpTools = accessibleMcpTools.filter(tool => [tool.fullName, tool.name].includes(identifier));
             if (!requestedToolOverrides && capabilityDecision?.toolNames?.length) accessibleMcpTools = accessibleMcpTools.filter(tool => capabilityDecision.toolNames.includes(tool.fullName || tool.name));
             if (singleRead && !Array.isArray(state.automaticReadCapabilities)) accessibleMcpTools = [];
             if (Array.isArray(state.automaticReadCapabilities)) {
@@ -263,6 +279,7 @@ async function assembleChatContext({
                 });
             }
         } catch (error) {
+            toolCatalogFailed = true;
             req.log.warn({ sessionId, userId, err: error.message }, '读取工具目录失败，已按无工具候选继续');
         }
     }
@@ -276,7 +293,7 @@ async function assembleChatContext({
             taskState,
             user: req.user,
             modelCfg,
-            state,
+            state: { ...state, knowledgeFollowUp },
             requestScope,
             availableMcpTools: accessibleMcpTools,
             onQueryEmbedding(result) { routeEmbedding = result; },
@@ -328,6 +345,14 @@ async function assembleChatContext({
     }
 
     const shouldClarify = routePlan.execution?.nextStep?.action === 'clarify';
+    let toolNotice = '';
+    if (!shouldClarify && (requestedToolOverrides || identifier) && toolRoutingRequested && !accessibleMcpTools.length) {
+        toolNotice = toolCatalogFailed ? '工具目录暂时无法读取，请稍后重试。'
+            : '所选工具当前不可用或不在会话允许范围内，请检查工具权限或重新选择。';
+        writeSse(JSON.stringify({ type: 'mcp', status: toolCatalogFailed ? 'error' : 'empty', message: toolNotice }));
+        if (!ragRoutingRequested) return { toolAnswer: toolNotice, routePlan, historyKnowledgeEvidence };
+        history.unshift({ role: 'system', content: '本轮未执行所选工具。仅根据知识库证据回答可核实的部分，系统将另行显示工具状态。' });
+    }
     if (capabilityDecision?.tools === 'read_only' && !routePlan.execution?.tools?.shouldPlan) {
         history = [{ role: 'system', content: '本轮需要业务数据，但在当前权限、只读范围和工具状态下未取得可执行的数据来源。不得虚构查询结果；说明需要连接、授权或补充业务来源，保留本轮问题。' }, ...history];
     }
@@ -346,6 +371,7 @@ async function assembleChatContext({
         && isRagEnabled()
         && Boolean(retrievalQuery);
     if (!shouldClarify && shouldRetrieveRag) {
+        routePlan.rag.previousTurns = retrievalPlan.previousTurns;
         writeSse(JSON.stringify({ type: 'rag', status: 'searching', message: '正在检索知识库资料。' }));
     }
     const ragPromise = (async () => {
@@ -377,15 +403,15 @@ async function assembleChatContext({
     ]);
     signal?.throwIfAborted();
 
-    if (!shouldClarify && !shouldRetrieveRag && !requestScope.excludeKnowledge && ragRoutingRequested && taskState.evidenceNeeds.includes('knowledge_base')) {
-        history = injectRagContextBeforeLatestUser(history, buildRagInsufficientContextMessage(ragEnabled ? 'rag_not_selected' : 'rag_disabled'));
+    const requiresKnowledgeEvidence = requiredRag || (ragRoutingRequested && taskState.evidenceNeeds.includes('knowledge_base'));
+    if (!shouldClarify && !shouldRetrieveRag && requiresKnowledgeEvidence) {
         writeSse(JSON.stringify({
             type: 'rag',
             status: 'rejected',
             message: '本轮问题需要知识库依据，但当前没有可用的知识库检索结果，将拒绝无来源补答。',
             reason: ragEnabled ? 'rag_not_selected' : 'rag_disabled'
         }));
-        return { catalogAnswer: '知识库当前不可用或未选择可用的检索范围，无法核实本次问题。请检查知识库设置后重试。', catalogUnavailable: true, routePlan };
+        return { catalogAnswer: ['知识库当前不可用或未选择可用的检索范围，无法核实本次问题。请检查知识库设置后重试。', toolNotice].filter(Boolean).join('\n\n'), catalogUnavailable: true, routePlan };
     }
 
     if (memoryQuery) {
@@ -454,12 +480,6 @@ async function assembleChatContext({
             }));
         } else {
             const retrievalFailed = ragResult.status === 'rejected';
-            const requiresKnowledgeEvidence = Array.isArray(taskState.evidenceNeeds)
-                && taskState.evidenceNeeds.includes('knowledge_base');
-            if (requiresKnowledgeEvidence) {
-                const rejectionReason = retrievalFailed ? 'retrieval_unavailable' : 'no_reliable_match';
-                history = injectRagContextBeforeLatestUser(history, buildRagInsufficientContextMessage(rejectionReason));
-            }
             writeSse(JSON.stringify({
                 type: 'rag',
                 status: requiresKnowledgeEvidence || retrievalFailed ? 'rejected' : 'empty',
@@ -469,10 +489,11 @@ async function assembleChatContext({
                 reason: retrievalFailed ? 'retrieval_unavailable' : requiresKnowledgeEvidence ? 'insufficient_evidence' : 'no_reliable_match',
                 scoped: ragScoped
             }));
-            if (requiresKnowledgeEvidence || explicitRagScope || state.routeOverrides?.forceRag === true) {
-                return { catalogAnswer: retrievalFailed
+            if (requiresKnowledgeEvidence) {
+                const message = retrievalFailed
                     ? '知识库检索暂时不可用，请稍后重试。'
-                    : '知识库中未找到足够依据，请检查所选专题、文档索引状态或补充具体问题后重试。', catalogUnavailable: true, routePlan };
+                    : '知识库中未找到足够依据，请检查所选专题、文档索引状态或补充具体问题后重试。';
+                return { catalogAnswer: [message, toolNotice].filter(Boolean).join('\n\n'), catalogUnavailable: true, routePlan };
             }
         }
     }
@@ -496,6 +517,12 @@ async function assembleChatContext({
 
     let visionHistory = limitVisionImages(await buildVisionHistory(history, getRequestOrigin(req, publicUrl), userId, sessionId));
     visionHistory = applyChatLanguageInstruction(visionHistory);
+    // 只在明确制作请求上启用文稿协议，不能用结构化文稿绕过知识引用核验或只读回退。
+    if (!shouldClarify && !shouldRetrieveRag && !state.intentDecision?.textOnlyFallback
+        && state.intentDecision?.action !== 'plan_only' && state.continuationKind !== 'task_fallback_direct') {
+        const instruction = presentationInstruction(chatPresentationIntent(requestPrompt)) || officeInstruction(chatOfficeIntent(requestPrompt));
+        if (instruction) visionHistory[0] = { ...visionHistory[0], content: visionHistory[0].content + '\n' + instruction };
+    }
     if (shouldClarify) {
         visionHistory.unshift({ role: 'system', content: '本轮策略要求先澄清一个决定后续处理路径的关键信息。只提出一个简短、具体的澄清问题；不要给出假设性答案，不要调用或声称已调用工具、知识库或工作流，也不要解释内部路由。' });
     }
@@ -529,7 +556,7 @@ async function assembleChatContext({
 
     let chatMcpTools = [];
     let mcpContext = null;
-    if (mcpEnabled && routePlan.execution?.tools?.shouldPlan === true) {
+    if (!toolNotice && mcpEnabled && routePlan.execution?.tools?.shouldPlan === true) {
         const mcpTools = Array.isArray(routePlan.execution?.tools?.candidates)
             ? routePlan.execution.tools.candidates
             : accessibleMcpTools;
@@ -538,8 +565,9 @@ async function assembleChatContext({
         if (taskState.toolIntent.automaticReadScope) taskState.toolIntent.automaticReadScope.toolNames = mcpTools.map(tool => tool.fullName || tool.name);
         mcpContext = await maybeBuildMcpChatContext({
             modelCfg,
-            history: visionHistory,
-            userPrompt: taskState.currentQuestion || retrievalQuery,
+            history,
+            userPrompt: requestPrompt || taskState.currentQuestion || retrievalQuery,
+            selectedNames: state.routeOverrides?.tools || [],
             taskState,
             tools: mcpTools,
             user: req.user,
@@ -548,6 +576,16 @@ async function assembleChatContext({
             localMcpBridgeDebug: req.localMcpBridgeDebug || req.body?.localMcpBridgeDebug || null,
             signal
         });
+        if (mcpContext?.answer) {
+            if (shouldRetrieveRag && !mcpContext.completed) toolNotice = mcpContext.answer;
+            // 单项结果可直接交付，组合问题仍由回答模型处理其余要求和引用。
+            if (!shouldRetrieveRag && !/同时|另外|顺便|并且|然后|并(?:说明|解释|分析|回答|总结|给出)/u.test(currentRequestText(requestPrompt))) {
+                return { toolAnswer: mcpContext.answer, routePlan, historyKnowledgeEvidence };
+            }
+            mcpContext = mcpContext.completed
+                ? `PIVOT_MCP_TOOL_RESULT_BEGIN\n原样保留以下已登记的图形链接。\n${mcpContext.answer}\nPIVOT_MCP_TOOL_RESULT_END`
+                : `工具未完成。请如实说明原因并回答其余问题，不能虚构调用结果。\n${mcpContext.answer}`;
+        }
         if (mcpContext) {
             visionHistory = appendMcpContextForFinalAnswer(visionHistory, mcpContext);
         }
@@ -683,6 +721,7 @@ async function assembleChatContext({
         wikiEvidence: activeWiki ? { pages: activeWiki.pages.map(page => ({ id: page.id })), scope: effectiveRagScope } : null,
         ragSourceSummary: finalRagContext ? summarizeRagContextSources(finalRagContext, 20) : null,
         ragGrounding: {
+            toolNotice,
             required: Boolean(
                 shouldRetrieveRag
                 && ragResult?.status === 'fulfilled'

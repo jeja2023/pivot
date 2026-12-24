@@ -32,7 +32,7 @@ function extractExcelPreviewData(filePath, options = {}) {
         sheets.push({
             name,
             totalRows: rawRows.length,
-            isTruncated: rawRows.length > maxRows,
+            isTruncated: rawRows.length > maxRows || rawRows.some(row => row.length > maxCols),
             rows: slicedRows
         });
     }

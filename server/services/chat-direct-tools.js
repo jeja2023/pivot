@@ -66,7 +66,7 @@ async function resolveDirectToolTurn({ state, user, userMessageId, mcpAuthorized
         if (tools.length > 1) return { answer: `有多个可用的${request.label}工具。请在输入框输入 @，选定其中一个工具后重试。` };
         const [tool] = tools;
         const input = request.prepareInput ? await request.prepareInput(request, context, deps) : request.input;
-        if (!input) return { answer: request.missingInput };
+        if (!input) return request.allowPlanning ? null : { answer: request.missingInput };
         const candidate = { fullName: tool.fullName, name: tool.name, confidence: 1 };
         const routePlan = { mode: explicit ? 'explicit' : 'auto', overrides: { ...overrides, tools: [tool.fullName] },
             tools: { action: mcpAuthorized ? 'propose' : 'candidate_only', reasonCode: 'direct_tool_match', confidence: 1, candidates: [candidate] } };
@@ -85,7 +85,7 @@ async function resolveDirectToolTurn({ state, user, userMessageId, mcpAuthorized
             })
         });
         signal?.throwIfAborted();
-        const answer = await request.buildAnswer(result, { ...context, stepId, tool }, deps);
+        const answer = await request.buildAnswer(result, { ...context, stepId, tool, input }, deps);
         signal?.throwIfAborted();
         emit('done', `${request.label}已完成。`);
         return { routePlan, answer };

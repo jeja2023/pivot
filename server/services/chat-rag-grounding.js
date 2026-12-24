@@ -3,6 +3,7 @@
 const { callModelTextWithBudget } = require('./model-text-call');
 const { verifyKnowledgeAnswerWithRepair } = require('./knowledge-grounding');
 const { recordKnowledgeAiAnswer } = require('./knowledge-ai-audit');
+const { currentUserText } = require('./chat-request-constraints');
 
 // RAG 回答必须在原始流完全结束后再公开；先释放生成连接，再进行独立复核，
 // 避免端点并发上限为 1 时等待自身释放造成死锁。
@@ -31,7 +32,8 @@ async function groundChatRagAnswer({
     const ragGrounding = await verifyKnowledgeAnswerWithRepair({
         answer: assistantContent,
         ragContext: contextResult.ragContext,
-        question,
+        question: contextResult.retrievalPlan?.followUpResolved
+            ? contextResult.retrievalPlan.rewrittenQuery : currentUserText(question),
         modelCfg,
         user,
         signal,
@@ -66,9 +68,11 @@ async function groundChatRagAnswer({
             ragGrounding.grounding = { ...ragGrounding.grounding, accepted: false, status: 'source_revoked' };
         }
     }
-    const groundedAnswer = contextResult.ragGrounding.overview && ragGrounding.grounding.accepted && ragGrounding.grounding.status !== 'insufficient_evidence'
+    const verifiedAnswer = contextResult.ragGrounding.overview && ragGrounding.grounding.accepted && ragGrounding.grounding.status !== 'insufficient_evidence'
         ? `以下内容基于部分文档的开头片段，不能代表文档或专题的全部内容。\n\n${ragGrounding.answer}`
         : ragGrounding.answer;
+    // 系统产生的工具状态独立于资料事实，不交给模型编写或参加逐句引用核验。
+    const groundedAnswer = [verifiedAnswer, contextResult.ragGrounding.toolNotice].filter(Boolean).join('\n\n');
     emitContentSse?.(groundedAnswer);
     writeSse?.(JSON.stringify({
         type: 'rag_grounding',

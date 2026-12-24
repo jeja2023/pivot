@@ -209,7 +209,7 @@
             </div>
             <div class="chat-task-artifact-actions">
                 ${openOriginal ? button(...openOriginal, 'btn-secondary', selector) : ''}
-                ${!openOriginal || artifact.type === 'mindmap' ? button('preview', '预览', '查看结果内容与版本', 'btn-secondary', selector) : ''}
+                ${!openOriginal || artifact.type === 'mindmap' || (['PPTX', 'DOCX', 'XLSX'].includes(format) && rendition?.ready) ? button('preview', '预览', '查看结果内容与版本', 'btn-secondary', selector) : ''}
                 ${rendition?.ready ? button('download', '下载', '下载已生成的结果文件', 'btn-secondary', selector) : ''}
                 ${rendition?.ready && window.pivotDesktop?.getDeliveryStatus && !saved ? button('save-local', '保存到本机', '选择授权目录保存结果文件', 'btn-secondary', selector) : ''}
             </div>

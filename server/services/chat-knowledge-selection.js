@@ -1,6 +1,8 @@
 'use strict';
 
 const { normalizeRetrievalScope } = require('./rag-index/retrieval-scope-builder');
+const { isKnowledgeFollowUp, refersToKnowledgeScope } = require('./chat-knowledge-request');
+const { currentRequestText } = require('./chat-request-constraints');
 
 function hasExplicitScopeValues(value) {
     if (value === undefined || value === null) return false;
@@ -67,8 +69,28 @@ async function resolveChatKnowledgeSelection(state, user, messageId, deps = {}) 
     if (selected && scope && scope.cacheKey === 'all') {
         throw Object.assign(new Error('所选资料范围无效，请重新选择专题、标签或文档。'), { code: 'KNOWLEDGE_SCOPE_DENIED', status: 403 });
     }
-    const followUp = /(?:这个|该|上述|上面|当前|此)(?:的)?(?:知识库|专题库|专题|资料库)/u.test(state.modelContent || '');
-    if (!scope && followUp) scope = await (deps.latestKnowledgeScope || require('../repositories/chat-conversation-turns').latestKnowledgeScope)(state.sessionId, user.id, messageId);
+    // 手输 @ 名称与菜单选择共用同一套专题解析，首次解析后将 ID 写入本轮，追问无需按名称重新猜测。
+    if (!scope && !state.routeOverrides?.tools?.length && /^@/u.test(currentRequestText(state.modelContent))) {
+        const resolved = await require('./chat-knowledge-catalog').resolveConversationKnowledgeScope({
+            question: state.modelContent, user, state, listCollections: deps.listCollections
+        });
+        if (resolved.unresolvedMention) {
+            throw Object.assign(new Error('无法确定所指的知识库专题，请通过 @ 重新选择可访问的专题。'), { code: 'KNOWLEDGE_SCOPE_DENIED', status: 403 });
+        }
+        if (resolved.scope.collectionIds.length) scope = resolved.scope;
+    }
+    let inherited = false;
+    let sameScope = false;
+    if (messageId && isKnowledgeFollowUp(state.modelContent)) {
+        const previous = await (deps.latestKnowledgeScope || require('../repositories/chat-conversation-turns').latestKnowledgeScope)(state.sessionId, user.id, messageId);
+        if (!scope) {
+            if (previous?.cleared && !refersToKnowledgeScope(state.modelContent)) return null;
+            scope = previous;
+            inherited = Boolean(scope);
+        } else if (previous && !previous.cleared) {
+            sameScope = normalizeRetrievalScope(previous).cacheKey === scope.cacheKey;
+        }
+    }
     if (!scope) return null;
     if (scope.cleared) throw Object.assign(new Error('本会话已清除资料范围，请重新选择专题。'), { code: 'KNOWLEDGE_SCOPE_DENIED', status: 403 });
     assertValidExplicitIdList(scope.collectionIds ?? scope.collectionId, '专题库', 50);
@@ -78,7 +100,7 @@ async function resolveChatKnowledgeSelection(state, user, messageId, deps = {}) 
     const get = deps.getCollectionForUser || require('../repositories/knowledge').getCollectionForUser;
     for (const id of scope.collectionIds || []) if (!await get(id, user)) throw Object.assign(new Error('所选资料范围已不可用，请重新选择。'), { code: 'KNOWLEDGE_SCOPE_DENIED', status: 403 });
     await assertAvailableKnowledgeDocuments(scope.docIds, user, deps);
-    return { scope, explicit: Boolean(selected), inherited: !selected };
+    return { scope, explicit: !inherited, inherited, sameScope };
 }
 
 module.exports = { resolveChatKnowledgeSelection, assertAvailableKnowledgeDocuments };

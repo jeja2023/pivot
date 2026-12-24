@@ -9,7 +9,7 @@ const { createStandaloneArtifact } = require('../server/services/agent-artifacts
 const { createRendition } = require('../server/services/agent-artifact-renditions');
 const { createAgentDeliveryRouter } = require('../server/routes/agent-delivery');
 
-test('DOCX 预览按用户和版本授权，ONLYOFFICE 回源票据限制文件、账号和期限', async () => {
+test('DOCX 预览按用户和版本授权，ONLYOFFICE 回源票据限制 Word 和 Excel 文件、账号及期限', async () => {
     const owner = await queryOne('SELECT * FROM users ORDER BY id LIMIT 1');
     const ir = { ir_version: '1', doc_type: 'report', meta: { title: '旅行方案' }, blocks: [
         { type: 'heading', level: 1, text: '广州之行' }, { type: 'paragraph', runs: [{ text: '行程规划 <script>alert(1)</script>' }] }
@@ -48,10 +48,22 @@ test('DOCX 预览按用户和版本授权，ONLYOFFICE 回源票据限制文件�
         const fetched = await fetch(`${base}/onlyoffice/file${file.search}`);
         assert.equal(fetched.status, 200);
         assert.equal((await fetched.arrayBuffer()).byteLength, Number(result.rendition.byte_size));
+        const book = await createRendition({ user: owner, artifactId: artifact.id, toolCallId: 'xlsx-test:1', ir, format: 'xlsx' });
+        const bookUrl = `${base}/renditions/${book.rendition.id}/onlyoffice-preview`;
+        const view = await fetch(bookUrl, { method: 'POST', headers: { 'x-test-user': 'owner' } });
+        const { editor } = (await view.json()).onlyoffice;
+        assert.equal(editor.documentType, 'cell');
+        const bookFile = base + '/onlyoffice/file' + new URL(editor.document.url).search;
+        const sheet = await fetch(bookFile);
+        assert.equal(sheet.status, 200);
+        assert.equal(sheet.headers.get('content-type'), book.rendition.mime_type);
+        assert.equal((await sheet.arrayBuffer()).byteLength, Number(book.rendition.byte_size));
+        assert.equal((await fetch(bookUrl, { method: 'POST', headers: { 'x-test-user': 'other' } })).status, 404);
         assert.equal((await fetch(`${base}/onlyoffice/file?token=invalid`)).status, 403);
         assert.equal((await fetch(`${base}/renditions/${id}/onlyoffice-preview`, { method: 'POST', headers: { 'x-test-user': 'other' } })).status, 404);
         await execute('UPDATE users SET token_version = ? WHERE id = ?', [Number(owner.token_version || 0) + 1, owner.id]);
         assert.equal((await fetch(`${base}/onlyoffice/file${file.search}`)).status, 403);
+        assert.equal((await fetch(bookFile)).status, 403);
         await execute('UPDATE users SET token_version = ? WHERE id = ?', [Number(owner.token_version || 0), owner.id]);
         await execute("UPDATE agent_artifact_renditions SET status = 'failed' WHERE id = ?", [id]);
         assert.equal((await fetch(`${base}/onlyoffice/file${file.search}`)).status, 404);

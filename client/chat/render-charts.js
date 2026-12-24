@@ -608,6 +608,8 @@ function drawPivotChart(canvas, spec) {
 function renderPivotCharts(root = document) {
     window.Pivot?.moduleApi?.('chat.mermaid')?.render?.(root);
     window.Pivot?.moduleApi?.('chat.codePreview')?.render?.(root);
+    window.Pivot?.moduleApi?.('chat.presentations')?.render?.(root);
+    window.Pivot?.moduleApi?.('chat.office')?.render?.(root);
     root.querySelectorAll?.('.pivot-echart-block[data-pivot-echart]').forEach(block => {
         if (block.dataset.rendered === '1') return;
         const spec = normalizePivotChartSpec(block.dataset.pivotEchart || '');

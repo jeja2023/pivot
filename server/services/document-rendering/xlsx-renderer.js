@@ -24,7 +24,7 @@ const XLSX = require('@e965/xlsx');
 const { CAS_REF_PATTERN, computeIrDigest } = require('../document-ir');
 const { assertRenderableIr, mergeRunsToPlainText } = require('./text-renderers');
 
-const XLSX_RENDERER_VERSION = 'xlsx-1.0.0';
+const XLSX_RENDERER_VERSION = 'xlsx-1.1.0';
 const XLSX_MIME_TYPE = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet';
 
 const NOTES_SHEET_NAME = '说明';
@@ -291,10 +291,11 @@ function renderXlsx(ir) {
         headerSheetOrdinals.push(workbook.SheetNames.length);
     }
     tables.forEach((block, index) => {
-        const rows = [block.header.map(cellText)].concat(block.rows.map(row => row.map(cellText)));
+        const cell = value => block.sheet_name && (Number.isFinite(value) || typeof value === 'boolean') ? value : cellText(value);
+        const rows = [block.header.map(cellText)].concat(block.rows.map(row => row.map(cell)));
         const sheet = XLSX.utils.aoa_to_sheet(rows);
         sheet['!cols'] = tableColumnWidths(block, pageWidthMm);
-        XLSX.utils.book_append_sheet(workbook, sheet, sanitizeSheetName(ir.meta.title, index + 1, usedNames));
+        XLSX.utils.book_append_sheet(workbook, sheet, block.sheet_name || sanitizeSheetName(ir.meta.title, index + 1, usedNames));
         headerSheetOrdinals.push(workbook.SheetNames.length);
     });
     if (!workbook.SheetNames.length) {

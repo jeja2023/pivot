@@ -45,7 +45,8 @@ async function listContextMessages(sessionId, userId, { maxMessageId = null, inc
         SELECT id, role,
                CASE WHEN ?::boolean OR COALESCE(context_archived, 0) = 0 THEN content ELSE NULL END AS content,
                token_count, context_token_count, is_summary, context_archived, agent_run_id,
-               CASE WHEN is_summary = 1 OR ${knowledgeMessageCandidate} THEN route_metadata ELSE NULL END AS route_metadata
+               CASE WHEN is_summary = 1 OR ${knowledgeMessageCandidate} OR route_metadata LIKE '%"action":"retrieve"%'
+                    THEN route_metadata ELSE NULL END AS route_metadata
         FROM messages
         WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL
           AND (?::bigint IS NULL OR id <= ? OR (?::boolean AND is_summary = 1 AND COALESCE(context_archived, 0) = 0))

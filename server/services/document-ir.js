@@ -16,6 +16,7 @@
 const crypto = require('crypto');
 const { canonicalJson } = require('./canonical-json');
 const officialFormat = require('../../client/common/official-writing-format');
+const { validSheetName } = require('../../client/common/chat-office');
 
 const IR_VERSION = '1';
 
@@ -203,6 +204,9 @@ function validateBlock(block, index, docType, errors) {
         return;
     }
     if (type === 'table') {
+        if (block.sheet_name !== undefined && (docType !== 'table' || !validSheetName(block.sheet_name))) {
+            errors.push(`${location}.sheet_name 必须是有效的工作表名称，且仅用于工作簿。`);
+        }
         if (!Array.isArray(block.header)) errors.push(`${location}.header 必须是数组。`);
         if (!Array.isArray(block.rows)) errors.push(`${location}.rows 必须是数组。`);
         const columnCount = Array.isArray(block.header) ? block.header.length : 0;
@@ -217,6 +221,9 @@ function validateBlock(block, index, docType, errors) {
                 }
                 if (columnCount && row.length !== columnCount) {
                     errors.push(`${location}.rows[${rowIndex}] 列数（${row.length}）与表头列数（${columnCount}）不一致。`);
+                }
+                if (block.sheet_name !== undefined && row.some(cell => cell !== null && typeof cell !== 'string' && typeof cell !== 'boolean' && !Number.isFinite(cell))) {
+                    errors.push(`${location}.rows[${rowIndex}] 仅支持文字、数值、布尔值和空值。`);
                 }
             });
         }
@@ -266,6 +273,10 @@ function validateDocumentIr(input) {
         errors.push(`blocks 数量超过 ${MAX_BLOCKS} 上限。`);
     } else if (DOC_TYPES.includes(docType)) {
         input.blocks.forEach((block, index) => validateBlock(block, index, docType, errors));
+        const named = input.blocks.filter(block => block?.type === 'table' && typeof block.sheet_name === 'string');
+        if (named.length && (named.length !== input.blocks.length || new Set(named.map(block => block.sheet_name.toLowerCase())).size !== named.length)) {
+            errors.push('命名工作簿只能包含表格，所有工作表必须命名且名称不能重复。');
+        }
     }
     if (input.footer !== undefined) {
         if (!isPlainObject(input.footer)) errors.push('footer 必须是对象。');
@@ -326,10 +337,14 @@ function canonicalizeBlock(block) {
         return result;
     }
     if (type === 'table') {
+        // 历史表格仍按纯文本规范化。命名工作表保留标量类型，绝不接受公式对象。
+        const named = block.sheet_name !== undefined;
+        const cell = value => named && (Number.isFinite(value) || typeof value === 'boolean') ? value : normalizeText(value);
         const result = {
             type,
+            ...(named ? { sheet_name: block.sheet_name } : {}),
             header: block.header.map(normalizeText),
-            rows: block.rows.map(row => row.map(normalizeText))
+            rows: block.rows.map(row => row.map(cell))
         };
         if (Array.isArray(block.widths_pct)) result.widths_pct = block.widths_pct.map(value => clampNumber(value, 0, 0, 100));
         const style = canonicalizeStyle(block.style);

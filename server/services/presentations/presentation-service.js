@@ -385,7 +385,7 @@ async function createPresentationFromArtifact(user, artifactId, body = {}) {
     return await createPresentation(user, { title, templateId: template.id, templateVersion: template.version, content, tags: normalizeTags(body.tags || ['Agent产物']) });
 }
 
-async function createPresentation(user, body = {}, { generation = null, signal, guard } = {}) {
+async function preparePresentationDraft(user, body = {}) {
     const tenant = await assertTenantContext(user);
     const clientId = body.id ? normalizeClientId(body.id) : newClientId();
     const title = normalizeTitle(body.title);
@@ -410,6 +410,11 @@ async function createPresentation(user, body = {}, { generation = null, signal, 
     await require('./presentation-analysis-sources').assertAnalysisSources(content, user);
     await assertPresentationAssetOwnership(user, content);
     const validation = runPresentationValidation(content);
+    return { tenant, clientId, title, template, content, validation };
+}
+
+async function createPresentation(user, body = {}, { generation = null, signal, guard } = {}) {
+    const { tenant, clientId, title, template, content, validation } = await preparePresentationDraft(user, body);
     await transaction(async trx => {
         signal?.throwIfAborted();
         await guard?.(trx);
@@ -807,6 +812,7 @@ module.exports = {
     addPresentationCollaborator,
     applyTemplateBrandControls,
     createPresentation,
+    preparePresentationDraft,
     createPresentationFromArtifact,
     presentationFromArtifactText,
     createPresentationRemoteSession,

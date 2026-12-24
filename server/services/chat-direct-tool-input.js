@@ -80,8 +80,10 @@ function buildInventoryAnswer(result, { tool }, reports) {
 }
 
 function directToolRequest(prompt, selected = []) {
-    if (selected.length > 1 || !/(?:流程图|流程示意图|Mermaid|PlantUML|Graphviz|SVG|Python|表|文件)/iu.test(prompt)
+    if (selected.length > 1 || !/(?:绘图工具|画图工具|render_diagram|流程图|流程示意图|Mermaid|PlantUML|Graphviz|SVG|Python|表|文件)/iu.test(prompt)
         || !currentRequestText(prompt)) return null;
+    // @ 标签只负责展示。执行目标仍由请求携带的完整标识和服务端目录共同限定。
+    if (selected.length === 1) prompt = prompt.replace(/^\s*@[^\s@]+\s+/u, '');
     const diagram = readDiagramRequest(prompt);
     if (diagram) return {
         ...diagram, name: 'render_diagram', label: '离线绘图', prepareInput: prepareDiagramInput, buildAnswer: buildDiagramAnswer,

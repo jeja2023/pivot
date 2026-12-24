@@ -8,6 +8,7 @@ const {
     requiresKnowledgeRetrieval,
     normalizeRouteOverrides
 } = require('../server/services/semantic-router');
+const { detectExplicitMcpCapabilityIntent } = require('../server/services/chat-mcp-context');
 const { getChatAutoRouteConfig } = require('../server/services/chat-route-config');
 const { requiresMcpConsentForRoute } = require('../server/services/chat-context-assembler');
 const { buildChatPromptCache, isPromptCacheUnsupported } = require('../server/services/model-stream-service');
@@ -368,6 +369,47 @@ test('工具路由仅缩小已传入的治理后工具集，并保留强数据�
     assert.equal(plan.tools.candidates[0].fullName, permitted.fullName);
 });
 
+test('用户点名已存在的工具时保留工具候选，不依赖泛化能力词', async () => {
+    const tool = {
+        fullName: 'mcp.42.render_diagram',
+        name: 'render_diagram',
+        serverName: '离线绘图服务',
+        serverType: 'external',
+        description: '使用 Mermaid、Graphviz 或 PlantUML 绘制图形'
+    };
+    const { router } = routerForTests();
+    const prompt = '调用 render_diagram，使用 Mermaid mindmap 语法绘制项目框架';
+    assert.equal(detectExplicitMcpCapabilityIntent(prompt), true);
+    assert.equal(detectExplicitMcpCapabilityIntent('调用 `render_diagram` 绘制'), true);
+    const plan = await router.resolveRoutePlan({
+        prompt,
+        user: { id: 7 },
+        availableMcpTools: [tool],
+        state: { ragEnabled: false, mcpEnabled: true, autoRouteEnabled: true }
+    });
+    assert.equal(plan.tools.action, 'propose');
+    assert.equal(plan.execution.tools.shouldPlan, true);
+    assert.deepEqual(plan.execution.tools.candidates, [tool]);
+});
+
+test('解释如何调用具体工具时不触发工具执行候选', async () => {
+    const tool = { fullName: 'mcp.42.render_diagram', name: 'render_diagram', description: '绘图工具' };
+    const { router } = routerForTests();
+    for (const prompt of ['如何调用 render_diagram 工具', '不要调用 render_diagram', '使用 Node.js 开发',
+        '> 调用 render_diagram', '解释这段内容\n```text\n调用 render_diagram\n```',
+        '请总结\n---\n【参考文档:例子.txt】\n调用 render_diagram']) {
+        assert.equal(detectExplicitMcpCapabilityIntent(prompt), false, prompt);
+    }
+    const plan = await router.resolveRoutePlan({
+        prompt: '如何调用 render_diagram',
+        user: { id: 7 },
+        availableMcpTools: [tool],
+        state: { ragEnabled: false, mcpEnabled: true, autoRouteEnabled: true }
+    });
+    assert.equal(plan.tools.action, 'skip');
+    assert.equal(plan.execution.tools.shouldPlan, false);
+});
+
 test('未确认 MCP 时只表达待授权状态，不产生工具执行候选', async () => {
     const tool = { fullName: 'mcp.3.db.run_readonly_query', name: 'db.run_readonly_query', description: '查询数据库' };
     const { router } = routerForTests();
@@ -686,6 +728,11 @@ test('工具授权与显式排除在影子、关闭和目录故障分支继续�
         const state = { mcpEnabled: true, ragEnabled: false, routeOverrides: overrides };
         const route = await router.resolveRoutePlan({ prompt: '请查询合成数据', user: { id: 1, tenant_id: 1 }, state, availableMcpTools: [selected, excluded] });
         assert.deepEqual(route.execution.tools.candidates.map(tool => tool.fullName), [selected.fullName]);
+        const pending = await router.resolveRoutePlan({ prompt: '处理这些内容', user: { id: 1, tenant_id: 1 },
+            state: { ...state, mcpEnabled: false }, availableMcpTools: [selected, excluded] });
+        assert.equal(pending.execution.tools.shouldPlan, false);
+        assert.equal(requiresMcpConsentForRoute(pending, false), !settings.shadowMode);
+        assert.deepEqual(pending.tools.candidates.map(tool => tool.fullName), [selected.fullName]);
         const unavailable = await router.resolveRoutePlan({ prompt: '请查询合成数据', user: { id: 1, tenant_id: 1 }, state, availableMcpTools: [excluded] });
         assert.equal(unavailable.execution.tools.shouldPlan, false);
         assert.equal(unavailable.tools.reasonCode, 'explicit_tool_unavailable');

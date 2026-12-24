@@ -73,7 +73,7 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
         const user = await require('../auth').getUserById(claims.userId);
         if (!user || user.status === 'disabled' || Number(user.token_version || 0) !== Number(claims.tokenVersion)) return res.status(403).json({ error: '预览权限已失效。' });
         const rendition = await getRenditionForUser(claims.renditionId, user);
-        if (!rendition || rendition.format !== 'docx' || rendition.status !== 'ready' || (rendition.expires_at && new Date(rendition.expires_at).getTime() <= Date.now())) return res.status(404).json({ error: '预览文件不可用。' });
+        if (!rendition || !['docx', 'xlsx'].includes(rendition.format) || rendition.status !== 'ready' || (rendition.expires_at && new Date(rendition.expires_at).getTime() <= Date.now())) return res.status(404).json({ error: '预览文件不可用。' });
         let stream;
         try { ({ stream } = await openRenditionContent(rendition, user)); }
         catch (_) { return res.status(410).json({ error: '预览文件内容不可用。' }); }
@@ -88,7 +88,8 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
         const rendition = await getRenditionForUser(req.params.id, req.user);
         if (!rendition) return res.status(404).json({ error: '渲染产物不存在或无权访问。' });
         require('../services/tool-chain-observation').trackArtifactResponse(res, rendition, req.user, 'preview_config');
-        if (rendition.expires_at && new Date(rendition.expires_at).getTime() <= Date.now()) return res.status(410).json({ error: '结果文件已经过期。' });
+        if (rendition.status !== 'ready' || (rendition.expires_at && new Date(rendition.expires_at).getTime() <= Date.now())) return res.status(410).json({ error: '结果文件尚未就绪或已经过期。' });
+        if (!['docx', 'xlsx'].includes(rendition.format)) return res.status(400).json({ error: '当前格式不支持文档预览。' });
         const config = require('../services/onlyoffice-preview').createPreviewConfig(rendition, req.user);
         res.setHeader('Cache-Control', 'no-store');
         res.json({ success: true, onlyoffice: config });
@@ -100,6 +101,12 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
     }));
 
     // ── 渲染产物 ────────────────────────────────────────────────────────────
+    router.post('/agents/chat-office-renditions', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
+        const result = await require('../services/chat-office-renditions').createChatOfficeRendition(req.user, req.body || {});
+        writeLog(req, '导出对话文稿', `消息编号 ${req.body.messageId}，文件编号 ${result.rendition.id}，格式 ${result.rendition.format}`);
+        res.status(result.reused ? 200 : 201).json({ success: true, ...result });
+    }));
+
     router.post('/agents/code-renditions', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
         const body = req.body || {};
         // 代码文件由用户在代码块工具栏点击保存时创建；模型不能调用此接口创建交付意图。

@@ -413,6 +413,7 @@ function createChatRouter({
             if (knowledgeSelection && !knowledgeSelection.scope.cleared) {
                 ragScope = knowledgeSelection.scope;
                 chatState.ragScope = ragScope;
+                chatState.continuesKnowledgeScope = knowledgeSelection.inherited || knowledgeSelection.sameScope;
             }
         } catch (error) {
             await releaseChatTurn(conversationTurn, req.log, { status: 'error', code: error.code || 'KNOWLEDGE_SCOPE_DENIED' });
@@ -492,7 +493,10 @@ function createChatRouter({
             operationId: conversationTurn?.id, immediate: true });
 
         const useChatAgent = chatMode === 'agent' || automaticExecution.action === 'agent_run';
-        if (useChatAgent && !blenderTurn && (['presentations', 'mindmaps', 'official-writing'].includes(automaticExecution.application) || requestedPresentationFormats(modelContent).length)) {
+        const chatDocument = !useChatAgent && !ephemeralVoice && !automaticExecution.textOnlyFallback
+            && (require('../../services/chat-presentation-intent').chatPresentationIntent(modelContent) === 'slides'
+                || require('../../services/chat-office-intent').chatOfficeIntent(modelContent));
+        if (!blenderTurn && (chatDocument || (useChatAgent && (['presentations', 'mindmaps', 'official-writing'].includes(automaticExecution.application) || requestedPresentationFormats(modelContent).length)))) {
             try { await assertChatPresentationMaterials(modelContent, userId, sessionId); }
             catch (error) {
                 const incomplete = error.code === 'CHAT_PPT_INCOMPLETE_MATERIAL';
@@ -629,7 +633,7 @@ function createChatRouter({
         if (contextResult.errorEnded) { await releaseChatTurn(conversationTurn, req.log); return endResponse(); }
         historyKnowledgeEvidence = contextResult.historyKnowledgeEvidence || null;
         let { visionHistory, disableChatThinking, routePlan } = contextResult;
-        const directAnswer = toolTurn?.answer ?? contextResult.catalogAnswer;
+        const directAnswer = toolTurn?.answer ?? contextResult.toolAnswer ?? contextResult.catalogAnswer;
         if (typeof directAnswer === 'string') {
             if (isCandidate || (stagesHistoryChange && contextResult.catalogUnavailable)) {
                 const code = contextResult.catalogUnavailable ? 'CHAT_KNOWLEDGE_UNAVAILABLE' : 'CHAT_CANDIDATE_CATALOG';
@@ -637,13 +641,13 @@ function createChatRouter({
                 await releaseChatTurn(conversationTurn, req.log, { status: 'error', code });
                 return endResponse();
             }
-            const mode = toolTurn ? 'direct_tool' : 'knowledge_catalog';
+            const mode = toolTurn || contextResult.toolAnswer ? 'direct_tool' : 'knowledge_catalog';
             try {
                 const assistantContent = directAnswer;
                 const { assistantMessageResult, assistantMessageId, sessionTitle } = await persistFinalChatResponse({
                     persistAssistantResponse, sessionId, userId, userMessageId, user: req.user, modelCfg,
                     visibleContent, assistantContent, assistantTokens: 0, costTime: 0, tokensPerSec: 0, routePlan,
-                    providerUsage: null, asyncTitle: Boolean(toolTurn)
+                    providerUsage: null, asyncTitle: mode === 'direct_tool'
                 });
                 writeSse(JSON.stringify({ content: assistantContent }));
                 writeSse(JSON.stringify({ type: 'message_saved', role: 'assistant', ephemeral: false,

@@ -592,6 +592,14 @@ test('聊天路由在模型不可用时返回模型缺失错误', async () => {
     }
 });
 
+async function publishChatEvidence(fixture, title, content) {
+    const article = await createKnowledgeArticle({ user: fixture.user, title, content });
+    assert.ok(await submitDocumentVersionForReview({ versionId: article.version.id, actor: fixture.user, reviewerUserId: fixture.userId }));
+    assert.ok(await reviewDocumentVersion({ versionId: article.version.id, actor: fixture.user, approved: true }));
+    assert.ok(await publishDocumentVersion({ versionId: article.version.id, actor: fixture.user }));
+    return query('SELECT citation_key, title_snapshot, quoted_text FROM knowledge_citations WHERE version_id = ? ORDER BY id', [article.version.id]);
+}
+
 test('聊天路由在知识库命中时下发引用来源摘要', async () => {
     const upstream = await startFakeUpstream({ replyChunks: ['已依据知识库回答：出差住宿标准按城市分级执行。[引用 1]'],
         intentDecision: { action: 'direct_answer', requiredCapabilities: ['knowledge.search'], routing: { knowledge: 'required', tools: 'none' } } });
@@ -603,11 +611,7 @@ test('聊天路由在知识库命中时下发引用来源摘要', async () => {
             ['差旅报销制度.pdf', '# 住宿\n出差住宿标准按城市分级执行。\n\n# 报销\n报销单据需在返岗后十个工作日内提交。'],
             ['财务流程手册.docx', '超标住宿需部门负责人审批。']
         ]) {
-            const article = await createKnowledgeArticle({ user: fixture.user, title, content });
-            assert.ok(await submitDocumentVersionForReview({ versionId: article.version.id, actor: fixture.user, reviewerUserId: fixture.userId }));
-            assert.ok(await reviewDocumentVersion({ versionId: article.version.id, actor: fixture.user, approved: true }));
-            assert.ok(await publishDocumentVersion({ versionId: article.version.id, actor: fixture.user }));
-            evidence.push(...await query('SELECT citation_key, title_snapshot, quoted_text FROM knowledge_citations WHERE version_id = ? ORDER BY id', [article.version.id]));
+            evidence.push(...await publishChatEvidence(fixture, title, content));
         }
         assert.equal(evidence.length, 3);
         const ragContext = evidence.map((row, index) =>
@@ -691,7 +695,8 @@ test('知识检索不占主模型并发槽，上游请求开始后才占用', as
             const body = JSON.parse(Buffer.concat(chunks).toString('utf8'));
             if (body.stream !== true) {
                 const isIntent = body.messages?.some(m => String(m.content || '').includes('你是对话下一步决策器'));
-                const content = isIntent
+                const verifier = body.messages?.some(m => String(m.content).includes('知识库证据蕴含核验器'));
+                const content = verifier ? JSON.stringify({ claims: [{ index: 1, supported: true, sourceIds: [1] }] }) : isIntent
                     ? JSON.stringify({
                         action: 'direct_answer',
                         intent: 'understand',
@@ -720,19 +725,24 @@ test('知识检索不占主模型并发槽，上游请求开始后才占用', as
             }
             if (body.stream === true) duringModel = aiSemaphore.getStatus().active;
             res.writeHead(200, { 'Content-Type': 'text/event-stream' });
-            res.end('data: {"choices":[{"delta":{"content":"回答"}}]}\n\ndata: [DONE]\n\n');
+            res.end('data: {"choices":[{"delta":{"content":"机器学习通过数据学习模式。[引用 1]"}}]}\n\ndata: [DONE]\n\n');
         });
     } });
     const fixture = createChatFixture({ prefix: 'chat_slot_after_retrieval', upstreamUrl: upstream.url });
-    const routeServer = await startChatRouteServer({ fixture, isRagEnabled: () => true,
-        retrieveContext: async () => { duringRetrieval = aiSemaphore.getStatus().active; return null; } });
+    let routeServer;
     try {
+        const [row] = await publishChatEvidence(fixture, '机器学习入门', '机器学习通过数据学习模式。');
+        routeServer = await startChatRouteServer({ fixture, isRagEnabled: () => true, retrieveContext: async () => {
+            duringRetrieval = aiSemaphore.getStatus().active;
+            return `[引用 1 | citation:${row.citation_key} | 来源: ${row.title_snapshot}]: ${row.quoted_text}`;
+        } });
         const result = await postChat(routeServer.port, { sessionId: fixture.sessionId, content: '请介绍机器学习的基本概念', ragPreference: 'enabled', modelId: fixture.modelId });
         assert.equal(duringRetrieval, baseline);
         assert.ok(duringModel > baseline, `检索前 ${baseline}，检索中 ${duringRetrieval}，模型请求时 ${duringModel}，错误 ${JSON.stringify(result.errorEvent)}`);
-        assert.match(result.streamedContent, /回答/);
+        assert.match(result.streamedContent, /机器学习通过数据学习模式/);
+        assert.ok(result.events.some(event => event.type === 'rag_grounding' && event.accepted));
     } finally {
-        await routeServer.close();
+        await routeServer?.close();
         await upstream.close();
         fixture.cleanup();
     }

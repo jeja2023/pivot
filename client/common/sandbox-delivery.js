@@ -129,6 +129,18 @@
             && String.fromCharCode(...tail.slice(-8, -4)) === 'IEND';
     }
 
+    async function download(file, name, current) {
+        if (!current() || document.getElementById('confirm-container')?.classList.contains('hidden') !== true) return;
+        const accepted = await scope.Pivot.legacy.showConfirm?.('下载沙箱生成的文件', '是否下载“' + name + '”（'
+            + Math.ceil(file.size / 1024) + ' KiB）？请只打开来源可信的文件。');
+        if (!accepted || !current()) return;
+        const link = document.createElement('a');
+        link.href = URL.createObjectURL(file);
+        link.download = name;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+    }
+
     async function receive(event) {
         const data = event.data;
         if (data?.type !== 'pivot-sandbox-export' || event.origin !== 'null' || confirming) return;
@@ -165,15 +177,12 @@
                 .replace(/[^\p{L}\p{N} _-]/gu, '').trim().slice(0, 64) : '';
             const name = (base || '沙箱导出') + '.' + extensions.get(file.type);
             if (document.fullscreenElement?.contains(frame)) await document.exitFullscreen();
-            if (!current() || document.getElementById('confirm-container')?.classList.contains('hidden') !== true) return;
-            const accepted = await host.showConfirm?.('下载沙箱生成的文件', '是否下载“' + name + '”（'
-                + Math.ceil(file.size / 1024) + ' KiB）？请只打开来源可信的文件。');
-            if (!accepted || !current()) return;
-            const link = document.createElement('a');
-            link.href = URL.createObjectURL(file);
-            link.download = name;
-            link.click();
-            setTimeout(() => URL.revokeObjectURL(link.href), 30000);
+            if (!current()) return;
+            const format = extensions.get(file.type);
+            const preview = scope.Pivot.moduleApi(format === 'pptx' ? 'chat.presentations' : 'chat.office')?.sandbox;
+            if (office.formats[format] && preview) {
+                await preview(frame, file, name, current, stillOpen => download(file, name, () => current() && stillOpen()), format);
+            } else await download(file, name, current);
         } catch (_) {
             if (current()) notify?.('导出失败，请重新运行沙箱并重试。', 'error');
         } finally {
