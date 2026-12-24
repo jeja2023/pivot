@@ -3,6 +3,16 @@
 const { sha256 } = require('../presentation-evidence');
 const { slidePath } = require('./outline-layout');
 const { error } = require('./runtime');
+const { MODULE_TEXT_OVERFLOW } = require('./repair-check-diagnostics');
+
+// 旧版在侧栏越界后可能重复提交相同源页，手动重试又从最宽松的档位开始。
+// 仅为这种已耗尽的检查点保留一次程序重排，不增加模型调用机会。
+function canReflowExhaustedPage(state, page, cap) {
+    return Boolean(state.request?.pageStrategy && !state.request.outlinePlan && state.outlineProduction?.design?.componentLayoutVersion === 2
+        && page?.status === 'needs_attention' && page.attempts === cap && page.retryUntil === cap && page.componentReflow === undefined
+        && page.failures?.at(-1)?.code === 'PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW'
+        && page.failures.some(item => item.code === 'PPT_MASTER_OUTLINE_PAGE_LAYOUT' && item.message?.includes(MODULE_TEXT_OVERFLOW)));
+}
 
 // 旧检查点只有候选摘要。未能证明是同一份源页时，不能据工作区中同名的旧稿判定通过。
 async function readInterruptedPage(page, project, execute) {
@@ -27,4 +37,4 @@ async function readInterruptedPage(page, project, execute) {
     throw invalid();
 }
 
-module.exports = { readInterruptedPage };
+module.exports = { readInterruptedPage, canReflowExhaustedPage };

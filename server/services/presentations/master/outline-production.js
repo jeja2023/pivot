@@ -24,7 +24,7 @@ const { describeSvgComposition, repeatedComposition } = require('./outline-compo
 const { paletteFor, componentLayout } = require('./outline-visual-contract');
 const { chartVisibleText } = require('./outline-chart');
 const { outlineNotes } = require('./outline-notes');
-const { readInterruptedPage } = require('./outline-page-recovery');
+const { readInterruptedPage, canReflowExhaustedPage } = require('./outline-page-recovery');
 
 const ATTEMPTS_PER_RUN = 3;
 const AI_WINDOW_ATTEMPTS = 4;
@@ -256,6 +256,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     const project = state.managedProject;
     const renderer = await (deps.createPageRenderer || createPageRenderer)(production.design);
     const activeWindow = production.aiWindow ? AI_WINDOW_ATTEMPTS : ATTEMPTS_PER_RUN;
+    const cap = production.aiWindow ? MAX_AI_ATTEMPTS : MAX_ATTEMPTS;
     let aiDisabledForRun = false, aiDisableReason = '';
     let aiSuccessCount = production.pages.filter(item => item.status === 'passed' && item.renderMode === 'ai').length;
     let consecutiveTransientFailures = 0, incompletePages = 0;
@@ -289,7 +290,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
         const chosen = useAi && !pageData.chart && blueprintFor(page);
         const windowStart = Math.max(0, page.retryUntil - activeWindow);
         let retryFeedback = page.qualityFeedback ? { previousError: page.qualityFeedback } : null;
-        let forceFallbackForPage = false, lastAiFailure = page.pendingWrite?.fallbackReason || '';
+        let forceFallbackForPage = page.retryUntil > cap, lastAiFailure = page.pendingWrite?.fallbackReason || '';
         let fallbackAttempts = 0;
         let firstPageTransientRetries = 0;
         let interrupted = page.status === 'written' || (page.status === 'checking' && page.attempts >= page.retryUntil);
@@ -304,6 +305,8 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
             const tryingAi = restoring && page.pendingWrite ? page.pendingWrite.mode === 'ai'
                 : !structured && !pageData.chart && useAi && !aiDisabledForRun && !forceFallbackForPage && attemptInWindow < activeWindow - 1;
             const mode = structured ? 'structured' : tryingAi ? 'ai' : pageData.chart ? 'chart' : 'fallback';
+            // 续作可能只剩一次检查，直接使用最紧凑的保底档，避免从头重复已失败的版式。
+            if (autonomous && page.attempts >= cap - 1) fallbackAttempts = ATTEMPTS_PER_RUN - 1;
             const variant = tryingAi ? 0 : Math.min(ATTEMPTS_PER_RUN - 1, fallbackAttempts++);
             if (!restoring) {
                 takeStep();
@@ -338,7 +341,7 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     }
                 } else {
                     const hint = autonomous ? state.review.approvals.design.plan.pages[contract.page - 1].layout : chosen;
-                    const content = autonomous && page.qualityFeedback ? { ...pageData, reflow: true } : pageData;
+                    const content = autonomous && (page.qualityFeedback || page.componentReflow) ? { ...pageData, reflow: true } : pageData;
                     svg = renderer(content, variant, structured || autonomous ? hint : undefined);
                 }
                 const digest = sha256(svg);
@@ -497,6 +500,8 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                     throw failure;
                 }
                 delete page.pendingWrite;
+                // 显式保留未越界的结果，区分旧检查点缺失标记和本轮仅有 AI 稿越界。
+                if (autonomous && !tryingAi) page.componentReflow = Boolean(page.componentReflow || failure.moduleTextOverflow);
                 if (tryingAi) {
                     lastAiFailure = failure.expose ? failure.message : '模型精排未通过校验。';
                     const invalidSvg = incompleteSvg.has(failure.code);
@@ -572,9 +577,8 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
                 } else if (fallbackAttempts < ATTEMPTS_PER_RUN
                     && (failure.moduleTextOverflow || ['PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW', 'PPT_MASTER_OUTLINE_CHART_CAPACITY', 'PPT_MASTER_OUTLINE_PAGE_COMPOSITION'].includes(failure.code))) {
                     // 首次保底遇到内容越界或构图碰撞时，继续尝试更紧凑的后续档位。
-                    const maxCap = production.aiWindow ? MAX_AI_ATTEMPTS : MAX_ATTEMPTS;
-                    if (page.attempts >= page.retryUntil && page.retryUntil < maxCap) {
-                        page.retryUntil = Math.min(maxCap, page.attempts + (ATTEMPTS_PER_RUN - fallbackAttempts));
+                    if (page.attempts >= page.retryUntil && page.retryUntil < cap) {
+                        page.retryUntil = Math.min(cap, page.attempts + (ATTEMPTS_PER_RUN - fallbackAttempts));
                     }
                 }
                 page.failures.push({
@@ -630,8 +634,8 @@ async function driveOutline(user, id, state, hooks, deps = {}) {
     }
     if (production.pages.some(page => page.status !== 'passed')) {
         await withWorkspaceLock(() => flushProgressSnapshot(true));
-        const cap = production.aiWindow ? MAX_AI_ATTEMPTS : MAX_ATTEMPTS;
-        const exhausted = production.pages.filter(page => page.status === 'needs_attention' && page.attempts >= cap);
+        const exhausted = production.pages.filter(page => page.status === 'needs_attention' && page.attempts >= cap
+            && !canReflowExhaustedPage(state, page, cap));
         if (exhausted.length) {
             const numbers = exhausted.map(page => page.contract.page).join('、');
             throw runtime.error(`第 ${numbers} 页重试次数已用尽。已保存通过页，请查看或调整大纲后重新制作。`, 'PPT_MASTER_OUTLINE_PAGES_PENDING', 422);
@@ -714,7 +718,8 @@ function retryOutlinePage(state, pageNumber) {
     const page = state.outlineProduction?.pages.find(item => item.contract.page === pageNumber);
     const retryablePending = page && page.status === 'needs_attention' && page.attempts < cap && page.attempts >= page.retryUntil;
     const retryableFallback = canRetryFallbackPage(state, page, cap);
-    if (!retryablePending && !retryableFallback) {
+    const reflowOnly = canReflowExhaustedPage(state, page, cap);
+    if (!retryablePending && !retryableFallback && !reflowOnly) {
         throw runtime.error('本页当前无法重试，请检查任务状态或调整大纲后重新制作。', 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE', 409);
     }
     if (retryableFallback) {
@@ -729,7 +734,8 @@ function retryOutlinePage(state, pageNumber) {
     delete page.candidateDigest;
     delete page.checkedAt;
     delete page.checkMs;
-    page.retryUntil = Math.min(cap, page.attempts + step);
+    if (reflowOnly) page.componentReflow = true;
+    page.retryUntil = reflowOnly ? cap + 1 : Math.min(cap, page.attempts + step);
     page.status = 'pending';
     page.serviceFailures = 0;
 }
@@ -742,7 +748,7 @@ function outlineProgress(state) {
     return state.outline.pages.map(page => {
         const current = pages[page.page - 1];
         const canRetry = (current?.status === 'needs_attention' && current.attempts >= current.retryUntil && current.attempts < cap)
-            || canRetryFallbackPage(state, current, cap);
+            || canRetryFallbackPage(state, current, cap) || canReflowExhaustedPage(state, current, cap);
         const fallbackReason = legacyUnconfirmedText.test(current?.fallbackReason) ? UNCONFIRMED_TEXT_MESSAGE : current?.fallbackReason;
         const failures = (current?.failures || []).map(failure => legacyUnconfirmedText.test(failure.message)
             ? { ...failure, message: UNCONFIRMED_TEXT_MESSAGE } : failure);

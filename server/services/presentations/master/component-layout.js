@@ -1,6 +1,7 @@
 'use strict';
 
 const { wrapByWidth } = require('../presentation-text-metrics');
+const { estimateWidth } = require('./outline-ai-svg-readability-normalizer');
 const { minimumBodyPx, toneFor } = require('./outline-visual-contract');
 const { contrast } = require('../../../../client/chat/presentation-colors');
 const { error } = require('./runtime');
@@ -51,16 +52,25 @@ function createComponentRenderer(design, { metrics, font, sizes, textObject, lab
     return function render(page, variant, chosen) {
         cache.clear();
         const n = page.points.length;
-        const wrap = (value, width, size, bold) => wrapByWidth(value,
-            width * (bold ? 0.89 : 0.95) * (page.reflow ? 0.87 : 1) / size, measure, { office: true });
+        // 导出器给中西文混排和标点额外留宽。两种度量都能放下才允许继续在当前行排字。
+        const wrap = (value, width, size, bold) => {
+            const factor = bold ? 0.89 : 0.95;
+            const advance = layered ? line => Math.max(measure(line), estimateWidth(line, 1, 0, bold) * factor) : measure;
+            return wrapByWidth(value, width * factor * (page.reflow ? 0.87 : 1) / size, advance, { office: true });
+        };
         const body = fontSize([28, 24, minimum][variant]);
         const gap = [26, 16, 10][variant];
         const left = 80, width = 1120;
         const output = [];
         const labels = page.points.map(point => /^([^：:]{2,13}[：:])(.+)$/u.exec(point));
         const choices = layoutChoices(page, chosen, labels.filter(Boolean).length, design.groupedText);
-        if (layered && page.page === 1 && n > 2) choices.unshift('opening-split');
-        for (const kind of variant === 0 ? choices.slice(0, 1) : choices) {
+        const openingPage = layered && page.page === 1;
+        // 密集首页先在同一字号下试完可用构图。最后一档优先通栏，避免最小字号相同时重复提交侧栏。
+        if (openingPage && n > 2) {
+            if (variant === 2) choices.push('opening-split');
+            else choices.unshift('opening-split');
+        }
+        for (const kind of variant === 0 && !openingPage ? choices.slice(0, 1) : choices) {
             if (!body || !n) break;
             const front = kind === 'opening-split';
             const cover = kind === 'cover', opening = kind.startsWith('opening'), side = kind === 'statement' || front;

@@ -58,12 +58,8 @@ function syncReadme(version) {
         `$1${version}$3`,
         'README version badge'
     );
-    readme = replaceOrFail(
-        readme,
-        /(\*\*当前版本\*\*\s*(?:：)?\s*v)(\d+\.\d+\.\d+)/,
-        `$1${version}`,
-        'README current version footer'
-    );
+    // 精简版只保留徽标，旧版如有页脚则一并更新。
+    readme = readme.replace(/(\*\*当前版本\*\*\s*(?:：)?\s*v)(\d+\.\d+\.\d+)/, `$1${version}`);
     writeText('README.md', readme);
 }
 

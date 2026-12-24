@@ -255,6 +255,118 @@ test('自主精排忽略组件捷径，首页两次残缺只保底该页，重�
     assert.ok(outlineProgress(state).every(page => page.renderMode === 'ai'));
 });
 
+test('密集首页在侧栏放不下时改用通栏，折行同时满足字体度量和导出字宽', async () => {
+    const { designFromSpec, createPageRenderer } = require('../server/services/presentations/master/outline-layout');
+    const { paletteFor } = require('../server/services/presentations/master/outline-visual-contract');
+    const { estimateWidth } = require('../server/services/presentations/master/outline-ai-svg-readability-normalizer');
+    const { parse } = require('../server/services/presentations/presentation-pptx-xml');
+    const base = designFromSpec('', 'master-style-solution-proposal');
+    const palette = paletteFor(base, base.palette);
+    const page = { id: 'slide_01', page: 1, title: '服务升级：从人工登记到数据+智能双驱动', points: [
+        '试点于2025年3月5日采用"边试用、边改进"方式，已在2025年9月完成首轮验收',
+        '需求登记、进度查询、材料核对、反馈跟踪四项核心服务功能已投入试点使用',
+        '面向服务大厅与线上办事场景，建设统一服务平台',
+        '构建业务功能、智能服务、基础管理三大能力板块',
+        '打造信息汇聚-业务办理-智能分析-闭环反馈-质量管理一体化体系',
+        '四项核心服务功能已投入试点，其余功能已完成建设'
+    ] };
+    for (const minimumBodyFontPt of [18, 20]) {
+        const render = await createPageRenderer({ ...base, ...palette, palette, componentLayoutVersion: 2,
+            productionProfile: { minimumBodyFontPt } });
+        for (const variant of [0, 1, 2]) {
+            const doc = parse(render(page, variant, 'template'));
+            if (!variant) assert.match(doc.documentElement.getAttribute('data-outline-composition'), /^opening(-columns)?$/u);
+            for (const [index, point] of page.points.entries()) {
+                const group = doc.getElementById('point-' + (index + 1));
+                assert.equal(group.textContent, point);
+                const width = Number(group.getAttribute('data-pptx-bounds').split(' ')[2]);
+                const text = group.getElementsByTagName('text')[0];
+                const size = Number(text.getAttribute('font-size'));
+                assert.ok(size * 0.75 >= minimumBodyFontPt);
+                const spans = Array.from(text.getElementsByTagName('tspan'));
+                for (const line of spans.length ? spans : [text]) assert.ok(estimateWidth(line.textContent, size) <= width);
+            }
+        }
+        assert.throws(() => render({ ...page, points: Array(20).fill('正文'.repeat(60)) }, 2, 'template'),
+            { code: 'PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW' });
+    }
+});
+
+test('自主保底遇到模块越界后重折行，已耗尽的旧检查点只允许一次单页程序修复', async () => {
+    const { outlineProgress, retryOutlinePage } = require('../server/services/presentations/master/outline-production');
+    const { state, actions, deps, turns, run } = layoutScenario();
+    const points = [
+        '项目建设期间同步收集各地使用反馈，按计划调整页面并核对需求清单',
+        '需求登记、进度查询、材料核对、反馈跟踪等核心服务功能已投入试点使用',
+        '面向服务大厅与线上办事场景，建设统一服务平台',
+        '构建业务功能、智能服务、基础管理等能力板块',
+        '梳理信息汇聚-业务办理-智能分析-闭环反馈-质量管理一体化体系',
+        '按工作流程明确责任和验收标准并持续跟进问题'
+    ];
+    turns[0].planPages.pages[0].keyPoints = points;
+    deps.planVisualSystem = null;
+    deps.authorPage = async ({ page, design }) => {
+        if (page.page === 1) return '<svg xmlns="http://www.w3.org/2000/svg"><text>未确认的候选稿' + state.steps + '</text></svg>';
+        const render = await require('../server/services/presentations/master/outline-layout').createPageRenderer(design);
+        return render(page, 0, 'grid');
+    };
+    const execute = deps.execute;
+    let rejected = 0;
+    deps.execute = async (...args) => {
+        const action = args[2];
+        if (action.tool === 'check_svg' && action.args.includes(path(1)) && rejected++ < 2) {
+            return { exitCode: 1, stdout: '[ERROR] P01.svg - Failed\n  [ERROR] text exceeds point-1 data-pptx-bounds on the horizontal axis\n' };
+        }
+        const result = await execute(...args);
+        if (result.packageCheck) result.packageCheck.checkedValues = 10;
+        return result;
+    };
+    await run();
+    const first = state.outlineProduction.pages[0];
+    assert.equal(first.renderMode, 'fallback');
+    assert.equal(first.aiAttempts, 3);
+    const writes = actions.filter(action => action.path === path(1)).map(action => action.text);
+    assert.equal(new Set(writes).size, 3);
+    assert.match(writes[1], /data-outline-composition="opening-split"/u);
+    assert.match(writes[2], /data-outline-composition="opening"/u);
+
+    // 第六次用完自动检查，单页重试仅剩一次模型调用和一次保底。
+    first.status = 'needs_attention';
+    delete first.renderMode;
+    retryOutlinePage(state, 1);
+    await run();
+    assert.equal(first.attempts, 8);
+    assert.equal(first.aiAttempts, 4);
+    assert.equal(actions.findLast(action => action.path === path(1)).text, writes[2]);
+
+    // 模拟旧版将最后一次保底浪费在首档，且未保存重折行标记的检查点。
+    first.status = 'needs_attention';
+    first.failures = [{ code: 'PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW', run: 8 }];
+    delete first.renderMode;
+    first.componentReflow = false;
+    const priorOverflow = { code: 'PPT_MASTER_OUTLINE_PAGE_LAYOUT', message: '页面版式未通过矢量检查。文字超出页面模块边界', run: 6 };
+    first.failures.unshift(priorOverflow);
+    assert.equal(outlineProgress(state)[0].canRetry, false);
+    delete first.componentReflow;
+    first.failures.shift();
+    assert.equal(outlineProgress(state)[0].canRetry, false);
+    first.failures.unshift(priorOverflow);
+    assert.equal(outlineProgress(state)[0].canRetry, true);
+    const boundary = actions.length, steps = state.steps;
+    deps.authorPage = async () => assert.fail('旧页重排不应再次请求模型');
+    retryOutlinePage(state, 1);
+    await run();
+    assert.equal(state.steps, steps + 1);
+    assert.equal(first.attempts, 9);
+    assert.equal(first.aiAttempts, 4);
+    assert.equal(first.renderMode, 'fallback');
+    assert.deepEqual(actions.slice(boundary).filter(action => action.path?.endsWith('.svg')).map(action => action.path), [path(1)]);
+    assert.ok(state.deliveryReceipt);
+    first.status = 'needs_attention';
+    assert.equal(outlineProgress(state)[0].canRetry, false);
+    assert.throws(() => retryOutlinePage(state, 1), { code: 'PPT_MASTER_OUTLINE_PAGE_RETRY_UNAVAILABLE' });
+});
+
 test('自主精排的预算与鉴权错误暂停整稿，已通过页不改写，分批诊断不暴露原始回复', async () => {
     const { state, actions, deps, turns, run } = layoutScenario();
     turns.unshift({ planPages: { offset: 1, pages: [{ title: '错误批次的原始内容' }] } });

@@ -472,3 +472,20 @@ v0.7.215 把事实状态和图表数据一起核对。对照原文整句及同�
 - 以上为开发工作区验证。原任务日志没有保存每轮完整分页参数，无法还原具体错值。未使用生产模型重放原任务，未执行全仓回归或生产升级回退演练。
 
 [校验逻辑](../../server/services/presentations/master/plan-batch-range.js) · [重试逻辑](../../server/services/presentations/master/driver.js) · [分批回归](../../tests/presentation-master-plan-batches.test.js) · [检查点回归](../../tests/presentation-master-review.test.js) · [部署验收](../deployment/PPTMaster独立服务部署与更新.md#v0939-分批清单验收)
+
+### 8.14 v0.9.48 密集首页与单页恢复
+
+八页样本的首页包含六条正文。模型候选稿出现增漏文字和版式错误，程序首档侧栏又放不下全文。后两档受最低字号约束，可能生成同一份 SVG。旧流程再次尝试首档后耗尽检查次数，返回 `PPT_MASTER_OUTLINE_PAGES_PENDING`。同长度、同标点的脱敏样本在本机 7.3.0 执行器中复现了第 5 条正文向右越界 7.3% 的错误。
+
+#### 排版与重试
+
+- [组件排版](../../server/services/presentations/master/component-layout.js)的第二版布局按字体度量与导出估算中要求更宽的一项折行。超过两条正文的首页先试侧栏，再试通栏和双栏，最紧凑档优先通栏。标题、正文、页序和最低字号保持不变，所有构图都放不下时仍报告容量不足。
+- [逐页制作](../../server/services/presentations/master/outline-production.js)记录程序稿的模块越界结果，后续重排收紧可用行宽。自主制作只剩最后一次检查时直接使用紧凑档。AI 候选稿仍须核对原文，已通过页继续复用。
+- [旧检查点恢复](../../server/services/presentations/master/outline-page-recovery.js)仅适用于自主制作、第二版组件布局、尚无程序重排标记且状态为 `needs_attention` 的页面。已用次数和本轮上限必须同时达到原上限，历史中须有模块文字越界，最后一次失败须为 `PPT_MASTER_OUTLINE_LAYOUT_OVERFLOW`。普通容量不足、已尝试新重排或工作区已清理的任务没有这次额外机会。
+- 用户从逐页检查中发起一次程序重排，累计次数和任务步骤不清零，不增加模型调用。仍核对工作区身份、来源权限、清单和步骤上限。整稿矢量检查、导出、正文与讲稿回读、画面复核通过后才登记成品。
+
+#### 开发验证与限制
+
+[回归测试](../../tests/presentation-master-autonomous.test.js)覆盖 18 和 20 磅正文下限、三档排版、超容量拒绝、单页续作和旧检查点的一次性恢复。PPT 专项 212 项通过，独立执行器另跑 8 项通过。项目检查、改动文件 ESLint 和差异空白检查通过。
+
+本机分别用 PPT Master 6.10.0 和 7.3.0 验证首档排版与紧凑重排。每次用日志首页原文、其余七页合成内容导出八页原生 PPTX，核对 20 条正文、八页讲稿及 LibreOffice 渲染画面。独立测试使用临时容器，原有开发容器的健康探测异常与原任务的关联未确认。未使用生产模型或原任务完整材料复跑，未执行全仓 `npm test`，也未发布新制品。
