@@ -58,7 +58,9 @@ async function readSavedPages(user, id) {
     const found = await lookup(user, id);
     if (!found) throw pptError('历史文稿不存在或无权访问。', 'PPT_MASTER_NOT_FOUND', 404);
     const saved = found.row.result_json?.savedReviewPages;
-    const pages = Array.isArray(saved?.pages) ? saved.pages : [];
+    const rawPages = Array.isArray(saved?.pages) ? saved.pages : [];
+    // 仅返回包含 CAS storageRef 的已存快照，避免前端对缺少存储引用的旧任务页反复请求 404
+    const pages = rawPages.filter(item => Boolean(item?.file) && Boolean(item?.storageRef));
     return {
         taskId: id,
         legacyReadOnly: true,
@@ -66,8 +68,8 @@ async function readSavedPages(user, id) {
         pages: pages.map((item, idx) => ({
             page: Number(item.page) || idx + 1,
             title: String(item.title || `第 ${idx + 1} 页`),
-            file: String(item.file || '')
-        })).filter(item => Boolean(item.file)),
+            file: String(item.file)
+        })),
         message: pages.length ? '' : '未找到已保存的快照预览图片，请直接下载原 PPTX 文件查看。'
     };
 }
