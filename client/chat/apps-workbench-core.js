@@ -673,6 +673,7 @@ async function showPresentationsAppFromRegistry(options = {}, isCurrent = () => 
     await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentations-presenter.js');
     await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentations-persistence.js');
     await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentations.js');
+    await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentation-issues.js');
     await window.Pivot?.loadScriptOnce?.('/chat/apps-workbench-presentation-design.js');
     if (!isCurrent()) return;
     const loaded = window.Pivot?.moduleApi?.('apps.presentations');

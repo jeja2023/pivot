@@ -247,10 +247,11 @@
         startPresentationSync();
         startPresentationRealtime();
         collab()?.loadComments(id);
-        void window.Pivot?.moduleApi?.('apps.presentations.design')?.restoreDeckTask(state, { requestJson, activeContent, renderIssues, switchPanel, toast, recordHistory, renderEditor });
+        void designMod()?.restoreDeckTask(state, deckHelpers());
     }
+    const closeInline = () => editing?.closeInlineEdit?.({ commit: true, rerender: false });
     async function closeEditor() {
-        editing?.closeInlineEdit?.({ commit: true, rerender: false });
+        closeInline();
         const sequence = state.openSequence = (state.openSequence || 0) + 1;
         if (!await persistence.flush() || sequence !== state.openSequence) return false;
         freeLayout?.leave();
@@ -429,12 +430,9 @@
     async function openPresenterMode() { return presenter()?.openPresenterMode?.(state, { saveActive, syncRemoteSlide }); }
     function closePresenterMode() { return presenter()?.closePresenterMode?.(state); }
     function movePresenterSlide(delta) { return presenter()?.movePresenterSlide?.(delta, state, { syncRemoteSlide }); }
-    function renderIssues() {
-        window.Pivot?.moduleApi?.('apps.presentations.design')?.renderDesignIssues(state, {
-            saveActive, recordHistory, renderEditor, renderIssues, switchPanel, toast,
-            canEdit: canEditActivePresentation, activeContent, requestJson, requirePresentationAiModel
-        });
-    }
+    const designMod=()=>window.Pivot?.moduleApi?.('apps.presentations.design');
+    const deckHelpers=()=>({requestJson,activeContent,renderIssues,switchPanel,toast,recordHistory,renderEditor,saveActive,requirePresentationAiModel,canEdit:canEditActivePresentation});
+    function renderIssues(){designMod()?.renderDesignIssues(state,deckHelpers());}
     async function loadVersions() { return presenter()?.loadVersions?.(state, { formatTime }); }
     async function restoreVersion(version) { return presenter()?.restoreVersion?.(version, state, { saveActive, resetHistory, renderEditor, formatTime, toast }); }
     async function createMilestoneVersion() {
@@ -549,7 +547,7 @@
             toast(label, Number(data.validation.summary?.blocking || 0) > 0 ? 'warning' : 'success');
         } finally { setSaveState(state.dirty ? '待保存' : '已保存', state.dirty ? 'dirty' : 'saved'); if (checkIssuesBtn) { checkIssuesBtn.disabled = false; checkIssuesBtn.textContent = '立即体检'; } if (checkBtn) checkBtn.disabled = false; }
     }
-    async function runVisualReview() { return window.Pivot?.moduleApi?.('apps.presentations.design')?.runVisualReview(state, { requirePresentationAiModel, beginAiRequest, endAiRequest, saveActive, activeContent, requestJson, aiJsonOptions, switchPanel, renderIssues, toast, isAiAbort }); }
+    async function runVisualReview() { return designMod()?.runVisualReview(state, { ...deckHelpers(), beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort }); }
     async function applyTemplate(templateId) {
         if (!state.active?.id || !templateId || !canEditActivePresentation() || state.versionAction) return;
         const current = editorTarget();
@@ -642,7 +640,7 @@
             && (!checkRevision || state.editRevision === editRevision));
     }
     function suspendStandard() {
-        editing?.closeInlineEdit?.({ commit: true, rerender: false });
+        closeInline();
         delivery?.leave();
         presenter()?.closeDataChartModal?.();
         endDrag(); stopCollaboration();
@@ -706,7 +704,7 @@
                 return;
             }
             const slideButton = event.target.closest('[data-presentation-slide-id]');
-            if (slideButton) { editing?.closeInlineEdit?.({ commit: true, rerender: false }); state.selectedSlideId = slideButton.dataset.presentationSlideId; state.selectedElementId = ''; state.selectedElementIds = []; renderEditor(); collab()?.sendPresenceHeartbeat?.(); syncRemoteSlide().catch(() => { }); return; }
+            if (slideButton) { closeInline(); state.selectedSlideId = slideButton.dataset.presentationSlideId; state.selectedElementId = ''; state.selectedElementIds = []; renderEditor(); collab()?.sendPresenceHeartbeat?.(); syncRemoteSlide().catch(() => { }); return; }
             if (event.target.closest('.presentation-inline-text-editor')) return;
             const elementNode = event.target.closest('[data-presentation-element-id]'); if (elementNode) { byId('presentation-stage')?.focus({ preventScroll: true }); selectPresentationElement(elementNode.dataset.presentationElementId, { additive: event.shiftKey || event.ctrlKey || event.metaKey }); return; }
             const panel = event.target.closest('[data-presentation-panel]'); if (panel) { switchPanel(panel.dataset.presentationPanel); return; }
@@ -779,7 +777,8 @@
             if (event.target.closest('#presentation-ai-continue-btn')) { generation.continuePresentation().catch(error => toast(error.message, 'error')); return; } if (event.target.closest('#presentation-ai-layout-variants-btn')) { presenter()?.generateLayoutVariants?.(state, { renderEditor, toast }); return; }
             if (event.target.closest('#presentation-ai-validate-btn')) { generation.runAiContentValidation().catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-visual-review-btn')) { runVisualReview().catch(error => toast(error.message, 'error')); return; }
-            if (event.target.closest('#presentation-deck-review-btn') || event.target.closest('#presentation-deck-layout-btn') || event.target.closest('#presentation-production-review-btn')) { void window.Pivot?.moduleApi?.('apps.presentations.design')?.startDeckTask(state, { requestJson, activeContent, renderIssues, switchPanel, toast, recordHistory, renderEditor, saveActive, requirePresentationAiModel }, event.target.closest('#presentation-production-review-btn') ? 'production' : event.target.closest('#presentation-deck-layout-btn') ? 'layout' : 'visual'); return; }
+            const deckBtn = event.target.closest('#presentation-deck-review-btn,#presentation-deck-layout-btn,#presentation-production-review-btn');
+            if (deckBtn) { void designMod()?.startDeckTask(state, deckHelpers(), deckBtn.id.includes('production') ? 'production' : deckBtn.id.includes('layout') ? 'layout' : 'visual'); return; }
             if (event.target.closest('#presentation-ai-stop-btn')) { if (abortAiRequest()) toast('正在停止 AI 任务…', 'warning'); return; }
             if (creation?.handleClick(event)) return;
             if (event.target.closest('#presentation-data-chart-cancel-btn')) { presenter()?.closeDataChartModal?.(); return; }
