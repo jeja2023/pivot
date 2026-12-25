@@ -113,7 +113,7 @@ const RUNTIME_SETTING_DEFINITIONS = Object.freeze([
     {
         prop: 'modelAuxiliaryTimeoutMs', key: RUNTIME_SETTING_KEYS.modelAuxiliaryTimeoutMs, group: 'concurrency',
         label: '辅助模型等待时间', unit: 'ms', env: 'MODEL_AUXILIARY_TIMEOUT_MS', defaultValue: 120000, min: 1000, max: 600000, strictInteger: true,
-        hint: '仅限标题、意图判断、记忆抽取、动作审查、经验提取、向量生成和模型能力验证。不会中断正文生成或 PPT 精排。'
+        hint: '仅限标题、意图判断、记忆抽取、动作审查、经验提取、向量生成和模型能力验证。不会中断正文生成或 PPT 页面填槽。'
     },
     {
         key: RUNTIME_SETTING_KEYS.agentMaxConcurrentRuns,

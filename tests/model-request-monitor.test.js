@@ -171,7 +171,7 @@ test('停止端点排队中的智能体请求，不会向模型发包，也不�
         const pending = callModelJson(f.model, messages, { user: f.owner, signal: parent.signal, monitorSource: 'ppt_page', taskId: 'tooltask_example', page: 7 });
         const rejected = assert.rejects(pending, { code: 'MODEL_ADMIN_STOPPED' });
         await waitUntil(() => snapshot()[0]?.stage === 'endpoint');
-        assert.equal(snapshot()[0].purpose, 'PPT 精排');
+        assert.equal(snapshot()[0].purpose, 'PPT 页面填槽');
         assert.equal(snapshot()[0].queueClass, 'background');
         assert.equal(aiSemaphore.getStatus().active, 0);
         assert.equal((await f.request(snapshot()[0].id)).status, 200);

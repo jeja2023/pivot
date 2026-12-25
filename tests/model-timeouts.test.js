@@ -116,7 +116,7 @@ test('调整辅助时限不影响智能体推理。模型节点仅继承显式�
     await callModelJson(model, messages, { user, timeoutMs: 1 });
     assert.equal(send.mock.calls[0].arguments[2].timeout, 0);
     const run = { tool_timeout_ms: 120000 };
-    for (const tool of ['agent.llm', 'agent.delegate', 'agent.content_review', 'presentation.master', 'presentation.review', 'agent.image_generate', 'agent.text_to_speech']) {
+    for (const tool of ['agent.llm', 'agent.delegate', 'agent.content_review', 'presentation.review', 'agent.image_generate', 'agent.text_to_speech']) {
         assert.equal(normalizeDagNodePolicy({ tool, timeoutMs: 0 }, run, 120000).timeoutMs, Infinity);
         assert.equal(normalizeDagNodePolicy({ tool, timeoutMs: 45000 }, run, 120000).timeoutMs, 45000);
         assert.equal(toolExecutionTimeoutMs(tool, { ...run, metadata: { explicitToolTimeout: true } }, 120000), 120000);

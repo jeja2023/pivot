@@ -121,7 +121,7 @@ test('检索模型服务统一从模型配置页进入，知识库仅展示状�
     const applicationServices = read('client/chat/application-services-settings.js');
     assert.match(applicationServices, /data-retrieval-model-test="ocr"/);
     assert.match(applicationServices, /settings\.speech/);
-    assert.match(applicationServices, /settings\.pptMaster/);
+    assert.doesNotMatch(applicationServices, /settings\.pptMaster/);
     assert.match(read('client/chat/partials/settings/application-services.html'), /id="tab-content-app-services"/);
     assert.match(read('client/chat/partials/settings/shell-start.html'), /id="tab-app-services"/);
     assert.equal((read('client/chat/app/main.js').match(/\['ops', 'models', 'app-services'/g) || []).length, 2);

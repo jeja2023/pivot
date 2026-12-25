@@ -131,7 +131,7 @@ test('模型推理无倒计时设置，管理员仅维护辅助时限和 PPT 并
     assert.equal(await save.isDisabled(), true);
     await timeout.fill('180');
     await page.setViewportSize({ width: 390, height: 844 });
-    const concurrency = page.getByLabel('PPT 精排并发数', { exact: true });
+    const concurrency = page.getByLabel('PPT 蓝图并发数', { exact: true });
     assert.equal(await concurrency.inputValue(), '1');
     await concurrency.fill('2');
     await save.click();
