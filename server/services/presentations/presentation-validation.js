@@ -1,10 +1,126 @@
 'use strict';
 
+const crypto = require('node:crypto');
+const { canonicalJson } = require('../canonical-json');
 const { normalizePresentation } = require('./presentation-schema');
 const { createSyncTextMetrics } = require('./presentation-text-metrics');
 const { analyzePresentationSemantics } = require('./presentation-semantics');
 const { hasSensitiveContent } = require('../long-term-memory/memory-utils');
 const { contrast: contrastRatio, textBackground } = require('../../../client/chat/presentation-colors');
+
+// 真正缺失素材、渲染损坏或涉密风险的检查项不允许人工核验忽略；其余版式、测量、
+// 可读性、提示及视觉复核误报项允许用户在人工核验无误后标记处理（绑定目标内容摘要，
+// 目标对象修改后自动失效并重新提示）。
+const NON_DISMISSABLE_ISSUE_CODES = new Set([
+    'IMAGE_MISSING',
+    'MEDIA_MISSING',
+    'ATTACHMENT_MISSING',
+    'DIAGRAM_INVALID',
+    'RENDER_FAILED',
+    'RENDER_DIMENSION_MISMATCH',
+    'RENDER_OUTPUT_INVALID',
+    'PRODUCTION_ASSET_MISSING',
+    'PRODUCTION_NATIVE_EXPORT_FAILED',
+    'PRODUCTION_VISUAL_PENDING',
+    'PRODUCTION_OFFICE_PENDING',
+    'SENSITIVE_CONTENT',
+    'SENSITIVE_NOTES'
+]);
+
+function makeIssueKey(issue = {}) {
+    return `${String(issue.code || '')}::${String(issue.slideId || '')}::${String(issue.elementId || '')}`;
+}
+
+function isIssueDismissable(issue = {}) {
+    const code = String(issue.code || '');
+    return Boolean(code) && !NON_DISMISSABLE_ISSUE_CODES.has(code);
+}
+
+function elementFingerprint(element = {}) {
+    return {
+        id: element.id,
+        type: element.type,
+        x: element.x,
+        y: element.y,
+        width: element.width,
+        height: element.height,
+        rotation: element.rotation,
+        visible: element.visible,
+        locked: element.locked,
+        content: element.content,
+        style: element.style,
+        items: element.items,
+        columns: element.columns,
+        rows: element.rows,
+        title: element.title,
+        data: element.data,
+        options: element.options,
+        transition: element.transition,
+        animation: element.animation,
+        sourceRefs: element.sourceRefs,
+        assetRef: element.assetRef
+    };
+}
+
+function issueTargetDigest(presentation, issue = {}) {
+    const slide = issue.slideId ? presentation.slides.find(item => item.id === issue.slideId) : null;
+    let payload;
+    if (slide && issue.elementId) {
+        const targetIds = String(issue.elementId).split(',').map(id => id.trim()).filter(Boolean);
+        const targets = slide.elements.filter(element => targetIds.includes(element.id)).map(elementFingerprint);
+        payload = { slideId: slide.id, background: slide.background, elements: targets };
+    } else if (slide) {
+        payload = {
+            slideId: slide.id,
+            background: slide.background,
+            transition: slide.transition,
+            sourceRefs: slide.sourceRefs,
+            elements: slide.elements.map(elementFingerprint)
+        };
+    } else {
+        payload = { title: presentation.title, aspectRatio: presentation.aspectRatio, slides: presentation.slides.length };
+    }
+    return crypto.createHash('sha256').update(canonicalJson(payload)).digest('hex').slice(0, 16);
+}
+
+function applyIssueAcknowledgements(presentationInput, rawIssues = []) {
+    const presentation = normalizePresentation(presentationInput);
+    const acks = new Map((presentation.metadata?.issueAcknowledgements || []).map(item => [item.key, item]));
+    const active = [];
+    const acknowledged = [];
+    for (const issue of rawIssues) {
+        const key = makeIssueKey(issue);
+        const targetDigest = issue.targetDigest || issueTargetDigest(presentation, issue);
+        const dismissable = isIssueDismissable(issue);
+        const enriched = { ...issue, key, targetDigest, dismissable };
+        const ack = dismissable ? acks.get(key) : null;
+        if (ack && ack.targetDigest === targetDigest) {
+            acknowledged.push({
+                ...enriched,
+                acknowledgement: {
+                    reason: ack.reason || '人工核验无误',
+                    verifiedAt: ack.verifiedAt || '',
+                    verifiedBy: ack.verifiedBy || '',
+                    targetDigest: ack.targetDigest
+                }
+            });
+        } else {
+            active.push(enriched);
+        }
+    }
+    const blocking = active.filter(issue => issue.level === 'blocking').length;
+    const warnings = active.filter(issue => issue.level === 'warning').length;
+    const info = active.length - blocking - warnings;
+    return {
+        issues: active,
+        acknowledgedIssues: acknowledged,
+        blocking,
+        warnings,
+        info,
+        acknowledged: acknowledged.length,
+        status: blocking ? 'blocked' : warnings ? 'warning' : 'passed'
+    };
+}
 
 // 记忆治理规则覆盖常见凭据与证件格式；演示场景再补充中文字段标签，
 // 避免“密码：***”这类面向展示的文本因 Unicode 单词边界而漏报。
@@ -149,14 +265,21 @@ function runPresentationValidation(input, options = {}) {
     });
     const semantics = analyzePresentationSemantics(presentation);
     issues.push(...semantics.issues);
-    const blocking = issues.filter(issue => issue.level === 'blocking').length;
-    const warnings = issues.filter(issue => issue.level === 'warning').length;
+    const filtered = applyIssueAcknowledgements(presentation, issues);
     return {
-        status: blocking ? 'blocked' : warnings ? 'warning' : 'passed',
-        summary: { slides: presentation.slides.length, blocking, warnings, info: issues.length - blocking - warnings },
-        issues,
+        status: filtered.status,
+        summary: { slides: presentation.slides.length, blocking: filtered.blocking, warnings: filtered.warnings, info: filtered.info, acknowledged: filtered.acknowledged },
+        issues: filtered.issues,
+        acknowledgedIssues: filtered.acknowledgedIssues,
         semantics
     };
 }
 
-module.exports = { runPresentationValidation };
+module.exports = {
+    NON_DISMISSABLE_ISSUE_CODES,
+    makeIssueKey,
+    isIssueDismissable,
+    issueTargetDigest,
+    applyIssueAcknowledgements,
+    runPresentationValidation
+};

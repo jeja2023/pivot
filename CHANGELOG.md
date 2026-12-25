@@ -1,3 +1,102 @@
+## [v0.10.14] - 2026-12-25
+
+### PPT 十套模板视觉与命名全面升级、历史主题彻底下线、封面误套用修复与退役迁移告警消除
+
+#### PPT 十套主题全面升级、视觉差异化与名称统一
+
+- **色彩与材质体系重构**（[themes/index.js](server/services/presentations/themes/index.js)、[presentation-editorial-templates.js](server/services/presentations/presentation-editorial-templates.js)）：告别多套主题近似纯白浅底，构建冷雾蓝灰、典藏暖宣、鼠尾草绿、石板灰、全深极夜、暖石印刷纸、报刊象牙米、雾翠淡玉、暖杏拿铁与皇家夜蓝等 10 套独立视觉世界（含「极夜科技」「星蓝路演」2 套全深主题），全部通过 WCAG 正文/主色/深色封面对比度 `>= 4.5:1` 校验。
+- **内容页与卡片版式深度分化**（[smart-layouts/hero.js](server/services/presentations/smart-layouts/hero.js)、[smart-layouts/grid.js](server/services/presentations/smart-layouts/grid.js)、[smart-layouts/cards.js](server/services/presentations/smart-layouts/cards.js)、[smart-layouts/data.js](server/services/presentations/smart-layouts/data.js)、[smart-layouts/diagrams.js](server/services/presentations/smart-layouts/diagrams.js)、[presentation-editorial-layout.js](server/services/presentations/presentation-editorial-layout.js)）：
+  - 全部 7 套 Smart Layout 主题补齐各自独立的深色章节页、深色引用舞台（`quote` 迁至 `master_hero`）、双卡深色总结页、统一标题与页码页脚，并为 `title-content` 增加专属卡片底板与栏头结构（不再裸排文字）；
+  - 为 `three-card` 与 `title-content` 增加各主题独有的反色栏头、索引标签、圆形/芯片徽章与竖轨装饰；
+  - 移除「瑞士红黑」封面左下角黑色实心方块（`cover_sw_sq`），改为克制的瑞士对齐细线与短白标尺。
+- **统一优化 10 套模板名称**（同步更新 [themes/index.js](server/services/presentations/themes/index.js)、[presentation-editorial-templates.js](server/services/presentations/presentation-editorial-templates.js)、[presentation-design-templates.js](server/services/presentations/presentation-design-templates.js)、[render-presentation.js](client/chat/render-presentation.js) 及相关提示/测试）：统一为 4 字中文并消除 `高管简报`/`咨询式简报` 不一致：`曜石决策`、`政务蓝金`、`青屿研习`、`石板智库`、`极夜科技`、`瑞士红黑`、`油青研报`、`森翠永续`、`陶金叙事`、`星蓝路演`。
+
+#### 修复 PPT 应用封面判别、深浅节奏与每页误套用封面装饰
+
+- **修复多行副标题封面退化与结构化选版**（[presentation-outline-layout.js](server/services/presentations/presentation-outline-layout.js)）：首页允许 0–3 行简要定位/汇报信息均编译为深色 `cover`（并同步加高封面副标题槽位）；无显式 `layoutHint` 的多要点内容页按语义与数量自动映射到 `comparison`/`two-column`/`three-card`/`grid-cards`。
+- **全链路打通 `emphasis: 'dark' | 'tint' | 'light'` 节奏**（[presentation-schema.js](server/services/presentations/presentation-schema.js)、[presentation-ai.js](server/services/presentations/presentation-ai.js)、[outline-plans.js](server/services/presentations/outline/outline-plans.js)、[presentation-template-reflow.js](server/services/presentations/presentation-template-reflow.js)、[apps-workbench-presentations-templates.js](client/chat/apps-workbench-presentations-templates.js)）：多页大纲自动分配中段深色锚点页与柔色节奏页；`applySlideEmphasis()` 自动切换底色、卡片浮层并保障图表/表格/图示与文本对比度 `>= 4.5:1`。
+- **修复套用任意模板后每页出现封面装饰**（[presentation-editorial-templates.js](server/services/presentations/presentation-editorial-templates.js)、[presentation-template-reflow.js](server/services/presentations/presentation-template-reflow.js)、[apps-workbench-presentations-templates.js](client/chat/apps-workbench-presentations-templates.js)、[presentation-ai.js](server/services/presentations/presentation-ai.js)）：
+  - 修正 Smart Layout 主题将 `section`/`quote`/`summary`/`closing-cta` 误标为 `category: '封面'` 的问题；
+  - 前端新建/切换版式时按 `layoutKind` 同步更新 `slide.type` 且不再回退至封面；
+  - `layoutForSlide()` 优先匹配非封面版式，并对历史已污染为 `type: 'cover'`/`layoutId: 'design-cover'` 但含正文/双栏/卡片/图表的内容页自动自愈还原为正文或双栏版式；
+  - `apps-workbench-presentations.js` 确认弹窗文案更新为「重新套用当前模板」。
+
+#### 彻底物理删除旧历史模板（`business-blue` / `forest-green`）
+
+- **移除旧模板定义与「历史主题」UI**（[presentation-templates.js](server/services/presentations/presentation-templates.js)、[presentation-design-templates.js](server/services/presentations/presentation-design-templates.js)、[presentation-template-catalog.js](server/services/presentations/presentation-template-catalog.js)、[apps-workbench-presentation-catalog.js](client/chat/apps-workbench-presentation-catalog.js)）：物理删除旧版布局生成代码，仅保留 `LEGACY_TEMPLATE_ID_MAP`（`business-blue` → `executive-clean`，`forest-green` → `emerald-esg`）兼容存量文稿读取；移除模板库「历史主题」页签/筛选项，统一关闭按钮为 `btn-danger-outline workspace-modal-close`；默认兜底模板统一切换至 `executive-clean`。
+
+#### 修复三维建模退役迁移每次重启循环告警
+
+- **消除建表与退役迁移 `checkPg()` 冲突**（[modeling-3d-retirement.js](server/db/migrations/modeling-3d-retirement.js)、[modeling-3d-projects.js](server/db/migrations/modeling-3d-projects.js)、[modeling-3d-patches.js](server/db/migrations/modeling-3d-patches.js)、[modeling-3d-resources.js](server/db/migrations/modeling-3d-resources.js)、[modeling-3d-jobs-stage.js](server/db/migrations/modeling-3d-jobs-stage.js)）：新增共享辅助函数 `isModeling3dRetired(client)`，退役迁移记录完成后 4 条历史迁移直接放行，彻底消除每次启动循环重建再删除并输出 `WARN: 迁移记录与实际结构不一致` 的问题。
+
+#### 验证结果
+
+- `npx eslint`、`node scripts/check_syntax.js`（3,141 个 JS 文件）与 `node scripts/check_chat_assets.js`：全部通过；
+- `npm run verify:presentation:office`：**312/312 组合通过（12/12 演示文稿，0 问题）**；
+- 自动化测试通过：`presentation-phase4-expansion.test.js`、`presentation-phase2-visual.test.js`、`presentation-template-catalog.test.js`、`presentation-editorial-refinement.test.js`、`presentation-design-upgrade.test.js`、`presentation-workbench.test.js`、`presentation-task-tools.test.js`、`presentation-outline-production.test.js`、`chat-presentation.test.js`（95/95），以及 `modeling-3d-retirement.test.js`、`common-recovery-migration-coverage.test.js`（4/4）；
+- **未检查范围**：未在浏览器中执行 Playwright E2E，也未在桌面 PowerPoint 客户端中人工打开导出的 PPTX 逐页复核。
+
+## [v0.10.13] - 2026-12-25
+
+### 对话生成 Word/PDF 全面对齐公文写作标准与大模型回复左对齐修复
+
+将对话中直出的 Word、PDF 文档（在线预览与下载成品）统一对齐项目公文写作标准（`screenshot-20261104`），并修复对话界面大模型回复左侧与输入框左侧不对齐的样式偏差。
+
+#### 对话生成 Word / PDF 按公文标准执行
+
+- **服务端渲染与导出切换为公文标准**（[chat-office-renditions.js](server/services/chat-office-renditions.js)、[chat-official-writing.js](server/services/chat-official-writing.js)、[chat-office-intent.js](server/services/chat-office-intent.js)）：对话直出 `docx` / `pdf` 的 `doc_type` 由 `report` 改为 `official_document`，显式指定 `layout: 'plain'` 与 `security_level: 'public'`（避免默认 `internal` 在页眉误印“内部”）；同步为 `official_writing.create` 导出的普通版式 DOCX 补充 `security_level: 'public'`；在生成提示中引导模型使用规范中文层级标题并避免 Emoji 或冷僻符号；IR 校验失败时返回具体错误明细；`xlsx` 仍保持 `table`。
+- **渲染器边界修复与版本升级**（[official-pdf.js](server/services/document-rendering/official-pdf.js)、[docx-renderer.js](server/services/document-rendering/docx-renderer.js)、[pdf-renderer.js](server/services/document-rendering/pdf-renderer.js)）：PDF 折行前将 `\t` 规范化为双空格（避免方正仿宋与 Times New Roman 缺失 `U+0009` 字形报错 422），表格改为直接逐行绘制已折行内容并将表头居中对齐；DOCX 严格公文段落内 `\n` 拆分为 `<w:br/>` 显式换行；渲染器版本升级为 `docx-2.0.3` / `pdf-2.0.2`，防止命中旧版 `report` 渲染缓存。
+- **前端对话预览对齐公文标准并隔离聊天样式**（[theme.css](client/common/styles/theme.css)、[scripts.html](client/chat/partials/scripts.html)、[office-viewer.js](client/chat/office-viewer.js)、[office-viewer.css](client/chat/styles/base/office-viewer.css)、[render-office.js](client/chat/render-office.js)）：
+  - 在 `theme.css` 新增 `--doc-paper-bg` / `--doc-paper-ink`，浅/深色主题均保持白纸黑字打印效果；
+  - 复用 `official-writing-format.js` 的 `arrangeTitle` 与 `normalizeHeading`，标题后空 1 行，PDF 页码改为 `— 1 —`，公文表格独立使用 `.chat-office-doc-table` 类；
+  - 桌面宽屏（`>= 900px`）按 1:1 A4 纸张（`210mm` 宽、`37mm 27mm 35mm 27mm` 页边距，PDF 底边 `30mm` 并留 `5mm` 防页码重叠）、二号（`22pt`）方正小标宋标题、三号（`16pt`）方正黑体一级/表头、方正楷体二级、方正仿宋正文与三四级标题/列表/表体（西文数字优先 `Times New Roman`）、固定 `28pt` 行距、首行缩进 `2em`、四号（`14pt`）宋体页码渲染，并隔离 `markdown.css` / `.table-container` 的圆角边框、灰底与列表 `::marker` 加粗穿透；移动端（`<= 720px`）保留相同字体族与字号/行距比例并自适应不溢出。
+
+#### 对话界面大模型回复左对齐修复
+
+- **消除回复容器多余水平内边距与透明边框**（[chat-ux-enhancements.css](client/chat/styles/base/chat-ux-enhancements.css)）：桌面端 `.message.assistant .message-content` 由 `padding: 6px var(--chat-reply-text-padding, 16px) 4px; border: 1px solid transparent;` 改为 `padding: 6px 0 4px; border: 0;`，移动端（`<= 720px`）改为 `padding: 4px 0 2px;`，使模型思考折叠条、正文、代码块与表格左侧与输入框左侧精确对齐（保持输入框内部 `textarea` 的文字内边距不变）。
+
+#### 验证结果
+
+- `npm run build:chat-css`：通过（已重建 `client/chat/chat.shell.css` 等 6 个样式包）；
+- `npm run check:text`、`node scripts/check_chat_assets.js`、`node scripts/check_syntax.js`（3,141 个 JS 文件）与 `npx eslint`（本次修改的 11 个 JS 文件）：全部通过；
+- 测试通过：`official-writing-format.test.js`、`chat-office.test.js`、`chat-application-tools.test.js`（16/16）、`code-preview-browser.test.js`（28/28），并经 Playwright 桌面/移动端截图复核公文预览排版与样式隔离；
+- **未检查范围**：未执行全量 `npm test` / `npm run verify`，未在真实页面复核大模型回复左对齐截图及桌面端 Word/WPS 人工分页核对。
+
+## [v0.10.12] - 2026-12-25
+
+### PPT 对话预览对齐修复、画布就地文字编辑、检查项人工核验与历史只读查看器优化
+
+围绕对话内 PPT 预览、PPT 制作工作台编辑体验、质量检查误报闭环与历史只读查看器，完成四项体验与功能修复。
+
+#### 对话 PPT 预览区模板选择器对齐修复
+
+- **修复水平居中偏移**（[presentation-viewer.css](client/chat/styles/base/presentation-viewer.css)）：`.chat-ppt-template-select` 继承了全局 `.form-input` 的 `margin-bottom: 15px` 和 `width: 100%`，导致「模板」标签相对下拉框视觉偏下。现显式补充 `width: auto` 与 `margin: 0`，使标签与下拉框在同一水平线上对齐。
+
+#### PPT 制作画布就地编辑与右侧检查器布局优化
+
+- **修复选中文字缩字并支持画布内直接编辑**（[presentation-editing.css](client/chat/styles/workspaces/apps/presentation-editing.css)、[apps-workbench-presentation-studio.js](client/chat/apps-workbench-presentation-studio.js)、[apps-workbench-presentation-editing.js](client/chat/apps-workbench-presentation-editing.js)、[apps-workbench-presentations.js](client/chat/apps-workbench-presentations.js)）：
+  - 将 `.presentation-canvas-element.is-selected::after` 选中指示点移至元素框内（`right: 2px; bottom: 2px; width: 6px; height: 6px`），并在 `fitStageText` 中跳过正在编辑节点、结合 `Range` 测量真实内容高度，消除因伪元素撑大 `scrollHeight` 误触发字号缩小的问题；
+  - 支持双击任意未锁定文本框或单击已选中的未锁定文本框（未拖拽）直接覆盖原位就地编辑（沿用原始渲染字号、字体、字重、颜色、行高与内边距），兼容中文输入法，实时同步右侧属性面板输入框，按 `Ctrl/Cmd+Enter`、`Escape` 或失焦提交保存。
+- **优化「页面对象」下拉框布局**（[apps.html](client/chat/partials/workspaces/apps.html)、[presentation-editing.css](client/chat/styles/workspaces/apps/presentation-editing.css)、[apps-workbench-presentation-editing.js](client/chat/apps-workbench-presentation-editing.js)）：改为与检查器卡片风格一致的上下紧凑排布，重置全局 `.form-input` 的 `height: 54px` / `margin-bottom: 15px` / 大字号为 `height: 32px` / `margin: 0` / `0.76rem`，补齐深色模式配色，并将选项文案截断至 14 字（完整内容保留在 `title` 悬停提示中）。
+
+#### 质量检查支持人工核验无误处理与恢复
+
+- **后端目标摘要绑定与门禁保护**（[presentation-schema.js](server/services/presentations/presentation-schema.js)、[presentation-validation.js](server/services/presentations/presentation-validation.js)、[presentation-render-quality.js](server/services/presentations/presentation-render-quality.js)、[presentation-production-review.js](server/services/presentations/presentation-production-review.js)、[presentation-quality-tasks.js](server/services/presentations/presentation-quality-tasks.js)）：`metadata` 支持可选 `issueAcknowledgements`（无数据库表变更，空列表时不写入以兼容既有摘要）。各检查链路为问题补充 `key`、`targetDigest` 与 `dismissable`；已核验且目标未变更的可忽略问题移入 `acknowledgedIssues` 并从阻断/建议计数中扣除，**目标元素修改后自动失效并重新提示**；素材缺失、渲染损坏、导出核验失败、涉密信息及显式要求的视觉/Office 核验门禁不允许忽略。
+- **前端检查面板与报告弹窗闭环**（[apps-workbench-presentation-design.js](client/chat/apps-workbench-presentation-design.js)、[presentation-controls.css](client/chat/styles/workspaces/apps/presentation-controls.css)）：问题卡片新增级别徽标、页码标签、对象预览、「定位」与「人工核验无误」（支持填写说明、保存失败自动回滚）；已核验项收纳于可折叠「已人工核验无误」分组并支持「恢复检查」；整稿交付检查报告弹窗同步支持「已核验」筛选、标记无误与恢复检查，补齐深色模式样式。
+
+#### 历史演示文稿（只读）查看器重构
+
+- **鉴权快照加载与令牌下载**（[apps-workbench-presentation-legacy-viewer.js](client/chat/apps-workbench-presentation-legacy-viewer.js)）：修复直接赋值 `<img src>` 导致 401 裂图的问题，改为通过 `apiFetch` 拉取 PNG Blob 转为 `blob:` URL 并在关闭弹窗时 `abort` 与回收；单页快照缺失或失败时显示占位提示；「下载原 PPTX」改为标准 `download-token` + `download?token=` 流程。
+- **居中卡片网格与统一关闭按钮**（[presentation-controls.css](client/chat/styles/workspaces/apps/presentation-controls.css)）：重构为居中圆角弹窗（`min(1060px, calc(100vw - 40px))`），含只读徽标、提示栏、Hero 信息卡（状态/页数/任务编号/下载与归档）、`16:9` 响应式卡片网格与大图预览灯箱（支持上一页/下一页/方向键/`Esc`）；主弹窗与灯箱关闭按钮均统一使用全局红字红框样式 `btn-danger-outline workspace-modal-close`。
+
+#### 验证结果
+
+- `npm run build:chat-css`：通过（已重建 `client/chat/chat.shell.css` 与 `client/chat/chat.workspace.apps.css` 等产物）；
+- `node scripts/check_syntax.js`（3,141 个 JS 文件）与 `node scripts/check_chat_assets.js`（35 个模板片段，99 个样式导入）：通过；
+- `npx eslint`（全部改动与新增 JS 文件）：0 错误、0 警告；
+- 单元/浏览器/集成测试通过：`chat-presentation.test.js`（4/4，含模板标签与下拉框垂直居中对齐断言）、`presentation-production-review.test.js`（5/5，含摘要绑定/修改失效/硬性缺失不可忽略用例）、`presentation-design-client.test.js`（6/6，含人工核验/失败回滚/恢复检查用例）、`presentation-workbench-integration.test.js`（5/5）、新增 `presentation-editor-ux.test.js`（2/2，覆盖选中不缩字、就地编辑、对象下拉框布局、历史只读查看器网格/鉴权预览/灯箱/令牌下载）。
+- **未检查范围**：未运行全量测试套件、`npm run typecheck` 及真实浏览器完整 PPT 工作台 E2E 规格。
+
 ## [v0.10.11] - 2026-12-25
 
 ### 恢复对话离线沙箱六种静态三维模型导出与 Chrome 94 兼容门禁

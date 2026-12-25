@@ -10,7 +10,7 @@ function percentile(samples, value) {
 }
 
 function buildPresentation(slides = 20) {
-    const presentation = defaultPresentation({ title: 'PPT 性能基线', template: getBuiltInTemplate('business-blue') });
+    const presentation = defaultPresentation({ title: 'PPT 性能基线', template: getBuiltInTemplate('executive-clean') });
     const seed = JSON.parse(JSON.stringify(presentation.slides[0]));
     presentation.slides = Array.from({ length: slides }, (_, index) => ({ ...JSON.parse(JSON.stringify(seed)), id: 'benchmark_slide_' + index, index, elements: JSON.parse(JSON.stringify(seed.elements)).map((element, elementIndex) => ({ ...element, id: element.id + '_' + index + '_' + elementIndex, ...(element.content ? { content: { ...element.content, text: (element.content.text || '') + ' ' + index } } : {}) })) }));
     return presentation;

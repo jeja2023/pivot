@@ -3,6 +3,7 @@
 const crypto = require('node:crypto');
 const { normalizePresentation, computePresentationDigest, collectPresentationAssetRefs } = require('./presentation-schema');
 const { runRenderedPresentationQuality } = require('./presentation-render-quality');
+const { applyIssueAcknowledgements } = require('./presentation-validation');
 const { renderPresentation, PRESENTATION_RENDERER_VERSION } = require('./presentation-renderer');
 const { verifyPptxExport } = require('./presentation-export-verification');
 
@@ -24,7 +25,7 @@ async function reviewPresentationProduction(input, options = {}, deps = {}) {
     const render = deps.render || renderPresentation;
     const structural = await (deps.renderQuality || runRenderedPresentationQuality)(presentation, options);
     await options.onProgress?.({ completed: presentation.slides.length, total: presentation.slides.length, phase: 'package', message: '正在回读最终PPTX与嵌入数据' });
-    const issues = structural.issues.map(issue => ({ ...issue, domain: 'content_layout' }));
+    const issues = [...(structural.issues || []), ...(structural.acknowledgedIssues || [])].map(issue => ({ ...issue, domain: 'content_layout' }));
     const refs = collectPresentationAssetRefs(presentation), assets = [];
     for (const ref of refs) {
         options.signal?.throwIfAborted();
@@ -62,12 +63,12 @@ async function reviewPresentationProduction(input, options = {}, deps = {}) {
     const officeCurrent = office.contentDigest === digest && office.outputDigest === outputDigest && ['passed', 'warning'].includes(office.status);
     if (profile.requireOfficeReview && !officeCurrent) issues.push({ level: 'blocking', code: 'PRODUCTION_OFFICE_PENDING', slideId: null, elementId: null, domain: 'office', message: '制作要求中的最终Office渲染核验尚未完成。', suggestion: '在支持的Office环境核验当前文件，保留文件摘要及检查证据。' });
     options.signal?.throwIfAborted();
-    const blocking = issues.filter(issue => issue.level === 'blocking').length, warnings = issues.filter(issue => issue.level === 'warning').length;
+    const filtered = applyIssueAcknowledgements(presentation, issues);
     return { checkerVersion: CHECKER_VERSION, rendererVersion: PRESENTATION_RENDERER_VERSION, contentDigest: digest, checkedAt: new Date().toISOString(),
-        status: blocking ? 'blocked' : warnings ? 'warning' : 'passed', outputDigest,
-        summary: { slides: presentation.slides.length, blocking, warnings, claims: structural.semantics?.summary?.claims || 0, assets: assets.length, minimumBodyFontPt: minimum },
+        status: filtered.status, outputDigest,
+        summary: { slides: presentation.slides.length, blocking: filtered.blocking, warnings: filtered.warnings, info: filtered.info, acknowledged: filtered.acknowledged, claims: structural.semantics?.summary?.claims || 0, assets: assets.length, minimumBodyFontPt: minimum },
         checks: { layout: { status: structural.status, textMeasurement: structural.textMeasurement }, evidence: structural.semantics, assets, native, visual, office },
-        issues, scope: '结构、真实字体容量、证据片段/计算、素材和最终文件原生对象；视觉与Office核验分别列出实际完成状态。' };
+        issues: filtered.issues, acknowledgedIssues: filtered.acknowledgedIssues, scope: '结构、真实字体容量、证据片段/计算、素材和最终文件原生对象；视觉与Office核验分别列出实际完成状态。' };
 }
 
 module.exports = { currentVisualStatus, reviewPresentationProduction };

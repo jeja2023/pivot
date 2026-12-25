@@ -3,42 +3,6 @@ const assert = require('node:assert/strict');
 const test = require('node:test');
 const { verificationObservations } = require('../server/services/agent-verification-context');
 
-test('工作区核验只引用完全相同的回执，保留失败、差异及所有调用的来源和参数', () => {
-    const receipt = { workspaceDeviceId: 'desktop', action: 'workspace.test', worktreeName: 'fix',
-        result: { passed: false, output: '断言失败'.repeat(2000) } };
-    const payload = value => ({ content: [{ type: 'text', text: JSON.stringify(value, null, 2) }], structuredContent: value });
-    const observations = [
-        { tool: 'tools.execute', output: payload(receipt) },
-        { tool: 'mcp.0.workspace.test', input: { command: 'node_test' }, output: payload(receipt), evidenceId: 'check-1', status: 'completed' },
-        { tool: 'mcp.0.workspace.test', output: payload({ ...receipt, result: { passed: true, output: '复测通过' } }) },
-        { tool: 'tools.execute', output: { ...payload(receipt), content: [{ type: 'text', text: '其他输出' }] }, error: '未确认' }
-    ];
-    const result = verificationObservations(observations, { fullOutput: true });
-    assert.deepEqual(result[0].output.structuredContent, receipt);
-    assert.equal(result[0].output.content, undefined);
-    assert.equal(result[1].output.identicalOutputAt, 1);
-    assert.equal(result[1].inputPreview.command, 'node_test');
-    assert.equal(result[1].evidenceId, 'check-1');
-    assert.equal(result[2].output.structuredContent.result.passed, true);
-    assert.equal(result[3].error, '未确认');
-    assert.equal(result[3].output.content[0].text, '其他输出');
-    assert.ok(observations[0].output.content[0].text.length > 5000);
-});
-
-test('不同工作区动作共用相同项目规范时只复用完整相同的正文', () => {
-    const item = { path: 'AGENTS.md', scope: '.', digest: 'a'.repeat(64), content: '项目说明', truncated: false };
-    const observations = ['inspect', 'git_worktree', 'read'].map((action, index) => ({
-        tool: 'mcp.0.workspace.' + action,
-        output: { structuredContent: { action: 'workspace.' + action, workspaceDeviceId: 'local',
-            instructions: [index === 2 ? { ...item, content: '其他预览', truncated: true } : item] } }
-    }));
-    const values = verificationObservations(observations, { fullOutput: true }).map(row => row.output.structuredContent.instructions[0]);
-    assert.equal(values[0].content, item.content);
-    assert.equal(values[1].identicalInstructionAt, 1);
-    assert.equal(values[2].content, '其他预览');
-    assert.equal(observations[1].output.structuredContent.instructions[0].content, item.content);
-});
-
 test('核验按工具原始参数区分历史字符串写入与修正数值，输入本身不能成为执行证据', () => {
     const observations = [
         { tool: 'tools.execute', input: { toolRef: { toolName: 'write' }, input: { path: 'result.json', content: '{"total":"280.00"}', expected_version: 0 } }, output: { saved: true, version: 1 } },

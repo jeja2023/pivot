@@ -24,7 +24,7 @@ const officialLayout = require('./official-layout');
 const { deriveDeterministicTimestamp, repackDeterministic } = require('./docx-package');
 
 /** 渲染器语义版本：参与 rendition 去重键，改版式必须升版本，否则历史交付不可复现。 */
-const RENDERER_VERSION = 'docx-2.0.2';
+const RENDERER_VERSION = 'docx-2.0.3';
 
 /** DOCX 的 MIME 类型。 */
 const MIME_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -198,7 +198,17 @@ function buildParagraphBlock(block, profile) {
     if (profile.strict && !['attachment_label', 'attachment_title', 'attachment_note'].includes(role)) resolved.indentChars = 2;
     if (profile.strict && role === 'attachment_label') resolved.indentChars = 0;
     if (profile.strict && role === 'attachment_title') { resolved.indentChars = 0; resolved.align = 'center'; }
-    let runs = (block.runs || []).map(run => buildTextRun(run.text, resolved, run));
+    let runs = [];
+    for (const run of (block.runs || [])) {
+        if (profile.strict && typeof run.text === 'string' && run.text.includes('\n')) {
+            run.text.split('\n').forEach((part, index) => {
+                if (index) runs.push(new docx.TextRun({ break: 1 }));
+                if (part) runs.push(buildTextRun(part, resolved, { ...run, text: part }));
+            });
+        } else {
+            runs.push(buildTextRun(run.text, resolved, run));
+        }
+    }
     if (profile.strict && role === 'attachment_title') {
         runs = [];
         screenshot.arrangeTitle((block.runs || []).map(run => run.text || '').join('')).forEach((line, index) => {

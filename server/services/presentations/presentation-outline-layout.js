@@ -27,29 +27,63 @@ function templateCapabilities(definition) {
         charts: layouts.some(layout => layout.chart), layouts: layouts.map(({ id, kind, capacity }) => ({ id, kind, capacity })) };
 }
 
-function pageLayout(page, index, templateId = '') {
-    const { points } = page;
+const STRUCTURED_HINTS = new Set([
+    'two-column', 'three-card', 'grid-cards', 'numbered-list', 'icon-pillars',
+    'matrix-2x2', 'pyramid-layers', 'funnel-cycle', 'executive-summary',
+    'comparison', 'risk-actions', 'timeline', 'process', 'roadmap', 'agenda'
+]);
+const HERO_KINDS = new Set(['cover', 'section', 'summary', 'closing-cta']);
+
+function charLen(value) {
+    return Array.from(String(value || '').trim()).length;
+}
+
+function pageLayout(page, index, templateId = '', totalPages = 0) {
+    const points = Array.isArray(page.points) ? page.points : [];
     if (page.chart) return 'chart';
     const hint = String(page.layoutHint || '').replace(/^design-/, '');
-    const intent = [page.title, page.purpose, hint].join(' ');
+    const subject = [page.title, page.purpose].join(' ');
+    const intent = [subject, hint].join(' ');
+    const totalChars = points.reduce((sum, item) => sum + charLen(item), 0);
     if (!points.length) return index ? 'section' : 'cover';
-    if ((!index || hint === 'cover') && points.length <= 1 && points[0].length < 75 && !metricParts(points[0])) return 'cover';
+    if ((!index || hint === 'cover') && points.length <= 3 && totalChars <= 240
+        && points.every(item => charLen(item) < 110 && !metricParts(item))) {
+        return 'cover';
+    }
+    if (index > 0 && hint === 'section' && points.length <= 2 && totalChars <= 160) return 'section';
+    if (index > 0 && points.length === 1 && totalChars <= 60
+        && /^(?:第[一二三四五六七八九十\d]+[部分章节篇]|Part\s*\d+|章节|专题)/iu.test(String(page.title || '').trim())) {
+        return 'section';
+    }
+    if (hint === 'closing-cta' && points.length <= 3 && totalChars <= 220) return 'closing-cta';
+    const isClosingPosition = totalPages >= 3 && index === totalPages - 1;
+    const isClosingHint = hint === 'summary'
+        || (isClosingPosition && !STRUCTURED_HINTS.has(hint) && !['chart', 'table', 'key-metrics'].includes(hint))
+        || (!hint && index > 0 && /总结|展望|下一步|行动计划|责任分工|落地安排|致谢/u.test(String(page.title || '')));
+    if (isClosingHint && points.length >= 1 && points.length <= 6 && totalChars <= 320) return 'summary';
     if (points.length >= 2) {
         const half = Math.ceil(points.length / 2);
         const left = points.slice(0, half).join(' '), right = points.slice(half).join(' ');
         if (/风险|隐患|问题/u.test(left) && /措施|应对|整改|对策/u.test(right)) return 'risk-actions';
         if (/现状|当前|目前/u.test(left) && /目标|期望|计划/u.test(right)) return 'comparison';
-        const subject = [page.title, page.purpose].join(' ');
         if (/时间[轴线]|里程碑|timeline/u.test(subject) || points.every(point => /^(?:\d{4}年|第[一二三四1234]季度|\d+月)/u.test(point))) return 'timeline';
         if (/流程|操作步骤|process/u.test(subject) || points.every(point => /^第[一二三四五六七八\d]+步/u.test(point))) return 'process';
         if (/路线图|roadmap/u.test(intent)) return 'roadmap';
         if (/目录|议程|agenda/u.test(intent)) return 'agenda';
-        if (['two-column', 'three-card', 'executive-summary'].includes(hint)) return hint;
+        if (STRUCTURED_HINTS.has(hint)) return hint;
         if (templateId === 'executive-clean' && points.length <= 4 && /结论|复盘|建议|决策|评估|方案/u.test(subject)) return 'executive-summary';
         if (templateId === 'learning-studio' && points.length >= 3 && points.length <= 4 && /步骤|方法|指南|操作|实操|技巧/u.test(subject)) return 'process';
     }
-    if (points.length <= 3 && points.every(point => metricParts(point))) return 'key-metrics';
-    if (hint === 'summary' && points.length <= 2) return 'summary';
+    if (points.length <= 4 && points.every(point => metricParts(point))) return 'key-metrics';
+    const genericHint = !hint || hint === 'content' || hint === 'title-content';
+    if (genericHint && points.length >= 2) {
+        if (points.length === 2 && totalChars <= 220) {
+            return /对比|比较|二选一|路径|路线|差异|优劣|正反/u.test(subject) ? 'comparison' : 'two-column';
+        }
+        if (points.length === 3 && totalChars <= 240) return 'three-card';
+        if (points.length === 4 && totalChars <= 280) return 'grid-cards';
+        if ((points.length === 5 || points.length === 6) && totalChars <= 320) return 'grid-cards';
+    }
     return 'title-content';
 }
 
@@ -67,11 +101,24 @@ function metricParts(point) {
     return match && { label: match[1], value: match[2] };
 }
 
+function emphasisForPage(plan, page, index, kind) {
+    if (['light', 'tint', 'dark'].includes(String(page.emphasis || ''))) return String(page.emphasis);
+    const total = Array.isArray(plan.pages) ? plan.pages.length : 0;
+    if (HERO_KINDS.has(kind) || page.chart || total < 5) return '';
+    if (index <= 0 || index >= total - 1) return '';
+    const mid = Math.floor(total / 2);
+    if (total >= 6 && index === mid) return 'dark';
+    if (index > 1 && index % 3 === 2 && index !== mid) return 'tint';
+    return '';
+}
+
 function pageInput(plan, page, index, kind) {
     const chart = page.chart;
     const refs = [...new Set([...(page.sourceRefs || []), ...(plan.evidence || []).filter(item => item.page === index + 1).map(item => item.sourceId),
         ...(chart ? [chart.sourceId] : [])])];
+    const emphasis = emphasisForPage(plan, page, index, kind);
     return { title: page.title, points: page.points, sourceRefs: refs, layout: kind, speakerNotes: outlineNotes(plan, page),
+        ...(emphasis ? { emphasis } : {}),
         intent: { purpose: String(page.purpose || '').trim().slice(0, 600), takeaway: '',
             stage: index === 0 ? 'opening' : index === plan.pages.length - 1 ? 'closing' : 'content',
             relation: 'none', bridgeToNext: '', durationSeconds: 0 },
@@ -98,12 +145,17 @@ function approvedParagraphs(slide) {
 
 async function compilePage(plan, index, template, { signal, variant } = {}) {
     const page = plan.pages[index];
-    const preferred = variant || pageLayout(page, index, template?.id);
-    const layouts = layoutSlots(template.definition);
+    const preferred = variant || pageLayout(page, index, template?.id, Array.isArray(plan.pages) ? plan.pages.length : 0);
+    const layouts = layoutSlots(template.definition || template);
     const choices = [preferred];
     if (!page.points.length && !page.chart && !variant) choices.push('cover', 'section');
     if (!page.chart && page.points.length && !variant) {
-        if (page.points.length >= 2) choices.push('two-column');
+        if (preferred === 'closing-cta') choices.push('summary');
+        if (['grid-cards', 'icon-pillars', 'matrix-2x2', 'numbered-list'].includes(preferred)) {
+            choices.push('two-column');
+        }
+        if (preferred === 'three-card' || preferred === 'comparison') choices.push('two-column');
+        if (page.points.length >= 2 && !['cover', 'section', 'summary'].includes(preferred)) choices.push('two-column');
         choices.push('title-content');
     }
     const compile = async (kind, input, allowSplit) => {

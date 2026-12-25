@@ -36,17 +36,16 @@ test('语义改写编译当前页并保持锁定对象，拒绝占位和多页�
     await assert.rejects(compileRewriteProposal(JSON.stringify({ slides: [{ elements: [] }] }), options), { code: 'PRESENTATION_REWRITE_EMPTY' });
 });
 
-test('设计模板和旧模板的可见表格可导出含中文换行的 PDF', async () => {
+test('多套内置模板的可见表格均可导出含中文换行的 PDF', async () => {
     const row = { title: '经营数据', layout: 'table', table: {
         columns: ['汇报口径', '数据说明'], rows: [['收入', '本季度\n120 万元'], ['成本', '80 万元']]
     } };
     const data = (await compileDesignPlan({ title: '经营数据', slides: [row] }, template)).presentation;
     const { PDFDocument } = require('pdf-lib');
-    for (const selected of [template, getBuiltInTemplate('business-blue')]) {
+    for (const selected of [template, getBuiltInTemplate('executive-clean')]) {
         const source = globalThis.structuredClone(data);
         source.template = { id: selected.id, version: selected.version, snapshotDigest: selected.snapshotDigest };
         source.theme = selected.theme;
-        if (selected.id === 'business-blue') source.slides[0].layoutId = 'title-content';
         const rendered = await renderPresentation(source, 'pdf');
         assert.equal(rendered.mimeType, 'application/pdf');
         assert.equal((await PDFDocument.load(rendered.buffer)).getPageCount(), 1);

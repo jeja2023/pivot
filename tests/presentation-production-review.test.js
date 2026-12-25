@@ -66,3 +66,57 @@ test('交付检查取消时不返回虚假的完成报告', async () => {
     const controller = new AbortController(); controller.abort();
     await assert.rejects(() => reviewPresentationProduction(sample(), { signal: controller.signal }), /abort/i);
 });
+
+test('人工核验无误的版式问题绑定目标摘要，修改元素后自动失效且不允许忽略硬性缺失', () => {
+    const { runPresentationValidation, applyIssueAcknowledgements, issueTargetDigest, makeIssueKey } = require('../server/services/presentations/presentation-validation');
+    const deck = normalizePresentation({
+        title: '人工核验测试',
+        slides: [{
+            id: 's1',
+            elements: [
+                {
+                    id: 'overflow_text',
+                    type: 'text',
+                    x: 80, y: 120, width: 160, height: 32,
+                    content: { text: '这是一段在估宽规则下可能触发溢出提醒的较长文本内容测试' },
+                    style: { fontSize: 20, lineHeight: 1.4 }
+                }
+            ]
+        }]
+    });
+    const initial = runPresentationValidation(deck);
+    const overflow = initial.issues.find(issue => issue.code === 'TEXT_OVERFLOW' && issue.elementId === 'overflow_text');
+    assert.ok(overflow?.targetDigest && overflow.dismissable === true);
+
+    // 构造不可忽略的硬性缺失检查项（如资产缺失）
+    const hardIssue = { level: 'blocking', code: 'PRODUCTION_ASSET_MISSING', slideId: 's1', elementId: null, message: '素材不可读取。', suggestion: '' };
+    const hardKey = makeIssueKey(hardIssue);
+    const hardDigest = issueTargetDigest(deck, hardIssue);
+
+    const withAcks = {
+        ...deck,
+        metadata: {
+            ...deck.metadata,
+            issueAcknowledgements: [
+                { key: overflow.key, code: overflow.code, slideId: overflow.slideId, elementId: overflow.elementId, targetDigest: overflow.targetDigest, reason: '人工预览正常', verifiedAt: '2026-12-25T06:00:00Z', verifiedBy: '1' },
+                { key: hardKey, code: hardIssue.code, slideId: 's1', elementId: '', targetDigest: hardDigest, reason: '尝试跳过缺失素材', verifiedAt: '2026-12-25T06:00:00Z', verifiedBy: '1' }
+            ]
+        }
+    };
+    const verified = runPresentationValidation(withAcks);
+    assert.equal(verified.issues.some(issue => issue.code === 'TEXT_OVERFLOW' && issue.elementId === 'overflow_text'), false);
+    assert.equal(verified.acknowledgedIssues.length, 1);
+    assert.equal(verified.acknowledgedIssues[0].acknowledgement.reason, '人工预览正常');
+    assert.equal(verified.summary.acknowledged, 1);
+
+    const hardFiltered = applyIssueAcknowledgements(withAcks, [hardIssue]);
+    assert.equal(hardFiltered.issues.length, 1);
+    assert.equal(hardFiltered.issues[0].dismissable, false);
+    assert.equal(hardFiltered.acknowledgedIssues.length, 0);
+
+    // 修改目标文本后，原核验摘要不再匹配，问题自动恢复提示
+    withAcks.slides[0].elements[0].content.text += '，已变更';
+    const afterEdit = runPresentationValidation(withAcks);
+    assert.equal(afterEdit.issues.some(issue => issue.code === 'TEXT_OVERFLOW' && issue.elementId === 'overflow_text'), true);
+    assert.equal(afterEdit.acknowledgedIssues.length, 0);
+});

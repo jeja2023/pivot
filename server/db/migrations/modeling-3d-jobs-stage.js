@@ -7,6 +7,7 @@ module.exports = {
         await client.query('ALTER TABLE modeling_3d_jobs ADD COLUMN IF NOT EXISTS stage TEXT');
     },
     async checkPg(client) {
+        if (await require('./modeling-3d-retirement').isModeling3dRetired(client)) return true;
         const result = await client.query(`
             SELECT 1
             FROM information_schema.columns

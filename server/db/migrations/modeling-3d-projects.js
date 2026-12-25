@@ -18,6 +18,7 @@ module.exports = {
             ON modeling_3d_projects (user_id, updated_at DESC);`);
     },
     async checkPg(client) {
+        if (await require('./modeling-3d-retirement').isModeling3dRetired(client)) return true;
         const res = await client.query(`SELECT 1
             FROM information_schema.tables
             WHERE table_schema = current_schema() AND table_name = 'modeling_3d_projects'`);

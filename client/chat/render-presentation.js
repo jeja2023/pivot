@@ -8,16 +8,16 @@
     const mounted = new WeakMap();
 
     const CHAT_TEMPLATES = [
-        { id: 'executive-clean', name: '咨询式简报' },
-        { id: 'institutional-report', name: '政企正式' },
-        { id: 'learning-studio', name: '培训讲解' },
-        { id: 'consulting-slate', name: '咨询石板' },
-        { id: 'dark-tech', name: '暗夜科技' },
-        { id: 'swiss-editorial', name: '瑞士网格' },
-        { id: 'data-journalism', name: '数据新闻' },
-        { id: 'emerald-esg', name: '绿意ESG' },
-        { id: 'warm-narrative', name: '暖调叙事' },
-        { id: 'cobalt-pitch', name: '钴蓝路演' }
+        { id: 'executive-clean', name: '曜石决策' },
+        { id: 'institutional-report', name: '政务蓝金' },
+        { id: 'learning-studio', name: '青屿研习' },
+        { id: 'consulting-slate', name: '石板智库' },
+        { id: 'dark-tech', name: '极夜科技' },
+        { id: 'swiss-editorial', name: '瑞士红黑' },
+        { id: 'data-journalism', name: '油青研报' },
+        { id: 'emerald-esg', name: '森翠永续' },
+        { id: 'warm-narrative', name: '陶金叙事' },
+        { id: 'cobalt-pitch', name: '星蓝路演' }
     ];
     const remotePalettes = new Map();
     let paletteLoadPromise = null;

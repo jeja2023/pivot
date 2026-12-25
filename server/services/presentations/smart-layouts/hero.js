@@ -4,27 +4,29 @@ const { makeSlot, makeShape, makeLabel, accentOn, readableOn, styleOf } = requir
 
 function buildCover(palette, grid, variant) {
     const { canvas, padX, contentW } = grid;
-    const { primary, secondary, accent, heroBg, heroInk, heroMuted, heroRule, ink, muted, surface, surfaceAlt, tint, rule, onPrimary } = palette;
+    const { primary, secondary, accent, heroBg, heroInk, heroMuted, heroRule, ink, muted, surface, onPrimary } = palette;
 
     if (variant === 'swiss-poster') {
         const leftW = Math.round(canvas.width * 0.36);
         const rightX = leftW + Math.round(canvas.width * 0.055);
         const rightW = canvas.width - rightX - padX;
         return {
-            background: { fill: surface, pattern: 'none' },
+            background: { fill: heroBg, pattern: 'none' },
             slots: [
-                makeSlot('title', rightX, 206, rightW, 180, 52, ink, 800, 'left', { lineHeight: 1.16 }),
-                makeSlot('subtitle', rightX, 424, rightW, 96, 22, muted, 500, 'left', { lineHeight: 1.42 })
+                makeSlot('title', rightX, 198, rightW, 180, 52, heroInk, 800, 'left', { lineHeight: 1.16 }),
+                makeSlot('subtitle', rightX, 404, rightW, 144, 22, heroMuted, 400, 'left', { lineHeight: 1.44 })
             ],
             decorations: [
-                makeShape('cover_sw_block', 0, 0, leftW, canvas.height, primary, 1, 0),
-                makeShape('cover_sw_sq', 0, canvas.height - Math.round(leftW * 0.42), Math.round(leftW * 0.42), Math.round(leftW * 0.42), secondary, 1, 0, 1),
-                makeLabel('cover_sw_num', '01', padX - 18, 86, leftW - padX, onPrimary || '#FFFFFF', 96, 'left', 118),
-                makeShape('cover_sw_bar', padX - 18, 224, 92, 6, accent, 1, 0, 2),
-                makeLabel('cover_sw_kicker', '国际网格 · 专题汇报', padX - 18, 248, leftW - padX, onPrimary || '#FFFFFF', 18, 'left', 34),
-                makeShape('cover_sw_cross_h', rightX, 174, rightW, 4, primary, 1, 0),
-                makeShape('cover_sw_cross_v', rightX, 558, rightW, 1, heroRule, 1, 0),
-                makeShape('cover_sw_dot', canvas.width - padX - 24, 58, 24, 24, primary, 1, 0, 1, { shapeType: 'ellipse' })
+                makeShape('cover_sw_block', 0, 0, leftW, canvas.height, primary, 1, 0, 0),
+                makeLabel('cover_sw_num', '01', padX - 18, 76, leftW - padX, onPrimary || '#FFFFFF', 96, 'left', 118),
+                makeShape('cover_sw_bar', padX - 18, 214, 92, 6, accent, 1, 0, 2),
+                makeLabel('cover_sw_kicker', '瑞士红黑 · 品牌专刊', padX - 18, 238, leftW - padX, onPrimary || '#FFFFFF', 18, 'left', 34),
+                makeShape('cover_sw_foot_rule', padX - 18, canvas.height - 96, leftW - padX * 2 + 18, 1, onPrimary || '#FFFFFF', 0.4, 0, 1),
+                makeShape('cover_sw_foot_bar', padX - 18, canvas.height - 72, 48, 4, onPrimary || '#FFFFFF', 0.85, 0, 1),
+                makeShape('cover_sw_cross_h', rightX, 166, rightW, 4, primary, 1, 0, 1),
+                makeShape('cover_sw_cross_v', rightX, 562, rightW, 1, heroRule, 0.9, 0, 1),
+                makeShape('cover_sw_dot_ring', canvas.width - padX - 42, 42, 56, 56, heroBg, 0, 0, 0, { shapeType: 'ellipse', stroke: heroRule, strokeWidth: 1 }),
+                makeShape('cover_sw_dot', canvas.width - padX - 28, 56, 28, 28, primary, 1, 0, 1, { shapeType: 'ellipse' })
             ]
         };
     }
@@ -35,17 +37,23 @@ function buildCover(palette, grid, variant) {
         return {
             background: { fill: heroBg, pattern: palette.backgroundPattern || 'subtle-grid' },
             slots: [
-                makeSlot('title', padX, 200, leftW - padX - 48, 172, 48, heroInk, 700, 'left', { lineHeight: 1.2 }),
-                makeSlot('subtitle', padX, 408, leftW - padX - 48, 96, 22, heroMuted, 400, 'left', { lineHeight: 1.45 })
+                makeSlot('title', padX, 198, leftW - padX - 48, 174, 48, heroInk, 700, 'left', { lineHeight: 1.2 }),
+                makeSlot('subtitle', padX, 396, leftW - padX - 48, 150, 22, heroMuted, 400, 'left', { lineHeight: 1.45 })
             ],
             decorations: [
-                makeShape('cover_sp_right', leftW, 0, rightW, canvas.height, surfaceAlt, 1, 0),
-                makeShape('cover_sp_seam', leftW, 0, 6, canvas.height, accent, 1, 0, 1),
-                makeShape('cover_sp_blk1', leftW + 48, 150, rightW - 96, 120, primary, 1, 0, 1),
-                makeShape('cover_sp_blk2', leftW + 48, 294, Math.round((rightW - 96) * 0.72), 86, secondary, 1, 0, 1),
-                makeShape('cover_sp_blk3', leftW + 48, 404, Math.round((rightW - 96) * 0.46), 64, accent, 1, 0, 1),
-                makeShape('cover_sp_rule', padX, 162, 76, 5, accent, 1, 0, 1),
-                makeShape('cover_sp_foot', padX, canvas.height - 88, leftW - padX - 48, 1, heroRule, 0.85)
+                makeShape('cover_sp_top', 0, 0, canvas.width, 6, accent, 1, 0, 2),
+                makeShape('cover_sp_right', leftW, 0, rightW, canvas.height, '#1D2930', 1, 0, 0),
+                makeShape('cover_sp_seam', leftW, 0, 4, canvas.height, accent, 1, 0, 1),
+                makeShape('cover_sp_badge', padX, 126, 176, 32, primary, 1, 0, 1, { stroke: accent, strokeWidth: 1 }),
+                makeLabel('cover_sp_badge_t', '石板智库 · 战略分析', padX, 126, 176, readableOn(primary, onPrimary || '#FFFFFF'), 14, 'center', 32),
+                makeShape('cover_sp_blk1', leftW + 44, 152, rightW - 88, 112, '#2B3B45', 1, 0, 1, { stroke: heroRule, strokeWidth: 1 }),
+                makeShape('cover_sp_blk1_rail', leftW + 44, 152, 5, 112, accent, 1, 0, 2),
+                makeShape('cover_sp_blk2', leftW + 44, 286, Math.round((rightW - 88) * 0.74), 84, secondary, 1, 0, 1, { stroke: heroRule, strokeWidth: 1 }),
+                makeShape('cover_sp_blk3', leftW + 44, 392, Math.round((rightW - 88) * 0.48), 64, accent, 1, 0, 1),
+                makeShape('cover_sp_grid1', leftW + 44, 496, rightW - 88, 1, heroRule, 0.8),
+                makeShape('cover_sp_grid2', leftW + 44, 526, Math.round((rightW - 88) * 0.68), 1, heroRule, 0.55),
+                makeShape('cover_sp_rule', padX, 174, 84, 4, accent, 1, 0, 1),
+                makeShape('cover_sp_foot', padX, canvas.height - 84, leftW - padX - 48, 1, heroRule, 0.85)
             ]
         };
     }
@@ -62,17 +70,20 @@ function buildCover(palette, grid, variant) {
         return {
             background: { fill: heroBg, pattern: 'aurora-glow' },
             slots: [
-                makeSlot('title', padX + 20, 218, textW, 164, 50, heroInk, 800, 'left', { lineHeight: 1.18 }),
-                makeSlot('subtitle', padX + 20, 412, textW, 96, 22, heroMuted, 400, 'left', { lineHeight: 1.45 })
+                makeSlot('title', padX + 20, 210, textW, 168, 50, heroInk, 800, 'left', { lineHeight: 1.18 }),
+                makeSlot('subtitle', padX + 20, 400, textW, 150, 22, heroMuted, 400, 'left', { lineHeight: 1.45 })
             ],
             decorations: [
-                makeShape('cover_cy_top', 0, 0, canvas.width, 4, primary, 1, 0),
-                makeShape('cover_cy_rail', padX, 220, 4, 240, primary, 1, 2),
-                makeShape('cover_cy_chip', padX, 150, 164, 34, '#131F36', 1, 17, 1, { stroke: primary, strokeWidth: 1.5 }),
-                makeLabel('cover_cy_chip_t', '前沿技术发布', padX, 150, 164, accentOn('#131F36', primary, heroInk), 15, 'center', 34),
+                makeShape('cover_cy_top', 0, 0, Math.round(canvas.width * 0.65), 4, primary, 1, 0),
+                makeShape('cover_cy_top_r', Math.round(canvas.width * 0.65), 0, canvas.width - Math.round(canvas.width * 0.65), 4, accent, 1, 0),
+                makeShape('cover_cy_rail', padX, 214, 4, 286, primary, 1, 2),
+                makeShape('cover_cy_chip', padX, 144, 176, 34, '#101D35', 1, 17, 1, { stroke: primary, strokeWidth: 1.5 }),
+                makeLabel('cover_cy_chip_t', '极夜科技 · 架构发布', padX, 144, 176, accentOn('#101D35', primary, heroInk), 14, 'center', 34),
                 makeShape('cover_cy_ring1', ringX, ringY, ringSize, ringSize, '#0B1220', 0.45, 0, 0, { shapeType: 'ellipse', stroke: primary, strokeWidth: 2 }),
                 makeShape('cover_cy_ring2', ringX + ring2Off, ringY + ring2Off, ring2Size, ring2Size, '#0B1220', 0.45, 0, 1, { shapeType: 'ellipse', stroke: accent, strokeWidth: 2 }),
-                makeShape('cover_cy_core', ringX + coreOff, ringY + coreOff, coreSize, coreSize, secondary, 0.9, 0, 2, { shapeType: 'ellipse' }),
+                makeShape('cover_cy_cross_h', ringX + 18, ringY + Math.round(ringSize / 2), ringSize - 36, 1, heroRule, 0.7, 0, 1),
+                makeShape('cover_cy_cross_v', ringX + Math.round(ringSize / 2), ringY + 18, 1, ringSize - 36, heroRule, 0.7, 0, 1),
+                makeShape('cover_cy_core', ringX + coreOff, ringY + coreOff, coreSize, coreSize, secondary, 0.92, 0, 2, { shapeType: 'ellipse' }),
                 makeShape('cover_cy_tick1', padX, canvas.height - 76, 280, 2, primary, 0.85),
                 makeShape('cover_cy_tick2', padX + 292, canvas.height - 76, 64, 2, accent, 1),
                 makeShape('cover_cy_tick3', padX + 368, canvas.height - 76, 22, 2, secondary, 1)
@@ -81,57 +92,58 @@ function buildCover(palette, grid, variant) {
     }
 
     if (variant === 'masthead-brief') {
-        const rightW = Math.round(contentW * 0.28);
+        const rightW = Math.round(contentW * 0.29);
         const rightX = canvas.width - padX - rightW;
-        const leftW = rightX - padX - 48;
+        const leftW = rightX - padX - 44;
         return {
-            background: { fill: surface, pattern: 'subtle-grid' },
+            background: { fill: heroBg, pattern: 'subtle-grid' },
             slots: [
-                makeSlot('title', padX, 208, leftW, 176, 48, ink, 800, 'left', { lineHeight: 1.2 }),
-                makeSlot('subtitle', padX, 412, leftW, 96, 22, muted, 500, 'left', { lineHeight: 1.45 })
+                makeSlot('title', padX, 198, leftW, 180, 48, heroInk, 800, 'left', { lineHeight: 1.2 }),
+                makeSlot('subtitle', padX, 400, leftW, 150, 22, heroMuted, 400, 'left', { lineHeight: 1.45 })
             ],
             decorations: [
-                makeShape('cover_mb_mast', 0, 0, canvas.width, 64, primary, 1, 0),
-                makeLabel('cover_mb_mast_t', '数据洞察专刊 · 深度报告', padX, 0, contentW, onPrimary || '#FFFFFF', 20, 'left', 64),
-                makeShape('cover_mb_orange', 0, 64, canvas.width, 6, accent, 1, 0),
-                makeShape('cover_mb_tag', padX, 146, 132, 32, surface, 1, 0, 1),
-                makeLabel('cover_mb_tag_t', '核心专题', padX, 146, 132, accentOn(surface, primary, ink), 16, 'center', 32),
-                makeShape('cover_mb_chart_bg', rightX, 146, rightW, 386, surfaceAlt, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                makeShape('cover_mb_mast', 0, 0, canvas.width, 62, '#071E27', 1, 0),
+                makeLabel('cover_mb_mast_t', '油青研报 · 深度数据专刊', padX, 0, contentW, '#FAF8F4', 19, 'left', 62),
+                makeShape('cover_mb_orange', 0, 62, canvas.width, 6, accent, 1, 0),
+                makeShape('cover_mb_tag', padX, 134, 136, 32, accent, 1, 0, 1),
+                makeLabel('cover_mb_tag_t', '核心专题', padX, 134, 136, readableOn(accent, '#FFFFFF'), 15, 'center', 32),
+                makeShape('cover_mb_chart_bg', rightX, 134, rightW, 412, '#113A4A', 1, 0, 0, { stroke: heroRule, strokeWidth: 1 }),
+                makeShape('cover_mb_chart_hdr', rightX, 134, rightW, 4, accent, 1, 0, 1),
                 ...(() => {
-                    const pad = 34;
+                    const pad = 32;
                     const gap = 18;
                     const barW = Math.max(28, Math.floor((rightW - pad * 2 - gap * 2) / 3));
                     const startX = rightX + Math.round((rightW - (barW * 3 + gap * 2)) / 2);
                     return [
-                        makeShape('cover_mb_v1', startX, 378, barW, 118, secondary, 1, 0, 1),
-                        makeShape('cover_mb_v2', startX + barW + gap, 294, barW, 202, primary, 1, 0, 1),
-                        makeShape('cover_mb_v3', startX + (barW + gap) * 2, 218, barW, 278, accent, 1, 0, 1),
-                        makeShape('cover_mb_base', rightX + pad - 10, 496, rightW - (pad - 10) * 2, 2, ink, 1, 0, 2)
+                        makeShape('cover_mb_v1', startX, 384, barW, 122, '#2889A0', 1, 0, 1),
+                        makeShape('cover_mb_v2', startX + barW + gap, 298, barW, 208, '#E0A93B', 1, 0, 1),
+                        makeShape('cover_mb_v3', startX + (barW + gap) * 2, 220, barW, 286, accent, 1, 0, 1),
+                        makeShape('cover_mb_base', rightX + pad - 10, 506, rightW - (pad - 10) * 2, 2, heroMuted, 0.85, 0, 2)
                     ];
                 })(),
-                makeShape('cover_mb_foot', padX, canvas.height - 86, contentW, 2, primary, 1, 0)
+                makeShape('cover_mb_foot', padX, canvas.height - 82, contentW, 2, accent, 0.9, 0)
             ]
         };
     }
 
     if (variant === 'organic-frame') {
-        const cardW = Math.round(contentW * 0.78);
+        const cardW = Math.round(contentW * 0.76);
         const cardX = padX;
         const orb1 = Math.min(260, Math.round(canvas.width * 0.22));
         const orb2 = Math.min(200, Math.round(canvas.width * 0.17));
         return {
             background: { fill: heroBg, pattern: 'corner-arcs' },
             slots: [
-                makeSlot('title', cardX + 52, 224, cardW - 104, 154, 46, ink, 700, 'left', { lineHeight: 1.2 }),
-                makeSlot('subtitle', cardX + 52, 404, cardW - 104, 102, 22, muted, 500, 'left', { lineHeight: 1.45 })
+                makeSlot('title', cardX + 52, 212, cardW - 104, 158, 46, heroInk, 700, 'left', { lineHeight: 1.2 }),
+                makeSlot('subtitle', cardX + 52, 392, cardW - 104, 148, 22, heroMuted, 400, 'left', { lineHeight: 1.45 })
             ],
             decorations: [
-                makeShape('cover_og_orb1', canvas.width - orb1 - 24, 28, orb1, orb1, secondary, 0.42, 0, 0, { shapeType: 'ellipse' }),
-                makeShape('cover_og_orb2', canvas.width - orb2 - 48, canvas.height - orb2 - 36, orb2, orb2, accent, 0.3, 0, 0, { shapeType: 'ellipse' }),
-                makeShape('cover_og_card', cardX, 134, cardW, canvas.height - 268, surface, 1, 24, 1),
-                makeShape('cover_og_stripe', cardX, 134, 14, canvas.height - 268, accent, 1, 7, 2),
-                makeShape('cover_og_badge', cardX + 52, 174, 128, 30, tint, 1, 15, 2),
-                makeLabel('cover_og_badge_t', '可持续发展', cardX + 52, 174, 128, accentOn(tint, primary, ink), 14, 'center', 30)
+                makeShape('cover_og_orb1', canvas.width - orb1 - 24, 28, orb1, orb1, secondary, 0.45, 0, 0, { shapeType: 'ellipse' }),
+                makeShape('cover_og_orb2', canvas.width - orb2 - 48, canvas.height - orb2 - 36, orb2, orb2, accent, 0.38, 0, 0, { shapeType: 'ellipse' }),
+                makeShape('cover_og_card', cardX, 134, cardW, canvas.height - 268, '#114025', 1, 24, 1, { stroke: heroRule, strokeWidth: 1.5 }),
+                makeShape('cover_og_stripe', cardX, 134, 12, canvas.height - 268, accent, 1, 6, 2),
+                makeShape('cover_og_badge', cardX + 52, 166, 136, 30, primary, 1, 15, 2, { stroke: accent, strokeWidth: 1 }),
+                makeLabel('cover_og_badge_t', '森翠永续 · ESG', cardX + 52, 166, 148, readableOn(primary, onPrimary || '#FFFFFF'), 14, 'center', 30)
             ]
         };
     }
@@ -139,42 +151,50 @@ function buildCover(palette, grid, variant) {
     if (variant === 'magazine-arch') {
         const panelX = Math.round(canvas.width * 0.56);
         const panelW = canvas.width - panelX;
+        const gold = '#D49653';
         return {
             background: { fill: heroBg, pattern: 'diagonal-lines' },
             slots: [
-                makeSlot('title', padX, 214, panelX - padX - 52, 174, 48, heroInk, 700, 'left', { lineHeight: 1.22 }),
-                makeSlot('subtitle', padX, 418, panelX - padX - 52, 96, 22, heroMuted, 400, 'left', { lineHeight: 1.48 })
+                makeSlot('title', padX, 206, panelX - padX - 52, 174, 48, heroInk, 700, 'left', { lineHeight: 1.22 }),
+                makeSlot('subtitle', padX, 404, panelX - padX - 52, 148, 22, heroMuted, 400, 'left', { lineHeight: 1.48 })
             ],
             decorations: [
-                makeShape('cover_mg_sheet', panelX, 62, panelW - padX, canvas.height - 124, surfaceAlt, 1, 18, 0),
-                makeShape('cover_mg_inner', panelX + 36, 108, panelW - padX - 72, canvas.height - 216, surface, 1, 12, 1, { stroke: rule, strokeWidth: 1 }),
-                makeShape('cover_mg_dot', panelX + Math.round((panelW - padX) / 2) - 48, 220, 96, 96, primary, 0.85, 0, 2, { shapeType: 'ellipse' }),
-                makeShape('cover_mg_dot2', panelX + Math.round((panelW - padX) / 2) - 18, 290, 84, 84, accent, 0.8, 0, 3, { shapeType: 'ellipse' }),
-                makeShape('cover_mg_line', panelX + 76, 444, panelW - padX - 152, 2, primary, 1, 1, 2),
-                makeShape('cover_mg_top', padX, 168, 68, 4, accent, 1, 2),
-                makeShape('cover_mg_foot', padX, canvas.height - 84, panelX - padX - 52, 1, heroRule, 0.8)
+                makeShape('cover_mg_top_band', 0, 0, canvas.width, 6, gold, 1, 0),
+                makeShape('cover_mg_badge', padX, 130, 176, 32, primary, 1, 16, 1, { stroke: gold, strokeWidth: 1 }),
+                makeLabel('cover_mg_badge_t', '陶金叙事 · 品牌画册', padX, 130, 176, readableOn(primary, '#FFFFFF'), 14, 'center', 32),
+                makeShape('cover_mg_sheet', panelX, 64, panelW - padX, canvas.height - 128, '#3B1B10', 1, 18, 0, { stroke: heroRule, strokeWidth: 1 }),
+                makeShape('cover_mg_inner', panelX + 34, 108, panelW - padX - 68, canvas.height - 216, '#4C2416', 1, 12, 1, { stroke: gold, strokeWidth: 1 }),
+                makeShape('cover_mg_dot', panelX + Math.round((panelW - padX) / 2) - 52, 212, 104, 104, primary, 0.9, 0, 2, { shapeType: 'ellipse' }),
+                makeShape('cover_mg_dot2', panelX + Math.round((panelW - padX) / 2) - 18, 286, 86, 86, accent, 0.88, 0, 3, { shapeType: 'ellipse' }),
+                makeShape('cover_mg_dot3', panelX + Math.round((panelW - padX) / 2) + 36, 204, 34, 34, gold, 0.92, 0, 3, { shapeType: 'ellipse' }),
+                makeShape('cover_mg_line', panelX + 74, 444, panelW - padX - 148, 2, gold, 0.9, 1, 2),
+                makeShape('cover_mg_top', padX, 180, 72, 4, gold, 1, 2),
+                makeShape('cover_mg_foot', padX, canvas.height - 82, panelX - padX - 52, 1, heroRule, 0.85)
             ]
         };
     }
 
     if (variant === 'pitch-diagonal') {
-        const o1 = Math.round(Math.min(340, canvas.width * 0.28));
-        const o2 = Math.round(Math.min(230, canvas.width * 0.2));
+        const o1 = Math.round(Math.min(320, canvas.width * 0.27));
+        const o2 = Math.round(Math.min(220, canvas.width * 0.19));
         const o3 = 96;
         return {
             background: { fill: heroBg, pattern: 'dot-matrix' },
             slots: [
-                makeSlot('title', padX + 20, 224, Math.round(contentW * 0.62), 160, 52, heroInk, 800, 'left', { lineHeight: 1.18 }),
-                makeSlot('subtitle', padX + 20, 412, Math.round(contentW * 0.58), 96, 23, heroMuted, 400, 'left', { lineHeight: 1.44 })
+                makeSlot('title', padX + 20, 212, Math.round(contentW * 0.62), 166, 52, heroInk, 800, 'left', { lineHeight: 1.18 }),
+                makeSlot('subtitle', padX + 20, 400, Math.round(contentW * 0.58), 150, 23, heroMuted, 400, 'left', { lineHeight: 1.44 })
             ],
             decorations: [
                 makeShape('cover_pt_left', 0, 0, 18, canvas.height, accent, 1, 0, 2),
-                makeShape('cover_pt_orb1', canvas.width - o1 - 28, 36, o1, o1, primary, 0.72, 0, 0, { shapeType: 'ellipse' }),
-                makeShape('cover_pt_orb2', canvas.width - o2 - 64, canvas.height - o2 - 56, o2, o2, secondary, 0.62, 0, 1, { shapeType: 'ellipse' }),
-                makeShape('cover_pt_orb3', canvas.width - o1 - 68, canvas.height - o3 - 92, o3, o3, accent, 0.85, 0, 2, { shapeType: 'ellipse' }),
-                makeShape('cover_pt_badge', padX + 20, 152, 148, 34, secondary, 1, 17, 2),
-                makeLabel('cover_pt_badge_t', '商业提案 · 路演', padX + 20, 152, 148, readableOn(secondary, '#FFFFFF'), 15, 'center', 34),
-                makeShape('cover_pt_prog', padX + 20, canvas.height - 82, 220, 6, accent, 1, 3, 2)
+                makeShape('cover_pt_top', 18, 0, canvas.width - 18, 4, primary, 1, 0, 1),
+                makeShape('cover_pt_ring', canvas.width - o1 - 38, 26, o1 + 20, o1 + 20, heroBg, 0, 0, 0, { shapeType: 'ellipse', stroke: heroRule, strokeWidth: 1.5 }),
+                makeShape('cover_pt_orb1', canvas.width - o1 - 28, 36, o1, o1, primary, 0.78, 0, 0, { shapeType: 'ellipse' }),
+                makeShape('cover_pt_orb2', canvas.width - o2 - 64, canvas.height - o2 - 56, o2, o2, secondary, 0.68, 0, 1, { shapeType: 'ellipse' }),
+                makeShape('cover_pt_orb3', canvas.width - o1 - 68, canvas.height - o3 - 92, o3, o3, accent, 0.9, 0, 2, { shapeType: 'ellipse' }),
+                makeShape('cover_pt_badge', padX + 20, 142, 160, 34, secondary, 1, 17, 2, { stroke: accent, strokeWidth: 1 }),
+                makeLabel('cover_pt_badge_t', '星蓝路演 · 商业提案', padX + 20, 142, 160, readableOn(secondary, '#FFFFFF'), 15, 'center', 34),
+                makeShape('cover_pt_prog', padX + 20, canvas.height - 82, 220, 6, accent, 1, 3, 2),
+                makeShape('cover_pt_prog_bg', padX + 248, canvas.height - 80, 140, 2, heroRule, 0.8, 1, 2)
             ]
         };
     }
@@ -184,21 +204,21 @@ function buildCover(palette, grid, variant) {
     if (variant === 'centered-monument') {
         decorations.push(
             makeShape('cover_top_band', 0, 0, canvas.width, 10, accent),
-            makeShape('cover_center_rule', Math.round((canvas.width - 120) / 2), 210, 120, 4, accent, 1, 2),
+            makeShape('cover_center_rule', Math.round((canvas.width - 120) / 2), 204, 120, 4, accent, 1, 2),
             makeShape('cover_bottom_rule', padX, canvas.height - 84, contentW, 1, heroRule, 0.7)
         );
-        titleSlot = makeSlot('title', padX, 240, contentW, 138, 52, heroInk, 700, 'center');
-        subtitleSlot = makeSlot('subtitle', padX + Math.round(contentW * 0.1), 406, Math.round(contentW * 0.8), 96, 24, heroMuted, 400, 'center');
+        titleSlot = makeSlot('title', padX, 232, contentW, 144, 52, heroInk, 700, 'center');
+        subtitleSlot = makeSlot('subtitle', padX + Math.round(contentW * 0.1), 400, Math.round(contentW * 0.8), 144, 24, heroMuted, 400, 'center');
     } else if (variant === 'card-showcase') {
         const cardW = Math.round(contentW * 0.82);
         const cardX = Math.round((canvas.width - cardW) / 2);
         decorations.push(
-            makeShape('cover_card_bg', cardX, 130, cardW, canvas.height - 260, surface, 1, 18),
-            makeShape('cover_card_bar', cardX, 130, cardW, 8, primary, 1, 4),
-            makeShape('cover_pill', cardX + 48, 178, 86, 8, accent, 1, 4)
+            makeShape('cover_card_bg', cardX, 124, cardW, canvas.height - 248, surface, 1, 18),
+            makeShape('cover_card_bar', cardX, 124, cardW, 8, primary, 1, 4),
+            makeShape('cover_pill', cardX + 48, 170, 86, 8, accent, 1, 4)
         );
-        titleSlot = makeSlot('title', cardX + 48, 212, cardW - 96, 146, 48, ink, 700, 'left');
-        subtitleSlot = makeSlot('subtitle', cardX + 48, 386, cardW - 96, 110, 24, muted, 400, 'left');
+        titleSlot = makeSlot('title', cardX + 48, 204, cardW - 96, 146, 48, ink, 700, 'left');
+        subtitleSlot = makeSlot('subtitle', cardX + 48, 376, cardW - 96, 146, 24, muted, 400, 'left');
     } else if (variant === 'geometric-accent') {
         const sideW = Math.round(canvas.width * 0.34);
         decorations.push(
@@ -206,8 +226,8 @@ function buildCover(palette, grid, variant) {
             makeShape('cover_geo_stripe', canvas.width - sideW, 0, 4, canvas.height, accent, 0.85),
             makeShape('cover_geo_badge', padX, 182, 64, 6, primary, 1, 3)
         );
-        titleSlot = makeSlot('title', padX, 218, canvas.width - sideW - padX - 40, 160, 50, heroInk, 700, 'left');
-        subtitleSlot = makeSlot('subtitle', padX, 408, canvas.width - sideW - padX - 60, 108, 24, heroMuted, 400, 'left');
+        titleSlot = makeSlot('title', padX, 214, canvas.width - sideW - padX - 40, 160, 50, heroInk, 700, 'left');
+        subtitleSlot = makeSlot('subtitle', padX, 398, canvas.width - sideW - padX - 60, 144, 24, heroMuted, 400, 'left');
     } else {
         decorations.push(
             makeShape('cover_accent_bar', padX, 198, 6, 196, accent, 1, 3),
@@ -215,7 +235,7 @@ function buildCover(palette, grid, variant) {
             makeShape('cover_footer_rule', padX, canvas.height - 92, contentW, 1, heroRule, 0.7)
         );
         titleSlot = makeSlot('title', padX + 28, 198, Math.round(contentW * 0.72), 148, 50, heroInk, 700, 'left');
-        subtitleSlot = makeSlot('subtitle', padX + 28, 366, Math.round(contentW * 0.68), 96, 24, heroMuted, 400, 'left');
+        subtitleSlot = makeSlot('subtitle', padX + 28, 366, Math.round(contentW * 0.68), 144, 24, heroMuted, 400, 'left');
     }
     return {
         background: { fill: heroBg, pattern: palette.backgroundPattern || 'none' },
@@ -226,9 +246,10 @@ function buildCover(palette, grid, variant) {
 
 function buildHeroLayout(kind, palette, grid, { coverVariant = '' } = {}) {
     const { canvas, padX, contentW } = grid;
-    const { primary, accent, heroBg, heroInk, heroMuted, heroRule, ink, muted, surface, tint, onPrimary } = palette;
+    const { primary, secondary, accent, heroBg, heroInk, heroMuted, heroRule, onPrimary } = palette;
     const variant = coverVariant || palette.coverVariant || 'editorial-split';
     const s = styleOf(palette);
+    const sharp = s === 'swiss' || s === 'consulting' || s === 'journalism';
 
     if (kind === 'cover') return buildCover(palette, grid, variant);
 
@@ -258,7 +279,8 @@ function buildHeroLayout(kind, palette, grid, { coverVariant = '' } = {}) {
                 ],
                 decorations: [
                     makeShape('sec_jrnl_top', 0, 0, canvas.width, 16, accent, 1, 0),
-                    makeShape('sec_jrnl_rule', padX, 444, contentW, 2, heroRule, 1, 0)
+                    makeShape('sec_jrnl_rule', padX, 444, contentW, 2, heroRule, 1, 0),
+                    makeShape('sec_jrnl_accent', padX, 444, 128, 3, accent, 1, 0, 1)
                 ]
             };
         }
@@ -267,73 +289,148 @@ function buildHeroLayout(kind, palette, grid, { coverVariant = '' } = {}) {
             return {
                 background: { fill: heroBg, pattern: 'dot-matrix' },
                 slots: [
-                    makeSlot('section', padX, 208, 300, 44, 22, accentOn(heroBg, accent, heroInk), 700, 'left'),
-                    makeSlot('title', padX, 266, Math.round(contentW * 0.68), 160, 50, heroInk, 800, 'left'),
-                    makeSlot('body', padX, 478, Math.round(contentW * 0.68), 140, 24, heroMuted, 400, 'left')
+                    makeSlot('section', padX + 16, 208, 300, 44, 22, accentOn(heroBg, accent, heroInk), 700, 'left'),
+                    makeSlot('title', padX + 16, 266, Math.round(contentW * 0.66), 160, 50, heroInk, 800, 'left'),
+                    makeSlot('body', padX + 16, 478, Math.round(contentW * 0.66), 140, 24, heroMuted, 400, 'left')
                 ],
                 decorations: [
-                    makeShape('sec_pt_orb', canvas.width - so - 44, Math.round((canvas.height - so) / 2), so, so, primary, 0.55, 0, 0, { shapeType: 'ellipse' }),
-                    makeShape('sec_pt_bar', padX, 452, 120, 6, accent, 1, 3)
+                    makeShape('sec_pt_left', 0, 0, 14, canvas.height, accent, 1, 0, 1),
+                    makeShape('sec_pt_orb', canvas.width - so - 44, Math.round((canvas.height - so) / 2), so, so, primary, 0.58, 0, 0, { shapeType: 'ellipse' }),
+                    makeShape('sec_pt_orb2', canvas.width - Math.round(so * 0.56) - 64, Math.round(canvas.height * 0.55), Math.round(so * 0.56), Math.round(so * 0.56), secondary, 0.55, 0, 1, { shapeType: 'ellipse' }),
+                    makeShape('sec_pt_bar', padX + 16, 452, 120, 6, accent, 1, 3)
                 ]
             };
         }
+        if (s === 'tech') {
+            const ring = Math.round(Math.min(260, canvas.width * 0.22));
+            return {
+                background: { fill: heroBg, pattern: 'aurora-glow' },
+                slots: [
+                    makeSlot('section', padX + 20, 206, 300, 44, 20, accentOn(heroBg, primary, heroInk), 700, 'left'),
+                    makeSlot('title', padX + 20, 264, Math.round(contentW * 0.68), 160, 48, heroInk, 800, 'left'),
+                    makeSlot('body', padX + 20, 472, Math.round(contentW * 0.68), 140, 24, heroMuted, 400, 'left')
+                ],
+                decorations: [
+                    makeShape('sec_tc_top', 0, 0, canvas.width, 4, primary, 1, 0),
+                    makeShape('sec_tc_rail', padX, 206, 4, 340, primary, 1, 2),
+                    makeShape('sec_tc_ring', canvas.width - ring - padX, Math.round((canvas.height - ring) / 2), ring, ring, '#0B1220', 0.35, 0, 0, { shapeType: 'ellipse', stroke: primary, strokeWidth: 2 }),
+                    makeShape('sec_tc_ring2', canvas.width - ring - padX + 36, Math.round((canvas.height - ring) / 2) + 36, ring - 72, ring - 72, '#0B1220', 0.35, 0, 1, { shapeType: 'ellipse', stroke: accent, strokeWidth: 1.5 }),
+                    makeShape('sec_tc_bar', padX + 20, 446, 140, 4, accent, 1, 2)
+                ]
+            };
+        }
+        if (s === 'esg') {
+            const orb = Math.round(Math.min(240, canvas.width * 0.21));
+            return {
+                background: { fill: heroBg, pattern: 'corner-arcs' },
+                slots: [
+                    makeSlot('section', padX + 32, 204, 300, 44, 20, accentOn(heroBg, accent, heroInk), 700, 'left'),
+                    makeSlot('title', padX + 32, 264, Math.round(contentW * 0.68), 160, 48, heroInk, 700, 'left'),
+                    makeSlot('body', padX + 32, 470, Math.round(contentW * 0.68), 140, 24, heroMuted, 400, 'left')
+                ],
+                decorations: [
+                    makeShape('sec_esg_panel', padX, 168, Math.round(contentW * 0.74), 460, '#114025', 1, 22, 0, { stroke: heroRule, strokeWidth: 1 }),
+                    makeShape('sec_esg_rail', padX, 168, 10, 460, accent, 1, 5, 1),
+                    makeShape('sec_esg_orb', canvas.width - orb - 24, 48, orb, orb, secondary, 0.42, 0, 0, { shapeType: 'ellipse' }),
+                    makeShape('sec_esg_orb2', canvas.width - Math.round(orb * 0.7) - 44, canvas.height - Math.round(orb * 0.7) - 44, Math.round(orb * 0.7), Math.round(orb * 0.7), accent, 0.36, 0, 0, { shapeType: 'ellipse' }),
+                    makeShape('sec_esg_bar', padX + 32, 446, 96, 5, accent, 1, 3, 1)
+                ]
+            };
+        }
+        if (s === 'magazine') {
+            const gold = '#D49653';
+            const sideW = Math.round(canvas.width * 0.25);
+            return {
+                background: { fill: heroBg, pattern: 'diagonal-lines' },
+                slots: [
+                    makeSlot('section', padX, 206, 300, 44, 20, accentOn(heroBg, gold, heroInk), 700, 'left'),
+                    makeSlot('title', padX, 266, canvas.width - sideW - padX - 48, 160, 48, heroInk, 700, 'left'),
+                    makeSlot('body', padX, 472, canvas.width - sideW - padX - 48, 140, 24, heroMuted, 400, 'left')
+                ],
+                decorations: [
+                    makeShape('sec_mg_top', 0, 0, canvas.width, 6, gold, 1, 0),
+                    makeShape('sec_mg_side', canvas.width - sideW, 76, sideW - padX, canvas.height - 152, '#3B1B10', 1, 14, 0, { stroke: gold, strokeWidth: 1 }),
+                    makeShape('sec_mg_rule', padX, 446, 120, 4, gold, 1, 2)
+                ]
+            };
+        }
+        // 咨询风格 / 默认分支
+        const sideW = Math.round(canvas.width * 0.24);
         return {
-            background: { fill: heroBg, pattern: palette.backgroundPattern || 'none' },
+            background: { fill: heroBg, pattern: palette.backgroundPattern || 'subtle-grid' },
             slots: [
-                makeSlot('section', padX, 210, 260, 44, 22, accentOn(heroBg, accent, heroInk), 700, 'left'),
-                makeSlot('title', padX, 268, Math.round(contentW * 0.85), 148, 48, heroInk, 700, 'left'),
-                makeSlot('body', padX, 472, Math.round(contentW * 0.85), 140, 24, heroMuted, 400, 'left')
+                makeSlot('section', padX, 208, 280, 44, 22, accentOn(heroBg, accent, heroInk), 700, 'left'),
+                makeSlot('title', padX, 268, canvas.width - sideW - padX - 48, 152, 48, heroInk, 700, 'left'),
+                makeSlot('body', padX, 470, canvas.width - sideW - padX - 48, 140, 24, heroMuted, 400, 'left')
             ],
             decorations: [
-                makeShape('section_rule', padX, 444, 160, 5, primary, 1, s === 'swiss' || s === 'consulting' ? 0 : 2)
+                makeShape('sec_con_top', 0, 0, canvas.width, 6, accent, 1, 0),
+                makeShape('sec_con_panel', canvas.width - sideW, 0, sideW, canvas.height, '#1D2930', 1, 0, 0),
+                makeShape('sec_con_seam', canvas.width - sideW, 0, 4, canvas.height, accent, 1, 0, 1),
+                makeShape('section_rule', padX, 444, 160, 5, accent, 1, sharp ? 0 : 2)
             ]
         };
     }
 
     if (kind === 'quote') {
-        const frameRadius = s === 'swiss' || s === 'consulting' || s === 'journalism' ? 0 : s === 'esg' ? 24 : 16;
+        const frameRadius = sharp ? 0 : s === 'esg' ? 24 : 16;
         const align = s === 'consulting' || s === 'magazine' || s === 'tech' ? 'left' : 'center';
+        const frameX = padX + Math.round(contentW * 0.04);
+        const frameW = Math.round(contentW * 0.92);
+        const quoteColor = accentOn(heroBg, accent, heroInk);
         return {
-            background: { fill: surface, pattern: palette.backgroundPattern || 'none' },
+            background: { fill: heroBg, pattern: palette.backgroundPattern || 'none' },
             slots: [
-                makeSlot('quote', padX + Math.round(contentW * 0.08), 196, Math.round(contentW * 0.84), 232, 32, ink, 700, align, { verticalAlign: 'middle' }),
-                makeSlot('attribution', padX + Math.round(contentW * 0.08), 462, Math.round(contentW * 0.84), 56, 22, muted, 500, align, { verticalAlign: 'middle' })
+                makeSlot('quote', padX + Math.round(contentW * 0.08), 204, Math.round(contentW * 0.84), 232, 34, heroInk, 700, align, { verticalAlign: 'middle' }),
+                makeSlot('attribution', padX + Math.round(contentW * 0.08), 466, Math.round(contentW * 0.84), 56, 22, heroMuted, 500, align, { verticalAlign: 'middle' })
             ],
             decorations: [
-                makeShape('quote_tint_frame', padX + Math.round(contentW * 0.04), 128, Math.round(contentW * 0.92), 422, tint, 0.35, frameRadius, 0, s === 'tech' || s === 'swiss' ? { stroke: primary, strokeWidth: 1.5 } : {}),
-                makeShape('quote_mark_bar', align === 'left' ? padX + Math.round(contentW * 0.04) : Math.round(canvas.width / 2 - 44), align === 'left' ? 128 : 148, align === 'left' ? 8 : 88, align === 'left' ? 422 : 6, primary, 1, 0)
+                makeShape('quote_top_band', 0, 0, canvas.width, 6, accent, 1, 0),
+                makeShape('quote_tint_frame', frameX, 124, frameW, 436, '#FFFFFF', 0.07, frameRadius, 0, { stroke: heroRule, strokeWidth: 1.5 }),
+                makeLabel('quote_glyph', '“', frameX + 28, 134, 68, quoteColor, 68, 'left', 72),
+                makeShape('quote_mark_bar', align === 'left' ? frameX : Math.round(canvas.width / 2 - 48), align === 'left' ? 124 : 148, align === 'left' ? 8 : 96, align === 'left' ? 436 : 5, accent, 1, sharp ? 0 : 3, 1)
             ]
         };
     }
 
     if (kind === 'closing-cta') {
+        const frameRadius = sharp ? 0 : s === 'esg' ? 22 : 14;
         return {
             background: { fill: heroBg, pattern: palette.backgroundPattern || 'none' },
             slots: [
-                makeSlot('title', padX, 198, contentW, 130, 50, heroInk, 700, 'center'),
-                makeSlot('body', padX + Math.round(contentW * 0.14), 358, Math.round(contentW * 0.72), 116, 24, heroMuted, 400, 'center'),
-                makeSlot('cta', padX + Math.round(contentW * 0.25), 502, Math.round(contentW * 0.5), 64, 22, palette.onPrimary || '#FFFFFF', 700, 'center', { verticalAlign: 'middle' })
+                makeSlot('title', padX + 24, 198, contentW - 48, 130, 50, heroInk, 700, 'center'),
+                makeSlot('body', padX + Math.round(contentW * 0.14), 354, Math.round(contentW * 0.72), 116, 24, heroMuted, 400, 'center'),
+                makeSlot('cta', padX + Math.round(contentW * 0.25), 502, Math.round(contentW * 0.5), 64, 22, onPrimary || '#FFFFFF', 700, 'center', { verticalAlign: 'middle' })
             ],
             decorations: [
-                makeShape('cta_button_bg', padX + Math.round(contentW * 0.25), 502, Math.round(contentW * 0.5), 64, primary, 1, s === 'swiss' || s === 'journalism' ? 0 : 32),
-                makeShape('cta_top_accent', Math.round(canvas.width / 2 - 48), 160, 96, 5, accent, 1, s === 'swiss' ? 0 : 2)
+                makeShape('cta_top_band', 0, 0, canvas.width, 6, accent, 1, 0),
+                makeShape('cta_frame', padX, 92, contentW, 536, '#FFFFFF', 0.05, frameRadius, 0, { stroke: heroRule, strokeWidth: 1 }),
+                makeShape('cta_button_bg', padX + Math.round(contentW * 0.25), 502, Math.round(contentW * 0.5), 64, primary, 1, sharp ? 0 : 32, 1),
+                makeShape('cta_top_accent', Math.round(canvas.width / 2 - 52), 156, 104, 5, accent, 1, sharp ? 0 : 2, 1)
             ]
         };
     }
 
-    // 总结页
+    // 总结页（双卡深色重点舞台）
+    const colW = grid.colWidth(2);
+    const col2X = grid.colX(1, 2);
+    const cardRadius = sharp ? 0 : s === 'esg' ? 18 : 10;
     return {
         background: { fill: heroBg, pattern: palette.backgroundPattern || 'none' },
         slots: [
             makeSlot('title', padX, 64, contentW, 108, 42, heroInk, 700, 'left'),
-            makeSlot('summary', padX, 224, grid.colWidth(2), 360, 24, heroInk, 400, 'left'),
-            makeSlot('nextSteps', grid.colX(1, 2), 224, grid.colWidth(2), 360, 24, heroMuted, 400, 'left')
+            makeSlot('summary', padX + 24, 256, colW - 48, 336, 24, heroInk, 400, 'left', { lineHeight: 1.46 }),
+            makeSlot('nextSteps', col2X + 24, 256, colW - 48, 336, 24, heroInk, 400, 'left', { lineHeight: 1.46 })
         ],
         decorations: [
-            makeShape('summary_top_rule', padX, 182, contentW, 2, heroRule, 0.8),
-            makeShape('summary_divider', padX + grid.colWidth(2) + Math.round(grid.gutter / 2), 220, 1, 360, heroRule, 0.7),
-            makeLabel('summary_label_left', '核心结论', padX, 192, 220, accentOn(heroBg, accent, heroInk), 18),
-            makeLabel('summary_label_right', '下一步行动', grid.colX(1, 2), 192, 220, accentOn(heroBg, accent, heroInk), 18)
+            makeShape('summary_top_band', 0, 0, canvas.width, 6, accent, 1, 0),
+            makeShape('summary_top_rule', padX, 180, contentW, 1, heroRule, 0.85),
+            makeShape('summary_card_left', padX, 200, colW, 420, '#FFFFFF', 0.06, cardRadius, 0, { stroke: heroRule, strokeWidth: 1 }),
+            makeShape('summary_card_right', col2X, 200, colW, 420, '#FFFFFF', 0.1, cardRadius, 0, { stroke: heroRule, strokeWidth: 1 }),
+            makeShape('summary_bar_left', padX, 200, colW, 5, primary, 1, sharp ? 0 : 2, 1),
+            makeShape('summary_bar_right', col2X, 200, colW, 5, accent, 1, sharp ? 0 : 2, 1),
+            makeLabel('summary_label_left', '核心结论', padX + 24, 218, colW - 48, accentOn(heroBg, accent, heroInk), 18),
+            makeLabel('summary_label_right', '下一步行动', col2X + 24, 218, colW - 48, accentOn(heroBg, accent, heroInk), 18)
         ]
     };
 }

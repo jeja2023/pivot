@@ -106,7 +106,7 @@ function normalizeMaterials(body) {
 }
 
 async function withResolvedAiTemplate(user, body = {}) {
-    const requestedId = body.templateId || body.template_id || body.presentation?.template?.id || 'business-blue';
+    const requestedId = body.templateId || body.template_id || body.presentation?.template?.id || 'executive-clean';
     const requestedVersion = body.templateVersion || body.template_version || body.presentation?.template?.version;
     const template = requestedVersion
         ? await resolveTemplateVersionForUser(user, requestedId, requestedVersion)

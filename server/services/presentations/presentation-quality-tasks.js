@@ -72,7 +72,7 @@ async function runQualityTask(id, user, input, deps = {}) {
             await publish(id, user, result);
             result.productionReview = await (deps.productionReview || require('./presentation-production-review').reviewPresentationProduction)(workingContent, { ...options,
                 onProgress: async progress => { result.progress = progress; await ensureCurrent(); await publish(id, user, result); } });
-            result.validation = { status: result.productionReview.status, summary: result.productionReview.summary, issues: result.productionReview.issues, semantics: result.productionReview.checks.evidence };
+            result.validation = { status: result.productionReview.status, summary: result.productionReview.summary, issues: result.productionReview.issues, acknowledgedIssues: result.productionReview.acknowledgedIssues || [], semantics: result.productionReview.checks.evidence };
         }
         if (['visual', 'visual_repair'].includes(input.mode)) {
             for (let index = 0; index < document.content.slides.length; index++) {

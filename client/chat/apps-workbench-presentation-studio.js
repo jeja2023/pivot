@@ -128,8 +128,18 @@
     function fitStageText(stage) {
         if (!stage) return;
         for (const node of stage.querySelectorAll('.presentation-canvas-text')) {
+            if (node.classList.contains('is-editing-text')) continue;
             const basePx = parseFloat(node.style.fontSize);
             if (!Number.isFinite(basePx) || !node.clientHeight || node.scrollHeight <= node.clientHeight + 2) continue;
+            // 仅在真实文本内容超出容器时缩放，避免选中态指示点等装饰伪元素误触发缩字。
+            if (typeof document !== 'undefined' && typeof document.createRange === 'function') {
+                const range = document.createRange();
+                range.selectNodeContents(node);
+                const contentHeight = range.getBoundingClientRect().height;
+                const style = typeof getComputedStyle === 'function' ? getComputedStyle(node) : null;
+                const padY = style ? (parseFloat(style.paddingTop) || 0) + (parseFloat(style.paddingBottom) || 0) : 0;
+                if (contentHeight > 0 && contentHeight + padY <= node.clientHeight + 2) continue;
+            }
             const floorPx = Math.max(10, basePx * 0.56);
             let size = basePx;
             for (let step = 0; step < 18 && size > floorPx && node.scrollHeight > node.clientHeight + 2; step++) {

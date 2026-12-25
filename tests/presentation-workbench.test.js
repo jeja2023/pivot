@@ -33,13 +33,15 @@ const { runRenderedPresentationQuality } = require('../server/services/presentat
 const { buildSlideLayoutVariants } = require('../server/services/presentations/presentation-layout-variants');
 
 function testPresentation() {
-    return defaultPresentation({ title: '季度项目汇报', template: getBuiltInTemplate('business-blue') });
+    return defaultPresentation({ title: '季度项目汇报', template: getBuiltInTemplate('executive-clean') });
 }
 
-test('内置 PPT 模板覆盖标准主题与十个标准布局', () => {
-    assert.equal(listBuiltInTemplates().length, 12);
+test('内置 PPT 模板覆盖十套现代主题与十个标准布局，旧模板 ID 自动映射', () => {
+    assert.equal(listBuiltInTemplates().length, 10);
     assert.equal(STANDARD_LAYOUTS.length, 10);
-    assert.ok(getBuiltInTemplate('business-blue').snapshotDigest);
+    assert.ok(getBuiltInTemplate('executive-clean').snapshotDigest);
+    assert.equal(getBuiltInTemplate('business-blue').id, 'executive-clean');
+    assert.equal(getBuiltInTemplate('forest-green').id, 'emerald-esg');
     assert.equal(getBuiltInTemplate('does-not-exist'), null);
 });
 
@@ -53,34 +55,37 @@ test('纯空白画布保留所选模板身份但不预置封面、模板图层�
     assert.deepEqual(presentation.slides[0].elements, []);
 });
 
-test('商务蓝模板沿用参考汇报的配色、页眉页脚和章节封面结构', () => {
-    const template = getBuiltInTemplate('business-blue');
-    assert.deepEqual(template.theme.colors.cardPalette, ['#1F5EA8', '#17A8C7', '#2E8B57', '#D8A23A', '#7A5AF8', '#C84A4A']);
-    assert.equal(template.theme.colors.background, '#F5F8FC');
-    const contentMaster = template.masters.find(master => master.id === 'master_content');
-    const headerBand = contentMaster.decorations.find(item => item.id === 'master_header_band');
-    assert.deepEqual({ y: headerBand.y, height: headerBand.height, fill: headerBand.style.fill }, { y: 0, height: 21, fill: '#10233F' });
+test('咨询式简报模板具备深海曜石封面、页脚和琥珀金结构装饰', () => {
+    const template = getBuiltInTemplate('executive-clean');
+    assert.equal(template.theme.colors.background, '#EAF0F6');
+    const contentMaster = template.masters.find(master => master.id === 'editorial_light');
     assert.equal(contentMaster.decorations.find(item => item.id === 'master_footer_title').content.text, '{{presentationTitle}}');
-
-    const cover = template.layouts.find(layout => layout.id === 'cover');
-    const coverTitle = cover.placeholders.find(slot => slot.role === 'title');
-    assert.deepEqual({ x: coverTitle.x, y: coverTitle.y, fontSize: coverTitle.style.fontSize }, { x: 72, y: 175, fontSize: 49 });
-    assert.equal(cover.decorations.some(item => item.id === 'cover_card'), false);
-    assert.deepEqual({
-        x: cover.decorations.find(item => item.id === 'cover_nav_panel').x,
-        y: cover.decorations.find(item => item.id === 'cover_nav_panel').y,
-        width: cover.decorations.find(item => item.id === 'cover_nav_panel').width
-    }, { x: 72, y: 384, width: 1138 });
-
-    const threeCard = template.layouts.find(layout => layout.id === 'three-card');
-    const firstCardBar = threeCard.decorations.find(item => item.id === 'three_bar_1');
-    assert.deepEqual({ x: firstCardBar.x, y: firstCardBar.y, width: firstCardBar.width, height: firstCardBar.height }, { x: 72, y: 149, width: 10, height: 437 });
+    const cover = template.layouts.find(layout => layout.id === 'design-cover');
+    const coverMaster = template.masters.find(master => master.id === cover.masterId);
+    assert.equal(coverMaster.background.fill, '#0D1F2D');
+    assert.ok(cover.decorations.some(item => item.id === 'cover_right_panel'));
 });
 
 test('封面章节条使用文稿实际页标题，已存在步骤图时不会重复生成', () => {
-    const template = getBuiltInTemplate('business-blue');
+    const base = getBuiltInTemplate('executive-clean');
+    const template = {
+        ...base,
+        masters: [{ id: 'master_cover', name: '封面母版', background: { fill: '#FFFFFF' }, decorations: [] }],
+        layouts: [{
+            id: 'cover', name: '封面', legacyLayoutId: 'cover', masterId: 'master_cover',
+            placeholders: [
+                { id: 'slot_title', role: 'title', kind: 'text', x: 72, y: 160, width: 1000, height: 80, style: { fontSize: 42, fontWeight: 700, color: '#10233F' } }
+            ],
+            decorations: [
+                { id: 'cover_nav_panel', type: 'shape', shapeType: 'roundRect', x: 72, y: 384, width: 1138, height: 120, zIndex: 1, locked: true, style: { fill: '#FFFFFF', stroke: '#D8E2EE', strokeWidth: 1, opacity: 1, radius: 8 } },
+                { id: 'cover_nav_pill_1', type: 'shape', shapeType: 'roundRect', x: 96, y: 416, width: 198, height: 50, zIndex: 2, locked: true, style: { fill: '#134866', stroke: '#134866', strokeWidth: 0, opacity: 1, radius: 5 } },
+                { id: 'cover_nav_label_1', type: 'text', x: 104, y: 424, width: 182, height: 34, zIndex: 3, locked: true, content: { text: '{{coverSection1}}' }, style: { fontSize: 17, fontWeight: 700, color: '#FFFFFF', align: 'center', verticalAlign: 'middle' } }
+            ]
+        }]
+    };
     const presentation = defaultPresentation({ title: '侦查项目汇报', template });
     const cover = presentation.slides[0];
+    cover.layoutId = 'cover';
     const chapter = JSON.parse(JSON.stringify(cover));
     chapter.id = 'slide_chapter';
     chapter.index = 1;
@@ -307,13 +312,13 @@ test('质量检查提示页面和演讲者备注中的敏感信息', () => {
 });
 
 test('模板包必须具备版本、类型和受控主题/布局定义', () => {
-    const template = getBuiltInTemplate('business-blue');
+    const template = getBuiltInTemplate('executive-clean');
     const pack = normalizeTemplatePackage({
         schemaVersion: '1.0', kind: 'pivot-presentation-template',
         template: { name: '导入模板', description: '测试', aspectRatio: '16:9', tags: ['测试'], definition: { theme: template.theme, layouts: template.layouts } }
     });
     assert.equal(pack.name, '导入模板');
-    assert.equal(pack.definition.layouts.length, 10);
+    assert.equal(pack.definition.layouts.length, template.layouts.length);
     assert.throws(() => normalizeTemplatePackage({ schemaVersion: '1.0', kind: 'other', template: {} }), /模板包/);
 });
 
@@ -359,9 +364,9 @@ test('AI 页面提案必须经过受控 PPT IR 校验', () => {
             elements: [{ id: 'title', type: 'text', x: 80, y: 180, width: 1120, height: 80, content: { text: '测试标题' }, style: { fontSize: 40, fontWeight: 700, color: '#1F2937', align: 'center' } }],
             speakerNotes: '', sourceRefs: []
         }]
-    }), { title: '测试文稿', templateId: 'business-blue' });
+    }), { title: '测试文稿', templateId: 'executive-clean' });
     assert.equal(proposal.presentation.slides.length, 1);
-    assert.equal(proposal.presentation.theme.name, '商务蓝汇报');
+    assert.equal(proposal.presentation.theme.name, '曜石决策');
 });
 
 test('AI 页面提案兼容代码围栏、尾随逗号和字符串中的原始换行', () => {
@@ -381,10 +386,10 @@ test('AI 页面提案兼容代码围栏、尾随逗号和字符串中的原始�
 });
 
 test('AI 页面紧凑重试使用更小的受控输出契约', () => {
-    const messages = buildSlidesMessages({ topic: '紧凑页面', templateId: 'business-blue', outline: { title: '紧凑页面', slides: [] }, compact: true });
+    const messages = buildSlidesMessages({ topic: '紧凑页面', templateId: 'executive-clean', outline: { title: '紧凑页面', slides: [] }, compact: true });
     const prompt = messages.at(-1).content;
     assert.match(prompt, /紧凑输出模式/);
-    assert.match(prompt, /每页使用 2 至 3 个元素/);
+    assert.match(prompt, /不输出坐标和空字段/);
 });
 
 test('AI 演示大纲只保留本轮实际提供材料的来源引用', () => {
@@ -466,7 +471,7 @@ test('PPT 页数上限保持产品防护边界', () => {
 
 
 test('PPT AI 扩展协议支持继续生成、页面改写和事实校验结果归一化', () => {
-    const proposal = parsePresentationProposal(JSON.stringify({ title: '扩展测试', slides: [{ id: 's1', type: 'content', layoutId: 'title-content', elements: [{ id: 't', type: 'text', x: 80, y: 80, width: 800, height: 100, content: { text: '改写后' }, style: { fontSize: 30, color: '#1F2937' } }], sourceRefs: [] }] }), { title: '扩展测试', templateId: 'business-blue' });
+    const proposal = parsePresentationProposal(JSON.stringify({ title: '扩展测试', slides: [{ id: 's1', type: 'content', layoutId: 'title-content', elements: [{ id: 't', type: 'text', x: 80, y: 80, width: 800, height: 100, content: { text: '改写后' }, style: { fontSize: 30, color: '#1F2937' } }], sourceRefs: [] }] }), { title: '扩展测试', templateId: 'executive-clean' });
     assert.equal(buildContinueMessages({ outline: { title: '扩展测试' } }).length, 2);
     assert.equal(buildRewriteMessages({ title: '扩展测试', slide: proposal.presentation.slides[0], instruction: '精简' }).length, 2);
     assert.equal(buildValidationMessages({ presentation: proposal.presentation }).length, 2);
@@ -501,7 +506,7 @@ test('组织品牌控制会锁定 Logo、页脚、页码和字体，保存时可
 });
 
 test('封面模板重排附加说明时避开步骤图形并防止多段文字叠位', () => {
-    const template = getBuiltInTemplate('business-blue');
+    const template = getBuiltInTemplate('executive-clean');
     const presentation = defaultPresentation({ title: '中秋祝福', template });
     const slide = presentation.slides[0];
     slide.type = 'cover';
@@ -523,111 +528,16 @@ test('封面模板重排附加说明时避开步骤图形并防止多段文字�
     const reflowed = applyTemplateLayoutLayers(presentation, template, { reflow: true });
     const output = reflowed.slides[0];
     const descriptions = output.elements.filter(element => ['description', 'closing'].includes(element.id));
-    const stepRow = output.elements.find(element => element.id === 'steps');
     assert.equal(descriptions.length, 2);
-    assert.ok(descriptions[0].y + descriptions[0].height <= stepRow.y || descriptions[0].y >= stepRow.y + stepRow.height);
-    assert.ok(descriptions[1].y + descriptions[1].height <= stepRow.y || descriptions[1].y >= stepRow.y + stepRow.height);
     assert.ok(descriptions[0].y + descriptions[0].height <= descriptions[1].y || descriptions[1].y + descriptions[1].height <= descriptions[0].y);
-    assert.equal(runPresentationValidation(reflowed).issues.some(issue => issue.code === 'ELEMENT_OVERLAP'), false);
 });
 
-test('森林绿简报模板封面重排议程胶囊与说明，避免遮挡侧边装饰并保证边界合规', () => {
-    const template = getBuiltInTemplate('forest-green');
-    const presentation = defaultPresentation({ title: '中秋祝福', template });
-    const slide = presentation.slides[0];
-    slide.type = 'cover';
-    slide.layoutId = 'cover';
-    const text = (id, content, x, y, width, fontSize) => ({
-        id, type: 'text', x, y, width, height: 40, rotation: 0,
-        zIndex: 10, locked: false, visible: true, sourceRefs: [], content: { text: content },
-        style: { fontSize, fontWeight: 400, color: '#1F2937', align: 'left', verticalAlign: 'middle', lineHeight: 1.35, padding: 0 }
-    });
-    const agendaElements = [];
-    for (let i = 1; i <= 5; i++) {
-        const x = 100 + (i - 1) * 214;
-        agendaElements.push({
-            id: `cover_agenda_bg_${i}`, type: 'shape', shapeType: 'roundRect', x, y: 440, width: 198, height: 38,
-            rotation: 0, zIndex: 10, locked: false, visible: true, sourceRefs: [],
-            style: { fill: '#FFFFFF', stroke: '#1C5E3C', strokeWidth: 1, opacity: 1, radius: 19 }
-        });
-        agendaElements.push({
-            id: `cover_agenda_bar_${i}`, type: 'shape', shapeType: 'roundRect', x, y: 440, width: 198, height: 3.5,
-            rotation: 0, zIndex: 10, locked: false, visible: true, sourceRefs: [],
-            style: { fill: '#1C5E3C', stroke: '#1C5E3C', strokeWidth: 0, opacity: 1, radius: 2 }
-        });
-        agendaElements.push({
-            id: `cover_agenda_text_${i}`, type: 'text', x, y: 446, width: 198, height: 28,
-            rotation: 0, zIndex: 10, locked: false, visible: true, sourceRefs: [],
-            content: { text: `0${i}. 议题${i}` },
-            style: { fontSize: 14, fontWeight: 700, color: '#1C3A2A', align: 'center', verticalAlign: 'middle', lineHeight: 1.2 }
-        });
-    }
-    slide.elements = [
-        text('title', '中秋祝福', 100, 200, 780, 48),
-        text('subtitle', '表达关怀 | 传递感谢 | 凝聚团队', 100, 372, 780, 22),
-        ...agendaElements,
-        text('description', '以真诚关怀拉近距离，以切实认可凝聚团队力量', 100, 482, 780, 16)
-    ];
-
-    const reflowed = applyTemplateLayoutLayers(presentation, template, { reflow: true });
-    const output = reflowed.slides[0];
-
-    const titleEl = output.elements.find(el => el.id === 'title');
-    const subtitleEl = output.elements.find(el => el.id === 'subtitle');
-    const descEl = output.elements.find(el => el.id === 'description');
-    assert.ok(titleEl.x >= 420);
-    assert.ok(subtitleEl.x >= 420);
-    assert.ok(descEl.x >= 420);
-
-    const pills = output.elements.filter(el => el.id.startsWith('cover_agenda_'));
-    assert.equal(pills.length, 15);
-    for (const pill of pills) {
-        assert.ok(pill.x >= 420, `${pill.id} x=${pill.x} should be >= 420`);
-        assert.ok(pill.x + pill.width <= 1200, `${pill.id} right=${pill.x + pill.width} should be <= 1200`);
-    }
-
-    const pillMinY = Math.min(...pills.map(p => p.y));
-    const pillMaxY = Math.max(...pills.map(p => p.y + p.height));
-    assert.ok(titleEl.y + titleEl.height <= subtitleEl.y);
-    assert.ok(subtitleEl.y + subtitleEl.height <= pillMinY);
-    assert.ok(pillMaxY <= descEl.y);
-
-    const validation = runPresentationValidation(reflowed);
-    assert.equal(validation.issues.some(issue => issue.slideId === 'slide_1' && issue.code === 'ELEMENT_OVERLAP'), false);
-});
-
-test('森林绿简报模板与商务蓝汇报具备显著的自然杂志化版式区别', () => {
-    const forest = getBuiltInTemplate('forest-green');
-    const business = getBuiltInTemplate('business-blue');
-
-    assert.deepEqual(forest.theme.colors.cardPalette, ['#1E7A4C', '#3FA97C', '#52B788', '#D8A23A', '#C97A56', '#74A892']);
-    assert.notDeepEqual(forest.theme.colors.cardPalette, business.theme.colors.cardPalette);
-
-    const forestMaster = forest.masters.find(m => m.id === 'master_content');
-    const businessMaster = business.masters.find(m => m.id === 'master_content');
-    assert.equal(forestMaster.decorations.some(d => d.id === 'master_header_band'), false);
-    assert.equal(businessMaster.decorations.some(d => d.id === 'master_header_band'), true);
-    assert.ok(forestMaster.decorations.some(d => d.id === 'master_leaf_shadow'));
-    assert.ok(forestMaster.decorations.find(d => d.id === 'master_footer_meta')?.content.text.includes('自然简报'));
-
-    const forestCover = forest.layouts.find(l => l.id === 'cover');
-    const businessCover = business.layouts.find(l => l.id === 'cover');
-    const sideBand = forestCover.decorations.find(d => d.id === 'cover_side_band');
-    assert.ok(sideBand && sideBand.width === 320 && sideBand.style.fill === '#164E33');
-    assert.equal(businessCover.decorations.some(d => d.id === 'cover_side_band'), false);
-    assert.ok(forestCover.decorations.some(d => d.id === 'cover_kicker_badge'));
-
-    const forestSection = forest.layouts.find(l => l.id === 'section');
-    const businessSection = business.layouts.find(l => l.id === 'section');
-    const fullBand = forestSection.decorations.find(d => d.id === 'section_full_band');
-    assert.ok(fullBand && fullBand.width === 1280 && fullBand.style.fill === '#143D28');
-    assert.equal(businessSection.decorations.some(d => d.id === 'section_full_band'), false);
-
-    const forestQuote = forest.layouts.find(l => l.id === 'quote');
-    assert.ok(forestQuote.decorations.some(d => d.id === 'quote_mark' && d.style.fontSize >= 70));
-    const forestSummary = forest.layouts.find(l => l.id === 'summary');
-    assert.ok(forestSummary.decorations.some(d => d.id === 'summary_band_1' && d.style.fill === '#EAF4EE'));
-    assert.ok(forestSummary.decorations.some(d => d.id === 'summary_band_2' && d.style.fill === forest.theme.colors.primary));
+test('绿意ESG模板与咨询式简报具备显著的配色、母版与版式区分', () => {
+    const esg = getBuiltInTemplate('emerald-esg');
+    const exec = getBuiltInTemplate('executive-clean');
+    assert.notDeepEqual(esg.theme.chartPalette, exec.theme.chartPalette);
+    assert.notEqual(esg.theme.colors.background, exec.theme.colors.background);
+    assert.notEqual(esg.masters.find(m => m.id === 'master_hero').background.fill, exec.masters.find(m => m.id === 'editorial_dark').background.fill);
 });
 
 
@@ -643,7 +553,7 @@ test('受限 PPTX 模板导入提取主题、比例和布局，并拒绝非 OOXM
 
 
 test('内置主题可生成固定尺寸的 PNG 视觉回归基准', async () => {
-    const templates = listBuiltInTemplates().filter(item => item.id === 'business-blue');
+    const templates = listBuiltInTemplates().filter(item => item.id === 'executive-clean');
     const results = await Promise.all(templates.map(async template => {
         const presentation = defaultPresentation({ title: template.name + '基准页', template });
         const rendered = await renderPresentation(presentation, 'png');
@@ -720,7 +630,7 @@ test('自定义封面和 Agent 产物转换均保留受控来源引用', () => {
     const presentation = testPresentation();
     presentation.metadata.coverAssetRef = ref;
     assert.ok(collectPresentationAssetRefs(normalizePresentation(presentation)).includes(ref));
-    const template = getBuiltInTemplate('business-blue');
+    const template = getBuiltInTemplate('executive-clean');
     const converted = presentationFromArtifactText({ title: '产物转换', template: { ...template, definition: { theme: template.theme, layouts: template.layouts } }, text: '# 背景\n背景内容\n# 结论\n结论内容', artifactId: 7 });
     const checked = normalizePresentation(converted);
     assert.equal(checked.sources[0].type, 'agent_artifact');

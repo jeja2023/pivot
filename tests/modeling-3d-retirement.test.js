@@ -79,8 +79,22 @@ test('三维建模退役迁移幂等删除全部 modeling_3d_* 表并清理关�
 
         const { rows: settings } = await client.query("SELECT key FROM app_settings WHERE key = 'app_enabled:modeling-3d'");
         assert.deepEqual(settings, []);
+
+        // 退役迁移已记录后，历史建表/补列迁移的 checkPg 应放行，避免每次重启循环重建再删除。
+        assert.equal(await projectsMigration.checkPg(client), true);
+        assert.equal(await patchesMigration.checkPg(client), true);
+        assert.equal(await resourcesMigration.checkPg(client), true);
+        assert.equal(await jobsStageMigration.checkPg(client), true);
     } finally {
         await client.query('ROLLBACK');
         client.release();
     }
+});
+
+test('重复执行三维建模历史与退役迁移时保持幂等且不再触发重建与告警', { skip: !process.env.DATABASE_URL }, async () => {
+    const { runMigrationsPg } = require('../server/db/migrate');
+    const secondRun = await runMigrationsPg({
+        migrations: [projectsMigration, patchesMigration, resourcesMigration, jobsStageMigration, retirementMigration]
+    });
+    assert.deepEqual(secondRun, []);
 });

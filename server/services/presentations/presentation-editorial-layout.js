@@ -10,7 +10,7 @@ function grouped(slide, roles) {
 
 function resolveEditorialLayout(layout, slide) {
     const next = JSON.parse(JSON.stringify(layout));
-    const { kind, templateId, tint, surfaceAlt, rule, primary, secondary, onPrimary, accent, muted, ink } = layout.editorial;
+    const { kind, templateId, tint, surfaceAlt, rule, primary, secondary, onPrimary, accent, ink } = layout.editorial;
     const isTraining = templateId === 'learning-studio';
     const isFormal = templateId === 'institutional-report';
     const badgeInk = onPrimary || '#FFFFFF';
@@ -55,8 +55,8 @@ function resolveEditorialLayout(layout, slide) {
         if (isTraining) {
             // 培训讲解：左右独立圆角大卡片（2x2 时在两卡内部加横向细分割线，保持行对齐）
             next.decorations.unshift(
-                shape('left_ground', 80, 214, 540, 396, cardFillRight, 1, 16),
-                shape('right_ground', 660, 214, 540, 396, cardFillLeft, 1, 16)
+                shape('left_ground', 80, 214, 540, 396, cardFillRight, 1, 16, 0, { stroke: rule, strokeWidth: 1 }),
+                shape('right_ground', 660, 214, 540, 396, cardFillLeft, 1, 16, 0, { stroke: rule, strokeWidth: 1 })
             );
             if (pairedTwoRows) {
                 next.decorations.push(
@@ -68,14 +68,14 @@ function resolveEditorialLayout(layout, slide) {
             // 政企正式：双栏表头下的正式公文对照表体
             if (pairedTwoRows) {
                 next.decorations.unshift(
-                    shape('left_ground', 80, 266, 1120, 152, cardFillRight),
-                    shape('right_ground', 80, 424, 1120, 174, cardFillLeft),
+                    shape('left_ground', 80, 266, 1120, 152, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                    shape('right_ground', 80, 424, 1120, 174, cardFillLeft, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
                     shape('pair_bridge', 639, 266, 2, 332, rule)
                 );
             } else {
                 next.decorations.unshift(
-                    shape('left_ground', 80, 266, 558, 336, cardFillRight),
-                    shape('right_ground', 642, 266, 558, 336, cardFillLeft),
+                    shape('left_ground', 80, 266, 558, 336, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                    shape('right_ground', 642, 266, 558, 336, cardFillLeft, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
                     shape('pair_bridge', 639, 266, 2, 336, rule)
                 );
             }
@@ -83,15 +83,15 @@ function resolveEditorialLayout(layout, slide) {
             // 咨询式简报：2x2 成对横带或左右锐利分栏
             if (pairedTwoRows) {
                 next.decorations.unshift(
-                    shape('left_ground', 80, 266, 1120, 146, cardFillLeft),
-                    shape('right_ground', 80, 438, 1120, 146, cardFillRight),
+                    shape('left_ground', 80, 266, 1120, 146, cardFillLeft, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                    shape('right_ground', 80, 438, 1120, 146, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
                     shape('pair_bridge', 638, 282, 1, 98, rule),
                     shape('pair_bridge_second', 638, 458, 1, 98, rule)
                 );
             } else {
                 next.decorations.unshift(
-                    shape('left_ground', 80, 266, 536, 332, cardFillLeft),
-                    shape('right_ground', 664, 266, 536, 332, cardFillRight),
+                    shape('left_ground', 80, 266, 536, 332, cardFillLeft, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                    shape('right_ground', 664, 266, 536, 332, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
                     shape('pair_bridge', 638, 266, 1, 332, rule)
                 );
             }
@@ -243,37 +243,48 @@ function resolveEditorialLayout(layout, slide) {
     if (kind === 'title-content') {
         const items = grouped(slide, ['body']);
         const count = Math.max(1, Math.min(8, items.length));
-        const gap = count > 4 ? 10 : 18;
-        const avail = 376 - gap * (count - 1);
+        const gap = count > 4 ? 10 : 16;
+        const avail = 388 - gap * (count - 1);
         const original = slots.find(slot => slot.role === 'body');
         if (count === 1) {
-            original.x = isFormal ? 116 : isTraining ? 116 : 84;
-            original.width = isFormal ? 1048 : isTraining ? 1048 : 1112;
-            original.y = isFormal ? 246 : 238;
+            original.x = 116;
+            original.width = 1048;
+            original.y = isFormal ? 246 : 242;
             original.height = 350;
-            if (isTraining) next.decorations.push(shape('body_single_card', 80, 212, 1120, 404, cardFillRight, 1, 16));
+            if (isTraining) {
+                next.decorations.push(shape('body_single_card', 80, 212, 1120, 404, cardFillRight, 1, 16, 0, { stroke: rule, strokeWidth: 1 }));
+            } else if (!isFormal) {
+                next.decorations.push(
+                    shape('body_single_card', 80, 212, 1120, 404, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                    shape('body_single_spine', 80, 212, 6, 404, primary, 1, 0, 1),
+                    shape('body_single_accent', 80, 212, 6, 84, accent || primary, 1, 0, 2)
+                );
+            }
         } else {
             const weights = items.length ? items.slice(0, count).map(el => Math.max(1, Math.ceil(Array.from(String(el.content?.text || '')).length / 32))) : [1];
             const totalWeight = weights.reduce((sum, w) => sum + w, 0) || 1;
             const minimum = Math.min(38, Math.floor(avail / count));
             const heights = weights.map(w => minimum + Math.floor((avail - minimum * count) * w / totalWeight));
-            let curY = isTraining ? 220 : isFormal ? 236 : original.y;
-            const textX = isTraining ? 168 : isFormal ? 166 : 134;
-            const textW = isTraining ? 1004 : isFormal ? 1004 : 1000;
+            let curY = isTraining ? 216 : isFormal ? 236 : 216;
+            const textX = isTraining ? 168 : isFormal ? 166 : 158;
+            const textW = isTraining ? 1004 : isFormal ? 1004 : 1018;
+            const padY = count >= 5 ? 4 : 8;
             const bodyFontSize = count >= 7 ? 20 : count >= 5 ? 22 : (original.style?.fontSize || 28);
             const bodyLineHeight = count >= 5 ? 1.24 : (original.style?.lineHeight || 1.32);
-            const denseStyle = { ...original.style, fontSize: bodyFontSize, lineHeight: bodyLineHeight };
+            const denseStyle = { ...original.style, fontSize: bodyFontSize, lineHeight: bodyLineHeight, ...(!isFormal ? { verticalAlign: 'middle' } : {}) };
             original.x = textX;
             original.width = textW;
-            original.y = curY + (isTraining ? 8 : 0);
-            original.height = Math.max(32, heights[0] - (isTraining ? 14 : 0));
+            original.y = curY + (isFormal ? 0 : padY);
+            original.height = Math.max(30, heights[0] - (isFormal ? 0 : padY * 2));
             original.style = denseStyle;
             const addRowDec = (idx, yPos, hVal) => {
                 if (isTraining) {
+                    const badgeH = Math.min(32, Math.max(22, hVal - 8));
+                    const badgeY = yPos + Math.max(4, Math.floor((hVal - badgeH) / 2));
                     next.decorations.push(
-                        shape(`body_card_${idx}`, 80, yPos, 1120, hVal, cardFillRight, 1, 12, 0),
-                        shape(`body_badge_${idx}`, 98, yPos + Math.max(6, Math.floor((hVal - 32) / 2)), 48, Math.min(32, hVal - 8), tint || cardFillLeft, 1, 8, 1),
-                        label(`body_number_${idx}`, String(idx + 1).padStart(2, '0'), 98, yPos + Math.max(8, Math.floor((hVal - 26) / 2)), 48, primary, 18, 'center')
+                        shape(`body_card_${idx}`, 80, yPos, 1120, hVal, cardFillRight, 1, 12, 0, { stroke: rule, strokeWidth: 1 }),
+                        shape(`body_badge_${idx}`, 98, badgeY, 48, badgeH, tint || cardFillLeft, 1, 8, 1),
+                        label(`body_number_${idx}`, String(idx + 1).padStart(2, '0'), 98, badgeY, 48, primary, 18, 'center', badgeH)
                     );
                 } else if (isFormal) {
                     next.decorations.push(
@@ -281,9 +292,13 @@ function resolveEditorialLayout(layout, slide) {
                         ...(idx > 0 ? [shape(`body_sep_${idx}`, 108, yPos - Math.floor(gap / 2), 1064, 1, rule)] : [])
                     );
                 } else {
+                    const badgeH = Math.min(30, Math.max(22, hVal - 8));
+                    const badgeY = yPos + Math.max(4, Math.floor((hVal - badgeH) / 2));
                     next.decorations.push(
-                        shape(`body_tick_${idx}`, 80, yPos + 6, 4, Math.min(26, hVal - 6), primary),
-                        label(`body_number_${idx}`, String(idx + 1).padStart(2, '0'), 92, yPos + 1, 36, muted, 20)
+                        shape(`body_card_${idx}`, 80, yPos, 1120, hVal, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                        shape(`body_tick_${idx}`, 80, yPos, 5, hVal, idx === 0 ? (accent || primary) : primary, 1, 0, 1),
+                        shape(`body_num_bg_${idx}`, 98, badgeY, 44, badgeH, cardFillLeft, 1, 4, 1),
+                        label(`body_number_${idx}`, String(idx + 1).padStart(2, '0'), 98, badgeY, 44, primary, 18, 'center', badgeH)
                     );
                 }
             };
@@ -291,7 +306,7 @@ function resolveEditorialLayout(layout, slide) {
             curY += heights[0] + gap;
             for (let index = 1; index < count; index++) {
                 const h = heights[index] || Math.floor(avail / count);
-                slots.push({ ...original, id: `slot_body_${index + 1}`, role: `body_${index + 1}`, x: textX, width: textW, y: curY + (isTraining ? 8 : 0), height: Math.max(32, h - (isTraining ? 14 : 0)) });
+                slots.push({ ...original, id: `slot_body_${index + 1}`, role: `body_${index + 1}`, x: textX, width: textW, y: curY + (isFormal ? 0 : padY), height: Math.max(30, h - (isFormal ? 0 : padY * 2)) });
                 addRowDec(index, curY, h);
                 curY += h + gap;
             }

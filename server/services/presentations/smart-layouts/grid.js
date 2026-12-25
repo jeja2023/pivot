@@ -198,52 +198,52 @@ function buildHeader(palette, grid) {
 
 function cardSurface(id, x, y, w, h, palette, color, radius, opts = {}) {
     const s = styleOf(palette);
-    const { surface, surfaceAlt, tint, rule, primary } = palette;
-    const fill = opts.fill || surfaceAlt;
+    const { surfaceAlt, tint, rule, primary } = palette;
+    const fill = opts.fill || (opts.tint ? tint : surfaceAlt);
     if (s === 'swiss') {
         return [
-            makeShape(id, x, y, w, h, opts.tint ? tint : surface, 1, 0, 0, { stroke: palette.ink, strokeWidth: 1.5 }),
+            makeShape(id, x, y, w, h, fill, 1, 0, 0, { stroke: palette.ink, strokeWidth: 1.5 }),
             makeShape(`${id}_accent`, x, y, w, 6, color, 1, 0, 1)
         ];
     }
     if (s === 'tech') {
         return [
             makeShape(id, x, y, w, h, fill, 1, radius, 0, { stroke: opts.highlight ? primary : rule, strokeWidth: opts.highlight ? 1.5 : 1 }),
-            makeShape(`${id}_glow`, x + 16, y, Math.min(84, Math.round(w * 0.35)), 3, color, 1, 1, 1)
+            makeShape(`${id}_glow`, x + 16, y, Math.min(96, Math.round(w * 0.38)), 3, color, 1, 1, 1)
         ];
     }
     if (s === 'journalism') {
         return [
-            makeShape(id, x, y, w, h, opts.tint ? tint : surface, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+            makeShape(id, x, y, w, h, fill, 1, 2, 0, { stroke: rule, strokeWidth: 1 }),
             makeShape(`${id}_top`, x, y, w, 4, color, 1, 0, 1)
         ];
     }
     if (s === 'esg') {
         return [
-            makeShape(id, x, y, w, h, opts.tint ? tint : surface, 1, Math.max(14, radius), 0, { stroke: rule, strokeWidth: 1 }),
-            makeShape(`${id}_dot`, x + w - 24, y + 16, 10, 10, color, 1, 0, 1, { shapeType: 'ellipse' })
+            makeShape(id, x, y, w, h, fill, 1, Math.max(16, radius), 0, { stroke: rule, strokeWidth: 1 }),
+            makeShape(`${id}_dot`, x + w - 26, y + 18, 10, 10, color, 1, 0, 1, { shapeType: 'ellipse' })
         ];
     }
     if (s === 'magazine') {
         return [
-            makeShape(id, x, y, w, h, opts.tint ? tint : surfaceAlt, 1, radius, 0),
-            makeShape(`${id}_bar`, x + 22, y + 18, 36, 3, color, 1, 1, 1)
+            makeShape(id, x, y, w, h, fill, 1, radius, 0, { stroke: rule, strokeWidth: 1 }),
+            makeShape(`${id}_bar`, x + 22, y + 18, 42, 3, color, 1, 1, 1)
         ];
     }
     if (s === 'pitch') {
         return [
-            makeShape(id, x, y, w, h, fill, 1, radius, 0, { stroke: rule, strokeWidth: 1 }),
-            makeShape(`${id}_top`, x, y, w, 7, color, 1, 3, 1)
+            makeShape(id, x, y, w, h, fill, 1, radius, 0, { stroke: opts.highlight ? palette.accent : rule, strokeWidth: 1.5 }),
+            makeShape(`${id}_top`, x, y, w, 6, color, 1, 3, 1)
         ];
     }
     if (s === 'consulting') {
         return [
-            makeShape(id, x, y, w, h, opts.tint ? tint : surfaceAlt, 1, 0, 0),
+            makeShape(id, x, y, w, h, fill, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
             makeShape(`${id}_side`, x, y, 5, h, color, 1, 0, 1)
         ];
     }
     return [
-        makeShape(id, x, y, w, h, fill, 1, radius, 0),
+        makeShape(id, x, y, w, h, fill, 1, radius, 0, { stroke: rule, strokeWidth: 1 }),
         makeShape(`${id}_bar`, x, y, w, 5, color, 1, 2, 1)
     ];
 }

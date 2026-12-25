@@ -34,7 +34,7 @@ async function execute(input, user, context) {
     const artifact = await createOrUpdateRunArtifact({ runId: run.id, user, type: `official_${key}`, title, content: JSON.stringify({ documentId: id }), note: '对话公文初稿' });
     const blocks = document.state.draft.split(/\r?\n/u).map(value => value.trim()).filter(Boolean).map(text => ({ type: 'paragraph', text }));
     const result = await require('./agent-tools-artifacts').executeArtifactTool('artifact.render', { artifactId: artifact.id, format: 'docx',
-        ir: { ir_version: '1', doc_type: 'official_document', meta: { title: document.state.meta.documentTitle || document.title, layout: 'plain' }, blocks } }, user, context);
+        ir: { ir_version: '1', doc_type: 'official_document', meta: { title: document.state.meta.documentTitle || document.title, layout: 'plain', security_level: 'public' }, blocks } }, user, context);
     return { ...result, documentId: id, text: '公文初稿和 DOCX 已保存，可在公文写作应用继续核对、编辑和排版。' };
 }
 

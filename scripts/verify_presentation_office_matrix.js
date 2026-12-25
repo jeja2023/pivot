@@ -37,7 +37,7 @@ function buildMatrixDeck(themeId, aspectRatio) {
     const height = 720;
     const slides = MVP_LAYOUT_TYPES.map((layoutKind, index) => {
         const built = buildSmartLayout(layoutKind, palette, { aspectRatio, coverVariant: palette.coverVariant });
-        const isHero = ['cover', 'section', 'summary', 'closing-cta'].includes(layoutKind);
+        const isHero = ['cover', 'section', 'quote', 'summary', 'closing-cta'].includes(layoutKind);
         const elements = [];
         let z = 1;
         for (const dec of built.decorations || []) {
@@ -79,7 +79,7 @@ function buildMatrixDeck(themeId, aspectRatio) {
             id: `slide_${index + 1}`,
             index,
             layoutId: `design-${layoutKind}`,
-            background: { fill: isHero ? palette.heroBg : palette.surface, pattern: palette.backgroundPattern || 'none' },
+            background: { fill: built.background?.fill || (isHero ? palette.heroBg : palette.surface), pattern: built.background?.pattern || palette.backgroundPattern || 'none' },
             speakerNotes: `${theme.name} ${aspectRatio} ${layoutKind}`,
             transition: { type: 'fade', durationMs: 320, direction: '' },
             elements
@@ -102,7 +102,7 @@ function buildMatrixDeck(themeId, aspectRatio) {
 }
 
 async function verifyOfficePackage() {
-    const presentation = defaultPresentation({ title: 'Office 兼容性矩阵', template: getBuiltInTemplate('business-blue') });
+    const presentation = defaultPresentation({ title: 'Office 兼容性矩阵', template: getBuiltInTemplate('executive-clean') });
     presentation.slides[0].speakerNotes = 'Office 验证备注';
     presentation.slides[0].transition = { type: 'fade', durationMs: 500 };
     presentation.slides[0].elements[0].animation = { type: 'fade', durationMs: 500, delayMs: 0, direction: '' };

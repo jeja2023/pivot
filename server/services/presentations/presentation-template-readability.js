@@ -32,26 +32,33 @@ function improve(template) {
     next.snapshotDigest = crypto.createHash('sha256').update(canonicalJson({ id: next.id, version: next.version, theme: next.theme, masters: next.masters, layouts: next.layouts })).digest('hex');
     return next;
 }
-function registry(previousTemplates) {
+function registry(previousTemplates, { resolveTemplateId = id => String(id || '').trim(), legacyIds = [] } = {}) {
     const templates = previousTemplates.map(improve), clone = value => JSON.parse(JSON.stringify(value));
+    const legacySet = new Set(legacyIds);
     return {
         listBuiltInTemplates: () => templates.map(clone),
         getBuiltInTemplate(id, version) {
-            id = String(id || '').trim();
-            if (Number(version) === 1) {
-                const original = require('./presentation-design-templates').listDesignTemplates().find(item => item.id === id);
+            const rawId = String(id || '').trim();
+            const isLegacyAlias = legacySet.has(rawId);
+            const targetId = resolveTemplateId(rawId);
+            if (Number(version) === 1 && !isLegacyAlias) {
+                const original = require('./presentation-design-templates').listDesignTemplates().find(item => item.id === targetId);
                 if (original) return clone(original);
             }
-            const previous = version !== undefined ? previousTemplates.find(item => item.id === id && Number(item.version) === Number(version)) : null;
+            const previous = version !== undefined && !isLegacyAlias
+                ? previousTemplates.find(item => item.id === targetId && Number(item.version) === Number(version))
+                : null;
             if (previous) return clone(previous);
-            const template = templates.find(item => item.id === id);
-            if (template && Number(version) === 2 && Number(template.version) >= 3 && ['executive-clean', 'institutional-report', 'learning-studio'].includes(id)) {
+            const template = templates.find(item => item.id === targetId);
+            if (!template) return null;
+            if (isLegacyAlias) return clone(template);
+            if (Number(version) === 2 && Number(template.version) >= 3 && ['executive-clean', 'institutional-report', 'learning-studio'].includes(targetId)) {
                 const compat = clone(template);
                 compat.version = 2;
                 compat.snapshotDigest = crypto.createHash('sha256').update(canonicalJson({ id: compat.id, version: compat.version, theme: compat.theme, masters: compat.masters, layouts: compat.layouts })).digest('hex');
                 return compat;
             }
-            return template && (version === undefined || Number(version) === Number(template.version)) ? clone(template) : null;
+            return version === undefined || Number(version) === Number(template.version) ? clone(template) : null;
         }
     };
 }

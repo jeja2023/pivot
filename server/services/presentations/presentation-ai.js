@@ -34,7 +34,7 @@ function templateForAi(body = {}) {
         : (supplied?.theme && Array.isArray(supplied.layouts) ? supplied : null);
     if (definition?.theme && Array.isArray(definition.layouts) && definition.layouts.length) {
         return {
-            id: String(supplied.id || body.templateId || 'business-blue'),
+            id: String(supplied.id || body.templateId || 'executive-clean'),
             name: String(supplied.name || definition.theme.name || '自定义模板').slice(0, 120),
             version: Number(supplied.version || 1),
             snapshotDigest: String(supplied.snapshotDigest || ''),
@@ -43,7 +43,7 @@ function templateForAi(body = {}) {
             layouts: definition.layouts
         };
     }
-    return getBuiltInTemplate(body.templateId || 'business-blue') || getBuiltInTemplate('business-blue');
+    return getBuiltInTemplate(body.templateId || 'executive-clean') || getBuiltInTemplate('executive-clean');
 }
 
 function templateLayoutSummary(template) {
@@ -56,10 +56,11 @@ function templateLayoutSummary(template) {
 
 function preferredTemplateLayoutId(template, role, fallback = 'title-content') {
     const layouts = templateLayoutSummary(template);
+    const nonCoverFallback = layouts.find(layout => String(layout.id) !== 'cover' && String(layout.id) !== 'design-cover' && !/封面|cover/i.test(String(layout.name || '')));
     const found = layouts.find(layout => String(layout.id) === role)
         || (template.layouts || []).find(layout => String(layout.legacyLayoutId || '') === role)
         || layouts.find(layout => new RegExp(role === 'cover' ? 'cover|封面|title' : role === 'summary' ? 'summary|总结' : role === 'title-content' ? 'content|内容|正文' : role, 'i').test(layout.name))
-        || layouts[0];
+        || (role === 'cover' ? layouts[0] : nonCoverFallback || layouts[0]);
     return found?.id || fallback;
 }
 
@@ -625,7 +626,7 @@ function repairAiPresentationProposal(proposal, options = {}) {
     return { ...proposal, slides, sources, warnings };
 }
 
-function parsePresentationProposal(content, { templateId = 'business-blue', template: suppliedTemplate, title = '未命名演示文稿', aspectRatio = '16:9', language = 'zh-CN', sources = [], productionProfile, outlinePosition = 0 } = {}) {
+function parsePresentationProposal(content, { templateId = 'executive-clean', template: suppliedTemplate, title = '未命名演示文稿', aspectRatio = '16:9', language = 'zh-CN', sources = [], productionProfile, outlinePosition = 0 } = {}) {
     let proposal = parseAiJsonObject(content, 'AI 返回的演示文稿 JSON 无效。', 'PRESENTATION_AI_JSON_INVALID');
     if (!Array.isArray(proposal.slides)) return proposal;
     const template = templateForAi({ templateId, template: suppliedTemplate });
@@ -780,6 +781,7 @@ function applyBlueprintRhythmToOutline(outline, body = {}) {
         if ((template.layouts || []).some(l => l.id === candidateLayout || l.legacyLayoutId === paced.layout)) {
             slide.layoutHint = (template.layouts || []).find(l => l.id === candidateLayout || l.legacyLayoutId === paced.layout).id;
         }
+        if (paced.emphasis) slide.emphasis = paced.emphasis;
         slide.evidenceBadge = buildEvidenceBadge(paced, materialIds);
     });
     outline.communicationMode = mode;

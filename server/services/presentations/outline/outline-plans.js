@@ -143,11 +143,14 @@ function compileOutlineEvidence(input) {
             })) : []
         } : null;
         const sourceRefs = materials.filter(item => Array.isArray(slide.sourceRefs) && slide.sourceRefs.includes(item.id)).map(item => item.id);
+        const rawEmphasis = clean(slide.emphasis, 16, '视觉强调');
+        const emphasis = ['light', 'tint', 'dark'].includes(rawEmphasis) ? rawEmphasis : '';
         return {
             id, page, originalTitle, title: displayTitle, originalPoints, points, sourceRefs, ...(chart ? { chart } : {}),
             ...(proposedChart ? { proposedChart } : {}), ...(originalSpeakerNotes ? { originalSpeakerNotes, speakerNotes } : {}),
             purpose: clean(slide.purpose, 1000, '页面目的'), section: clean(slide.section, 120, '章节名称'),
-            layoutHint: clean(slide.layoutHint, 96, '建议版式')
+            layoutHint: clean(slide.layoutHint, 96, '建议版式'),
+            ...(emphasis ? { emphasis } : {})
         };
     });
     const visualIssues = pages.filter(page => !page.chart && !page.proposedChart && /(?:^|[-_])(?:chart|table|image)(?:$|[-_])|图表|表格|配图/iu.test(page.layoutHint))
@@ -182,7 +185,7 @@ function templateSnapshot(id = DEFAULT_TEMPLATE) {
 }
 
 function templates() {
-    const list = listBuiltInTemplates().filter(item => !['business-blue', 'forest-green'].includes(item.id));
+    const list = listBuiltInTemplates();
     return {
         defaultId: DEFAULT_TEMPLATE,
         templates: list.map(({ id, name, version }) => ({ id, name, version: String(version || 1) }))
@@ -274,6 +277,7 @@ function preview(input) {
 function standardOutline(plan) {
     return { title: plan.title, slides: plan.pages.map(page => ({ id: page.id, title: page.title,
         purpose: page.purpose, keyPoints: page.points, sourceRefs: page.sourceRefs, layoutHint: page.layoutHint,
+        ...(page.emphasis ? { emphasis: page.emphasis } : {}),
         ...(page.speakerNotes ? { speakerNotes: page.speakerNotes } : {}) })) };
 }
 

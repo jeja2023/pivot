@@ -88,7 +88,7 @@ test('template v2 validates master assets and creates a locked layout layer with
     const definition = normalizeTemplateDefinition({
         aspectRatio: '16:9',
         definition: {
-            schemaVersion: '2.0', theme: getBuiltInTemplate('business-blue').theme,
+            schemaVersion: '2.0', theme: getBuiltInTemplate('executive-clean').theme,
             masters: [{ id: 'master_1', background: { fill: '#F7F9FC', imageAssetRef: ref, opacity: 1 }, decorations: [{ id: 'logo', type: 'image', x: 30, y: 24, width: 150, height: 60, assetRef: ref, fit: 'contain', opacity: 1, rotation: 0, zIndex: 1, locked: true, visible: true, sourceRefs: [] }] }],
             layouts: [{ id: 'layout_cover', name: '企业封面', masterId: 'master_1', slots: ['title', 'subtitle'], placeholders: [{ id: 'slot_title', role: 'title', kind: 'text', x: 160, y: 210, width: 960, height: 120, style: { fontSize: 42, fontWeight: 700, color: '#123456', align: 'center' }, required: true }, { id: 'slot_subtitle', role: 'subtitle', kind: 'text', x: 220, y: 360, width: 840, height: 60, style: { fontSize: 20, color: '#234567', align: 'center' } }] }]
         }
@@ -103,7 +103,7 @@ test('template v2 validates master assets and creates a locked layout layer with
 });
 
 test('Pivot template package v2 remains import-compatible with master and placeholder definitions', () => {
-    const template = getBuiltInTemplate('business-blue');
+    const template = getBuiltInTemplate('executive-clean');
     const normalized = require('../server/services/presentations/presentation-service').normalizeTemplatePackage({
         schemaVersion: '2.0', kind: 'pivot-presentation-template',
         template: { name: 'v2 模板', aspectRatio: '16:9', definition: { schemaVersion: '2.0', theme: template.theme, masters: [{ id: 'master_1', background: { fill: '#F7F9FC' }, decorations: [] }], layouts: [{ id: 'layout_1', masterId: 'master_1', slots: ['title'], placeholders: [{ id: 'title_slot', role: 'title', kind: 'text', x: 80, y: 80, width: 1000, height: 100, style: { fontSize: 32, color: '#1F2937' }, required: true }] }] } }
@@ -113,7 +113,7 @@ test('Pivot template package v2 remains import-compatible with master and placeh
 });
 
 test('AI template context retains a supplied custom template instead of falling back to a built-in theme', () => {
-    const template = { id: 'corporate', name: '企业模板', version: 7, snapshotDigest: 'digest', definition: { theme: getBuiltInTemplate('business-blue').theme, layouts: [{ id: 'corporate_cover', name: '企业封面', placeholders: [{ role: 'title', kind: 'text', required: true }] }] } };
+    const template = { id: 'corporate', name: '企业模板', version: 7, snapshotDigest: 'digest', definition: { theme: getBuiltInTemplate('executive-clean').theme, layouts: [{ id: 'corporate_cover', name: '企业封面', placeholders: [{ role: 'title', kind: 'text', required: true }] }] } };
     const prompt = buildSlidesMessages({ templateId: template.id, template, outline: { title: '汇报', slides: [] } }).at(-1).content;
     assert.match(prompt, /企业模板/);
     assert.match(prompt, /corporate_cover/);
@@ -123,7 +123,7 @@ test('AI template context retains a supplied custom template instead of falling 
 });
 
 test('AI proposal replaces an unsupported layout hint with a layout from the supplied custom template', () => {
-    const template = { id: 'corporate', name: '企业模板', version: 7, snapshotDigest: 'digest', definition: { theme: getBuiltInTemplate('business-blue').theme, layouts: [{ id: 'corporate_cover', name: '企业封面', legacyLayoutId: 'cover', placeholders: [] }, { id: 'corporate_content', name: '企业内容', legacyLayoutId: 'title-content', placeholders: [] }] } };
+    const template = { id: 'corporate', name: '企业模板', version: 7, snapshotDigest: 'digest', definition: { theme: getBuiltInTemplate('executive-clean').theme, layouts: [{ id: 'corporate_cover', name: '企业封面', legacyLayoutId: 'cover', placeholders: [] }, { id: 'corporate_content', name: '企业内容', legacyLayoutId: 'title-content', placeholders: [] }] } };
     const parsed = parsePresentationProposal(JSON.stringify({ title: '汇报', slides: [{ id: 's1', type: 'content', layoutId: 'unknown_layout', elements: [{ id: 'title', type: 'text', x: 80, y: 80, width: 1000, height: 100, content: { text: '标题' }, style: { fontSize: 32, color: '#1F2937' } }], sourceRefs: [] }] }), { templateId: template.id, template });
     assert.equal(parsed.presentation.slides[0].layoutId, 'corporate_cover');
 });
@@ -131,7 +131,7 @@ test('AI proposal replaces an unsupported layout hint with a layout from the sup
 test('template v2 applies mapped layout transitions and slot animations when reflowing', () => {
     const definition = normalizeTemplateDefinition({
         definition: {
-            schemaVersion: '2.0', theme: getBuiltInTemplate('business-blue').theme,
+            schemaVersion: '2.0', theme: getBuiltInTemplate('executive-clean').theme,
             masters: [{ id: 'master_1', background: { fill: '#F7F9FC' }, decorations: [] }],
             layouts: [{ id: 'animated_cover', masterId: 'master_1', slots: ['title'], defaultTransition: { type: 'fade', durationMs: 700 }, slotAnimations: { title: { type: 'zoom', durationMs: 500 } }, placeholders: [{ id: 'slot_title', role: 'title', kind: 'text', x: 120, y: 180, width: 1040, height: 100, style: { fontSize: 40, color: '#123456' }, required: true }] }]
         }
@@ -143,7 +143,7 @@ test('template v2 applies mapped layout transitions and slot animations when ref
 });
 
 test('PPTX export writes supported element entrance animations against deterministic object identifiers', async () => {
-    const presentation = defaultPresentation({ title: '动画导出', template: getBuiltInTemplate('business-blue') });
+    const presentation = defaultPresentation({ title: '动画导出', template: getBuiltInTemplate('executive-clean') });
     presentation.slides[0].elements[0].animation = { type: 'fade', durationMs: 500, delayMs: 0, direction: '' };
     const rendered = await renderPresentation(presentation, 'pptx');
     const zip = await JSZip.loadAsync(rendered.buffer);

@@ -78,7 +78,7 @@ function systemTemplateToPublic(template) {
 }
 
 async function resolveTemplateForUser(user, templateId, { includeDefinition = true } = {}) {
-    const id = String(templateId || 'business-blue').trim() || 'business-blue';
+    const id = String(templateId || 'executive-clean').trim() || 'executive-clean';
     const builtIn = getBuiltInTemplate(id);
     if (builtIn) return systemTemplateToPublic(builtIn);
     const tenant = await assertTenantContext(user);
@@ -94,14 +94,14 @@ async function resolveTemplateForUser(user, templateId, { includeDefinition = tr
     `, [id, tenant.tenantId, user.id, normalizeDepartmentName(user.unit)]);
     if (row) return toPublicTemplate(row, { includeDefinition });
     if (['technology-dark', 'government-clean', 'party-red', 'training-green', 'data-insight', 'minimal-white', 'public-welfare'].includes(id)) {
-        const fallback = getBuiltInTemplate('business-blue');
+        const fallback = getBuiltInTemplate('executive-clean');
         return fallback ? systemTemplateToPublic(fallback) : null;
     }
     return null;
 }
 
 async function resolveTemplateVersionForUser(user, templateId, version, { includeDefinition = true, historical = false, forCreation = false } = {}) {
-    const id = String(templateId || 'business-blue').trim() || 'business-blue';
+    const id = String(templateId || 'executive-clean').trim() || 'executive-clean';
     const builtIn = getBuiltInTemplate(id);
     if (builtIn) { const historicalTemplate = getBuiltInTemplate(id, version || builtIn.version); return historicalTemplate ? systemTemplateToPublic(historicalTemplate) : null; }
     const requestedVersion = Number.parseInt(version, 10);
@@ -122,7 +122,7 @@ async function resolveTemplateVersionForUser(user, templateId, version, { includ
     `, [requestedVersion, id, tenant.tenantId, historical, user.id, normalizeDepartmentName(user.unit)]);
     if (!row) {
         if (['technology-dark', 'government-clean', 'party-red', 'training-green', 'data-insight', 'minimal-white', 'public-welfare'].includes(id)) {
-            const fallback = getBuiltInTemplate('business-blue');
+            const fallback = getBuiltInTemplate('executive-clean');
             return fallback && requestedVersion === Number(fallback.version) ? systemTemplateToPublic(fallback) : null;
         }
         return null;

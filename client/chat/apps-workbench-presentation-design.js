@@ -12,24 +12,274 @@
         const warnings = Array.isArray(proposal.warnings) ? proposal.warnings.filter(Boolean).length : 0;
         return `AI 初稿已生成，共 ${pages} 页${split}。${warnings ? `另有 ${warnings} 项提示，请在画布中核对。` : '可继续在画布中编辑。'}`;
     }
-    function renderDesignIssues(state) {
+    function issueKeyOf(issue = {}) {
+        return issue.key || `${String(issue.code || '')}::${String(issue.slideId || '')}::${String(issue.elementId || '')}`;
+    }
+    function elementPreviewLabel(state, issue) {
+        if (!issue?.slideId || !issue?.elementId) return '';
+        const slide = (state.active?.content?.slides || []).find(item => item.id === issue.slideId);
+        if (!slide) return '';
+        const firstId = String(issue.elementId).split(',')[0].trim();
+        const element = (slide.elements || []).find(item => item.id === firstId);
+        if (!element) return '';
+        const raw = String(element.content?.text || element.title || element.alt || element.filename || '').replace(/\s+/g, ' ').trim();
+        if (!raw) return '';
+        return raw.length > 16 ? raw.slice(0, 16) + '…' : raw;
+    }
+    function formatAckTime(value) {
+        if (!value) return '';
+        const date = new Date(value);
+        if (Number.isNaN(date.getTime())) return String(value).slice(0, 16);
+        const pad = n => String(n).padStart(2, '0');
+        return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+    }
+    function levelLabel(level) {
+        return level === 'blocking' ? '阻断' : level === 'warning' ? '建议' : '提示';
+    }
+    function canEditIssues(state, helpers) {
+        if (typeof helpers?.canEdit === 'function') return Boolean(helpers.canEdit());
+        if (state.active?.isOwner === false && state.active?.collaboratorRole !== 'editor') return false;
+        return true;
+    }
+    function syncIssueSummary(validation) {
+        if (!validation) return;
+        const active = Array.isArray(validation.issues) ? validation.issues : [];
+        const acknowledged = Array.isArray(validation.acknowledgedIssues) ? validation.acknowledgedIssues : [];
+        const blocking = active.filter(item => item.level === 'blocking').length;
+        const warnings = active.filter(item => item.level === 'warning').length;
+        const info = active.length - blocking - warnings;
+        validation.summary = {
+            ...(validation.summary || {}),
+            blocking,
+            warnings,
+            info,
+            acknowledged: acknowledged.length
+        };
+        validation.status = blocking ? 'blocked' : warnings ? 'warning' : 'passed';
+    }
+    async function acknowledgeIssue(issue, state, helpers) {
+        const effectiveHelpers = helpers || activeDesignContext?.helpers || {};
+        if (!state.active?.content || !canEditIssues(state, effectiveHelpers)) {
+            effectiveHelpers.toast?.('当前文稿只读，无法标记人工核验结果。', 'warning');
+            return false;
+        }
+        if (issue.dismissable === false) {
+            effectiveHelpers.toast?.('该问题属于素材缺失、渲染异常或涉密风险，请修复后再检查。', 'warning');
+            return false;
+        }
+        const promptFn = window.Pivot?.legacy?.showInputPrompt;
+        const reason = typeof promptFn === 'function'
+            ? await promptFn({
+                title: '标记为人工核验无误',
+                message: `${slideLabel(state, issue.slideId)} · ${issue.message}\n可填写核验说明（留空默认“人工核验无误”）。修改该元素后将自动重新检查。`,
+                value: '人工核验显示正常',
+                required: false,
+                maxLength: 300,
+                okText: '确认无误',
+                width: 480
+            })
+            : '人工核验显示正常';
+        if (reason === null) return false;
+        const key = issueKeyOf(issue);
+        const targetDigest = issue.targetDigest || '';
+        if (!targetDigest) {
+            effectiveHelpers.toast?.('当前检查结果缺少对象摘要，请先点击“立即体检”后再标记。', 'warning');
+            return false;
+        }
+        const note = String(reason || '').trim() || '人工核验无误';
+        const verifiedAt = new Date().toISOString();
+        const verifiedBy = String(window.Pivot?.legacy?.currentUser?.id || window.Pivot?.legacy?.currentUser?.username || '');
+        const metadata = state.active.content.metadata || (state.active.content.metadata = {});
+        const existing = Array.isArray(metadata.issueAcknowledgements) ? metadata.issueAcknowledgements : [];
+        const prevAcks = existing.slice();
+        const prevValidation = state.active.validation ? JSON.parse(JSON.stringify(state.active.validation)) : state.active.validation;
+        const record = {
+            key,
+            code: String(issue.code || ''),
+            slideId: String(issue.slideId || ''),
+            elementId: String(issue.elementId || ''),
+            targetDigest,
+            reason: note,
+            verifiedAt,
+            verifiedBy
+        };
+        metadata.issueAcknowledgements = [...existing.filter(item => item.key !== key), record];
+        // 本地同步移动状态，保存完成后再由后端校验结果覆写为权威数据。
+        const moveFrom = target => {
+            if (!target || !Array.isArray(target.issues)) return;
+            const matched = target.issues.find(item => issueKeyOf(item) === key);
+            if (!matched) return;
+            target.issues = target.issues.filter(item => issueKeyOf(item) !== key);
+            const prevAck = Array.isArray(target.acknowledgedIssues) ? target.acknowledgedIssues : [];
+            target.acknowledgedIssues = [
+                ...prevAck.filter(item => issueKeyOf(item) !== key),
+                { ...matched, acknowledgement: { reason: note, verifiedAt, verifiedBy, targetDigest } }
+            ];
+            syncIssueSummary(target);
+        };
+        moveFrom(state.active.validation);
+        moveFrom(state.active.validation?.productionReview);
+        try {
+            if (typeof effectiveHelpers.saveActive === 'function') {
+                state.dirty = true;
+                await effectiveHelpers.saveActive({ force: true, note: '人工核验检查项' });
+            } else {
+                effectiveHelpers.recordHistory?.();
+            }
+        } catch (error) {
+            if (prevAcks.length) metadata.issueAcknowledgements = prevAcks;
+            else delete metadata.issueAcknowledgements;
+            state.active.validation = prevValidation;
+            if (typeof effectiveHelpers.renderIssues === 'function') effectiveHelpers.renderIssues();
+            else renderDesignIssues(state, effectiveHelpers);
+            throw error;
+        }
+        if (typeof effectiveHelpers.saveActive === 'function') effectiveHelpers.recordHistory?.();
+        if (typeof effectiveHelpers.renderIssues === 'function') effectiveHelpers.renderIssues();
+        else renderDesignIssues(state, effectiveHelpers);
+        effectiveHelpers.toast?.('已标记为人工核验无误；该对象修改后将自动重新检查。', 'success');
+        return true;
+    }
+    async function restoreIssue(issue, state, helpers) {
+        const effectiveHelpers = helpers || activeDesignContext?.helpers || {};
+        if (!state.active?.content || !canEditIssues(state, effectiveHelpers)) {
+            effectiveHelpers.toast?.('当前文稿只读，无法恢复检查项。', 'warning');
+            return false;
+        }
+        const key = issueKeyOf(issue);
+        const metadata = state.active.content.metadata || {};
+        const existing = Array.isArray(metadata.issueAcknowledgements) ? metadata.issueAcknowledgements : [];
+        const prevAcks = existing.slice();
+        const prevValidation = state.active.validation ? JSON.parse(JSON.stringify(state.active.validation)) : state.active.validation;
+        metadata.issueAcknowledgements = existing.filter(item => item.key !== key);
+        if (!metadata.issueAcknowledgements.length) delete metadata.issueAcknowledgements;
+        const moveBack = target => {
+            if (!target || !Array.isArray(target.acknowledgedIssues)) return;
+            const matched = target.acknowledgedIssues.find(item => issueKeyOf(item) === key);
+            if (!matched) return;
+            target.acknowledgedIssues = target.acknowledgedIssues.filter(item => issueKeyOf(item) !== key);
+            const { acknowledgement: _ignored, ...rest } = matched;
+            target.issues = [...(target.issues || []), rest];
+            syncIssueSummary(target);
+        };
+        moveBack(state.active.validation);
+        moveBack(state.active.validation?.productionReview);
+        try {
+            if (typeof effectiveHelpers.saveActive === 'function') {
+                state.dirty = true;
+                await effectiveHelpers.saveActive({ force: true, note: '恢复检查项' });
+            } else {
+                effectiveHelpers.recordHistory?.();
+            }
+        } catch (error) {
+            if (prevAcks.length) metadata.issueAcknowledgements = prevAcks;
+            else delete metadata.issueAcknowledgements;
+            state.active.validation = prevValidation;
+            if (typeof effectiveHelpers.renderIssues === 'function') effectiveHelpers.renderIssues();
+            else renderDesignIssues(state, effectiveHelpers);
+            throw error;
+        }
+        if (typeof effectiveHelpers.saveActive === 'function') effectiveHelpers.recordHistory?.();
+        if (typeof effectiveHelpers.renderIssues === 'function') effectiveHelpers.renderIssues();
+        else renderDesignIssues(state, effectiveHelpers);
+        effectiveHelpers.toast?.('已恢复该检查项。', 'success');
+        return true;
+    }
+    function renderDesignIssues(state, helpers) {
+        const effectiveHelpers = helpers || activeDesignContext?.helpers || {};
         const list = document.getElementById('presentation-issues-list'); if (!list) return;
-        list.replaceChildren(); const issues = state.active?.validation?.issues || [];
+        list.replaceChildren();
+        const issues = state.active?.validation?.issues || [];
+        const acknowledged = state.active?.validation?.acknowledgedIssues || [];
+        const editable = canEditIssues(state, effectiveHelpers);
         const note = document.createElement('div'); note.className = 'presentation-empty-note'; note.textContent = reviewMessage(state); list.appendChild(note);
         const production = state.active?.validation?.productionReview;
         if (production) {
             const summary = document.createElement('div'); summary.className = 'presentation-evidence-card';
             const current = production.localRevision === state.editRevision && production.localVersion === state.active.version;
-            summary.textContent = current ? `交付检查：${production.summary.blocking}项阻断、${production.summary.warnings}项建议；原生文件${production.checks.native.status === 'passed' ? '核验通过' : '尚未通过'}。${production.scope}` : '文稿已变化，交付检查报告仅对应旧版本，请重新检查。';
+            const ackPart = production.summary?.acknowledged ? `、${production.summary.acknowledged}项已人工核验` : '';
+            summary.textContent = current ? `交付检查：${production.summary.blocking}项阻断、${production.summary.warnings}项建议${ackPart}；原生文件${production.checks.native.status === 'passed' ? '核验通过' : '尚未通过'}。${production.scope}` : '文稿已变化，交付检查报告仅对应旧版本，请重新检查。';
             list.appendChild(summary);
         }
-        if (!issues.length) { const empty = document.createElement('div'); empty.className = 'presentation-empty-note'; empty.textContent = '暂无问题。导出前仍可再次执行质量检查。'; list.appendChild(empty); return; }
+        if (!issues.length && !acknowledged.length) {
+            const empty = document.createElement('div'); empty.className = 'presentation-empty-note'; empty.textContent = '暂无问题。导出前仍可再次执行质量检查。'; list.appendChild(empty); return;
+        }
+        if (!issues.length && acknowledged.length) {
+            const empty = document.createElement('div'); empty.className = 'presentation-empty-note'; empty.textContent = `当前无待处理问题（另有 ${acknowledged.length} 项已人工核验无误）。`; list.appendChild(empty);
+        }
         for (const issue of issues) {
-            const item = document.createElement('button'); item.type = 'button'; item.className = `presentation-issue is-${issue.level || 'info'}`;
-            item.dataset.presentationIssueSlide = issue.slideId || ''; item.dataset.presentationIssueElement = issue.elementId || '';
-            const title = document.createElement('strong'); title.textContent = issue.message;
-            const tip = document.createElement('span'); tip.textContent = issue.suggestion || '';
-            item.append(title, tip); list.appendChild(item);
+            const level = issue.level || 'info';
+            const item = el('div', `presentation-issue presentation-issue-card is-${level}`);
+            item.dataset.presentationIssueSlide = issue.slideId || '';
+            item.dataset.presentationIssueElement = issue.elementId || '';
+            const meta = el('div', 'presentation-issue-meta');
+            meta.append(
+                el('span', `presentation-deck-task-badge is-${level === 'blocking' ? 'blocked' : level === 'warning' ? 'warning' : 'muted'}`, levelLabel(level)),
+                el('span', 'presentation-issue-slide-tag', slideLabel(state, issue.slideId))
+            );
+            const targetText = elementPreviewLabel(state, issue);
+            if (targetText) meta.appendChild(el('span', 'presentation-issue-target', targetText));
+            const title = el('strong', '', issue.message);
+            const tip = el('span', 'presentation-issue-tip', issue.suggestion || '');
+            item.append(meta, title);
+            if (issue.suggestion) item.appendChild(tip);
+            const rowActions = el('div', 'presentation-issue-card-actions');
+            const locateBtn = el('button', 'presentation-issue-mini-btn', '定位');
+            locateBtn.type = 'button';
+            locateBtn.dataset.presentationIssueSlide = issue.slideId || '';
+            locateBtn.dataset.presentationIssueElement = issue.elementId || '';
+            rowActions.appendChild(locateBtn);
+            if (editable && issue.dismissable !== false) {
+                const ackBtn = el('button', 'presentation-issue-mini-btn is-verify', '人工核验无误');
+                ackBtn.type = 'button';
+                ackBtn.addEventListener('click', event => {
+                    event.stopPropagation();
+                    void acknowledgeIssue(issue, state, effectiveHelpers).catch(error => effectiveHelpers.toast?.(error.message || '标记失败。', 'error'));
+                });
+                rowActions.appendChild(ackBtn);
+            }
+            item.appendChild(rowActions);
+            list.appendChild(item);
+        }
+        if (acknowledged.length) {
+            const section = el('details', 'presentation-acknowledged-section');
+            const summary = el('summary', 'presentation-acknowledged-summary', `已人工核验无误（${acknowledged.length} 项）`);
+            const body = el('div', 'presentation-acknowledged-list');
+            for (const issue of acknowledged) {
+                const row = el('div', 'presentation-acknowledged-item');
+                const meta = el('div', 'presentation-issue-meta');
+                meta.append(
+                    el('span', 'presentation-deck-task-badge is-passed', '已核验'),
+                    el('span', 'presentation-issue-slide-tag', slideLabel(state, issue.slideId))
+                );
+                const targetText = elementPreviewLabel(state, issue);
+                if (targetText) meta.appendChild(el('span', 'presentation-issue-target', targetText));
+                row.append(meta, el('strong', '', issue.message || ''));
+                const ack = issue.acknowledgement || {};
+                const ackDetail = [ack.reason || '人工核验无误', formatAckTime(ack.verifiedAt)].filter(Boolean).join(' · ');
+                row.appendChild(el('span', 'presentation-issue-tip', ackDetail));
+                const actions = el('div', 'presentation-issue-card-actions');
+                if (issue.slideId) {
+                    const locateBtn = el('button', 'presentation-issue-mini-btn', '定位');
+                    locateBtn.type = 'button';
+                    locateBtn.dataset.presentationIssueSlide = issue.slideId || '';
+                    locateBtn.dataset.presentationIssueElement = issue.elementId || '';
+                    actions.appendChild(locateBtn);
+                }
+                if (editable) {
+                    const restoreBtn = el('button', 'presentation-issue-mini-btn is-restore', '恢复检查');
+                    restoreBtn.type = 'button';
+                    restoreBtn.addEventListener('click', event => {
+                        event.stopPropagation();
+                        void restoreIssue(issue, state, effectiveHelpers).catch(error => effectiveHelpers.toast?.(error.message || '恢复失败。', 'error'));
+                    });
+                    actions.appendChild(restoreBtn);
+                }
+                row.appendChild(actions);
+                body.appendChild(row);
+            }
+            section.append(summary, body);
+            list.appendChild(section);
         }
     }
     async function runVisualReview(state, helpers) {
@@ -96,9 +346,12 @@
         document.getElementById('presentation-deck-report-modal')?.remove();
         const production = task.result?.productionReview || null;
         const reviews = Array.isArray(task.result?.reviews) ? task.result.reviews : [];
-        const allIssues = production?.issues || reviews.flatMap(review => review.issues || []) || state.active?.validation?.issues || [];
-        const blockingCount = production?.summary?.blocking ?? allIssues.filter(item => item.level === 'blocking').length;
-        const warningCount = production?.summary?.warnings ?? allIssues.filter(item => item.level === 'warning').length;
+        const getActiveIssues = () => production?.issues || reviews.flatMap(review => review.issues || []) || state.active?.validation?.issues || [];
+        const getAcknowledgedIssues = () => production?.acknowledgedIssues || state.active?.validation?.acknowledgedIssues || [];
+        let allIssues = getActiveIssues();
+        let acknowledgedIssues = getAcknowledgedIssues();
+        let blockingCount = production?.summary?.blocking ?? allIssues.filter(item => item.level === 'blocking').length;
+        let warningCount = production?.summary?.warnings ?? allIssues.filter(item => item.level === 'warning').length;
         const slideCount = production?.summary?.slides ?? (reviews.length || state.active?.content?.slides?.length || 0);
 
         const overlay = el('div', 'modal-overlay presentation-deck-report-overlay');
@@ -135,17 +388,21 @@
 
         // 概览指标
         const stats = el('div', 'presentation-deck-report-stats');
-        const conclusion = blockingCount > 0 ? { text: '存在阻断', tone: 'blocked' } : warningCount > 0 ? { text: '存在建议', tone: 'warning' } : { text: '核验通过', tone: 'passed' };
-        for (const [label, value, tone] of [
-            ['检查页数', `${slideCount} 页`, 'muted'],
-            ['阻断项', `${blockingCount} 项`, blockingCount > 0 ? 'blocked' : 'passed'],
-            ['优化建议', `${warningCount} 项`, warningCount > 0 ? 'warning' : 'passed'],
-            ['整体结论', conclusion.text, conclusion.tone]
-        ]) {
-            const card = el('div', `presentation-deck-report-stat is-${tone}`);
-            card.append(el('span', 'presentation-deck-report-stat-label', label), el('strong', 'presentation-deck-report-stat-val', value));
-            stats.appendChild(card);
-        }
+        const renderStats = () => {
+            stats.replaceChildren();
+            const conclusion = blockingCount > 0 ? { text: '存在阻断', tone: 'blocked' } : warningCount > 0 ? { text: '存在建议', tone: 'warning' } : { text: '核验通过', tone: 'passed' };
+            for (const [label, value, tone] of [
+                ['检查页数', `${slideCount} 页`, 'muted'],
+                ['阻断项', `${blockingCount} 项`, blockingCount > 0 ? 'blocked' : 'passed'],
+                ['优化建议', `${warningCount} 项`, warningCount > 0 ? 'warning' : 'passed'],
+                ['整体结论', conclusion.text, conclusion.tone]
+            ]) {
+                const card = el('div', `presentation-deck-report-stat is-${tone}`);
+                card.append(el('span', 'presentation-deck-report-stat-label', label), el('strong', 'presentation-deck-report-stat-val', value));
+                stats.appendChild(card);
+            }
+        };
+        renderStats();
         body.appendChild(stats);
 
         // 交付检查维度明细
@@ -226,26 +483,43 @@
             body.appendChild(section);
         }
 
-        // 问题明细（支持筛选与定位）
+        // 问题明细（支持筛选、定位与人工核验）
         const issueSection = el('section', 'presentation-deck-report-section');
         const issueHead = el('div', 'presentation-deck-report-issues-head');
-        issueHead.appendChild(el('h4', 'presentation-deck-report-section-title', `问题明细（共 ${allIssues.length} 项）`));
+        const issueHeading = el('h4', 'presentation-deck-report-section-title', `问题明细（共 ${allIssues.length} 项）`);
+        issueHead.appendChild(issueHeading);
         const filters = el('div', 'presentation-deck-report-filters');
         const issueList = el('div', 'presentation-deck-report-issues-list');
+        const editable = canEditIssues(state, helpers);
         let activeFilter = 'all';
+        const refreshModalIssues = () => {
+            allIssues = getActiveIssues();
+            acknowledgedIssues = getAcknowledgedIssues();
+            blockingCount = allIssues.filter(item => item.level === 'blocking').length;
+            warningCount = allIssues.filter(item => item.level === 'warning').length;
+            issueHeading.textContent = `问题明细（共 ${allIssues.length} 项${acknowledgedIssues.length ? `，已核验 ${acknowledgedIssues.length} 项` : ''}）`;
+            renderStats();
+            renderFilterButtons();
+            renderFilteredIssues();
+        };
         const renderFilteredIssues = () => {
             issueList.replaceChildren();
-            const filtered = activeFilter === 'all' ? allIssues : allIssues.filter(item => item.level === activeFilter);
+            const filtered = activeFilter === 'acknowledged'
+                ? acknowledgedIssues
+                : activeFilter === 'all'
+                    ? allIssues
+                    : allIssues.filter(item => item.level === activeFilter);
             if (!filtered.length) {
                 issueList.appendChild(el('p', 'presentation-deck-report-empty', '当前筛选条件下暂无问题项。'));
                 return;
             }
             for (const issue of filtered) {
+                const isAck = activeFilter === 'acknowledged';
                 const level = issue.level || 'info';
-                const row = el('div', `presentation-deck-report-issue is-${level}`);
+                const row = el('div', `presentation-deck-report-issue is-${isAck ? 'passed' : level}`);
                 const meta = el('div', 'presentation-deck-report-issue-meta');
                 meta.append(
-                    el('span', `presentation-deck-task-badge is-${level === 'blocking' ? 'blocked' : level === 'warning' ? 'warning' : 'muted'}`, level === 'blocking' ? '阻断' : level === 'warning' ? '建议' : '提示'),
+                    el('span', `presentation-deck-task-badge is-${isAck ? 'passed' : level === 'blocking' ? 'blocked' : level === 'warning' ? 'warning' : 'muted'}`, isAck ? '已核验' : levelLabel(level)),
                     el('span', 'presentation-deck-report-slide-tag', slideLabel(state, issue.slideId))
                 );
                 if (issue.slideId) {
@@ -261,26 +535,77 @@
                     });
                     meta.appendChild(locateBtn);
                 }
+                if (editable && !isAck && issue.dismissable !== false && issue.targetDigest) {
+                    const ackBtn = el('button', 'presentation-deck-report-locate-btn is-verify', '人工核验无误');
+                    ackBtn.type = 'button';
+                    ackBtn.addEventListener('click', async () => {
+                        const ok = await acknowledgeIssue(issue, state, helpers);
+                        if (ok) {
+                            if (production && Array.isArray(production.issues)) {
+                                const key = issueKeyOf(issue);
+                                const moved = production.issues.find(item => issueKeyOf(item) === key);
+                                if (moved) {
+                                    production.issues = production.issues.filter(item => issueKeyOf(item) !== key);
+                                    production.acknowledgedIssues = [...(production.acknowledgedIssues || []).filter(item => issueKeyOf(item) !== key), { ...moved, acknowledgement: (state.active?.validation?.acknowledgedIssues || []).find(item => issueKeyOf(item) === key)?.acknowledgement }];
+                                    syncIssueSummary(production);
+                                }
+                            }
+                            refreshModalIssues();
+                        }
+                    });
+                    meta.appendChild(ackBtn);
+                }
+                if (editable && isAck) {
+                    const restoreBtn = el('button', 'presentation-deck-report-locate-btn is-restore', '恢复检查');
+                    restoreBtn.type = 'button';
+                    restoreBtn.addEventListener('click', async () => {
+                        const ok = await restoreIssue(issue, state, helpers);
+                        if (ok) {
+                            if (production && Array.isArray(production.acknowledgedIssues)) {
+                                const key = issueKeyOf(issue);
+                                const moved = production.acknowledgedIssues.find(item => issueKeyOf(item) === key);
+                                if (moved) {
+                                    production.acknowledgedIssues = production.acknowledgedIssues.filter(item => issueKeyOf(item) !== key);
+                                    const { acknowledgement: _ignored, ...rest } = moved;
+                                    production.issues = [...(production.issues || []), rest];
+                                    syncIssueSummary(production);
+                                }
+                            }
+                            refreshModalIssues();
+                        }
+                    });
+                    meta.appendChild(restoreBtn);
+                }
                 const title = el('strong', 'presentation-deck-report-issue-title', issue.message || '');
                 row.append(meta, title);
-                if (issue.suggestion) row.appendChild(el('p', 'presentation-deck-report-issue-tip', issue.suggestion));
+                if (isAck && issue.acknowledgement) {
+                    row.appendChild(el('p', 'presentation-deck-report-issue-tip', [issue.acknowledgement.reason || '人工核验无误', formatAckTime(issue.acknowledgement.verifiedAt)].filter(Boolean).join(' · ')));
+                } else if (issue.suggestion) {
+                    row.appendChild(el('p', 'presentation-deck-report-issue-tip', issue.suggestion));
+                }
                 issueList.appendChild(row);
             }
         };
-        for (const [key, label] of [
-            ['all', `全部 (${allIssues.length})`],
-            ['blocking', `阻断 (${blockingCount})`],
-            ['warning', `建议 (${warningCount})`]
-        ]) {
-            const btn = el('button', 'presentation-deck-report-filter-btn' + (key === activeFilter ? ' is-active' : ''), label);
-            btn.type = 'button';
-            btn.addEventListener('click', () => {
-                activeFilter = key;
-                filters.querySelectorAll('.presentation-deck-report-filter-btn').forEach(item => item.classList.toggle('is-active', item === btn));
-                renderFilteredIssues();
-            });
-            filters.appendChild(btn);
-        }
+        const renderFilterButtons = () => {
+            filters.replaceChildren();
+            const entries = [
+                ['all', `全部 (${allIssues.length})`],
+                ['blocking', `阻断 (${blockingCount})`],
+                ['warning', `建议 (${warningCount})`]
+            ];
+            if (acknowledgedIssues.length) entries.push(['acknowledged', `已核验 (${acknowledgedIssues.length})`]);
+            for (const [key, label] of entries) {
+                const btn = el('button', 'presentation-deck-report-filter-btn' + (key === activeFilter ? ' is-active' : ''), label);
+                btn.type = 'button';
+                btn.addEventListener('click', () => {
+                    activeFilter = key;
+                    filters.querySelectorAll('.presentation-deck-report-filter-btn').forEach(item => item.classList.toggle('is-active', item === btn));
+                    renderFilteredIssues();
+                });
+                filters.appendChild(btn);
+            }
+        };
+        renderFilterButtons();
         issueHead.appendChild(filters);
         issueSection.append(issueHead, issueList);
         renderFilteredIssues();
@@ -701,5 +1026,5 @@
         } catch (_) { /* 检查记录不可用不阻断文稿编辑。 */ }
     }
 
-    window.Pivot?.exposeModule?.('apps.presentations.design', { ready: true, runVisualReview, reviewMessage, generationMessage, renderDesignIssues, startDeckTask, restoreDeckTask, openContactSheet });
+    window.Pivot?.exposeModule?.('apps.presentations.design', { ready: true, runVisualReview, reviewMessage, generationMessage, renderDesignIssues, acknowledgeIssue, restoreIssue, startDeckTask, restoreDeckTask, openContactSheet });
 })();

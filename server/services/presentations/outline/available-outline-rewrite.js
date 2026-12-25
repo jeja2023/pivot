@@ -380,7 +380,7 @@ async function createAvailableMaterialsDraft(user, plan, deps = {}) {
     const warnings = [], compiledPages = [];
     if (!capabilities.supported || !capabilities.charts && plan.pages.some(page => page.chart)) {
         template = await resolveTemplateForUser(user, 'executive-clean');
-        warnings.push('原模板缺少可用槽位，初稿使用咨询式简报模板。');
+        warnings.push('原模板缺少可用槽位，初稿使用曜石决策模板。');
     }
     for (const [index] of plan.pages.entries()) {
         const compiled = await compilePage(plan, index, template);

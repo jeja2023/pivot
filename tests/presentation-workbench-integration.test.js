@@ -46,7 +46,7 @@ async function createTenantScopedUser() {
 test('真实导出路由使用当前内容摘要确认敏感内容，同版本草稿变化后须重新确认', skipWithoutDatabase, async () => {
     const express = require('express'), { createPresentationsRouter } = require('../server/routes/apps/presentations');
     const { user } = await createTenantScopedUser();
-    const initial = await createPresentation(user, { title: '敏感内容导出回归', templateId: 'business-blue' });
+    const initial = await createPresentation(user, { title: '敏感内容导出回归', templateId: 'executive-clean' });
     const content = JSON.parse(JSON.stringify(initial.content));
     content.slides[0].speakerNotes = '访问令牌：演示专用占位内容';
     const sensitive = await savePresentationContent(user, initial.id, { baseVersion: initial.version, content, title: initial.title, autoSave: true });
@@ -171,7 +171,7 @@ test('PPT 文稿服务在 PostgreSQL 中保存版本、渲染受控产物并保�
     let presentation;
     try {
         presentation = await createPresentation(user, {
-            title: 'PPT 服务集成验证', templateId: 'business-blue',
+            title: 'PPT 服务集成验证', templateId: 'executive-clean',
             planApproval: { outline: { title: 'PPT 服务集成验证', outline: [{ section: '概览', slides: [{ title: '封面', purpose: '说明主题', layoutHint: 'cover', keyPoints: [], sourceRefs: [] }] }] } }
         });
         assert.equal(presentation.title, 'PPT 服务集成验证');

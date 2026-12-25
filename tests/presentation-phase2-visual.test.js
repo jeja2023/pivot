@@ -28,9 +28,11 @@ test('Phase 2: 6 套精品主题均满足 WCAG 对比度且通过统一门面导
     }
     const builtIns = listBuiltInTemplates();
     const ids = new Set(builtIns.map(t => t.id));
-    for (const id of ['executive-clean', 'institutional-report', 'learning-studio', 'consulting-slate', 'dark-tech', 'swiss-editorial', 'business-blue', 'forest-green']) {
+    for (const id of ['executive-clean', 'institutional-report', 'learning-studio', 'consulting-slate', 'dark-tech', 'swiss-editorial']) {
         assert.ok(ids.has(id), `presentation-templates 门面应包含 ${id}`);
     }
+    assert.equal(ids.has('business-blue'), false, '旧模板 business-blue 不应再出现在内置模板列表中');
+    assert.equal(ids.has('forest-green'), false, '旧模板 forest-green 不应再出现在内置模板列表中');
 });
 
 test('Phase 2: 120 商业图标白名单加载、内联 SVG 与 4× 高 DPI 透明 PNG 栅格化', async () => {

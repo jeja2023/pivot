@@ -186,11 +186,24 @@ test('浏览器对话卡片调用真实工作台，改写一页后重新打开�
         await open();
         await page.getByText(/已按工作台模板预览/).waitFor();
         await page.locator('.chat-ppt-stage canvas').waitFor();
+        const templateAlign = await page.evaluate(() => {
+            const label = document.querySelector('.chat-ppt-template-label');
+            const select = document.querySelector('.chat-ppt-template-select');
+            const labelRect = label.getBoundingClientRect();
+            const selectRect = select.getBoundingClientRect();
+            const selectStyle = window.getComputedStyle(select);
+            return {
+                centerDiff: Math.abs((labelRect.top + labelRect.height / 2) - (selectRect.top + selectRect.height / 2)),
+                marginBottom: parseFloat(selectStyle.marginBottom)
+            };
+        });
+        assert.equal(templateAlign.marginBottom, 0);
+        assert.ok(templateAlign.centerDiff <= 1, `模板标签与下拉框未水平居中对齐: ${templateAlign.centerDiff}px`);
         await page.locator('.chat-ppt-template-select').selectOption('consulting-slate');
-        await page.locator('.chat-ppt-notice', { hasText: '已按工作台模板预览（咨询石板）' }).waitFor();
+        await page.locator('.chat-ppt-notice', { hasText: '已按工作台模板预览（石板智库）' }).waitFor();
         assert.equal(await page.locator('.chat-ppt-notice.is-error').count(), 0);
         await page.locator('.chat-ppt-template-select').selectOption('executive-clean');
-        await page.locator('.chat-ppt-notice', { hasText: '已按工作台模板预览（咨询式简报）' }).waitFor();
+        await page.locator('.chat-ppt-notice', { hasText: '已按工作台模板预览（曜石决策）' }).waitFor();
         await button('保存到文稿库').click();
         await button('刷新文稿').waitFor();
         await button('下一页').click();

@@ -46,6 +46,10 @@
     --pwa-update-action-bg-hover: var(--primary-hover, #0e8c6d);
     --pwa-update-action-text: #ffffff;
 
+    /* 公文与文档预览纸张语义色（浅深色主题均保持白纸黑字打印效果） */
+    --doc-paper-bg: #ffffff;
+    --doc-paper-ink: #000000;
+
     /* 全局字体规范 */
     --font-sans: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "WenQuanYi Micro Hei", sans-serif;
 

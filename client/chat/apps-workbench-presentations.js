@@ -250,6 +250,7 @@
         void window.Pivot?.moduleApi?.('apps.presentations.design')?.restoreDeckTask(state, { requestJson, activeContent, renderIssues, switchPanel, toast, recordHistory, renderEditor });
     }
     async function closeEditor() {
+        editing?.closeInlineEdit?.({ commit: true, rerender: false });
         const sequence = state.openSequence = (state.openSequence || 0) + 1;
         if (!await persistence.flush() || sequence !== state.openSequence) return false;
         freeLayout?.leave();
@@ -429,7 +430,10 @@
     function closePresenterMode() { return presenter()?.closePresenterMode?.(state); }
     function movePresenterSlide(delta) { return presenter()?.movePresenterSlide?.(delta, state, { syncRemoteSlide }); }
     function renderIssues() {
-        window.Pivot?.moduleApi?.('apps.presentations.design')?.renderDesignIssues(state);
+        window.Pivot?.moduleApi?.('apps.presentations.design')?.renderDesignIssues(state, {
+            saveActive, recordHistory, renderEditor, renderIssues, switchPanel, toast,
+            canEdit: canEditActivePresentation, activeContent, requestJson, requirePresentationAiModel
+        });
     }
     async function loadVersions() { return presenter()?.loadVersions?.(state, { formatTime }); }
     async function restoreVersion(version) { return presenter()?.restoreVersion?.(version, state, { saveActive, resetHistory, renderEditor, formatTime, toast }); }
@@ -554,7 +558,7 @@
         const reapplying = String(templateId) === String(currentTemplateId || '') && Number(template.version) === Number(state.active.content?.template?.version);
         let reflow = false;
         if (reapplying) {
-            const accepted = await window.Pivot.legacy.showConfirm?.('重新排版当前封面', '按当前主题模板重新排列封面说明，修复可能重叠的文字；文字内容会保留。');
+            const accepted = await window.Pivot.legacy.showConfirm?.('重新套用当前模板', '按当前主题模板重新排列各页版式与装饰，修复可能错位或重叠的内容；文字内容会保留。');
             if (!accepted) return;
             reflow = true;
         } else {
@@ -638,6 +642,7 @@
             && (!checkRevision || state.editRevision === editRevision));
     }
     function suspendStandard() {
+        editing?.closeInlineEdit?.({ commit: true, rerender: false });
         delivery?.leave();
         presenter()?.closeDataChartModal?.();
         endDrag(); stopCollaboration();
@@ -700,7 +705,9 @@
                     .catch(error => toast(error.message, 'error'));
                 return;
             }
-            const slideButton = event.target.closest('[data-presentation-slide-id]'); if (slideButton) { state.selectedSlideId = slideButton.dataset.presentationSlideId; state.selectedElementId = ''; state.selectedElementIds = []; renderEditor(); collab()?.sendPresenceHeartbeat?.(); syncRemoteSlide().catch(() => { }); return; }
+            const slideButton = event.target.closest('[data-presentation-slide-id]');
+            if (slideButton) { editing?.closeInlineEdit?.({ commit: true, rerender: false }); state.selectedSlideId = slideButton.dataset.presentationSlideId; state.selectedElementId = ''; state.selectedElementIds = []; renderEditor(); collab()?.sendPresenceHeartbeat?.(); syncRemoteSlide().catch(() => { }); return; }
+            if (event.target.closest('.presentation-inline-text-editor')) return;
             const elementNode = event.target.closest('[data-presentation-element-id]'); if (elementNode) { byId('presentation-stage')?.focus({ preventScroll: true }); selectPresentationElement(elementNode.dataset.presentationElementId, { additive: event.shiftKey || event.ctrlKey || event.metaKey }); return; }
             const panel = event.target.closest('[data-presentation-panel]'); if (panel) { switchPanel(panel.dataset.presentationPanel); return; }
             const issue = event.target.closest('[data-presentation-issue-slide]'); if (issue) { state.selectedSlideId = issue.dataset.presentationIssueSlide || state.selectedSlideId; const elementId = String(issue.dataset.presentationIssueElement || '').split(',')[0]; state.selectedElementId = elementId; state.selectedElementIds = elementId ? [elementId] : []; renderEditor(); return; }
@@ -804,7 +811,7 @@
                 event.target.value = '';
             } if (event.target?.id === 'presentation-template-package-input') importTemplatePackage(event.target.files?.[0]).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-rich-asset-input') editing.upload(event.target).catch(error => toast(error.message, 'error')); if (event.target?.id === 'presentation-layout-select') { const slide = activeSlide(); if (slide && canMutateSlide()) { applyLayoutToSlide(event.target.value); recordHistory(); renderEditor(); } } if (event.target?.id === 'presentation-zoom-select') { state.zoomMode = event.target.value === 'fit' ? 'fit' : 'manual'; state.zoom = Number(event.target.value) || 1; renderStage(); } if (event.target?.id === 'presentation-chart-dataset') loadChartDatasetFields().catch(error => toast(error.message, 'error'));
         });
-        view.addEventListener('pointerdown', event => { const node = event.target.closest('[data-presentation-element-id]'); const element = selectedElement(); if (node && element && node.dataset.presentationElementId === element.id) startDrag(event, element); });
+        view.addEventListener('pointerdown', event => { if (event.target.closest('.presentation-inline-text-editor')) return; const node = event.target.closest('[data-presentation-element-id]'); const element = selectedElement(); if (node && element && node.dataset.presentationElementId === element.id) startDrag(event, element); });
         window.addEventListener('pointermove', moveDrag); window.addEventListener('pointerup', endDrag);
         window.addEventListener('pointercancel', endDrag); window.addEventListener('blur', endDrag);
         view.addEventListener('keydown', event => {
@@ -824,7 +831,7 @@
             'apps-workbench-presentation-outline-production', 'apps-workbench-presentation-outline-jobs', 'apps-workbench-presentation-creation-dialog', 'apps-workbench-presentation-creation', 'apps-workbench-presentation-free-layout', 'apps-workbench-presentations-library', 'apps-workbench-presentation-delivery']);
         editing ||= window.Pivot.moduleApi('apps.presentations.editing').create(state, {
             activeSlide, selectedElement, editorTarget, canMutateSlide, canEdit: canEditActivePresentation,
-            recordHistory, renderEditor, setSaveState, toast, presenter, restoreHistory, select: selectPresentationElement, switchPanel, requestJson
+            recordHistory, renderEditor, setSaveState, toast, presenter, restoreHistory, select: selectPresentationElement, switchPanel, requestJson, scheduleSave
         });
         freeLayout ||= window.Pivot.moduleApi('apps.presentations.freeLayout').create(state, {
             requestJson, jsonOptions, switchPanel, canEdit: canEditActivePresentation, flush: persistence.flush, recordHistory, renderEditor, toast

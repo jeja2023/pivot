@@ -170,7 +170,7 @@ test('真实改写路由按文稿保存的设计模板生成语义页，并拒�
     });
     const document = await service.createPresentation(user, { title: '设计文稿', templateId: 'executive-clean' });
     const slide = document.content.slides[0], body = {
-        presentationId: document.id, templateId: 'business-blue', templateVersion: 9999, model: '1',
+        presentationId: document.id, templateId: 'executive-clean', templateVersion: 9999, model: '1',
         slide: { id: slide.id }, instruction: '整理成要点'
     };
     const result = await request('/ai/rewrite', body);
@@ -284,7 +284,7 @@ test('补页路由仅在显式确认后允许缺图页用正文，并保留已�
 
 test('标准导出路由登记包含可见表格的 PDF', { skip: !process.env.DATABASE_URL }, async t => {
     const { user, request } = await startApi(t, () => assert.fail('导出不调用模型'));
-    const document = await service.createPresentation(user, { title: '数据表', templateId: 'business-blue' });
+    const document = await service.createPresentation(user, { title: '数据表', templateId: 'executive-clean' });
     const content = document.content;
     content.slides[0].elements.push({
         id: 'table', type: 'table', x: 88, y: 410, width: 900, height: 220,

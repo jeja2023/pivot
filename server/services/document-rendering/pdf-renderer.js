@@ -30,7 +30,7 @@ const { FONT_SUBSET_NAME, createCjkFontkit, getCjkFontBuffer, isCjkFontAvailable
 const layout = require('./pdf-text-layout');
 
 /** 渲染器语义版本。改版式必须升版本，否则历史 rendition 不可复现（§7.3 去重键）。 */
-const RENDERER_VERSION = 'pdf-2.0.1';
+const RENDERER_VERSION = 'pdf-2.0.2';
 const MIME_TYPE = 'application/pdf';
 
 const BLACK = rgb(0, 0, 0);

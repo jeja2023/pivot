@@ -34,7 +34,7 @@ function buildDiagramLayout(kind, palette, grid) {
             const layerW = Math.round(contentW * widthRatio);
             const x = padX + Math.round((contentW - layerW) / 2);
             const y = contentTop + 8 + i * (rowH + 14);
-            header.push(makeShape(`pyr_layer_${i + 1}`, x, y, layerW, rowH, primary, 0.14 + i * 0.08, s === 'swiss' || s === 'journalism' ? 0 : 10));
+            header.push(makeShape(`pyr_layer_${i + 1}`, x, y, layerW, rowH, primary, 0.16 + i * 0.08, s === 'swiss' || s === 'journalism' ? 0 : 10, 0, { stroke: primary, strokeWidth: 1.5 }));
             slots.push(makeSlot(`layer${i + 1}`, x + 20, y + 10, layerW - 40, rowH - 20, 20, ink, 600, 'center', { verticalAlign: 'middle' }));
         }
         return { background: { fill: surface, pattern: palette.backgroundPattern || 'none' }, slots, decorations: header };
@@ -49,7 +49,7 @@ function buildDiagramLayout(kind, palette, grid) {
             const stepW = Math.round(contentW * widthRatio);
             const x = padX + Math.round((contentW - stepW) / 2);
             const y = contentTop + 8 + i * (rowH + 14);
-            header.push(makeShape(`funnel_step_${i + 1}`, x, y, stepW, rowH, secondary, 0.22 - i * 0.03, s === 'swiss' || s === 'journalism' ? 0 : 12));
+            header.push(makeShape(`funnel_step_${i + 1}`, x, y, stepW, rowH, secondary, 0.24 - i * 0.03, s === 'swiss' || s === 'journalism' ? 0 : 12, 0, { stroke: secondary, strokeWidth: 1.5 }));
             slots.push(makeSlot(`step${i + 1}`, x + 20, y + 10, stepW - 40, rowH - 20, 20, ink, 600, 'center', { verticalAlign: 'middle' }));
         }
         return { background: { fill: surface, pattern: palette.backgroundPattern || 'none' }, slots, decorations: header };

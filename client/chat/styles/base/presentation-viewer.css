@@ -68,8 +68,10 @@
     white-space: nowrap;
 }
 .chat-ppt-template-select {
+    width: auto;
     height: 28px;
     min-width: 116px;
+    margin: 0;
     padding: 0 26px 0 9px;
     font-size: 0.78rem;
     font-weight: 500;

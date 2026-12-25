@@ -2,12 +2,11 @@
   "schemaVersion": 1,
   "renderer": "presentation-renderer",
   "templates": {
-    "business-blue": {
-      "sha256": "f911e5774b50ec7d3837aab2b0c25082812e53078380e751b6f7315521fe8f58",
+    "executive-clean": {
+      "sha256": "786f0d1042425b931fff37f2050b448eb159fe03688bb3bcd6815153d27e200b",
       "width": 1280,
       "height": 720
     }
   },
   "platforms": {}
 }
-

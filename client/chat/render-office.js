@@ -171,9 +171,9 @@
         if (scope.pivotDesktop?.getDeliveryStatus) actions.append(button('保存到本机', () => deliver(true)));
         actions.append(button('下载 ' + name, () => deliver(false), true));
         notice.textContent = format === 'docx'
-            ? '分页和字体以下载文件为准。'
+            ? '公文标准排版 · 下载后按二号方正小标宋标题、三号方正仿宋/黑体/楷体、22行×28字及固定28磅行距输出（本机未装方正字体时以相近字体显示）。'
             : format === 'pdf'
-                ? '实时版式预览 · 可点击“预览成品 PDF”查看真实分页或直接下载。'
+                ? '公文标准实时预览 · 可点击“预览成品 PDF”查看嵌入原字体的真实分页成品或直接下载。'
                 : '按原值导出，公式仅作为文本保存。';
     }
 

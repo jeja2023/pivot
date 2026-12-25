@@ -1,11 +1,11 @@
 'use strict';
 
-const { makeSlot, makeShape, makeLabel, accentOn, buildHeader, cardSurface, styleOf } = require('./grid');
+const { makeSlot, makeShape, makeLabel, accentOn, readableOn, buildHeader, cardSurface, styleOf } = require('./grid');
 
 function buildCardLayout(kind, palette, grid) {
     const { padX, contentTop, contentW, contentH, gutter } = grid;
     const { surface, surfaceAlt, tint, primary, secondary, accent, ink, muted, rule } = palette;
-    const baseCardBg = (s) => (s === 'swiss' || s === 'journalism' || s === 'esg') ? surface : surfaceAlt;
+    const baseCardBg = () => surfaceAlt;
     const radius = palette.radius?.card ?? 10;
     const s = styleOf(palette);
     const { title, decorations } = buildHeader(palette, grid);
@@ -72,11 +72,43 @@ function buildCardLayout(kind, palette, grid) {
             const c = paletteBar[i % paletteBar.length];
             const useTint = s === 'magazine' && i === 1;
             const cBg = useTint ? tint : baseCardBg(s);
-            decorations.push(
-                ...cardSurface(`card_bg_${i + 1}`, x, contentTop + 12, w, contentH - 24, palette, c, radius, { tint: useTint }),
-                makeLabel(`card_num_${i + 1}`, `0${i + 1}`, x + 22, contentTop + (s === 'magazine' ? 32 : 28), 80, accentOn(cBg, c, ink), s === 'swiss' ? 28 : 22)
-            );
-            slots.push(makeSlot(`card${i + 1}`, x + 22, contentTop + 78, w - 44, contentH - 112, 22, ink, 400, 'left', { lineHeight: 1.44 }));
+            const cardDecs = [...cardSurface(`card_bg_${i + 1}`, x, contentTop + 12, w, contentH - 24, palette, c, radius, { tint: useTint })];
+            if (s === 'swiss') {
+                cardDecs.push(
+                    makeShape(`card_bg_${i + 1}_hdr`, x, contentTop + 12, w, 46, i === 0 ? primary : ink, 1, 0, 1),
+                    makeLabel(`card_num_${i + 1}`, `0${i + 1}`, x + 22, contentTop + 12, 80, readableOn(i === 0 ? primary : ink, '#FFFFFF'), 24, 'left', 46)
+                );
+            } else if (s === 'journalism') {
+                cardDecs.push(
+                    makeShape(`card_bg_${i + 1}_tab`, x + 20, contentTop + 26, 54, 28, c, 1, 2, 1),
+                    makeLabel(`card_num_${i + 1}`, `0${i + 1}`, x + 20, contentTop + 26, 54, readableOn(c, '#FFFFFF'), 15, 'center', 28),
+                    makeShape(`card_bg_${i + 1}_rule`, x + 20, contentTop + 66, w - 40, 1, rule, 0.9, 0, 1)
+                );
+            } else if (s === 'esg') {
+                cardDecs.push(
+                    makeShape(`card_bg_${i + 1}_pill`, x + 20, contentTop + 24, 42, 42, tint, 1, 21, 1, { stroke: rule, strokeWidth: 1 }),
+                    makeLabel(`card_num_${i + 1}`, `0${i + 1}`, x + 20, contentTop + 24, 42, accentOn(tint, c, ink), 16, 'center', 42)
+                );
+            } else if (s === 'consulting') {
+                cardDecs.push(
+                    makeLabel(`card_num_${i + 1}`, `0${i + 1}`, x + 22, contentTop + 26, 80, accentOn(cBg, c, ink), 22, 'left', 34),
+                    makeShape(`card_bg_${i + 1}_div`, x + 22, contentTop + 66, w - 44, 1, rule, 0.9, 0, 1)
+                );
+            } else if (s === 'tech' || s === 'pitch') {
+                cardDecs.push(
+                    makeShape(`card_bg_${i + 1}_chip`, x + 22, contentTop + 28, 52, 28, tint, 1, 6, 1, { stroke: c, strokeWidth: 1 }),
+                    makeLabel(`card_num_${i + 1}`, `0${i + 1}`, x + 22, contentTop + 28, 52, accentOn(tint, c, ink), 15, 'center', 28)
+                );
+            } else if (s === 'magazine') {
+                cardDecs.push(
+                    makeLabel(`card_num_${i + 1}`, `0${i + 1}`, x + 22, contentTop + 30, 80, accentOn(cBg, c, ink), 24, 'left', 34),
+                    makeShape(`card_bg_${i + 1}_foot`, x + 22, contentTop + contentH - 36, 52, 3, c, 1, 1, 1)
+                );
+            } else {
+                cardDecs.push(makeLabel(`card_num_${i + 1}`, `0${i + 1}`, x + 22, contentTop + 28, 80, accentOn(cBg, c, ink), 22));
+            }
+            decorations.push(...cardDecs);
+            slots.push(makeSlot(`card${i + 1}`, x + 22, contentTop + 78, w - 44, contentH - 122, 22, ink, 400, 'left', { lineHeight: 1.44 }));
         }
         return { background: { fill: surface, pattern: palette.backgroundPattern || 'none' }, slots, decorations };
     }
@@ -137,14 +169,59 @@ function buildCardLayout(kind, palette, grid) {
         return { background: { fill: surface, pattern: palette.backgroundPattern || 'none' }, slots, decorations };
     }
 
+    const bodyExtra = [];
+    const bodyTopPad = s === 'swiss' || s === 'journalism' ? 60 : s === 'magazine' ? 48 : 34;
+    if (s === 'swiss') {
+        bodyExtra.push(
+            makeShape('body_panel_hdr', padX, contentTop + 10, contentW, 34, ink, 1, 0, 0),
+            makeShape('body_panel_hdr_red', padX, contentTop + 10, 128, 34, primary, 1, 0, 1),
+            makeLabel('body_panel_hdr_lbl', '核心观点', padX, contentTop + 10, 128, readableOn(primary, '#FFFFFF'), 14, 'center', 34)
+        );
+    } else if (s === 'journalism') {
+        bodyExtra.push(
+            makeShape('body_panel_hdr', padX, contentTop + 14, contentW, 30, tint, 1, 0, 0),
+            makeShape('body_panel_hdr_tag', padX, contentTop + 14, 110, 30, primary, 1, 0, 1),
+            makeLabel('body_panel_hdr_lbl', '分析摘要', padX, contentTop + 14, 110, readableOn(primary, '#FFFFFF'), 13, 'center', 30)
+        );
+    } else if (s === 'consulting') {
+        bodyExtra.push(
+            makeShape('body_panel_sub', padX + 28, contentTop + 26, 72, 3, accent, 1, 0, 1),
+            makeShape('body_panel_foot', padX + 28, contentTop + contentH - 32, contentW - 56, 1, rule, 0.85, 0, 1)
+        );
+    } else if (s === 'tech') {
+        bodyExtra.push(
+            makeShape('body_panel_rail', padX, contentTop + 10, 4, contentH - 22, primary, 1, 2, 1),
+            makeShape('body_panel_corner', padX + contentW - 108, contentTop + 22, 86, 22, tint, 1, 11, 1, { stroke: primary, strokeWidth: 1 }),
+            makeLabel('body_panel_corner_lbl', '核心解析', padX + contentW - 108, contentTop + 22, 86, accentOn(tint, primary, ink), 11, 'center', 22)
+        );
+    } else if (s === 'esg') {
+        bodyExtra.push(
+            makeShape('body_panel_leaf', padX + 24, contentTop + 24, 6, contentH - 52, primary, 0.85, 3, 1),
+            makeShape('body_panel_leaf_dot', padX + 24, contentTop + 24, 6, 48, accent, 1, 3, 2)
+        );
+    } else if (s === 'magazine') {
+        bodyExtra.push(
+            makeShape('body_panel_frame', padX + 18, contentTop + 26, contentW - 36, contentH - 56, surfaceAlt, 0, 8, 0, { stroke: rule, strokeWidth: 1 }),
+            makeShape('body_panel_bot', padX + 28, contentTop + contentH - 34, 96, 3, accent, 1, 1, 1)
+        );
+    } else if (s === 'pitch') {
+        bodyExtra.push(
+            makeShape('body_panel_rail', padX, contentTop + 10, 6, contentH - 22, accent, 1, 3, 1),
+            makeShape('body_panel_prog', padX + 28, contentTop + contentH - 32, 160, 4, primary, 1, 2, 1)
+        );
+    }
     return {
         background: { fill: surface, pattern: palette.backgroundPattern || 'none' },
         slots: [
             title,
-            makeSlot('body', padX, contentTop + 12, contentW, contentH - 24, 24, ink, 400, 'left', { lineHeight: 1.5 }),
-            makeSlot('caption', padX, grid.contentBottom + 8, contentW, 32, 14, muted, 400, 'left')
+            makeSlot('body', padX + 42, contentTop + bodyTopPad, contentW - 84, contentH - bodyTopPad - 40, 24, ink, 400, 'left', { lineHeight: 1.5 }),
+            makeSlot('caption', padX, grid.contentBottom - 4, contentW, 24, 14, muted, 400, 'left')
         ],
-        decorations
+        decorations: [
+            ...decorations,
+            ...cardSurface('body_panel', padX, contentTop + 10, contentW, contentH - 22, palette, primary, radius),
+            ...bodyExtra
+        ]
     };
 }
 

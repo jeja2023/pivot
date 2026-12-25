@@ -55,7 +55,7 @@ test('大纲三页先生成两页，重试只请求缺页并按原顺序编译�
         return reply(compact ? pages : [pages[2], pages[0]]);
     });
     assert.deepEqual(sent, [['outline_page_1', 'outline_page_2', 'outline_page_3'], ['outline_page_2']]);
-    const compiled = await compilePresentationProposal(JSON.stringify({ ...raw, title: '测试' }), { templateId: 'business-blue' });
+    const compiled = await compilePresentationProposal(JSON.stringify({ ...raw, title: '测试' }), { templateId: 'executive-clean' });
     assert.deepEqual(compiled.presentation.slides.map(page => page.id), roster.map(page => page.outlinePageId));
     await assert.rejects(generateRosterPages(roster, async () => reply([roster[0], roster[0]])), { code: 'PRESENTATION_SLIDE_COVERAGE_INCOMPLETE' });
 });
@@ -175,7 +175,7 @@ test('输出截断后逐页重试，首批的一页仍失败时继续保存后�
 
 test('两种页面生成示例都要求原样复制大纲标识，缺失或猜测标识不能据页序补齐', async () => {
     const [page] = confirmedRoster({ slides: [{ title: '已确认页' }] });
-    for (const id of ['executive-clean', 'business-blue']) {
+    for (const id of ['executive-clean', 'institutional-report']) {
         const prompt = buildSlidesMessages({ templateId: id, enforcePageIds: true, outline: { slides: [page] } })[1].content;
         assert.match(prompt, /"outlinePageId":"复制本批对应大纲页标识"/);
     }

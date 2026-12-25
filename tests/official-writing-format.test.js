@@ -209,3 +209,33 @@ test('截图标题按语义边界分成梯形，多份附件自动编号，缺�
     assert.equal(notes[0].text, '附件：1. 第一份'); assert.equal(notes[1].text, '　　　2. 第二份');
     await assert.rejects(() => readOfficialFonts([]), error => error.code === 'OFFICIAL_FONTS_UNAVAILABLE');
 });
+
+test('公文渲染器保留段落显式换行、兼容制表符并居中渲染 PDF 表头', async (t) => {
+    if (!await officialFontsOrSkip(t)) return;
+    const checked = validateDocumentIr({
+        ir_version: '1', doc_type: 'official_document',
+        meta: { title: '工作安排', layout: 'plain', security_level: 'public' },
+        blocks: [
+            { type: 'paragraph', runs: [{ text: '第一行内容\n第二行\t内容' }] },
+            { type: 'table', header: ['事项', '负责人'], rows: [['联调', '项目组']] }
+        ]
+    });
+    assert.equal(checked.valid, true, checked.errors.join('；'));
+    const zip = await JSZip.loadAsync(await renderDocx(checked.ir));
+    const doc = new DOMParser().parseFromString(await zip.file('word/document.xml').async('string'), 'text/xml');
+    const paragraph = elements(doc, 'p').find(item => text(item).includes('第一行内容'));
+    assert.equal(elements(paragraph, 'br').length, 1, 'DOCX 段落内换行应写入 w:br');
+    const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
+    const pdf = await pdfjs.getDocument({ data: new Uint8Array(await renderPdf(checked.ir)), isEvalSupported: false }).promise;
+    try {
+        const content = await (await pdf.getPage(1)).getTextContent();
+        const item = content.items.find(entry => entry.str.includes('事'));
+        assert.ok(item, 'PDF 应输出表头文字');
+        const cellCenter = (27 + 156 / 4) * 72 / 25.4;
+        const headerY = Math.max(...content.items.filter(entry => entry.str.trim() === '事').map(entry => entry.transform[5]));
+        const headerChars = content.items.filter(entry => Math.abs(entry.transform[5] - headerY) < 1 && (entry.str.trim() === '事' || entry.str.trim() === '项'));
+        const minX = Math.min(...headerChars.map(entry => entry.transform[4]));
+        const maxX = Math.max(...headerChars.map(entry => entry.transform[4] + entry.width));
+        assert.ok(Math.abs((minX + maxX) / 2 - cellCenter) < 4, `表头未居中：${minX}..${maxX} vs ${cellCenter}`);
+    } finally { await pdf.destroy(); }
+});

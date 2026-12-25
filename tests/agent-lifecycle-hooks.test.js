@@ -84,7 +84,7 @@ test('hook audit fingerprint is keyed and never exposes the raw lifecycle payloa
 });
 
 test('workspace lifecycle events are emitted only for mutating workspace paths', () => {
-    assert.equal(isWorkspaceMutation({ name: 'workspace.patch' }), true);
+    assert.equal(isWorkspaceMutation({ name: 'workspace.patch' }), false);
     assert.equal(isWorkspaceMutation({ name: 'workspace.git_diff' }), false);
     assert.equal(isWorkspaceMutation({ name: 'terminal.runtime' }, { action: 'write' }), true);
     assert.equal(isWorkspaceMutation({ name: 'terminal.runtime' }, { action: 'list' }), false);

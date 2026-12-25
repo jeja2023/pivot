@@ -36,32 +36,19 @@ test('only registered deferred effects are staged; ordinary reads remain immedia
     assert.equal(deferredEffectForTool({ tool: { name: 'workflow.notify' }, input: { body: 'missing binding' }, operationKey: 'op' }), null);
 });
 
-test('workspace mutations separate shadow-worktree previews from primary delivery commits', () => {
+test('retired workspace mutations no longer register deferred shadow-worktree effects', () => {
     const preview = deferredEffectForTool({
         tool: { name: 'mcp.0.workspace.patch' },
         input: { worktreeName: 'run-preview', changes: [{ path: 'src/app.js', content: 'export {};' }] },
         operationKey: 'run:patch'
     });
-    assert.equal(preview.effectType, 'mcp.workspace.patch');
-    assert.equal(preview.commitMode, 'preview');
-    assert.ok(preview.resourceKeys.includes('workspace-worktree:run-preview'));
-    assert.ok(preview.resourceKeys.includes('workspace-file:run-preview:src/app.js'));
-    assert.equal(preview.compensation.mode, 'manual');
-
+    assert.equal(preview, null);
     const merge = deferredEffectForTool({
         tool: { name: 'mcp.0.workspace.git_merge' },
         input: { branch: 'codex/run-preview' },
         operationKey: 'run:merge'
     });
-    assert.equal(merge.effectType, 'mcp.workspace.git_merge');
-    assert.equal(merge.commitMode, 'after_verify');
-    assert.deepEqual(merge.resourceKeys, ['workspace-primary']);
-    assert.throws(
-        () => deferredEffectForTool({
-            tool: { name: 'mcp.0.workspace.patch' }, input: { changes: [{ path: 'src/app.js', content: 'unsafe' }] }, operationKey: 'run:unsafe'
-        }),
-        error => error.code === 'AGENT_WORKSPACE_SHADOW_REQUIRED'
-    );
+    assert.equal(merge, null);
 });
 
 test('legacy automatic shadow-worktree removal is stopped for manual preservation', async () => {

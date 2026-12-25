@@ -33,7 +33,7 @@ function getArtifactToolDefinitions() {
             input_schema: jsonSchema({
                 artifactId: { type: 'integer', minimum: 1, description: '要转换的文本产物 ID。' },
                 title: { type: 'string', maxLength: 160, description: '可选演示文稿标题。' },
-                templateId: { type: 'string', maxLength: 96, default: 'business-blue', description: 'Pivot 受控模板 ID。' },
+                templateId: { type: 'string', maxLength: 96, default: 'executive-clean', description: 'Pivot 受控模板 ID。' },
                 tags: { type: 'array', items: { type: 'string' }, maxItems: 12 }
             }, ['artifactId'])
         },

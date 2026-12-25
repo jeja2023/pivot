@@ -6,13 +6,46 @@ const colors = require('../../../client/chat/presentation-colors');
  * 依据 PPTX/NotebookLM/GPT/Opus 规范进行多色卡片与结构化对齐
  */
 
-function layoutForSlide(template, slide) {
+function hasContentStructure(slide = {}) {
+    const editable = (slide.elements || []).filter(el => el && !el.locked && !String(el.id || '').startsWith('pivotTemplate_') && !String(el.id || '').startsWith('pivotBrand_'));
+    if (editable.some(el => ['chart', 'table', 'diagram'].includes(el.type))) return true;
+    if (editable.some(el => /^(?:body|left|right|evidence|summary|nextSteps|insight|card\d+|step\d+|item\d+|value\d+|label\d+|pillar\d+|quad\d+|layer\d+)(?:_\d+)?$/i.test(String(el.id || '')))) return true;
+    const textEls = editable.filter(el => el.type === 'text' && el.visible !== false);
+    if (textEls.length >= 3) return true;
+    const bodyChars = textEls.filter(el => el.id !== 'title' && el.role !== 'title')
+        .reduce((sum, el) => sum + Array.from(String(el.content?.text || '').trim()).length, 0);
+    return bodyChars >= 100;
+}
+
+function layoutForSlide(template, slide, slideIndex = 0) {
     const layouts = Array.isArray(template?.definition?.layouts) ? template.definition.layouts : (Array.isArray(template?.layouts) ? template.layouts : []);
     const requested = String(slide?.layoutId || '').trim();
+    const stripped = requested.replace(/^design-/, '');
+    const corruptedNonFirstCover = slideIndex > 0 && stripped === 'cover' && (slide?.type !== 'cover' || hasContentStructure(slide));
+    const isSection = slide?.type === 'section' || stripped === 'section';
+    const isSummary = stripped === 'summary' || stripped === 'closing-cta';
+    const isQuote = stripped === 'quote';
+    const isExplicitCover = !corruptedNonFirstCover && (stripped === 'cover' || (slideIndex === 0 && !stripped && slide?.type === 'cover'));
+    const findKind = kind => layouts.find(layout => layout.id === kind || layout.id === `design-${kind}` || layout.legacyLayoutId === kind);
+    const contentFallback = findKind('title-content')
+        || layouts.find(layout => layout.legacyLayoutId !== 'cover' && !/封面|cover/i.test(String(layout.name || '')))
+        || layouts[0];
+    if (corruptedNonFirstCover) {
+        const hasTwoCol = (slide?.elements || []).some(el => !el.locked && /^(?:left|right)(?:_\d+)?$/i.test(String(el.id || '')));
+        return require('./presentation-design-layout').resolveDesignLayout(
+            (hasTwoCol && findKind('two-column')) || contentFallback || null,
+            slide
+        );
+    }
     const selected = layouts.find(layout => layout.id === requested)
-        || layouts.find(layout => layout.legacyLayoutId === requested)
-        || layouts.find(layout => slide?.type === 'cover' && (layout.legacyLayoutId === 'cover' || /封面|cover/i.test(layout.name)))
-        || layouts[0]
+        || (stripped && !isExplicitCover ? findKind(stripped) : null)
+        || (isSection ? findKind('section') : null)
+        || (isSummary ? findKind('summary') : null)
+        || (isQuote ? findKind('quote') : null)
+        || (isExplicitCover ? (findKind('cover') || layouts.find(layout => /封面|cover/i.test(String(layout.name || '')))) : null)
+        || (['grid-cards', 'icon-pillars', 'matrix-2x2', 'numbered-list'].includes(stripped) ? findKind('two-column') : null)
+        || (slideIndex === 0 && slide?.type === 'cover' ? findKind('cover') : null)
+        || contentFallback
         || null;
     return require('./presentation-design-layout').resolveDesignLayout(selected, slide);
 }
@@ -128,10 +161,9 @@ function reflowCoverAgendaGroups(elements, placed, layout, template, subSlot) {
             const needsReflow = minX < contentLeft - 10 || maxX > contentLeft + contentWidth + 10;
 
             if (needsReflow) {
-                const isForest = template?.id === 'forest-green';
                 const gap = count > 4 ? 14 : count > 3 ? 16 : 20;
                 const itemWidth = Math.floor((contentWidth - (count - 1) * gap) / count);
-                const startY = subSlot ? Math.max(isForest ? 320 : 340, Number(subSlot.y) + Number(subSlot.height) + 16) : 340;
+                const startY = subSlot ? Math.max(340, Number(subSlot.y) + Number(subSlot.height) + 16) : 340;
 
                 sortedCols.forEach((colNum, i) => {
                     const colX = contentLeft + i * (itemWidth + gap);
@@ -152,11 +184,6 @@ function reflowCoverAgendaGroups(elements, placed, layout, template, subSlot) {
                         bgEl.zIndex = 10;
                         if (bgEl.style) {
                             bgEl.style.radius = Math.round(itemHeight / 2);
-                            if (isForest) {
-                                bgEl.style.fill = '#F2F8F4';
-                                bgEl.style.stroke = '#C2DCC8';
-                                bgEl.style.strokeWidth = 1.5;
-                            }
                         }
                         placed.add(bgEl);
                     }
@@ -166,13 +193,6 @@ function reflowCoverAgendaGroups(elements, placed, layout, template, subSlot) {
                         barEl.width = itemWidth;
                         barEl.height = Math.min(4, Number(barEl.height) || 3.5);
                         barEl.zIndex = 11;
-                        if (isForest && barEl.style) {
-                            const palette = template.definition?.theme?.colors?.cardPalette || template.theme?.colors?.cardPalette || ['#1E7A4C', '#3FA97C', '#52B788', '#D8A23A', '#C97A56', '#74A892'];
-                            const colColor = palette[i % palette.length];
-                            barEl.style.fill = colColor;
-                            barEl.style.stroke = colColor;
-                            barEl.style.radius = 2;
-                        }
                         placed.add(barEl);
                     }
                     if (textEl) {
@@ -185,7 +205,7 @@ function reflowCoverAgendaGroups(elements, placed, layout, template, subSlot) {
                             ...textEl.style,
                             fontSize: count > 4 ? 13 : 14,
                             fontWeight: 700,
-                            color: isForest ? '#1B4A33' : (textEl.style?.color || '#1F2937'),
+                            color: textEl.style?.color || '#1F2937',
                             align: 'center',
                             verticalAlign: 'middle',
                             lineHeight: 1.2
@@ -602,6 +622,107 @@ function reflowSlideElements(elements, layout, template, presentation) {
     return editable;
 }
 
+function mixHex(hexA, hexB, ratio) {
+    const parse = (hex) => {
+        const raw = String(hex || '#0D1F2D').trim().replace(/^#/, '');
+        const norm = raw.length === 3 ? raw.split('').map(ch => ch + ch).join('') : raw.padEnd(6, '0').slice(0, 6);
+        return [0, 2, 4].map(offset => Number.parseInt(norm.slice(offset, offset + 2), 16) || 0);
+    };
+    const a = parse(hexA);
+    const b = parse(hexB);
+    const t = Math.max(0, Math.min(1, Number(ratio) || 0));
+    return '#' + [0, 1, 2].map(i => Math.round(a[i] + (b[i] - a[i]) * t).toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
+function applySlideEmphasis(slide, { background, templateLayers, elements, definition, template, layout, master, theme }) {
+    const emphasis = String(slide.emphasis || '');
+    if (!['dark', 'tint'].includes(emphasis)) return background;
+    if (master?.id === 'editorial_dark' || master?.id === 'master_hero') return background;
+    if (background?.imageAssetRef) return background;
+    const themeSpec = require('./themes').getTheme(template?.id);
+    const heroMaster = (definition.masters || []).find(item => item.id === 'editorial_dark' || item.id === 'master_hero');
+    const masterFill = background?.fill || theme.colors?.background || '#FFFFFF';
+    const isAlreadyDark = colors.contrast(masterFill, '#FFFFFF') >= 4.5;
+    const tintFill = layout.editorial?.tint || themeSpec?.palette?.tint || masterFill;
+    const darkFill = heroMaster?.background?.fill || themeSpec?.palette?.heroBg || '#0D1F2D';
+    const heroInk = themeSpec?.palette?.heroInk || '#F8FAFC';
+    const heroMuted = themeSpec?.palette?.heroMuted || '#CBD5E1';
+    const darkRule = themeSpec?.palette?.heroRule || mixHex(darkFill, '#FFFFFF', 0.24);
+    const accentColor = themeSpec?.palette?.accent || theme.colors?.accent || '#D99B43';
+
+    if (emphasis === 'tint') {
+        const nextBg = { ...background, fill: tintFill };
+        const combined = [...templateLayers, ...elements];
+        for (const el of combined) {
+            if (el.type !== 'text' || !el.style) continue;
+            const bg = colors.textBackground({ ...slide, background: nextBg, elements: combined }, el);
+            if (colors.contrast(el.style.color, bg) < 4.5) {
+                el.style = { ...el.style, color: colors.readable(bg, el.style.color) };
+            }
+        }
+        return nextBg;
+    }
+
+    // 深色强调模式（emphasis === 'dark'）
+    const nextBg = { ...background, fill: darkFill };
+    const darkCardFill = isAlreadyDark ? (themeSpec?.palette?.surfaceAlt || mixHex(darkFill, '#FFFFFF', 0.11)) : mixHex(darkFill, '#FFFFFF', 0.11);
+    const darkCardAlt = mixHex(darkFill, '#FFFFFF', 0.16);
+    const isLightFill = (hex) => colors.contrast(hex || '#FFFFFF', '#000000') >= 9.0;
+
+    if (!isAlreadyDark) {
+        for (const el of templateLayers) {
+            if (el.type !== 'shape' || !el.style) continue;
+            const opacity = el.style.opacity === undefined ? 1 : Number(el.style.opacity);
+            if (opacity <= 0) continue;
+            const fill = el.style.fill || '#FFFFFF';
+            const thinRule = Number(el.height) <= 4 || Number(el.width) <= 4;
+            const thinAccent = !thinRule && (Number(el.height) <= 12 || Number(el.width) <= 12);
+            if (thinRule) {
+                if (isLightFill(fill) || colors.contrast(fill, darkFill) < 1.8) {
+                    el.style = { ...el.style, fill: darkRule, stroke: darkRule };
+                }
+            } else if (isLightFill(fill)) {
+                const useAlt = /right_ground|badge|num_bg|pill|tag/i.test(String(el.id || ''));
+                el.style = {
+                    ...el.style,
+                    fill: useAlt ? darkCardAlt : darkCardFill,
+                    stroke: darkRule,
+                    strokeWidth: Math.max(1, Number(el.style.strokeWidth || 1))
+                };
+            } else if (thinAccent && colors.contrast(fill, darkFill) < 2.2) {
+                const lift = colors.contrast(accentColor, darkFill) >= 3.0 ? accentColor : darkRule;
+                el.style = { ...el.style, fill: lift, stroke: lift };
+            } else if (colors.contrast(fill, darkFill) < 1.6) {
+                el.style = { ...el.style, fill: darkCardAlt, stroke: darkRule, strokeWidth: Math.max(1, Number(el.style.strokeWidth || 1)) };
+            }
+        }
+    }
+
+    for (const el of elements) {
+        if (el.type === 'chart' && el.options) {
+            el.options = { ...el.options, background: darkCardFill, textColor: heroInk, gridColor: darkRule };
+        } else if (el.type === 'table' && el.style) {
+            el.style = { ...el.style, cellFill: darkCardFill, cellColor: heroInk, borderColor: darkRule };
+        } else if (el.type === 'diagram' && el.style) {
+            el.style = { ...el.style, fill: darkCardFill, textColor: heroInk, stroke: colors.contrast(accentColor, darkCardFill) >= 3 ? accentColor : heroInk };
+        }
+    }
+
+    const combined = [...templateLayers, ...elements];
+    for (const el of combined) {
+        if (el.type !== 'text' || !el.style) continue;
+        const bg = colors.textBackground({ ...slide, background: nextBg, elements: combined }, el);
+        if (colors.contrast(el.style.color, bg) >= 4.5) continue;
+        const isMutedRole = Number(el.style.fontSize || 20) <= 15 || /footer|caption|muted|label/i.test(String(el.id || ''));
+        const isAccentRole = (el.locked && /num|number|badge|chip|tag|label/i.test(String(el.id || ''))) || /^value\d+$/.test(String(el.id || ''));
+        let preferred = heroInk;
+        if (isAccentRole && colors.contrast(accentColor, bg) >= 4.5) preferred = accentColor;
+        else if (isMutedRole && colors.contrast(heroMuted, bg) >= 4.5) preferred = heroMuted;
+        el.style = { ...el.style, color: colors.readable(bg, preferred) };
+    }
+    return nextBg;
+}
+
 function applyTemplateLayoutLayers(content, template, { reflow = false, recolor = false, templateChanged = false, slideNumberOffset = 0, normalizePresentation } = {}) {
     const definition = template?.definition || template || {};
     if (!Array.isArray(definition.masters) || !definition.masters.length) return content;
@@ -613,8 +734,10 @@ function applyTemplateLayoutLayers(content, template, { reflow = false, recolor 
     const maxSlideElements = Math.max(1, 100 - reservedBrandSlots);
     const shouldOverrideBackground = Boolean(reflow || recolor || templateChanged);
     const slides = (content.slides || []).map((slide, slideIndex) => {
-        const layout = layoutForSlide(template, slide);
+        const layout = layoutForSlide(template, slide, slideIndex + slideNumberOffset);
         if (!layout) return slide;
+        const resolvedKind = String(layout.legacyLayoutId || layout.id || '').replace(/^design-/, '');
+        const nextType = resolvedKind === 'cover' ? 'cover' : resolvedKind === 'section' ? 'section' : 'content';
         const master = definition.masters.find(item => item.id === layout.masterId) || null;
         let elements = (slide.elements || []).filter(element => !String(element.id || '').startsWith('pivotTemplate_')).map(element => JSON.parse(JSON.stringify(element)));
         if (reflow) {
@@ -624,13 +747,16 @@ function applyTemplateLayoutLayers(content, template, { reflow = false, recolor 
                 element.zIndex = Math.max(Number(element.zIndex) || 10, 10);
             });
         }
-        const background = shouldOverrideBackground && master?.background ? {
+        let background = shouldOverrideBackground && master?.background ? {
             fill: master.background.fill || slide.background?.fill || theme.colors?.background || '#FFFFFF',
             imageAssetRef: master.background.imageAssetRef || '',
             opacity: master.background.opacity === undefined || master.background.opacity === null ? 1 : master.background.opacity,
             ...(master.background.pattern ? { pattern: master.background.pattern } : {})
         } : slide.background;
         const templateLayers = templateLayerElements(template, layout, slideIndex + slideNumberOffset, content);
+        if (shouldOverrideBackground && slide.emphasis) {
+            background = applySlideEmphasis(slide, { background, templateLayers, elements, definition, template, layout, master, theme });
+        }
         if (!reflow && recolor && !background?.imageAssetRef) {
             const used = new Set();
             for (const element of elements.filter(item => item.type === 'text')) {
@@ -646,7 +772,7 @@ function applyTemplateLayoutLayers(content, template, { reflow = false, recolor 
             }
         }
         const allowedDecorations = templateLayers.slice(0, Math.max(0, maxSlideElements - elements.length));
-        return { ...slide, layoutId: layout.id, background, transition: layout.defaultTransition?.type !== 'none' ? { ...layout.defaultTransition } : slide.transition, elements: [...allowedDecorations, ...elements] };
+        return { ...slide, type: nextType, layoutId: layout.id, background, transition: layout.defaultTransition?.type !== 'none' ? { ...layout.defaultTransition } : slide.transition, elements: [...allowedDecorations, ...elements] };
     });
     const result = { ...content, theme: { ...content.theme, ...theme, colors: { ...(content.theme?.colors || {}), ...(theme.colors || {}) }, fonts: { ...(content.theme?.fonts || {}), ...(theme.fonts || {}) } }, slides };
     return typeof normalizePresentation === 'function' ? normalizePresentation(result) : result;

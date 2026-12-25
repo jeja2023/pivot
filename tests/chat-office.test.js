@@ -20,10 +20,10 @@ const excel = { title: '项目台账', sheets: [
     { name: '验收', rows: [['项目', '状态'], ['项目名称'.repeat(50), '待核对']] }
 ] };
 const pdfDoc = { title: '项目汇报', blocks: [
-    { type: 'heading', level: 1, text: '第一部分：背景目标' },
-    { type: 'paragraph', text: '汇报内容与核对要点。' },
+    { type: 'heading', level: 1, text: '一、背景目标' },
+    { type: 'paragraph', text: '汇报内容与核对要点。\t含制表符说明。' },
     { type: 'page_break' },
-    { type: 'heading', level: 2, text: '第二部分：任务清单' },
+    { type: 'heading', level: 2, text: '（一）任务清单' },
     { type: 'list', ordered: true, items: ['完成核心联调', '开展验收评审'] }
 ] };
 
@@ -108,7 +108,7 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
     app.use('/chat', express.static('client/chat'));
     require('../server/routes/document-preview-assets').registerDocumentPreviewAssets(app);
     const scripts = ['common/vendor/marked.min', 'common/vendor/purify.min', 'chat/pivot-core', 'chat/safe-html', 'common/code-formats',
-        'common/sandbox-office', 'common/sandbox-documents', 'common/chat-office', 'chat/presentation-viewer', 'chat/office-viewer', 'chat/render-office',
+        'common/sandbox-office', 'common/sandbox-documents', 'common/chat-office', 'common/official-writing-format', 'chat/presentation-viewer', 'chat/office-viewer', 'chat/render-office',
         'chat/render-markdown-emphasis', 'chat/render', 'chat/render-charts', 'chat/render-messages', 'chat/engine-streaming', 'chat/code-delivery', 'chat/chat-task-actions'];
     app.get('/', (_req, res) => res.send(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.shell.css">
@@ -158,7 +158,64 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
     const button = name => page.getByRole('button', { name, exact: true });
     assert.equal(await page.locator('.chat-office').count(), 3, errors.join(' '));
     assert.equal(await page.locator('.chat-office-paper.is-pdf').count(), 2);
-    await page.getByText('第 2 / 2 页', { exact: true }).waitFor();
+    await page.getByText('— 2 —', { exact: true }).waitFor();
+    const previewMetrics = await page.evaluate(() => {
+        const paper = document.querySelector('.chat-office-paper.is-official');
+        const title = paper.querySelector('.chat-office-title');
+        const h1 = paper.querySelector('.chat-office-h1');
+        const paragraph = paper.querySelector('.chat-office-paragraph');
+        const th = paper.querySelector('.chat-office-doc-table th');
+        const td = paper.querySelector('.chat-office-doc-table td');
+        const footer = document.querySelector('.chat-office-pdf-page-num');
+        const h2 = document.querySelector('.chat-office-h2');
+        const style = el => {
+            const s = window.getComputedStyle(el);
+            return { fontFamily: s.fontFamily, fontSize: s.fontSize, lineHeight: s.lineHeight, fontWeight: s.fontWeight, textAlign: s.textAlign, textIndent: s.textIndent };
+        };
+        const ps = window.getComputedStyle(paper);
+        return {
+            paper: { width: ps.width, paddingTop: ps.paddingTop, paddingRight: ps.paddingRight, paddingBottom: ps.paddingBottom, paddingLeft: ps.paddingLeft },
+            title: style(title), h1: style(h1), h2: style(h2), paragraph: style(paragraph), th: style(th), td: style(td), footer: style(footer)
+        };
+    });
+    assert.match(previewMetrics.title.fontFamily, /方正小标宋_GBK/);
+    assert.equal(previewMetrics.title.textAlign, 'center');
+    assert.equal(previewMetrics.title.fontWeight, '400');
+    assert.ok(Math.abs(parseFloat(previewMetrics.title.fontSize) - 22 * 96 / 72) < 0.5, previewMetrics.title.fontSize);
+    assert.match(previewMetrics.h1.fontFamily, /方正黑体_GBK/);
+    assert.equal(previewMetrics.h1.fontWeight, '400');
+    assert.match(previewMetrics.h2.fontFamily, /方正楷体_GBK/);
+    assert.equal(previewMetrics.h2.fontWeight, '400');
+    assert.match(previewMetrics.paragraph.fontFamily, /方正仿宋_GBK/);
+    assert.ok(Math.abs(parseFloat(previewMetrics.paragraph.fontSize) - 16 * 96 / 72) < 0.5, previewMetrics.paragraph.fontSize);
+    assert.ok(Math.abs(parseFloat(previewMetrics.paragraph.lineHeight) - 28 * 96 / 72) < 0.5, previewMetrics.paragraph.lineHeight);
+    assert.ok(parseFloat(previewMetrics.paragraph.textIndent) > 35, previewMetrics.paragraph.textIndent);
+    assert.match(previewMetrics.th.fontFamily, /方正黑体_GBK/);
+    assert.equal(previewMetrics.th.textAlign, 'center');
+    assert.match(previewMetrics.td.fontFamily, /方正仿宋_GBK/);
+    assert.equal(previewMetrics.td.textAlign, 'left');
+    const isolation = await page.evaluate(() => {
+        const paper = document.querySelector('.chat-office-paper.is-official');
+        const wrap = paper.querySelector('.chat-office-table');
+        const list = paper.querySelector('.chat-office-list');
+        const marker = window.getComputedStyle(list.querySelector('li'), '::marker');
+        return {
+            tableRadius: window.getComputedStyle(wrap).borderRadius,
+            tableBorder: window.getComputedStyle(wrap).borderTopWidth,
+            listPaddingLeft: window.getComputedStyle(list).paddingLeft,
+            markerWeight: marker.fontWeight
+        };
+    });
+    assert.equal(isolation.tableRadius, '0px');
+    assert.equal(isolation.tableBorder, '0px');
+    assert.equal(isolation.listPaddingLeft, '0px');
+    assert.equal(isolation.markerWeight, '400');
+    assert.match(previewMetrics.footer.fontFamily, /宋体|SimSun/);
+    assert.ok(Math.abs(parseFloat(previewMetrics.footer.fontSize) - 14 * 96 / 72) < 0.5, previewMetrics.footer.fontSize);
+    assert.ok(Math.abs(parseFloat(previewMetrics.paper.width) - 210 * 96 / 25.4) < 1, previewMetrics.paper.width);
+    assert.ok(Math.abs(parseFloat(previewMetrics.paper.paddingTop) - 37 * 96 / 25.4) < 1, previewMetrics.paper.paddingTop);
+    assert.ok(Math.abs(parseFloat(previewMetrics.paper.paddingLeft) - 27 * 96 / 25.4) < 1, previewMetrics.paper.paddingLeft);
+    assert.ok(Math.abs(parseFloat(previewMetrics.paper.paddingBottom) - 35 * 96 / 25.4) < 1, previewMetrics.paper.paddingBottom);
     assert.equal(await page.locator('.chat-office-paper img').count(), 0);
     assert.match(await page.locator('.chat-office-paper').first().innerText(), /核对 <img src=x> & 文本/);
     assert.equal(await page.locator('.chat-office-paper').first().locator('ol li').count(), 2);
@@ -185,8 +242,11 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
     await page.getByText('已取消导出。').waitFor();
     assert.equal(requests.length, 0);
     await page.evaluate(() => { window.Pivot.legacy.showConfirm = async () => true; });
+    const { officialFontsOrSkip } = require('./helpers/official-writing-rendering');
+    const hasOfficialFonts = Boolean(await officialFontsOrSkip({ skip: reason => t.diagnostic(reason) }));
     let xlsx;
     for (const format of ['docx', 'xlsx', 'pdf']) {
+        if (!hasOfficialFonts && format !== 'xlsx') { t.diagnostic(`缺少公文字体，跳过 ${format.toUpperCase()} 渲染下载断言`); continue; }
         const response = format === 'pdf' ? null : page.waitForResponse(r => r.url() === endpoint);
         if (format === 'pdf') {
             const pdfRes = page.waitForResponse(r => r.url() === endpoint);
@@ -207,6 +267,23 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
         const bytes = await fs.readFile(await file.path());
         if (format === 'pdf') {
             assert.equal(bytes.subarray(0, 5).toString(), '%PDF-');
+            const { PDFDocument, PDFName } = require('pdf-lib');
+            const { PDFParse } = require('pdf-parse');
+            const loaded = await PDFDocument.load(bytes);
+            const fontNames = new Set();
+            for (const pdfPage of loaded.getPages()) {
+                const fonts = pdfPage.node.Resources().lookup(PDFName.of('Font'));
+                if (fonts) for (const [, ref] of fonts.entries()) fontNames.add(String(loaded.context.lookup(ref).get(PDFName.of('BaseFont'))));
+            }
+            for (const expected of ['FZXBSK--GBK1-0', 'FZFSK--GBK1-0', 'FZHTK--GBK1-0', 'FZKTK--GBK1-0', 'SimSun']) {
+                assert.ok([...fontNames].some(item => item.includes(expected)), expected + ' 未嵌入 PDF：' + [...fontNames].join(','));
+            }
+            const parser = new PDFParse({ data: bytes });
+            try {
+                const extracted = await parser.getText();
+                assert.ok(extracted.text.includes('— 1 —') && extracted.text.includes('— 2 —'), extracted.text);
+                assert.ok(!extracted.text.includes('内部'), '不应误加内部密级页眉');
+            } finally { await parser.destroy(); }
             continue;
         }
         const result = await response;
@@ -218,6 +295,19 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
             assert.match(xml, /工作安排/);
             assert.match(xml, /核对 &lt;img src=x&gt; &amp; 文本/);
             assert.match(xml, /<w:tbl>/);
+            assert.ok(!zip.file('word/header1.xml'), '公开文档不应误加内部页眉');
+            assert.match(xml, /w:top="2097"[\s\S]*w:right="1530"[\s\S]*w:bottom="1984"[\s\S]*w:left="1530"/);
+            assert.match(xml, /w:linePitch="560"/);
+            assert.match(xml, /w:eastAsia="方正小标宋_GBK"/);
+            assert.match(xml, /w:eastAsia="方正黑体_GBK"/);
+            assert.match(xml, /w:eastAsia="方正仿宋_GBK"/);
+            assert.match(xml, /w:ascii="Times New Roman"/);
+            assert.match(xml, /w:val="44"/);
+            assert.match(xml, /w:val="32"/);
+            const footerXml = await zip.file('word/footer1.xml').async('string');
+            assert.match(footerXml, /w:eastAsia="宋体"/);
+            assert.match(footerXml, /w:val="28"/);
+            assert.match(footerXml, /PAGE/);
         } else {
             xlsx = payload.rendition;
             const book = require('@e965/xlsx').read(bytes);

@@ -74,27 +74,69 @@
         show(0);
     }
 
+    function getOfficialFormat() {
+        return scope.Pivot.moduleApi?.('apps.officialWritingFormat') || null;
+    }
+
+    function docTable(rows) {
+        const grid = node('table', 'chat-office-doc-table');
+        const head = grid.createTHead();
+        const body = grid.createTBody();
+        rows.forEach((cells, index) => {
+            const row = (index ? body : head).insertRow();
+            for (const value of cells) {
+                const cell = node(index ? 'td' : 'th', '', value ?? '');
+                if (!index) cell.scope = 'col';
+                row.append(cell);
+            }
+        });
+        return grid;
+    }
+
+    function appendOfficialTitle(container, title) {
+        const format = getOfficialFormat();
+        const heading = node('h2', 'chat-office-title', '');
+        let lines = [title];
+        if (format) {
+            try { lines = format.arrangeTitle(title); } catch (_) { lines = [title]; }
+        }
+        lines.forEach((line, index) => {
+            if (index) heading.append(document.createElement('br'));
+            heading.append(document.createTextNode(line));
+        });
+        const gap = node('div', 'chat-office-gap', '');
+        gap.setAttribute('aria-hidden', 'true');
+        container.append(heading, gap);
+    }
+
     function appendDocBlock(paper, block) {
         if (block.type === 'table') {
             const wrap = node('div', 'table-container chat-office-table');
             wrap.tabIndex = 0;
-            wrap.append(table([block.header, ...block.rows], false));
+            wrap.append(docTable([block.header, ...block.rows]));
             paper.append(wrap);
         } else if (block.type === 'list') {
-            const list = node(block.ordered ? 'ol' : 'ul', '');
+            const list = node(block.ordered ? 'ol' : 'ul', 'chat-office-list');
             for (const item of block.items) list.append(node('li', '', item));
             paper.append(list);
         } else if (block.type === 'page_break') {
             paper.append(node('hr', 'chat-office-break'));
+        } else if (block.type === 'heading') {
+            const level = Math.min(Math.max(Number(block.level) || 1, 1), 4);
+            const format = getOfficialFormat();
+            const text = format ? format.normalizeHeading(block.text, level) : block.text;
+            paper.append(node('h' + (level + 2), 'chat-office-heading chat-office-h' + level, text));
         } else {
-            paper.append(node(block.type === 'heading' ? 'h' + (block.level + 2) : 'p', '', block.text));
+            paper.append(node('p', 'chat-office-paragraph', block.text));
         }
     }
 
     function word(root, data) {
-        const paper = node('article', 'chat-office-paper');
-        if (data.title) paper.append(node('h2', '', data.title));
-        for (const block of data.blocks) appendDocBlock(paper, block);
+        const paper = node('article', 'chat-office-paper is-official');
+        const body = node('div', 'chat-office-paper-body');
+        if (data.title) appendOfficialTitle(body, data.title);
+        for (const block of data.blocks) appendDocBlock(body, block);
+        paper.append(body);
         root.replaceChildren(paper);
     }
 
@@ -106,10 +148,11 @@
         }
         const stack = node('div', 'chat-office-pdf-pages');
         pages.forEach((blocks, idx) => {
-            const sheet = node('article', 'chat-office-paper is-pdf');
-            if (idx === 0 && data.title) sheet.append(node('h2', '', data.title));
-            for (const block of blocks) appendDocBlock(sheet, block);
-            sheet.append(node('footer', 'chat-office-pdf-page-num', '第 ' + (idx + 1) + ' / ' + pages.length + ' 页'));
+            const sheet = node('article', 'chat-office-paper is-official is-pdf');
+            const body = node('div', 'chat-office-paper-body');
+            if (idx === 0 && data.title) appendOfficialTitle(body, data.title);
+            for (const block of blocks) appendDocBlock(body, block);
+            sheet.append(body, node('footer', 'chat-office-pdf-page-num', '— ' + (idx + 1) + ' —'));
             stack.append(sheet);
         });
         root.replaceChildren(stack);

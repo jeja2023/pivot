@@ -175,7 +175,7 @@ test('数据库集成：演示文稿评论线程组织、解决状态与协作�
     const previousMode = process.env.PIVOT_DEPLOYMENT_MODE;
     try {
         // 1. 所有者创建演示文稿
-        presentation = await createPresentation(owner, { title: '协作测试演示文稿', templateId: 'business-blue' });
+        presentation = await createPresentation(owner, { title: '协作测试演示文稿', templateId: 'executive-clean' });
         assert.ok(presentation.id);
         const users = new Map([[String(owner.id), owner], [String(collaborator.id), collaborator], [String(stranger.id), stranger]]);
         const authMiddleware = (req, res, next) => { req.user = users.get(req.get('X-Test-User')); if (!req.user) return res.sendStatus(401); next(); };

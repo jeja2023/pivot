@@ -18,13 +18,12 @@
     }
     function action(label, operation, primary = false) { const button = node('button', primary ? 'btn-primary' : 'btn-secondary', label); button.type = 'button'; button.addEventListener('click', () => Promise.resolve(operation()).catch(showError)); return button; }
     function showError(error) { const message = error.message || '模板操作失败，请重试。'; const status = byId('presentation-catalog-status'); if (status) status.textContent = message; helpers.toast(message, 'error'); }
-    const legacy = template => ['business-blue', 'forest-green'].includes(template.id);
-    function createChoices(templates) { return templates.filter(item => !legacy(item) || item.id === state.active?.template?.id); }
+    function createChoices(templates) { return templates; }
     function populate(select, selected = '') {
         select.replaceChildren();
-        const groups = [['用途模板', item => item.ownerType === 'system' && !legacy(item)], ['单位与个人模板', item => item.ownerType !== 'system'], ['历史主题配色', legacy]];
+        const groups = [['用途模板', item => item.ownerType === 'system'], ['单位与个人模板', item => item.ownerType !== 'system']];
         for (const [name, match] of groups) {
-            const choices = state.templates.filter(item => match(item) && (!legacy(item) || item.id === selected));
+            const choices = state.templates.filter(item => match(item));
             if (!choices.length) continue;
             const group = node('optgroup'); group.label = name; choices.forEach(template => group.appendChild(new Option(template.name, template.id))); select.appendChild(group);
         }
@@ -61,7 +60,7 @@
             node('h3', '', '演示模板库'),
             node('p', '', '内置标准模板、单位品牌规范与制作主题；支持按模板直接创建或套用到当前文稿。')
         );
-        const closeBtn = node('button', 'btn-secondary workspace-modal-close', '关闭');
+        const closeBtn = node('button', 'btn-danger-outline workspace-modal-close', '关闭');
         closeBtn.type = 'button'; closeBtn.setAttribute('aria-label', '关闭');
         closeBtn.addEventListener('click', closeCatalog);
         modal.addEventListener('keydown', event => {
@@ -79,7 +78,7 @@
         const tip = node('div', 'presentation-catalog-tip');
         tip.append(
             svgIcon([['circle', { cx: '12', cy: '12', r: '10' }], ['line', { x1: '12', y1: '16', x2: '12', y2: '12' }], ['line', { x1: '12', y1: '8', x2: '12.01', y2: '8' }]], 15),
-            node('span', '', '选用前可点击「预览」查看版式或风格示例。单位模板用来统一品牌与版式，历史主题可在对应分类中查看。')
+            node('span', '', '选用前可点击「预览」查看版式示例。单位模板用于统一组织品牌、字体与版式规范。')
         );
         body.appendChild(tip);
 
@@ -88,8 +87,7 @@
         const tabDefs = [
             ['all', '全部模板'],
             ['organization', '单位与个人'],
-            ['starter', '通用用途'],
-            ['theme', '历史主题']
+            ['starter', '通用用途']
         ];
         tabDefs.forEach(([val, label]) => {
             const tab = node('button', 'presentation-catalog-tab' + (val === 'all' ? ' is-active' : ''), label);
@@ -105,7 +103,7 @@
         const bar = node('div', 'presentation-catalog-toolbar');
         const filter = node('select', 'form-input presentation-catalog-filter-hidden');
         filter.id = 'presentation-catalog-filter'; filter.setAttribute('aria-label', '模板来源');
-        for (const [value, label] of Object.entries({ all: '全部模板', organization: '单位与个人', starter: '通用用途', theme: '历史主题配色' })) {
+        for (const [value, label] of Object.entries({ all: '全部模板', organization: '单位与个人', starter: '通用用途' })) {
             filter.appendChild(new Option(label, value));
         }
         filter.addEventListener('change', () => {
@@ -245,17 +243,15 @@
             byId('presentation-catalog-tabs')?.querySelectorAll('.presentation-catalog-tab').forEach(tab => {
                 const g = tab.dataset.catalogGroup;
                 let count = 0;
-                if (g === 'all') count = catalog.templates.filter(item => !item.legacyTheme).length;
+                if (g === 'all') count = catalog.templates.length;
                 else if (g === 'organization') count = catalog.templates.filter(item => item.catalogGroup === 'organization').length;
                 else if (g === 'starter') count = catalog.templates.filter(item => item.catalogGroup === 'starter').length;
-                else if (g === 'engine') count = catalog.templates.filter(item => item.catalogGroup === 'engine').length;
-                else if (g === 'theme') count = catalog.templates.filter(item => item.catalogGroup === 'theme').length;
-                const labels = { all: '全部模板', organization: '单位与个人', starter: '通用用途', theme: '历史主题' };
+                const labels = { all: '全部模板', organization: '单位与个人', starter: '通用用途' };
                 tab.textContent = `${labels[g] || g} (${count})`;
             });
         }
 
-        const choices = catalog.templates.filter(item => (group === 'all' ? !item.legacyTheme : item.catalogGroup === group) && `${item.name} ${item.description || ''}`.toLowerCase().includes(query));
+        const choices = catalog.templates.filter(item => (group === 'all' ? true : item.catalogGroup === group) && `${item.name} ${item.description || ''}`.toLowerCase().includes(query));
         const status = byId('presentation-catalog-status');
         const tableWrap = document.querySelector('.presentation-catalog-table-wrap');
         const emptyBox = byId('presentation-catalog-empty');

@@ -120,7 +120,7 @@ function toPublicPresentation(row, { includeContent = false } = {}) {
         status: String(row.status || 'draft'),
         aspectRatio: String(row.aspect_ratio || '16:9'),
         template: {
-            id: String(row.template_id || 'business-blue'),
+            id: String(row.template_id || 'executive-clean'),
             version: Number(row.template_version || 1),
             snapshotDigest: String(row.template_digest || '')
         },
@@ -380,7 +380,7 @@ async function createPresentationFromArtifact(user, artifactId, body = {}) {
     const artifact = await getAgentArtifactForUser(Number.parseInt(artifactId, 10), user);
     if (!artifact) throw publicError('智能体产物不存在或无权访问。', 404, 'PRESENTATION_ARTIFACT_NOT_FOUND');
     const requestedVersion = body.templateVersion || body.template_version;
-    const template = requestedVersion ? await resolveTemplateVersionForUser(user, body.templateId || 'business-blue', requestedVersion) : await resolveTemplateForUser(user, body.templateId || 'business-blue');
+    const template = requestedVersion ? await resolveTemplateVersionForUser(user, body.templateId || 'executive-clean', requestedVersion) : await resolveTemplateForUser(user, body.templateId || 'executive-clean');
     if (!template) throw publicError('所选模板不存在或无权使用。', 404, 'PRESENTATION_TEMPLATE_NOT_FOUND');
     const title = normalizeTitle(body.title || artifact.title || '智能体产物演示文稿'); const text = plainTextFromArtifact(artifact.content);
     if (!text) throw publicError('智能体产物没有可转换的文本内容。', 422, 'PRESENTATION_ARTIFACT_EMPTY');
@@ -394,7 +394,7 @@ async function preparePresentationDraft(user, body = {}) {
     const title = normalizeTitle(body.title);
     const creationMode = body.creationMode === undefined ? '' : String(body.creationMode || '').trim();
     if (!['', 'blank_canvas'].includes(creationMode)) throw publicError('创建方式无效。', 400, 'PRESENTATION_CREATION_MODE_INVALID');
-    const requestedTemplateId = body.templateId || body.template?.id || 'business-blue';
+    const requestedTemplateId = body.templateId || body.template?.id || 'executive-clean';
     const requestedTemplateVersion = body.templateVersion || body.template_version || body.template?.version;
     const template = requestedTemplateVersion ? await resolveTemplateVersionForUser(user, requestedTemplateId, requestedTemplateVersion) : await resolveTemplateForUser(user, requestedTemplateId);
     if (!template) throw publicError('所选模板不存在或无权使用。', 404, 'PRESENTATION_TEMPLATE_NOT_FOUND');

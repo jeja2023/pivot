@@ -10,15 +10,18 @@ const { runPresentationValidation } = require('../server/services/presentations/
 const { classify, runtimeTemplate } = require('../server/services/presentations/presentation-template-catalog');
 const { buildLayoutExample } = require('../server/services/presentations/presentation-catalog-preview');
 
-test('通用用途与历史主题在同一目录中分类，历史模板版本和摘要保持可解析', () => {
+test('模板目录仅包含十套内置模板，旧历史主题自动映射到新模板以兼容存量文稿', () => {
     const templates = listBuiltInTemplates().map(classify);
+    assert.equal(templates.length, 10);
     assert.equal(templates.filter(item => item.recommended).length, 10);
-    assert.equal(templates.filter(item => item.legacyTheme).length, 2);
+    assert.equal(templates.some(item => ['business-blue', 'forest-green'].includes(item.id)), false);
     for (const item of templates) { assert.ok(getBuiltInTemplate(item.id, item.version)); assert.equal(getBuiltInTemplate(item.id, item.version).snapshotDigest, item.snapshotDigest); }
     assert.ok(getBuiltInTemplate('executive-clean', 1));
     assert.equal(getBuiltInTemplate('executive-clean', 2).version, 2);
-    assert.equal(getBuiltInTemplate('forest-green', 1).version, 1);
-    assert.ok(getBuiltInTemplate('forest-green').version > 1);
+    assert.equal(getBuiltInTemplate('business-blue')?.id, 'executive-clean');
+    assert.equal(getBuiltInTemplate('business-blue', 1)?.id, 'executive-clean');
+    assert.equal(getBuiltInTemplate('forest-green')?.id, 'emerald-esg');
+    assert.equal(getBuiltInTemplate('forest-green', 1)?.id, 'emerald-esg');
     assert.ok(runtimeTemplate('master-style-consulting-decision'));
     assert.equal(runtimeTemplate('../../secrets'), null);
     assert.ok(!classify({ id: 'private', ownerType: 'user', sourceAvailable: true, sourceFormat: 'pivot' }).supportedEngines.includes('master'));

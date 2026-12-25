@@ -36,7 +36,7 @@ function buildTaskPresentation(input, template, sources = []) {
     if (!Array.isArray(input.slides) || !input.slides.length || input.slides.length > 60) throw presentationError('请提供完整的逐页内容，页数为 1 至 60 页。');
     const title = checkedText(input.title, 160, 'PPT 标题', true);
     if ((template.definition || template).layouts?.some(layout => String(layout.id).startsWith('design-'))) return require('./presentation-design-content').buildDesignPresentation(input, template, sources);
-    if (input.slides.some(slide => slide.diagram)) throw presentationError('当前模板不支持语义图示，请选择咨询式简报、政企正式或培训讲解模板。');
+    if (input.slides.some(slide => slide.diagram)) throw presentationError('当前模板不支持语义图示，请选择曜石决策、政务蓝金或青屿研习模板。');
     sources = require('./presentation-evidence').bindPresentationEvidence(sources, input.slides);
     const theme = (template.definition || template).theme;
     const sourceIds = new Set(sources.map(source => source.id));

@@ -29,8 +29,13 @@ async function createChatOfficeRendition(user, body) {
     const blocks = data.blocks || data.sheets.map(({ name, rows }) => ({
         type: 'table', sheet_name: name, header: rows[0], rows: rows.slice(1)
     }));
-    const { ir } = validateDocumentIr({ doc_type: format === 'xlsx' ? 'table' : 'report', meta: { title: data.title }, blocks });
-    if (!ir) throw invalid('无法排版当前文稿，请检查段落和表格后重新生成。');
+    const isExcel = format === 'xlsx';
+    const { ir, errors } = validateDocumentIr({
+        doc_type: isExcel ? 'table' : 'official_document',
+        meta: isExcel ? { title: data.title } : { title: data.title, layout: 'plain', security_level: 'public' },
+        blocks
+    });
+    if (!ir) throw invalid(errors?.length ? '无法排版当前文稿：' + errors.join('；') : '无法排版当前文稿，请检查段落和表格后重新生成。');
     const note = '对话文稿 · 消息 ' + messageId + ' · 版本 ' + reply.reply_revision + ' · ' + format.toUpperCase();
     // 短事务串行核对重答版本和重复点击，渲染与文件存储不占用会话锁。
     const artifact = await transaction(async trx => {

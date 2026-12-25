@@ -726,7 +726,7 @@
         const artifactId = byId('presentation-artifact-select')?.value;
         if (!artifactId) return;
         const title = byId('presentation-artifact-title-input')?.value.trim() || '';
-        const templateId = byId('presentation-artifact-template')?.value || 'business-blue';
+        const templateId = byId('presentation-artifact-template')?.value || 'executive-clean';
         const data = await requestJson(API + '/from-artifact/' + encodeURIComponent(artifactId), jsonOptions({ title, templateId, templateVersion: templateById?.(templateId)?.version }));
         byId('presentation-artifact-modal')?.classList.add('hidden');
         await loadDocuments?.();

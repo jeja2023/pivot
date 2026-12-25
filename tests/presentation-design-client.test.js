@@ -243,3 +243,103 @@ test('交付检查摘要展示结构化卡片，点击查看整稿检查结果�
     assert.deepEqual(calls.switched, ['issues']);
     assert.equal(doc.getElementById('presentation-deck-report-modal'), null, '定位后应自动关闭报告弹窗');
 });
+
+test('检查面板支持人工核验无误并移入已核验分组，可恢复检查且保存失败时回滚', async () => {
+    const createNode = (tag) => {
+        const node = {
+            tagName: tag.toUpperCase(),
+            className: '',
+            textContent: '',
+            dataset: {},
+            children: [],
+            listeners: {},
+            setAttribute(name, value) { this[name] = value; },
+            addEventListener(type, fn) { (this.listeners[type] ||= []).push(fn); },
+            click(event = {}) { (this.listeners.click || []).forEach(fn => fn({ target: this, stopPropagation() {}, ...event })); },
+            appendChild(child) { this.children.push(child); return child; },
+            append(...items) { items.forEach(item => this.appendChild(item)); },
+            replaceChildren(...items) { this.children = [...items]; },
+            querySelectorAll() { return []; }
+        };
+        return node;
+    };
+    const findAll = (root, predicate, out = []) => {
+        if (!root) return out;
+        if (predicate(root)) out.push(root);
+        for (const child of root.children || []) findAll(child, predicate, out);
+        return out;
+    };
+    const listPanel = createNode('div');
+    const doc = {
+        getElementById: id => id === 'presentation-issues-list' ? listPanel : null,
+        createElement: tag => createNode(tag, doc)
+    };
+    let api;
+    vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentation-design.js', 'utf8'), {
+        document: doc,
+        window: {
+            Pivot: {
+                legacy: { currentUser: { id: 1 }, showInputPrompt: async () => '人工确认显示正常' },
+                moduleApi: () => null,
+                exposeModule: (_name, value) => { api = value; }
+            }
+        }
+    });
+    const state = {
+        editRevision: 1,
+        active: {
+            id: 'doc_ack',
+            version: 1,
+            content: { slides: [{ id: 's1', elements: [{ id: 'el1', content: { text: '主题定位文字' } }] }], metadata: {} },
+            validation: {
+                status: 'blocked',
+                summary: { blocking: 1, warnings: 0, info: 0, acknowledged: 0 },
+                issues: [{
+                    level: 'blocking', code: 'TEXT_OVERFLOW', key: 'TEXT_OVERFLOW::s1::el1',
+                    slideId: 's1', elementId: 'el1', targetDigest: 'abc123def4567890', dismissable: true,
+                    message: '文本可能超出文本框边界。', suggestion: '请缩短文本或增大框高。'
+                }],
+                acknowledgedIssues: []
+            }
+        }
+    };
+    let savedCount = 0;
+    let shouldFailSave = true;
+    const helpers = {
+        canEdit: () => true,
+        toast() {},
+        recordHistory() {},
+        renderIssues: () => api.renderDesignIssues(state, helpers),
+        saveActive: async () => {
+            if (shouldFailSave) throw new Error('模拟保存失败');
+            savedCount += 1;
+        }
+    };
+    api.renderDesignIssues(state, helpers);
+    const verifyBtn = findAll(listPanel, n => n.tagName === 'BUTTON' && n.textContent === '人工核验无误')[0];
+    assert.ok(verifyBtn, '可忽略问题卡片应展示人工核验无误按钮');
+    assert.ok(findAll(listPanel, n => n.className === 'presentation-issue-slide-tag' && n.textContent === '第 1 页').length === 1);
+
+    // 保存失败时回滚
+    await assert.rejects(() => api.acknowledgeIssue(state.active.validation.issues[0], state, helpers), /模拟保存失败/);
+    assert.equal(state.active.validation.issues.length, 1);
+    assert.equal(state.active.content.metadata.issueAcknowledgements, undefined);
+
+    // 保存成功后移入已核验分组
+    shouldFailSave = false;
+    await api.acknowledgeIssue(state.active.validation.issues[0], state, helpers);
+    assert.equal(savedCount, 1);
+    assert.equal(state.active.validation.issues.length, 0);
+    assert.equal(state.active.validation.acknowledgedIssues.length, 1);
+    assert.equal(state.active.validation.status, 'passed');
+    assert.equal(state.active.content.metadata.issueAcknowledgements.length, 1);
+    assert.equal(findAll(listPanel, n => n.tagName === 'SUMMARY' && /已人工核验无误（1 项）/.test(n.textContent)).length, 1);
+
+    // 恢复检查
+    await api.restoreIssue(state.active.validation.acknowledgedIssues[0], state, helpers);
+    assert.equal(savedCount, 2);
+    assert.equal(state.active.validation.issues.length, 1);
+    assert.equal(state.active.validation.acknowledgedIssues.length, 0);
+    assert.equal(state.active.validation.status, 'blocked');
+    assert.equal(state.active.content.metadata.issueAcknowledgements, undefined);
+});

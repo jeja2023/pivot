@@ -19,15 +19,13 @@ function runtimeTemplate(id) {
 }
 
 function classify(template) {
-    const legacy = ['business-blue', 'forest-green'].includes(template.id);
     const system = template.ownerType === 'system';
     return {
         ...template,
-        catalogGroup: legacy ? 'theme' : system ? 'starter' : 'organization',
+        catalogGroup: system ? 'starter' : 'organization',
         sourceLabel: system ? '内置' : template.scope === 'private' ? '个人' : '单位',
         native: require('./presentation-outline-layout').templateCapabilities(template.definition),
-        recommended: !legacy && system,
-        legacyTheme: legacy,
+        recommended: system,
         supportedEngines: ['structured']
     };
 }

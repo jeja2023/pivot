@@ -17,8 +17,8 @@ test('模板库可预览实际版式和制作风格，返回保留搜索，窄�
     const evidence = process.env.E2E_PPT_TEMPLATE_EVIDENCE_DIR || testInfo.outputPath('evidence');
     await fs.mkdir(evidence, { recursive: true });
     const search = dialog.getByRole('searchbox', { name: '搜索模板' });
-    await search.fill('培训讲解');
-    const preview = dialog.getByRole('button', { name: '预览 培训讲解' });
+    await search.fill('青屿研习');
+    const preview = dialog.getByRole('button', { name: '预览 青屿研习' });
     const operationHead = dialog.getByRole('columnheader', { name: '操作' });
     await expect(operationHead).toHaveCSS('text-align', 'center');
     const operationCell = preview.locator('xpath=ancestor::td');
@@ -43,19 +43,19 @@ test('模板库可预览实际版式和制作风格，返回保留搜索，窄�
     await page.screenshot({ path: path.join(evidence, 'template-preview-desktop.png') });
     await page.keyboard.press('Escape');
     await expect(preview).toBeFocused();
-    await expect(search).toHaveValue('培训讲解');
+    await expect(search).toHaveValue('青屿研习');
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await search.fill('咨询石板');
-    await dialog.getByRole('button', { name: '预览 咨询石板' }).click();
+    await search.fill('石板智库');
+    await dialog.getByRole('button', { name: '预览 石板智库' }).click();
     await expect(dialog.getByRole('combobox', { name: '预览版式' })).toBeVisible();
     await expect(slide).toBeVisible();
     expect(await slide.evaluate(el => el.getBoundingClientRect().right)).toBeLessThanOrEqual(390);
     await expect(dialog.getByRole('button', { name: '按此模板创建' })).toBeVisible();
     await page.screenshot({ path: path.join(evidence, 'template-preview-mobile.png') });
     await dialog.getByRole('button', { name: '返回列表' }).click();
-    await expect(search).toHaveValue('咨询石板');
-    await expect(dialog.getByRole('button', { name: '预览 咨询石板' })).toBeFocused();
+    await expect(search).toHaveValue('石板智库');
+    await expect(dialog.getByRole('button', { name: '预览 石板智库' })).toBeFocused();
 });
 
 test('统一模板入口保留历史版本，深色封面在画布、缩略图与导出中清晰且主题切换恢复背景', async ({ page }, testInfo) => {
@@ -65,7 +65,6 @@ test('统一模板入口保留历史版本，深色封面在画布、缩略图�
     const choices = (await (await page.request.get('/api/apps/presentations/templates')).json()).templates;
     const { templates: catalog } = await (await page.request.get('/api/apps/presentations/template-catalog')).json();
     expect(catalog.filter(item => item.recommended)).toHaveLength(10);
-    expect(catalog.filter(item => item.legacyTheme)).toHaveLength(2);
     expect(catalog.filter(item => item.ownerType === 'engine')).toHaveLength(0);
     await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
@@ -76,10 +75,8 @@ test('统一模板入口保留历史版本，深色封面在画布、缩略图�
     await expect(page.locator('#presentation-catalog-import')).toBeVisible({ timeout: 15000 });
     await expect(page.getByRole('button', { name: '导入单位模板', exact: true })).toBeVisible();
     await page.locator('#presentation-catalog-tabs [data-catalog-group="all"]').click();
-    await expect(page.locator('#presentation-catalog-body')).toContainText('咨询式简报');
+    await expect(page.locator('#presentation-catalog-body')).toContainText('曜石决策');
     await expect(page.locator('#presentation-catalog-body')).not.toContainText('森林绿简报');
-    await page.locator('#presentation-catalog-tabs [data-catalog-group="theme"]').click();
-    await expect(page.locator('#presentation-catalog-body')).toContainText('森林绿简报');
     // 点击模板弹窗外部遮罩层与按 Esc 键均不能关闭，必须点击关闭按钮。
     await page.locator('#presentation-catalog-modal').click({ position: { x: 8, y: 8 } });
     await expect(page.locator('#presentation-catalog-modal')).toBeVisible();
@@ -109,7 +106,7 @@ test('统一模板入口保留历史版本，深色封面在画布、缩略图�
     const oldDocument = (await oldResponse.json()).presentation;
     await page.evaluate(id => window.Pivot.moduleApi('apps.presentations').openPresentation(id), oldDocument.id);
     await page.evaluate(() => window.Pivot.moduleApi('apps.presentations.catalog').open('starter'));
-    await page.locator('#presentation-catalog-body tr').filter({ hasText: '培训讲解' }).getByRole('button', { name: '应用到当前文稿', exact: true }).click();
+    await page.locator('#presentation-catalog-body tr').filter({ hasText: '青屿研习' }).getByRole('button', { name: '应用到当前文稿', exact: true }).click();
     await expect(page.locator('#confirm-title')).toHaveText('应用主题模板'); await page.locator('#confirm-ok-btn').click();
     await expect(page.locator('#confirm-title')).toHaveText('重新套用布局');
     const upgradeResponse = page.waitForResponse(response => response.url().endsWith('/' + oldDocument.id + '/content') && response.request().method() === 'PUT');

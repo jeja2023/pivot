@@ -2,11 +2,6 @@
 
 const crypto = require('node:crypto');
 const { canonicalJson } = require('../canonical-json');
-const LEGACY_THEME_SEEDS = Object.freeze([
-    ['business-blue', '商务蓝汇报', '适用于项目阶段汇报、方案评审与经营复盘', '#1F5EA8', '#17A8C7', '#2E8B57', '#344054', '#F5F8FC', '#FFFFFF', '#D8E2EE', false, ['项目', '阶段汇报', '复盘']],
-    ['forest-green', '森林绿简报', '适用于环保、健康与自然主题的内容分享与产品介绍', '#1E7A4C', '#3FA97C', '#D8A23A', '#2B3A31', '#F6FAF7', '#FFFFFF', '#D5E4DA', false, ['环保', '健康', '产品介绍']]
-]);
-
 const DESIGN_LAYOUTS = Object.freeze([
     ['cover', '封面', '封面'], ['agenda', '议程导航', '内容'], ['section', '章节过渡', '章节'],
     ['title-content', '观点与说明', '内容'], ['executive-summary', '结论与证据', '内容'],
@@ -86,10 +81,10 @@ function makeDesignTemplate(style) {
 
 function listDesignTemplates() {
     return [
-        { id: 'executive-clean', name: '咨询式简报', variant: 'executive', primary: '#195671', ink: '#203744', muted: '#526977', paper: '#FFFFFF', line: '#D7E2E8', description: '结论与证据分明，适合经营复盘、项目决策和管理汇报', tags: ['精品', '决策', '经营复盘'] },
-        { id: 'institutional-report', name: '政企正式', variant: 'formal', primary: '#944D3C', ink: '#34362F', muted: '#646659', paper: '#FCFAF5', line: '#DAD6CA', description: '稳定的层级与阅读顺序，适合工作汇报、制度宣讲和会议材料', tags: ['精品', '工作汇报', '制度宣讲'] },
-        { id: 'learning-studio', name: '培训讲解', variant: 'training', primary: '#286B5D', ink: '#23433B', muted: '#516A62', paper: '#F3F7F2', line: '#CBDBD1', description: '步骤与案例驱动，适合操作培训、课程和流程说明', tags: ['精品', '培训', '流程'] }
+        { id: 'executive-clean', name: '曜石决策', variant: 'executive', primary: '#195671', ink: '#203744', muted: '#526977', paper: '#FFFFFF', line: '#D7E2E8', description: '结论与证据分明，适合经营复盘、项目决策和管理汇报', tags: ['精品', '决策', '经营复盘'] },
+        { id: 'institutional-report', name: '政务蓝金', variant: 'formal', primary: '#944D3C', ink: '#34362F', muted: '#646659', paper: '#FCFAF5', line: '#DAD6CA', description: '稳定的层级与阅读顺序，适合工作汇报、制度宣讲和会议材料', tags: ['精品', '工作汇报', '制度宣讲'] },
+        { id: 'learning-studio', name: '青屿研习', variant: 'training', primary: '#286B5D', ink: '#23433B', muted: '#516A62', paper: '#F3F7F2', line: '#CBDBD1', description: '步骤与案例驱动，适合操作培训、课程和流程说明', tags: ['精品', '培训', '流程'] }
     ].map(makeDesignTemplate);
 }
 
-module.exports = { LEGACY_THEME_SEEDS, listDesignTemplates };
+module.exports = { listDesignTemplates };

@@ -29,6 +29,7 @@ const CHART_TYPES = Object.freeze(['bar', 'line', 'area', 'pie', 'doughnut', 'ra
 const PATTERN_TYPES = Object.freeze(['none', 'subtle-grid', 'dot-matrix', 'diagonal-lines', 'aurora-glow', 'corner-arcs']);
 const BAR_ORIENTATIONS = Object.freeze(['vertical', 'horizontal']);
 const EVIDENCE_BADGE_STATUSES = Object.freeze(['verified', 'partial', 'user_asserted']);
+const EMPHASIS_MODES = Object.freeze(['light', 'tint', 'dark']);
 const SHAPE_TYPES = Object.freeze(geometry.list());
 const ALIGNMENTS = Object.freeze(['left', 'center', 'right', 'justify']);
 const V_ALIGNMENTS = Object.freeze(['top', 'middle', 'bottom']);
@@ -103,6 +104,37 @@ function normalizeAnimation(input = {}) {
     const type = String(source.type || 'none');
     if (!ANIMATION_TYPES.includes(type)) throw presentationError('不支持的元素动画类型。', 400, 'PRESENTATION_ANIMATION_INVALID');
     return { type, durationMs: type === 'none' ? 0 : normalizeNumber(source.durationMs ?? source.duration_ms, 500, 100, 10000, '动画时长'), delayMs: type === 'none' ? 0 : normalizeNumber(source.delayMs ?? source.delay_ms, 0, 0, 10000, '动画延迟'), direction: normalizeBoundedText(source.direction, '', 24, '动画方向', { allowEmpty: true }) };
+}
+
+const MAX_ISSUE_ACKNOWLEDGEMENTS = 200;
+
+function normalizeIssueAcknowledgements(input) {
+    if (!Array.isArray(input) || !input.length) return [];
+    const seen = new Set();
+    const result = [];
+    for (const entry of input.slice(0, MAX_ISSUE_ACKNOWLEDGEMENTS)) {
+        if (!isPlainObject(entry)) continue;
+        const code = normalizeBoundedText(entry.code, '', 64, '检查项编码', { allowEmpty: true });
+        if (!code) continue;
+        const slideId = normalizeBoundedText(entry.slideId, '', 96, '检查项页码标识', { allowEmpty: true });
+        const elementId = normalizeBoundedText(entry.elementId, '', 220, '检查项元素标识', { allowEmpty: true });
+        const key = `${code}::${slideId}::${elementId}`;
+        if (seen.has(key)) continue;
+        const targetDigest = normalizeBoundedText(entry.targetDigest, '', 64, '检查项内容摘要', { allowEmpty: true });
+        if (!targetDigest) continue;
+        seen.add(key);
+        result.push({
+            key,
+            code,
+            slideId,
+            elementId,
+            targetDigest,
+            reason: normalizeBoundedText(entry.reason, '人工核验无误', 300, '人工核验说明'),
+            verifiedAt: normalizeBoundedText(entry.verifiedAt, '', 64, '人工核验时间', { allowEmpty: true }),
+            verifiedBy: normalizeBoundedText(entry.verifiedBy, '', 96, '人工核验人', { allowEmpty: true })
+        });
+    }
+    return result;
 }
 
 function normalizeSlideReview(input = {}) {
@@ -392,6 +424,7 @@ function normalizeSlide(input, canvas, index, options) {
         ...(input.evidenceBadge && isPlainObject(input.evidenceBadge) && EVIDENCE_BADGE_STATUSES.includes(String(input.evidenceBadge.status))
             ? { evidenceBadge: { status: String(input.evidenceBadge.status), notes: normalizeStringArray(input.evidenceBadge.notes, 12, 240, '证据提示') } }
             : {}),
+        ...(EMPHASIS_MODES.includes(String(input.emphasis || '')) ? { emphasis: String(input.emphasis) } : {}),
         elements,
         speakerNotes: normalizeBoundedText(input.speakerNotes, '', 12000, '演讲者备注', { allowEmpty: true, trim: false }),
         sourceRefs: normalizeStringArray(input.sourceRefs, 100, 160, '页面来源引用'),
@@ -482,7 +515,7 @@ function normalizePresentation(input, options = {}) {
         width: canvas.width,
         height: canvas.height,
         template: {
-            id: normalizeBoundedText(input.template?.id, 'business-blue', 96, '模板标识'),
+            id: normalizeBoundedText(input.template?.id, 'executive-clean', 96, '模板标识'),
             version: normalizeNumber(input.template?.version, 1, 1, 1000000, '模板版本'),
             snapshotDigest: normalizeBoundedText(input.template?.snapshotDigest, '', 160, '模板摘要', { allowEmpty: true })
         },
@@ -509,6 +542,10 @@ function normalizePresentation(input, options = {}) {
             ...(input.metadata?.creationMode === 'blank_canvas' ? { creationMode: 'blank_canvas' } : {}),
             language: normalizeBoundedText(input.metadata?.language, 'zh-CN', 24, '语言'),
             ...(input.metadata?.productionProfile === undefined ? {} : { productionProfile: normalizeProductionProfile(input.metadata.productionProfile) }),
+            ...((() => {
+                const acks = normalizeIssueAcknowledgements(input.metadata?.issueAcknowledgements);
+                return acks.length ? { issueAcknowledgements: acks } : {};
+            })()),
             updatedAt: normalizeBoundedText(input.metadata?.updatedAt, '', 64, '更新时间', { allowEmpty: true }),
             planApproval: input.metadata?.planApproval ? normalizeApprovedOutline(input.metadata.planApproval) : null
         }
@@ -543,7 +580,7 @@ function defaultPresentation({ presentationId = '', title = '未命名演示文�
         presentationId: presentationId || undefined,
         title,
         aspectRatio: ratio,
-        template: { id: template?.id || 'business-blue', version: template?.version || 1, snapshotDigest: template?.snapshotDigest || '' },
+        template: { id: template?.id || 'executive-clean', version: template?.version || 1, snapshotDigest: template?.snapshotDigest || '' },
         theme,
         slides: [{
             id: 'slide_1',

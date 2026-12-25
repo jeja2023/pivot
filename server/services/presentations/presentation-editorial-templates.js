@@ -114,27 +114,27 @@ function layoutDefinition(kind, palette) {
     if (kind === 'cover') {
         if (formal) {
             slots = [
-                slot('title', 110, 214, 1060, 210, 60, heroInk, 700, 'center'),
-                slot('subtitle', 190, 454, 900, 110, 26, heroMuted, 400, 'center')
+                slot('title', 110, 200, 1060, 204, 60, heroInk, 700, 'center'),
+                slot('subtitle', 190, 444, 900, 134, 25, heroMuted, 400, 'center')
             ];
             decorations = [
                 shape('cover_top_band', 0, 0, 1280, 16, primary),
                 shape('cover_top_accent', 0, 16, 1280, 4, accent),
                 shape('cover_outer_frame', 56, 56, 1168, 608, '#FFFFFF', 0, 0, 0, { stroke: heroRule, strokeWidth: 1 }),
                 shape('cover_inner_frame', 68, 68, 1144, 584, '#FFFFFF', 0, 0, 0, { stroke: accent, strokeWidth: 1 }),
-                shape('cover_badge_bg', 540, 134, 200, 34, primary, 1, 0, 1, { stroke: accent, strokeWidth: 1 }),
-                label('cover_badge_lbl', '正式汇报 · 公报', 540, 134, 200, onPrimary, 16, 'center', 34),
-                shape('cover_rule_l', 470, 426, 148, 2, accent),
-                shape('cover_center_gem', 634, 421, 12, 12, accent, 1, 0, 1, { shapeType: 'ellipse' }),
-                shape('cover_rule_r', 662, 426, 148, 2, accent),
-                shape('cover_bottom_rule', 220, 588, 840, 1, heroRule),
+                shape('cover_badge_bg', 540, 128, 200, 34, primary, 1, 0, 1, { stroke: accent, strokeWidth: 1 }),
+                label('cover_badge_lbl', '正式汇报 · 公报', 540, 128, 200, onPrimary, 16, 'center', 34),
+                shape('cover_rule_l', 470, 422, 148, 2, accent),
+                shape('cover_center_gem', 634, 417, 12, 12, accent, 1, 0, 1, { shapeType: 'ellipse' }),
+                shape('cover_rule_r', 662, 422, 148, 2, accent),
+                shape('cover_bottom_rule', 220, 592, 840, 1, heroRule),
                 shape('cover_bottom_accent', 0, 700, 1280, 4, accent),
                 shape('cover_bottom_band', 0, 704, 1280, 16, primary)
             ];
         } else if (training) {
             slots = [
                 slot('title', 88, 206, 590, 280, 56, heroInk, 700),
-                slot('subtitle', 756, 250, 428, 220, 24, heroMuted)
+                slot('subtitle', 756, 232, 428, 260, 24, heroMuted)
             ];
             decorations = [
                 shape('cover_spine', 0, 0, 28, 720, accent),
@@ -153,8 +153,8 @@ function layoutDefinition(kind, palette) {
             ];
         } else {
             slots = [
-                slot('title', 88, 210, 740, 210, 58, heroInk, 700),
-                slot('subtitle', 88, 448, 720, 110, 25, heroMuted)
+                slot('title', 88, 202, 740, 206, 58, heroInk, 700),
+                slot('subtitle', 88, 434, 730, 152, 24, heroMuted)
             ];
             decorations = [
                 shape('cover_top_band', 0, 0, 1280, 8, accent),
@@ -423,34 +423,34 @@ function layoutDefinition(kind, palette) {
 
 const LIGHT_EDITORIAL_PALETTES = [
     {
-        id: 'executive-clean', name: '咨询式简报',
-        primary: '#1E5B78', secondary: '#356E8A', onPrimary: '#FFFFFF', ink: '#172E3C', muted: '#4E6573',
-        paper: '#F6F8FA', tint: '#E8EFF4', surfaceAlt: '#FFFFFF', rule: '#CFDCE4',
-        accent: '#D99B43', hero: '#132B3A', heroInk: '#F7FAFC', heroMuted: '#C9DAE4', heroRule: '#385C72',
-        chartPalette: ['#1E5B78', '#4B86A2', '#D99B43', '#5E8E7E', '#829AAB'],
+        id: 'executive-clean', name: '曜石决策',
+        primary: '#134866', secondary: '#2A698A', onPrimary: '#FFFFFF', ink: '#122634', muted: '#445B6C',
+        paper: '#EAF0F6', tint: '#DCE7F0', surfaceAlt: '#FFFFFF', rule: '#C2D2E0',
+        accent: '#D99B43', hero: '#0D1F2D', heroInk: '#F8FAFC', heroMuted: '#C9DAE6', heroRule: '#31546D',
+        chartPalette: ['#134866', '#2A698A', '#D99B43', '#0F766E', '#5E7A8C'],
         tags: ['经营复盘', '管理决策', '数据汇报'],
         defaultTransition: { type: 'fade', durationMs: 320, direction: '' },
-        description: '结论与证据成组呈现，以清晰数据与结构支撑管理汇报'
+        description: '冷雾蓝灰底板搭配曜石深海封面与琥珀金阶梯，以结构化卡片与清晰数据支撑管理汇报'
     },
     {
-        id: 'institutional-report', name: '政企正式',
-        primary: '#163A6E', secondary: '#2B5B8C', onPrimary: '#FFFFFF', ink: '#172334', muted: '#4B5B70',
-        paper: '#F7F9FC', tint: '#E9EFF7', surfaceAlt: '#FFFFFF', rule: '#CBD6E4',
-        accent: '#C59B4F', hero: '#0E2342', heroInk: '#F7F9FC', heroMuted: '#CFD9E8', heroRule: '#3C5A82',
-        chartPalette: ['#163A6E', '#2B5B8C', '#C59B4F', '#0F766E', '#64748B'],
+        id: 'institutional-report', name: '政务蓝金',
+        primary: '#14366B', secondary: '#28548A', onPrimary: '#FFFFFF', ink: '#162233', muted: '#4A586B',
+        paper: '#F3EEE4', tint: '#E8DFCF', surfaceAlt: '#FFFFFF', rule: '#D1C6B4',
+        accent: '#C59B4F', hero: '#0B1E3D', heroInk: '#FAF7F0', heroMuted: '#D3DCEB', heroRule: '#3B5884',
+        chartPalette: ['#14366B', '#C59B4F', '#28548A', '#8B2635', '#5C6F82'],
         tags: ['工作汇报', '制度宣讲', '正式会议'],
         defaultTransition: { type: 'fade', durationMs: 350, direction: '' },
-        description: '庄重大气的政务藏青蓝与礼制鎏金，适合正式会议、年度汇报与制度宣讲'
+        description: '典藏暖宣底色搭配礼制藏青蓝与鎏金双框，适合政务公报、年度总结与正式评审'
     },
     {
-        id: 'learning-studio', name: '培训讲解',
-        primary: '#1E5948', secondary: '#2B6D5B', onPrimary: '#FFFFFF', ink: '#173D32', muted: '#4A685D',
-        paper: '#F4F6F1', tint: '#E6EEE7', surfaceAlt: '#FFFFFF', rule: '#CBD8CE',
-        accent: '#C3CF83', hero: '#15382E', heroInk: '#F6FAF7', heroMuted: '#CFE3D9', heroRule: '#3F6A5B',
-        chartPalette: ['#1E5948', '#3D826E', '#C3CF83', '#6E9A84', '#98AE92'],
+        id: 'learning-studio', name: '青屿研习',
+        primary: '#0E6354', secondary: '#2459C7', onPrimary: '#FFFFFF', ink: '#132E28', muted: '#3D5B54',
+        paper: '#E5F0EC', tint: '#D4E6DF', surfaceAlt: '#FFFFFF', rule: '#B9D2C8',
+        accent: '#D96B27', hero: '#0C3830', heroInk: '#F5FBF9', heroMuted: '#CBE3DB', heroRule: '#2D7366',
+        chartPalette: ['#0E6354', '#D96B27', '#2459C7', '#0D9488', '#64748B'],
         tags: ['培训课程', '流程讲解', '案例教学'],
         defaultTransition: { type: 'fade', durationMs: 300, direction: '' },
-        description: '完整标题、编号议程与问题行动对照，适合课程、培训和工作说明'
+        description: '清润鼠尾草绿底板搭配深墨绿封面与暖橙胶囊，适合课程培训、方法拆解与内部分享'
     }
 ];
 
@@ -541,15 +541,37 @@ function buildThemePackTemplates() {
         };
         const masters = [
             { id: 'master_hero', name: '主题封面母版', background: { fill: p.heroBg, pattern: p.backgroundPattern }, decorations: [] },
-            { id: 'master_content', name: '主题内容母版', background: { fill: p.surface, pattern: p.backgroundPattern }, decorations: [] }
+            {
+                id: 'master_content',
+                name: '主题内容母版',
+                background: { fill: p.surface, pattern: p.backgroundPattern },
+                decorations: [
+                    shape('master_footer_rule', 80, 672, 1120, 1, p.rule, 0.8),
+                    {
+                        id: 'master_footer_title', type: 'text', x: 80, y: 680, width: 760, height: 22, zIndex: 2, locked: true,
+                        content: { text: '{{presentationTitle}}' },
+                        style: { fontFamily: entry.typography.bodyFont || 'Noto Sans SC', fontSize: 12, fontWeight: 400, color: p.muted, lineHeight: 1.15, padding: 0, align: 'left', verticalAlign: 'middle' }
+                    },
+                    {
+                        id: 'master_footer_page', type: 'text', x: 1080, y: 680, width: 120, height: 22, zIndex: 2, locked: true,
+                        content: { text: '{{slideNumber}}' },
+                        style: { fontFamily: entry.typography.bodyFont || 'Noto Sans SC', fontSize: 12, fontWeight: 600, color: p.muted, lineHeight: 1.15, padding: 0, align: 'right', verticalAlign: 'middle' }
+                    }
+                ]
+            }
         ];
         const layouts = MVP_LAYOUT_TYPES.map(kind => {
             const built = buildSmartLayout(kind, p, { aspectRatio: '16:9', coverVariant: p.coverVariant });
-            const isHero = ['cover', 'section', 'summary', 'closing-cta'].includes(kind);
+            const isHero = ['cover', 'section', 'quote', 'summary', 'closing-cta'].includes(kind);
+            const category = kind === 'cover' ? '封面'
+                : kind === 'section' ? '章节'
+                    : kind === 'summary' || kind === 'closing-cta' ? '总结'
+                        : ['chart', 'table', 'key-metrics', 'kpi-chart-split'].includes(kind) ? '数据'
+                            : '内容';
             return {
                 id: `design-${kind}`,
                 name: SMART_LAYOUT_NAMES[kind] || kind,
-                category: isHero ? '封面' : ['chart', 'table', 'key-metrics'].includes(kind) ? '数据' : '内容',
+                category,
                 legacyLayoutId: kind,
                 masterId: isHero ? 'master_hero' : 'master_content',
                 slots: built.slots.map(s => s.role),
@@ -606,8 +628,8 @@ const DARK_EDITORIAL_PALETTES = {
     'learning-studio': {
         primary: '#34D399', secondary: '#6EE7B7', onPrimary: '#0C1A17', ink: '#ECFDF5', muted: '#9BB5AA',
         paper: '#0C1A17', tint: '#132924', surfaceAlt: '#19352E', rule: '#254C42',
-        accent: '#C3CF83', hero: '#07110F', heroInk: '#F0FDF8', heroMuted: '#BCE0D2', heroRule: '#2E594D',
-        chartPalette: ['#34D399', '#C3CF83', '#6EE7B7', '#60A5FA', '#A7F3D0'],
+        accent: '#FB923C', hero: '#07110F', heroInk: '#F0FDF8', heroMuted: '#BCE0D2', heroRule: '#2E594D',
+        chartPalette: ['#34D399', '#FB923C', '#6EE7B7', '#60A5FA', '#A7F3D0'],
         defaultTransition: { type: 'fade', durationMs: 300, direction: '' }
     }
 };

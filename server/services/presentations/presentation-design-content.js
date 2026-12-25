@@ -76,6 +76,9 @@ function buildDesignPresentation(input, template, sources = []) {
             const slot = layout.placeholders.find(slot => slot.kind === role);
             let element;
             const isDarkTheme = contrast(theme.colors.background || '#FFFFFF', '#FFFFFF') >= 4.5;
+            const darkThemeMeta = isDarkTheme ? require('./themes').getTheme(tonedTemplate.id) : null;
+            const darkSurface = darkThemeMeta?.palette?.surfaceAlt || '#131F36';
+            const darkBorder = darkThemeMeta?.palette?.rule || '#2A3B54';
             if (kind === 'chart' && slide.chart) {
                 element = {
                     type: 'chart',
@@ -89,7 +92,7 @@ function buildDesignPresentation(input, template, sources = []) {
                         colors: theme.chartPalette,
                         ...(slide.chart.barOrientation ? { barOrientation: slide.chart.barOrientation } : {}),
                         ...(slide.chart.stacked !== undefined ? { stacked: slide.chart.stacked } : {}),
-                        ...(isDarkTheme ? { background: '#131F36', textColor: theme.colors.text, gridColor: '#2A3B54' } : {})
+                        ...(isDarkTheme ? { background: darkSurface, textColor: theme.colors.text, gridColor: darkBorder } : {})
                     }
                 };
             }
@@ -102,9 +105,9 @@ function buildDesignPresentation(input, template, sources = []) {
                         fontSize: 24,
                         headerFill: theme.colors.primary,
                         headerColor: readableTextColor(theme.colors.primary, '#FFFFFF'),
-                        cellFill: isDarkTheme ? '#131F36' : '#FFFFFF',
+                        cellFill: isDarkTheme ? darkSurface : '#FFFFFF',
                         cellColor: theme.colors.text,
-                        borderColor: isDarkTheme ? '#2A3B54' : '#CBD5E1'
+                        borderColor: isDarkTheme ? darkBorder : '#CBD5E1'
                     }
                 };
             }

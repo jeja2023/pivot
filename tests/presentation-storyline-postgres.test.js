@@ -14,7 +14,7 @@ const options = { skip: !process.env.DATABASE_URL, timeout: 60000 };
 async function fixture() {
     const user = await queryOne('SELECT * FROM users ORDER BY id LIMIT 1');
     const model = await queryOne("INSERT INTO models(name,url,model_name,user_id) VALUES (?,'http://127.0.0.1:1/v1','storyline-test',?) RETURNING id", ['故事线测试-' + crypto.randomUUID(), user.id]);
-    const document = await service.createPresentation(user, { title: '故事线持久化验证', templateId: 'business-blue' });
+    const document = await service.createPresentation(user, { title: '故事线持久化验证', templateId: 'executive-clean' });
     return { user, document, model };
 }
 async function create(f, overrides = {}) {

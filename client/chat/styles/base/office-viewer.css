@@ -33,22 +33,129 @@
     white-space: pre-wrap;
     padding: 12px;
 }
+/* 公文标准文档预览：字体、字号、页边距、行距与页码对齐 official-writing-format.js（screenshot-20261104） */
 .chat-office-paper {
     margin: 12px auto;
-    width: min(calc(100% - 24px), 48rem);
+    width: min(calc(100% - 24px), 210mm);
+    max-width: 100%;
     box-sizing: border-box;
-    padding: 4% 6%;
+    padding: 28px 24px 26px;
     border: 1px solid var(--border);
-    background: var(--surface);
+    background: var(--doc-paper-bg);
+    color: var(--doc-paper-ink);
     white-space: pre-wrap;
-    line-height: 1.8;
+    font-family: "Times New Roman", "方正仿宋_GBK", "方正仿宋GBK", "FZFangSong-Z02", "FangSong", "STFangsong", "仿宋", "SimSun", serif;
+    font-size: 16pt;
+    font-weight: 400;
+    line-height: 28pt;
 }
-.chat-office-paper h2 { text-align: center; font-size: 1.15em; }
-.chat-office-paper :is(h3,h4,h5,h6) { font-size: 1em; margin: 1em 0 0.4em; }
-.chat-office-paper :is(p,ol,ul) { margin: 0.6em 0; }
+.chat-office-paper-body { min-width: 0; }
+.chat-office-paper.is-official .chat-office-title {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    text-align: center;
+    font-family: "方正小标宋_GBK", "方正小标宋GBK", "FZXiaoBiaoSong-B05", "STZhongsong", "SimSun", serif;
+    font-size: 1.375em;
+    font-weight: 400;
+    line-height: 1.75;
+    color: var(--doc-paper-ink);
+}
+.chat-office-paper.is-official .chat-office-gap {
+    height: 1.75em;
+}
+.chat-office-paper.is-official .chat-office-heading {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    text-indent: 2em;
+    font-size: 1em;
+    font-weight: 400;
+    line-height: 1.75;
+    color: var(--doc-paper-ink);
+}
+.chat-office-paper.is-official .chat-office-h1 {
+    font-family: "Times New Roman", "方正黑体_GBK", "方正黑体GBK", "FZHei-B01", "SimHei", "黑体", sans-serif;
+}
+.chat-office-paper.is-official .chat-office-h2 {
+    font-family: "Times New Roman", "方正楷体_GBK", "方正楷体GBK", "FZKai-Z03", "KaiTi", "STKaiti", "楷体", serif;
+}
+.chat-office-paper.is-official :is(.chat-office-h3, .chat-office-h4, .chat-office-paragraph) {
+    font-family: "Times New Roman", "方正仿宋_GBK", "方正仿宋GBK", "FZFangSong-Z02", "FangSong", "STFangsong", "仿宋", "SimSun", serif;
+}
+.chat-office-paper.is-official .chat-office-paragraph {
+    margin: 0;
+    text-indent: 2em;
+    text-align: justify;
+    line-height: 1.75;
+}
+.chat-office-paper.is-official :is(ol, ul).chat-office-list {
+    margin: 0;
+    padding: 0;
+    list-style-position: inside;
+    line-height: 1.75;
+}
+.chat-office-paper.is-official ul.chat-office-list { list-style-type: none; }
+.chat-office-paper.is-official ul.chat-office-list > li::before { content: "· "; }
+.chat-office-paper.is-official .chat-office-list > li {
+    margin: 0;
+    text-indent: 2em;
+    text-align: justify;
+    line-height: 1.75;
+}
+.chat-office-paper.is-official .chat-office-list > li::marker {
+    color: var(--doc-paper-ink);
+    font-weight: 400;
+    font-family: inherit;
+}
 .chat-office-paper :first-child { margin-top: 0; }
 .chat-office-paper :last-child { margin-bottom: 0; }
-.chat-office-paper .chat-office-break { margin-block: 1.5em; border: 0; border-top: 1px dashed var(--border); }
+.chat-office-paper .chat-office-break { margin-block: 1.75em; border: 0; border-top: 1px dashed var(--border); }
+.chat-office-paper.is-official .chat-office-table {
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 0;
+    background: transparent;
+    box-shadow: none;
+}
+.chat-office-paper.is-official .chat-office-doc-table {
+    width: 100%;
+    min-width: 100%;
+    margin: 0;
+    border-collapse: collapse;
+    border-radius: 0;
+    table-layout: fixed;
+    border: 0.5pt solid var(--doc-paper-ink);
+    background: var(--doc-paper-bg);
+    color: var(--doc-paper-ink);
+    font-size: 1em;
+    line-height: 1.75;
+}
+.chat-office-paper.is-official .chat-office-doc-table :is(th, td),
+.chat-office-paper.is-official .chat-office-doc-table :is(th, td):last-child,
+.chat-office-paper.is-official .chat-office-doc-table tr:last-child td {
+    border: 0.5pt solid var(--doc-paper-ink);
+    padding: 2pt 4pt;
+    vertical-align: middle;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    font-weight: 400;
+    color: var(--doc-paper-ink);
+    background: var(--doc-paper-bg);
+}
+.chat-office-paper.is-official .chat-office-doc-table tr:nth-child(even),
+.chat-office-paper.is-official .chat-office-doc-table tr:hover {
+    background: var(--doc-paper-bg);
+}
+.chat-office-paper.is-official .chat-office-doc-table th {
+    text-align: center;
+    font-family: "Times New Roman", "方正黑体_GBK", "方正黑体GBK", "FZHei-B01", "SimHei", "黑体", sans-serif;
+}
+.chat-office-paper.is-official .chat-office-doc-table td {
+    text-align: left;
+    font-family: "Times New Roman", "方正仿宋_GBK", "方正仿宋GBK", "FZFangSong-Z02", "FangSong", "STFangsong", "仿宋", "SimSun", serif;
+}
 .chat-office-pdf-pages {
     display: flex;
     flex-direction: column;
@@ -56,18 +163,54 @@
     padding: 12px 0;
 }
 .chat-office-paper.is-pdf {
+    display: flex;
+    flex-direction: column;
     margin: 0 auto;
-    border-radius: 4px;
     box-shadow: var(--shadow-md);
 }
+.chat-office-paper.is-pdf .chat-office-paper-body {
+    flex: 1 0 auto;
+    padding-bottom: 14px;
+}
 .chat-office-pdf-page-num {
-    margin-top: 18px;
-    padding-top: 10px;
-    border-top: 1px solid var(--border);
+    margin: 0;
+    padding: 0;
+    border: 0;
     text-align: center;
-    font-size: 0.76rem;
-    color: var(--text-muted);
-    font-variant-numeric: tabular-nums;
+    font-family: "宋体", "SimSun", serif;
+    font-size: 0.875em;
+    font-weight: 400;
+    line-height: 1;
+    color: var(--doc-paper-ink);
+}
+@media (min-width: 900px) {
+    .chat-office-paper.is-official {
+        width: 210mm;
+        min-height: 297mm;
+        padding: 37mm 27mm 35mm 27mm;
+        font-size: 16pt;
+        line-height: 28pt;
+    }
+    .chat-office-paper.is-official .chat-office-title {
+        font-size: 22pt;
+        line-height: 28pt;
+    }
+    .chat-office-paper.is-official .chat-office-gap {
+        height: 28pt;
+    }
+    .chat-office-paper.is-official :is(.chat-office-heading, .chat-office-paragraph, .chat-office-list, .chat-office-doc-table) {
+        font-size: 16pt;
+        line-height: 28pt;
+    }
+    .chat-office-paper.is-official.is-pdf {
+        padding: 37mm 27mm 30mm 27mm;
+    }
+    .chat-office-paper.is-official.is-pdf .chat-office-paper-body {
+        padding-bottom: 5mm;
+    }
+    .chat-office-paper.is-official .chat-office-pdf-page-num {
+        font-size: 14pt;
+    }
 }
 .chat-office-pdf-rendered {
     display: flex;
@@ -107,7 +250,7 @@
     background: var(--pwa-update-action-text);
     box-shadow: var(--shadow-md);
 }
-.chat-office-table { max-width: 100%; overflow: auto; margin-block: 12px; }
+.chat-office-table { max-width: 100%; overflow: auto; margin-block: 0; }
 .chat-office-table .attachment-excel-table { font-family: inherit; }
 .chat-office-stage .attachment-excel-container {
     height: auto;
@@ -150,6 +293,17 @@
     .attachment-excel-container .attachment-excel-table :is(th,td) { padding: 6px; }
     .attachment-excel-container .attachment-excel-table .excel-row-num { width: 2.5em; }
     .message.assistant .message-content:has(.chat-office-block) { width: calc(100% - 44px); max-width: calc(100% - 44px); }
-    .chat-office-paper { width: 100%; margin: 0; border: 0; }
+    .chat-office-paper.is-official {
+        width: 100%;
+        min-height: auto;
+        margin: 0;
+        border: 0;
+        padding: 24px 18px 22px;
+        font-size: 15px;
+        line-height: 1.75;
+    }
+    .chat-office-paper.is-official.is-pdf {
+        padding: 24px 18px 20px;
+    }
     .chat-office .chat-ppt-actions { gap: 6px; padding: 8px; }
 }

@@ -52,6 +52,7 @@ async function upPg(client) {
 }
 
 async function checkPg(client) {
+    if (await require('./modeling-3d-retirement').isModeling3dRetired(client)) return true;
     const result = await client.query(`SELECT 1 FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
         JOIN pg_namespace n ON n.oid = c.relnamespace JOIN pg_proc p ON p.oid = t.tgfoid
         WHERE n.nspname = current_schema() AND c.relname = ANY($1) AND NOT t.tgisinternal

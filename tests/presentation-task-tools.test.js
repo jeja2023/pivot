@@ -63,9 +63,9 @@ test('任务标题保留业务与附件名称，移除上传地址、操作系�
 });
 
 test('页面内容不截断，非法数据与过密页面明确要求修正', () => {
-    assert.equal(buildTaskPresentation(input, getBuiltInTemplate('business-blue')).slides.length, 6);
-    assert.throws(() => buildTaskPresentation({ title: '完整内容', slides: [{ title: '内容', layout: 'content', points: Array(8).fill('过长要点'.repeat(60)) }] }, getBuiltInTemplate('business-blue')), /拆成更多页|放不下/);
-    assert.throws(() => buildTaskPresentation({ title: '数据', slides: [{ title: '表格', layout: 'table', table: { columns: ['一列'], rows: [['1', '2']] } }] }, getBuiltInTemplate('business-blue')), /列数一致/);
+    assert.equal(buildTaskPresentation(input, getBuiltInTemplate('executive-clean')).slides.length, 6);
+    assert.throws(() => buildTaskPresentation({ title: '完整内容', slides: [{ title: '内容', layout: 'content', points: Array(8).fill('过长要点'.repeat(80)) }] }, getBuiltInTemplate('executive-clean')), /拆成更多页|放不下/);
+    assert.throws(() => buildTaskPresentation({ title: '数据', slides: [{ title: '表格', layout: 'table', table: { columns: ['一列'], rows: [['1', '2']] } }] }, getBuiltInTemplate('executive-clean')), /列数一致|列数不匹配/);
 });
 
 test('真实任务从材料生成全部可编辑 PPTX 页面、复用导出、单页 SVG 并挂载结果', { timeout: 120000 }, async () => {

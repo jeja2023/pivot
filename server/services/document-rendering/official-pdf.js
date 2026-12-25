@@ -42,9 +42,10 @@ function createContext(document, fonts, sources) {
         return x;
     };
     ctx.wrap = (text, { role = 'body', size = format.BODY_PT, indent = 0, hanging = 0, width = box.contentWidth } = {}) => {
+        const normalized = String(text ?? '').replace(/\t/g, '  ');
         const measurer = { widthOf: value => ctx.measure(value, role, size) };
         const style = { size };
-        const tokens = layout.buildInlineTokens([{ text, style }], measurer);
+        const tokens = layout.buildInlineTokens([{ text: normalized, style }], measurer);
         const lines = layout.wrapTokens(tokens, { measurer, maxWidth: width, indentPt: indent, continuationIndentPt: hanging });
         return lines.map(line => ({ text: line.tokens.map(token => token.text).join(''), indent: line.indent }));
     };
@@ -151,9 +152,16 @@ function renderTable(ctx, block) {
         const startRow = ctx.row, top = ctx.box.contentTop - startRow * 28;
         let left = ctx.box.contentLeft;
         cells.forEach((_cell, column) => {
-            ctx.row = startRow;
-            ctx.flow(lines[column].map(line => line.text).join('\n'), { role, left: left - ctx.box.contentLeft + 4, right: ctx.box.contentRight - left - widths[column] + 4 });
-            ctx.page.drawRectangle({ x: left, y: top - count * 28, width: widths[column], height: count * 28, borderWidth: 0.5, borderColor: BLACK });
+            const cellWidth = widths[column] - 8;
+            const face = ctx.sources[role].face;
+            const ascent = face.ascent / face.unitsPerEm * format.BODY_PT;
+            lines[column].forEach((line, lineIdx) => {
+                const used = ctx.measure(line.text, role, format.BODY_PT);
+                const shift = rowIndex === 0 ? Math.max(0, (cellWidth - used) / 2) : 0;
+                const baseline = ctx.box.contentTop - (startRow + lineIdx) * format.LINE_PT - (format.LINE_PT - format.BODY_PT) / 2 - ascent;
+                ctx.text(line.text, left + 4 + shift, baseline, role, format.BODY_PT, BLACK);
+            });
+            ctx.page.drawRectangle({ x: left, y: top - count * format.LINE_PT, width: widths[column], height: count * format.LINE_PT, borderWidth: 0.5, borderColor: BLACK });
             left += widths[column];
         });
         ctx.row = startRow + count;

@@ -11,9 +11,24 @@ const RETIRED_TABLES = [
     'modeling_3d_projects'
 ];
 
+const RETIREMENT_MIGRATION_ID = '202612250001_modeling_3d_retirement';
+
+async function isModeling3dRetired(client) {
+    const { rows } = await client.query(`
+        SELECT EXISTS (
+            SELECT 1 FROM information_schema.tables
+            WHERE table_schema = current_schema() AND table_name = 'schema_migrations'
+        ) AS has_table
+    `);
+    if (!rows[0]?.has_table) return false;
+    const res = await client.query('SELECT 1 FROM schema_migrations WHERE id = $1 LIMIT 1', [RETIREMENT_MIGRATION_ID]);
+    return res.rowCount > 0;
+}
+
 module.exports = {
-    id: '202612250001_modeling_3d_retirement',
+    id: RETIREMENT_MIGRATION_ID,
     description: '彻底下线三维建模与本机 Blender 能力，删除全部 modeling_3d_* 业务表及相关应用开关记录。',
+    isModeling3dRetired,
     async upPg(client) {
         await client.query("SET LOCAL lock_timeout = '5s'");
         for (const table of RETIRED_TABLES) {

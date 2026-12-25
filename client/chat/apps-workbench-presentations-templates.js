@@ -371,8 +371,10 @@
         const colors = theme?.colors || state.active?.content?.theme?.colors || {};
         const layouts = template?.definition?.layouts || [];
         const layout = layouts.find(item => item.id === requestedLayoutId || item.legacyLayoutId === requestedLayoutId)
-            || layouts.find(item => item.id === "title-content" || item.legacyLayoutId === "title-content")
+            || layouts.find(item => item.id === "title-content" || item.legacyLayoutId === "title-content" || item.id === "design-title-content")
+            || layouts.find(item => item.legacyLayoutId !== "cover" && !/封面|cover/i.test(String(item.name || "")))
             || layouts[0] || null;
+        const layoutKind = normalizeLayoutKind(layout);
         const masters = template?.definition?.masters || [];
         const master = masters.find(item => item.id === layout?.masterId) || null;
         const slideId = `slide_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
@@ -454,10 +456,10 @@
         return {
             id: slideId,
             index,
-            type: layout?.category === "封面" ? "cover" : "content",
+            type: layoutKind === "cover" ? "cover" : layoutKind === "section" ? "section" : "content",
             layoutId: layout?.id || "title-content",
             sectionId: "",
-            background: master?.background ? { fill: master.background.fill || colors.background || "", imageAssetRef: master.background.imageAssetRef || "", opacity: master.background.opacity ?? 1 } : { fill: colors.background || "", imageAssetRef: "", opacity: 1 },
+            background: master?.background ? { fill: master.background.fill || colors.background || "", imageAssetRef: master.background.imageAssetRef || "", opacity: master.background.opacity ?? 1, ...(master.background.pattern ? { pattern: master.background.pattern } : {}) } : { fill: colors.background || "", imageAssetRef: "", opacity: 1 },
             transition: layout?.defaultTransition?.type && layout.defaultTransition.type !== "none" ? deepClone(layout.defaultTransition) : { type: "none", durationMs: 0, direction: "" },
             elements: [...layers, ...editableElements],
             speakerNotes: "",
@@ -787,10 +789,12 @@
                 slide.background = {
                     fill: master.background.fill || slide.background?.fill || theme?.colors?.background || 'var(--bg-canvas, #FFFFFF)',
                     imageAssetRef: master.background.imageAssetRef || '',
-                    opacity: master.background.opacity ?? 1
+                    opacity: master.background.opacity ?? 1,
+                    ...(master.background.pattern ? { pattern: master.background.pattern } : {})
                 };
             }
             slide.elements = [...layers, ...editable];
+            slide.type = layoutKind === 'cover' ? 'cover' : layoutKind === 'section' ? 'section' : 'content';
             slide.layoutId = layoutId;
             return;
         }

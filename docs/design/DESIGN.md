@@ -4,12 +4,14 @@
 
 - Status: Active
 - Last refreshed: 2026-12-25
-- Release baseline: v0.10.10（源码，制品以各自构建版本为准）
+- Release baseline: v0.10.13（源码，制品以各自构建版本为准）
 - Primary product surfaces: 个人工作台、对话、专业应用、自动化。知识库、工具库、设置和帮助提供支持。
 - 产品定位和架构原则见[项目总纲](../../README.md#架构基线)。新增工作区和跨应用交接遵循[分层混合架构](分层混合架构.md)，交互与界面细节遵循本文。建设顺序与验收目标见[发展路线图](../roadmap.md)。
 - 第二至第四阶段的工作项索引、共享数据计算、输出交付与能力准入遵循[分层混合架构演进契约](分层混合架构演进契约.md)。
 - 公文在共享结果弹窗核对原文和改写，可分别采纳相邻改写句。已发生修订的选区按原文和邻近文本复核。历史版本预览标明恢复正文或一并恢复原材料，服务端在同次请求保存恢复结果与恢复前快照，保存确认后更新编辑器。 [第四阶段交付与验收](../reports/professional-collaboration-phase4.md#v085-收尾复测)
 - Evidence reviewed:
+  - [v0.10.13 对话生成 Word/PDF 全面对齐公文写作标准与大模型回复左对齐修复](../../CHANGELOG.md#对话生成-wordpdf-全面对齐公文写作标准与大模型回复左对齐修复)将对话直出 Word/PDF（预览与下载成品）统一切换为 `official_document`（`layout: 'plain'`、`security_level: 'public'`，同步 `official_writing.create`），修复 PDF 制表符 `\t` 缺字、表格二次折行与表头未居中及 DOCX 段落 `\n` 显式换行并升级渲染器至 `docx-2.0.3` / `pdf-2.0.2`；前端复用 `official-writing-format.js` 实现 A4（`210mm`、`37/27/35/27mm`）、22pt/16pt/14pt 方正公文字体、固定 28pt 行距与 `— N —` 页码预览并隔离 `markdown.css` / `.table-container` 样式穿透；修复 `.message.assistant .message-content` 左右内边距与透明边框导致的左侧偏移，使模型回复与输入框左边缘精确对齐。
+  - [v0.10.12 PPT 对话预览对齐修复、画布就地文字编辑、检查项人工核验与历史只读查看器优化](../../CHANGELOG.md#ppt-对话预览对齐修复画布就地文字编辑检查项人工核验与历史只读查看器优化)修复对话 PPT 预览区模板下拉框受 `.form-input` 外边距影响导致的偏移；将画布选中指示点收至框内并基于 `Range` 测量高度消除点击缩字，支持双击/二次点击原位就地编辑文字；优化右侧检查器「页面对象」下拉框为紧凑卡片排布与短文案悬停提示；为质量检查引入无迁移的 `metadata.issueAcknowledgements` 目标摘要绑定与恢复机制（硬性缺失/渲染损坏/涉密及显式复核门禁不可忽略）；重构历史只读查看器为居中卡片网格、鉴权快照预览、大图灯箱、令牌下载并统一使用 `btn-danger-outline workspace-modal-close` 关闭按钮。
   - [v0.10.10 安全下线「代码开发」应用、保留共享基础设施并收口旧桌面端心跳签名](../../CHANGELOG.md#安全下线代码开发应用保留共享基础设施并收口旧桌面端心跳签名)通过 `202612250002_code_workspace_retirement` 归档 3 张工作区专属表并保留历史迁移与 `workspace_project_binding` 审计列；删除专属前后端、桌面端、容器与模板并移除 `pyright`；保留 `local_database`/`local_report_dir`/`local_browser`/`local_desktop_control` 与通用代码预览/交付；修复 `AGENT_VERIFICATION_RECOVERY_SCENES` 残留退役场景误关通用智能体分级恢复的问题，为历史 `workspaceTurn` 任务补充 `legacyWorkspaceRetired` 只读保护并保留 `review_receipt`；移除 `chat-task-execution.css` UTF-8 BOM；确认全量同步升级桌面端后收口心跳验签，移除 `local_workspace.automaticAuthorization`（保持 `local_blender.renderCaps` 清理）。
   - [v0.10.9 彻底下线「三维建模」独立应用与本机 Blender 联动](../../CHANGELOG.md#彻底下线三维建模独立应用与本机-blender-联动)通过 `202612250001_modeling_3d_retirement` 移除 8 张 `modeling_3d_*` 表，清理 `server/assets/film-v1/`、Blender 联动与离线沙箱 `model-codecs/`，保留通用 `Three.js` / `three-bvh-csg` 渲染能力。
   - [v0.10.8 PPT 创建入口精简与可视化模板选择器、对话直出 PPT 深度优化及对话独立 PDF 直出](../../CHANGELOG.md#ppt-创建入口精简与可视化模板选择器对话直出-ppt-深度优化及对话独立-pdf-直出)将新建叙事模式下拉收敛至 `33px`，大纲确认模板选择器升级为 5×2 无默认滚动条微型封面预览网格并保留隐藏同步 `<select>`，合并移除重复的「生成可编辑初稿」入口与不可达兜底按钮；重做对话直出 PPT 视觉并接入 10 套模板切换器，修复 7 套 Smart Layout 主题 `caption` 误塞正文及 `design-section` 缺副标题槽导致的 `422`、思考块未闭合围栏误判、流式收尾重建、`previewSlides` 拆页同步与 `item.level` 保存校验字段；复用既有 `chat-office` / `Document IR` / `pdf-renderer` / `apps.pdfPreview`（`pdf.js`）链路新增普通对话独立 PDF 直出、即时 A4 分页版式预览与真实成品画布预览；通过资产/安全 HTML/ESLint、PPT 入口及回归套（26/26）、对话 PPT 与模板矩阵（26/26、130/130）与对话 Office/PDF 端到端测试（3/3）。

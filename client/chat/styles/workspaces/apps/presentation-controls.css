@@ -2391,6 +2391,638 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     background: linear-gradient(90deg, #f0fdf4 0%, #ffffff 100%);
 }
 
+.presentation-issue-meta {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-bottom: 2px;
+}
+
+.presentation-issue-slide-tag,
+.presentation-issue-target {
+    display: inline-flex;
+    align-items: center;
+    max-width: 100%;
+    padding: 1px 6px;
+    border-radius: 4px;
+    font-size: 0.64rem;
+    font-weight: 600;
+    line-height: 1.35;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.presentation-issue-slide-tag {
+    background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+    color: var(--text-main);
+}
+
+.presentation-issue-target {
+    max-width: 140px;
+    background: color-mix(in srgb, var(--text-muted) 10%, transparent);
+    color: var(--text-muted);
+}
+
+.presentation-issue-tip {
+    color: var(--text-muted);
+    font-size: 0.68rem;
+    line-height: 1.4;
+}
+
+.presentation-issue-card-actions {
+    display: flex;
+    align-items: center;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+    gap: 5px;
+    margin-top: 4px;
+}
+
+.presentation-issue-mini-btn {
+    height: 22px;
+    padding: 0 8px;
+    border: 1px solid color-mix(in srgb, var(--text-muted) 35%, transparent);
+    border-radius: 5px;
+    background: var(--surface);
+    color: var(--text-main);
+    font-size: 0.64rem;
+    font-weight: 650;
+    line-height: 1;
+    cursor: pointer;
+    transition: all 0.14s ease;
+}
+
+.presentation-issue-mini-btn:hover {
+    border-color: var(--primary);
+    color: var(--primary);
+}
+
+.presentation-issue-mini-btn.is-verify {
+    border-color: color-mix(in srgb, var(--primary) 35%, transparent);
+    background: color-mix(in srgb, var(--primary) 8%, transparent);
+    color: var(--primary-hover);
+}
+
+.presentation-issue-mini-btn.is-verify:hover {
+    border-color: var(--primary);
+    background: var(--primary);
+    color: var(--surface);
+}
+
+.presentation-issue-mini-btn.is-restore {
+    border-color: color-mix(in srgb, var(--text-muted) 35%, transparent);
+    color: var(--text-muted);
+}
+
+.presentation-deck-report-locate-btn.is-verify {
+    color: var(--primary-hover);
+}
+
+.presentation-deck-report-locate-btn.is-restore {
+    color: var(--text-muted);
+}
+
+.presentation-deck-report-issue.is-passed {
+    border-left: 3px solid var(--primary);
+    background: color-mix(in srgb, var(--primary) 6%, var(--surface));
+}
+
+.presentation-acknowledged-section {
+    margin-top: 6px;
+    border: 1px solid color-mix(in srgb, var(--primary) 24%, transparent);
+    border-radius: 8px;
+    background: color-mix(in srgb, var(--primary) 4%, var(--surface));
+    overflow: hidden;
+}
+
+.presentation-acknowledged-summary {
+    padding: 8px 10px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    color: var(--primary-hover);
+    cursor: pointer;
+    user-select: none;
+}
+
+.presentation-acknowledged-list {
+    display: grid;
+    gap: 6px;
+    padding: 0 8px 8px;
+}
+
+.presentation-acknowledged-item {
+    display: grid;
+    gap: 3px;
+    padding: 8px 9px;
+    border: 1px solid color-mix(in srgb, var(--text-muted) 20%, transparent);
+    border-radius: 7px;
+    background: var(--surface);
+}
+
+.presentation-acknowledged-item strong {
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+body.dark-mode .presentation-issue.is-blocking,
+.dark-mode .presentation-issue.is-blocking {
+    background: color-mix(in srgb, var(--danger) 18%, transparent);
+    border-color: color-mix(in srgb, var(--danger) 35%, transparent);
+}
+
+body.dark-mode .presentation-issue.is-warning,
+.dark-mode .presentation-issue.is-warning {
+    background: color-mix(in srgb, var(--warning) 18%, transparent);
+    border-color: color-mix(in srgb, var(--warning) 35%, transparent);
+}
+
+body.dark-mode .presentation-issue.is-info,
+.dark-mode .presentation-issue.is-info {
+    background: color-mix(in srgb, var(--success) 18%, transparent);
+    border-color: color-mix(in srgb, var(--success) 32%, transparent);
+}
+
+body.dark-mode .presentation-issue strong,
+.dark-mode .presentation-issue strong,
+body.dark-mode .presentation-acknowledged-item strong,
+.dark-mode .presentation-acknowledged-item strong {
+    color: var(--text-main);
+}
+
+body.dark-mode .presentation-issue-tip,
+.dark-mode .presentation-issue-tip {
+    color: var(--text-muted);
+}
+
+body.dark-mode .presentation-issue-mini-btn,
+.dark-mode .presentation-issue-mini-btn {
+    background: var(--surface);
+    border-color: var(--border);
+    color: var(--text-main);
+}
+
+body.dark-mode .presentation-issue-mini-btn.is-verify,
+.dark-mode .presentation-issue-mini-btn.is-verify,
+body.dark-mode .presentation-acknowledged-summary,
+.dark-mode .presentation-acknowledged-summary {
+    color: var(--primary);
+}
+
+body.dark-mode .presentation-acknowledged-item,
+.dark-mode .presentation-acknowledged-item {
+    background: var(--bg-side);
+    border-color: var(--border);
+}
+
+/* ==========================================================================
+   历史演示文稿（只读）查看器
+   ========================================================================== */
+#presentation-legacy-viewer-modal.presentation-legacy-overlay {
+    z-index: 1200;
+    padding: 20px;
+}
+
+#presentation-legacy-viewer-modal .presentation-legacy-dialog {
+    display: flex;
+    flex-direction: column;
+    width: min(1060px, calc(100vw - 40px));
+    max-width: 1060px;
+    height: auto;
+    max-height: calc(100dvh - 40px);
+    padding: 0;
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface);
+    color: var(--text-main);
+    box-shadow: 0 24px 60px -16px color-mix(in srgb, var(--text-main) 28%, transparent);
+    overflow: hidden;
+}
+
+#presentation-legacy-viewer-modal .presentation-legacy-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    flex-shrink: 0;
+    padding: 15px 22px;
+    border-bottom: 1px solid var(--border);
+    background: linear-gradient(180deg, var(--surface) 0%, var(--bg-side) 100%);
+}
+
+.presentation-legacy-title-wrap {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-width: 0;
+}
+
+.presentation-legacy-title-wrap h3 {
+    margin: 0;
+    font-size: 1.02rem;
+    font-weight: 750;
+    color: var(--text-main);
+    white-space: nowrap;
+}
+
+.presentation-legacy-readonly-badge {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--primary, #10a37f);
+    background: color-mix(in srgb, var(--primary, #10a37f) 11%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--primary, #10a37f) 25%, transparent);
+}
+
+.presentation-legacy-close-btn {
+    height: 32px;
+    padding: 0 14px;
+    border-radius: 8px;
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+#presentation-legacy-viewer-modal .presentation-legacy-body {
+    display: flex;
+    flex-direction: column;
+    gap: 16px;
+    flex: 1 1 auto;
+    min-height: 0;
+    padding: 18px 22px 22px;
+    overflow-y: auto;
+    background: var(--bg-side);
+}
+
+.presentation-legacy-banner {
+    display: flex;
+    align-items: center;
+    gap: 9px;
+    padding: 10px 14px;
+    border: 1px solid color-mix(in srgb, var(--primary, #10a37f) 24%, var(--border));
+    border-left: 3px solid var(--primary, #10a37f);
+    border-radius: 9px;
+    background: color-mix(in srgb, var(--primary, #10a37f) 7%, var(--surface));
+    color: var(--text-secondary, var(--text-muted));
+    font-size: 0.8rem;
+    line-height: 1.5;
+}
+
+.presentation-legacy-banner svg {
+    flex: none;
+    color: var(--primary, #10a37f);
+}
+
+.presentation-legacy-hero {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+    padding: 16px 18px;
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
+}
+
+.presentation-legacy-meta {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    min-width: 0;
+    flex: 1 1 280px;
+}
+
+.presentation-legacy-doc-title {
+    margin: 0;
+    font-size: 1.08rem;
+    font-weight: 750;
+    line-height: 1.35;
+    color: var(--text-main);
+    overflow-wrap: anywhere;
+}
+
+.presentation-legacy-tags {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.presentation-legacy-status,
+.presentation-legacy-count-pill,
+.presentation-legacy-task-id {
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.presentation-legacy-status.is-passed {
+    background: color-mix(in srgb, var(--primary) 12%, transparent);
+    color: var(--primary-hover);
+}
+
+.presentation-legacy-status.is-working {
+    background: color-mix(in srgb, var(--chart-blue) 12%, transparent);
+    color: var(--chart-blue);
+}
+
+.presentation-legacy-status.is-warning {
+    background: color-mix(in srgb, var(--warning) 15%, transparent);
+    color: var(--warning);
+}
+
+.presentation-legacy-status.is-blocked {
+    background: color-mix(in srgb, var(--danger) 12%, transparent);
+    color: var(--danger);
+}
+
+.presentation-legacy-status.is-muted {
+    background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+    color: var(--text-muted);
+}
+
+.presentation-legacy-count-pill {
+    background: color-mix(in srgb, var(--border) 55%, var(--surface));
+    color: var(--text-main);
+}
+
+.presentation-legacy-task-id {
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+    font-size: 0.71rem;
+    font-weight: 500;
+    color: var(--text-muted);
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    max-width: 100%;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.presentation-legacy-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    flex: none;
+}
+
+.presentation-legacy-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    height: 34px;
+    padding: 0 14px;
+    border-radius: 8px;
+    font-size: 0.82rem;
+    font-weight: 600;
+    white-space: nowrap;
+    cursor: pointer;
+}
+
+.presentation-legacy-preview-section {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.presentation-legacy-preview-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+}
+
+.presentation-legacy-preview-head strong {
+    font-size: 0.9rem;
+    font-weight: 700;
+    color: var(--text-main);
+}
+
+.presentation-legacy-preview-hint {
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+
+.presentation-legacy-preview {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+    gap: 14px;
+}
+
+.presentation-legacy-preview.is-empty {
+    display: block;
+}
+
+.presentation-legacy-slide {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    border: 1px solid var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+    transition: transform 0.16s ease, border-color 0.16s ease, box-shadow 0.16s ease;
+}
+
+.presentation-legacy-slide.is-zoomable {
+    cursor: zoom-in;
+}
+
+.presentation-legacy-slide.is-zoomable:hover,
+.presentation-legacy-slide.is-zoomable:focus-visible {
+    transform: translateY(-2px);
+    border-color: var(--primary);
+    box-shadow: 0 10px 22px -12px color-mix(in srgb, var(--text-main) 28%, transparent);
+    outline: none;
+}
+
+.presentation-legacy-slide-frame {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    width: 100%;
+    aspect-ratio: 16 / 9;
+    background: color-mix(in srgb, var(--bg-side) 88%, var(--text-main) 3%);
+    color: var(--text-muted);
+    overflow: hidden;
+}
+
+.presentation-legacy-slide-frame.is-unavailable {
+    padding: 12px;
+    text-align: center;
+}
+
+.presentation-legacy-slide-img {
+    display: block;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+}
+
+.presentation-legacy-slide-fallback {
+    font-size: 0.74rem;
+    color: var(--text-muted);
+}
+
+.presentation-legacy-page-badge {
+    position: absolute;
+    top: 8px;
+    left: 8px;
+    min-width: 24px;
+    padding: 1px 7px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text-main) 72%, transparent);
+    color: var(--surface);
+    font-size: 0.68rem;
+    font-weight: 700;
+    line-height: 1.4;
+    text-align: center;
+    pointer-events: none;
+    backdrop-filter: blur(4px);
+}
+
+.presentation-legacy-slide-caption {
+    display: flex;
+    align-items: center;
+    padding: 9px 12px;
+    border-top: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+    background: var(--surface);
+}
+
+.presentation-legacy-slide-title {
+    min-width: 0;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-main);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.presentation-legacy-state {
+    margin: 0;
+    padding: 26px 18px;
+    border: 1px dashed var(--border);
+    border-radius: 10px;
+    background: var(--surface);
+    color: var(--text-muted);
+    font-size: 0.84rem;
+    text-align: center;
+}
+
+.presentation-legacy-state.is-error {
+    color: var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
+    background: color-mix(in srgb, var(--danger) 6%, var(--surface));
+}
+
+.presentation-legacy-lightbox-overlay {
+    z-index: 1300;
+    padding: 24px;
+}
+
+.presentation-legacy-lightbox-dialog {
+    display: flex;
+    flex-direction: column;
+    width: min(1160px, calc(100vw - 48px));
+    max-height: calc(100dvh - 48px);
+    border: 1px solid var(--border);
+    border-radius: 14px;
+    background: var(--surface);
+    overflow: hidden;
+    box-shadow: 0 28px 70px -18px color-mix(in srgb, var(--text-main) 45%, transparent);
+}
+
+.presentation-legacy-lightbox-head,
+.presentation-legacy-lightbox-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 12px 18px;
+    background: var(--surface);
+}
+
+.presentation-legacy-lightbox-head {
+    border-bottom: 1px solid var(--border);
+}
+
+.presentation-legacy-lightbox-footer {
+    justify-content: center;
+    border-top: 1px solid var(--border);
+}
+
+.presentation-legacy-lightbox-title {
+    min-width: 0;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: var(--text-main);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.presentation-legacy-lightbox-stage {
+    display: grid;
+    place-items: center;
+    flex: 1 1 auto;
+    min-height: 260px;
+    padding: 16px;
+    background: color-mix(in srgb, var(--bg-side) 90%, var(--text-main) 5%);
+    overflow: auto;
+}
+
+.presentation-legacy-lightbox-img {
+    display: block;
+    max-width: 100%;
+    max-height: calc(100dvh - 210px);
+    object-fit: contain;
+    border-radius: 8px;
+    box-shadow: var(--shadow-md);
+}
+
+.presentation-legacy-lightbox-page {
+    min-width: 4.5em;
+    text-align: center;
+    font-size: 0.82rem;
+    font-weight: 700;
+    color: var(--text-main);
+    font-variant-numeric: tabular-nums;
+}
+
+body.dark-mode .presentation-legacy-status.is-passed,
+.dark-mode .presentation-legacy-status.is-passed {
+    color: var(--primary);
+}
+
+@media (max-width: 720px) {
+    #presentation-legacy-viewer-modal.presentation-legacy-overlay { padding: 10px; }
+    #presentation-legacy-viewer-modal .presentation-legacy-dialog { width: calc(100vw - 20px); max-height: calc(100dvh - 20px); }
+    #presentation-legacy-viewer-modal .presentation-legacy-header,
+    #presentation-legacy-viewer-modal .presentation-legacy-body { padding-inline: 14px; }
+    .presentation-legacy-hero { padding: 14px; }
+    .presentation-legacy-preview { grid-template-columns: minmax(0, 1fr); }
+}
+
 /* ==========================================================================
    8. 版本控制面板（Versions Panel）
    ========================================================================== */

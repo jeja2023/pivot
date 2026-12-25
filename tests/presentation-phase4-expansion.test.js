@@ -231,7 +231,7 @@ test('Phase 4: Contact Sheet 支持可选 1 次 AI 视觉审稿与结构化补�
 
 test('Phase 4: 所有内置模板页面名称、母版名称与分类标签均全面中文化', () => {
     const templates = listBuiltInTemplates();
-    assert.equal(templates.length, 12);
+    assert.equal(templates.length, 10);
     for (const tpl of templates) {
         assert.match(tpl.name, /[\u4e00-\u9fa5]/u, `模板名称需为中文: ${tpl.id} -> ${tpl.name}`);
         for (const tag of (tpl.tags || [])) {
@@ -244,6 +244,234 @@ test('Phase 4: 所有内置模板页面名称、母版名称与分类标签均�
         for (const layout of (tpl.layouts || [])) {
             assert.match(layout.name, /[\u4e00-\u9fa5]/u, `页面版式名称需为中文: ${tpl.id}/${layout.id} -> ${layout.name}`);
             assert.match(layout.category, /[\u4e00-\u9fa5]/u, `页面版式分类需为中文: ${tpl.id}/${layout.id} -> ${layout.category}`);
+        }
+    }
+});
+
+test('Phase 4: 十套精品主题具备独立底色/深色主舞台、WCAG 对比度及卡片/页脚完整结构', () => {
+    const colors = require('../client/chat/presentation-colors');
+    const themes = listThemes();
+    assert.equal(themes.length, 10);
+    const surfaces = new Set();
+    const heroBgs = new Set();
+    let fullDarkCount = 0;
+    for (const theme of themes) {
+        const p = theme.palette;
+        surfaces.add(p.surface.toUpperCase());
+        heroBgs.add(p.heroBg.toUpperCase());
+        if (colors.contrast(p.surface, '#FFFFFF') >= 4.5) fullDarkCount++;
+        assert.ok(colors.contrast(p.ink, p.surface) >= 4.5, `${theme.id} ink/surface 对比度不足`);
+        assert.ok(colors.contrast(p.muted, p.surface) >= 4.5, `${theme.id} muted/surface 对比度不足`);
+        assert.ok(colors.contrast(p.ink, p.surfaceAlt) >= 4.5, `${theme.id} ink/surfaceAlt 对比度不足`);
+        assert.ok(colors.contrast(p.onPrimary, p.primary) >= 4.5, `${theme.id} onPrimary/primary 对比度不足`);
+        assert.ok(colors.contrast(p.heroInk, p.heroBg) >= 4.5, `${theme.id} heroInk/heroBg 对比度不足`);
+    }
+    assert.ok(surfaces.size >= 9, `十套主题应具备明显区分的画布底色，当前去重仅 ${surfaces.size}`);
+    assert.equal(heroBgs.size, 10, '十套主题应各有独立的深色封面主舞台');
+    assert.ok(fullDarkCount >= 2, `至少应包含 2 套全深色主题，当前 ${fullDarkCount}`);
+
+    for (const id of ['consulting-slate', 'dark-tech', 'swiss-editorial', 'data-journalism', 'emerald-esg', 'warm-narrative', 'cobalt-pitch']) {
+        const tpl = getBuiltInTemplate(id);
+        const contentMaster = tpl.masters.find(m => m.id === 'master_content');
+        assert.ok(contentMaster.decorations.some(d => d.id === 'master_footer_title'), `${id} 内容母版应包含标题页脚`);
+        assert.ok(contentMaster.decorations.some(d => d.id === 'master_footer_page'), `${id} 内容母版应包含页码页脚`);
+        for (const kind of ['cover', 'section', 'quote', 'summary', 'closing-cta']) {
+            const layout = tpl.layouts.find(l => l.id === `design-${kind}`);
+            assert.equal(layout.masterId, 'master_hero', `${id}/${kind} 应使用深色主舞台母版`);
+        }
+        const titleContent = tpl.layouts.find(l => l.id === 'design-title-content');
+        assert.ok(titleContent.decorations.some(d => d.id === 'body_panel'), `${id} 标题与正文版式应包含卡片承托底板`);
+    }
+});
+
+test('Phase 4: 大纲原生编译支持多行副标题深色封面、结构化内容版式与深浅视觉节奏', async () => {
+    const colors = require('../client/chat/presentation-colors');
+    const { pageLayout, compilePage } = require('../server/services/presentations/presentation-outline-layout');
+    const { runRenderedPresentationQuality } = require('../server/services/presentations/presentation-render-quality');
+
+    const outlinePlan = {
+        title: '集宿区智能治理汇报',
+        materials: [],
+        evidence: [],
+        pages: [
+            {
+                id: 'p1',
+                title: '寓瞳：把集宿区视频资源转化为治理能力',
+                purpose: '开篇定位',
+                points: [
+                    '主题定位：面向开放式集宿区、公寓楼与宿舍园区的智能视觉研判平台',
+                    '汇报形式：聚焦建设背景、核心方案与落地安排'
+                ]
+            },
+            { id: 'p2', title: '汇报目录', purpose: '议程', layoutHint: 'agenda', points: ['痛点分析', '目标体系', '接入路线', '落地保障'] },
+            { id: 'p3', title: '四类核心治理痛点', purpose: '现状问题', points: ['底数难摸清', '监控只存不看', '夜间预警滞后', '多方协同缺闭环'] },
+            { id: 'p4', title: '五大建设目标', purpose: '目标拆解', points: ['底数清', '态势明', '预警快', '处置闭环', '可复制'] },
+            { id: 'p5', title: '两条接入路线二选一', purpose: '方案对比', points: ['利旧汇聚路线：快速对接既有节点', '边缘增强路线：部署算力盒提升精度'] },
+            { id: 'p6', title: '下阶段实施与责任落实', purpose: '收尾行动', points: ['两周完成标杆试点上线', '建立周复盘与月考核机制'] }
+        ]
+    };
+
+    assert.equal(pageLayout(outlinePlan.pages[0], 0, 'data-journalism', 6), 'cover');
+    assert.equal(pageLayout(outlinePlan.pages[2], 2, 'data-journalism', 6), 'grid-cards');
+    assert.equal(pageLayout(outlinePlan.pages[4], 4, 'data-journalism', 6), 'comparison');
+    assert.equal(pageLayout(outlinePlan.pages[5], 5, 'data-journalism', 6), 'summary');
+
+    const djTpl = getBuiltInTemplate('data-journalism');
+    const wrappedTpl = { ...djTpl, definition: djTpl };
+    const coverCompiled = await compilePage(outlinePlan, 0, wrappedTpl);
+    assert.equal(coverCompiled.content.slides[0].layoutId, 'design-cover');
+    assert.equal(coverCompiled.content.slides[0].background.fill, '#0B2A36');
+
+    const midCompiled = await compilePage(outlinePlan, 3, wrappedTpl);
+    assert.equal(midCompiled.content.slides[0].emphasis, 'dark');
+    assert.equal(midCompiled.content.slides[0].background.fill, '#0B2A36');
+
+    // 验证深色强调在编辑模板与智能版式下均保持全页文本 WCAG >= 4.5 且无阻断问题
+    for (const id of ['executive-clean', 'data-journalism', 'warm-narrative']) {
+        const tpl = getBuiltInTemplate(id);
+        const compiled = await compileDesignPlan({
+            title: '深浅节奏核验',
+            slides: [
+                { layout: 'two-column', emphasis: 'dark', title: '深色重点双栏', left: ['左侧核心论点与数据依据'], right: ['右侧执行路径与保障措施'] },
+                { layout: 'title-content', emphasis: 'tint', title: '柔色节奏正文', points: ['要点一：建立统一数据底座', '要点二：完善分级预警机制'] }
+            ]
+        }, tpl, []);
+        const darkSlide = compiled.presentation.slides[0];
+        const tintSlide = compiled.presentation.slides[1];
+        assert.equal(darkSlide.emphasis, 'dark');
+        assert.equal(tintSlide.emphasis, 'tint');
+        assert.notEqual(darkSlide.background.fill, tpl.theme.colors.background);
+        for (const el of darkSlide.elements.filter(item => item.type === 'text' && item.visible !== false)) {
+            const bg = colors.textBackground(darkSlide, el);
+            assert.ok(colors.contrast(el.style.color, bg) >= 4.5, `${id} dark emphasis contrast failed on ${el.id}: ${el.style.color} on ${bg}`);
+        }
+        const quality = await runRenderedPresentationQuality(compiled.presentation);
+        assert.equal(quality.summary.blocking, 0, `${id} quality issues: ${JSON.stringify(quality.issues)}`);
+    }
+
+    // applyBlueprintRhythmToOutline 应透传 emphasis
+    const pacedOutline = applyBlueprintRhythmToOutline({
+        title: '节奏透传验证',
+        outline: [{
+            section: '主线',
+            slides: [
+                { title: '封面', layoutHint: 'cover', keyPoints: ['副标题'] },
+                { title: '内容一', layoutHint: 'title-content', keyPoints: ['要点一'] },
+                { title: '总结', layoutHint: 'summary', keyPoints: ['行动一'] }
+            ]
+        }]
+    }, { communicationMode: 'showcase', templateId: 'executive-clean', materials: [] });
+    assert.equal(pacedOutline.outline[0].slides[0].emphasis, 'dark');
+    assert.equal(pacedOutline.outline[0].slides[2].emphasis, 'dark');
+});
+
+test('Phase 4: 瑞士网格封面移除左下黑块，且换模板时未匹配版式的内容页不误退回封面', () => {
+    const { applyTemplateLayoutLayers } = require('../server/services/presentations/presentation-template-reflow');
+    const swiss = getBuiltInTemplate('swiss-editorial');
+    const coverLayout = swiss.layouts.find(l => l.id === 'design-cover');
+    assert.equal(coverLayout.decorations.some(d => d.id === 'cover_sw_sq'), false, '瑞士网格封面不应在左下角绘制黑色方块');
+
+    const doc = normalizePresentation({
+        title: '换肤回退检查',
+        slides: [
+            {
+                id: 's1', type: 'cover', layoutId: 'cover',
+                elements: [{ id: 'title', type: 'text', x: 80, y: 180, width: 800, height: 90, content: { text: '封面标题' }, style: { fontSize: 44, color: '#111827' } }]
+            },
+            {
+                id: 's2', type: 'content', layoutId: 'custom',
+                elements: [
+                    { id: 'title', type: 'text', x: 80, y: 60, width: 900, height: 60, content: { text: '发送前的管理检查清单' }, style: { fontSize: 32, color: '#111827' } },
+                    { id: 'body', type: 'text', x: 80, y: 160, width: 900, height: 320, content: { text: '01. 确认发送对象与发布时间' }, style: { fontSize: 20, color: '#111827' } }
+                ]
+            }
+        ]
+    });
+    const applied = applyTemplateLayoutLayers(doc, swiss, { templateChanged: true, reflow: true, normalizePresentation });
+    assert.equal(applied.slides[0].layoutId, 'design-cover');
+    assert.equal(applied.slides[1].layoutId, 'design-title-content', '内容页 layoutId 未匹配时应回退到正文版式，而非封面版式');
+    assert.equal(applied.slides[1].elements.some(el => String(el.id || '').includes('cover_sw')), false, '内容页不应混入封面装饰');
+});
+
+test('Phase 4: 十套主题名称统一优化，且套用任意模板均不会给内容页误加封面装饰（含历史损坏稿自愈）', () => {
+    const fs = require('node:fs');
+    const { applyTemplateLayoutLayers } = require('../server/services/presentations/presentation-template-reflow');
+    const themes = listThemes();
+    const expectedNames = {
+        'executive-clean': '曜石决策',
+        'institutional-report': '政务蓝金',
+        'learning-studio': '青屿研习',
+        'consulting-slate': '石板智库',
+        'dark-tech': '极夜科技',
+        'swiss-editorial': '瑞士红黑',
+        'data-journalism': '油青研报',
+        'emerald-esg': '森翠永续',
+        'warm-narrative': '陶金叙事',
+        'cobalt-pitch': '星蓝路演'
+    };
+    const renderSource = fs.readFileSync(path.resolve(__dirname, '../client/chat/render-presentation.js'), 'utf8');
+    const builtIns = listBuiltInTemplates();
+    assert.equal(themes.length, 10);
+    for (const [id, name] of Object.entries(expectedNames)) {
+        assert.equal(themes.find(t => t.id === id)?.name, name, `themes/index.js 名称不一致: ${id}`);
+        assert.equal(builtIns.find(t => t.id === id)?.name, name, `built-in 名称不一致: ${id}`);
+        assert.ok(renderSource.includes(`id: '${id}', name: '${name}'`), `render-presentation.js 名称不一致: ${id}`);
+    }
+
+    // 所有 Smart Layout 主题只有 cover 版式属于「封面」分类，section/quote/summary/closing-cta 不得误标为「封面」
+    for (const id of ['consulting-slate', 'dark-tech', 'swiss-editorial', 'data-journalism', 'emerald-esg', 'warm-narrative', 'cobalt-pitch']) {
+        const tpl = getBuiltInTemplate(id);
+        for (const layout of tpl.layouts) {
+            if (layout.legacyLayoutId !== 'cover') {
+                assert.notEqual(layout.category, '封面', `${id}/${layout.id} 不应标为封面分类`);
+            }
+        }
+        assert.equal(tpl.layouts.find(l => l.legacyLayoutId === 'section').category, '章节');
+        assert.equal(tpl.layouts.find(l => l.legacyLayoutId === 'summary').category, '总结');
+        assert.equal(tpl.layouts.find(l => l.legacyLayoutId === 'closing-cta').category, '总结');
+    }
+
+    // 模拟已被旧版本误污染的文稿（第 2、3 页已被错存成 type: 'cover', layoutId: 'design-cover'，但含正文内容）
+    const corrupted = normalizePresentation({
+        title: '历史污染文稿自愈测试',
+        slides: [
+            {
+                id: 's1', type: 'cover', layoutId: 'design-cover',
+                elements: [
+                    { id: 'title', type: 'text', x: 88, y: 200, width: 700, height: 100, content: { text: '主标题封面' }, style: { fontSize: 48, color: '#111827' } },
+                    { id: 'subtitle', type: 'text', x: 88, y: 360, width: 640, height: 60, content: { text: '汇报副标题' }, style: { fontSize: 22, color: '#475569' } }
+                ]
+            },
+            {
+                id: 's2', type: 'cover', layoutId: 'design-cover',
+                elements: [
+                    { id: 'title', type: 'text', x: 88, y: 60, width: 900, height: 60, content: { text: '发送前的管理检查清单' }, style: { fontSize: 32, color: '#111827' } },
+                    { id: 'body', type: 'text', x: 88, y: 200, width: 900, height: 300, content: { text: '01. 确认祝福对象、发送渠道和发布时间' }, style: { fontSize: 20, color: '#111827' } }
+                ]
+            },
+            {
+                id: 's3', type: 'cover', layoutId: 'design-closing-cta',
+                elements: [
+                    { id: 'title', type: 'text', x: 88, y: 60, width: 900, height: 60, content: { text: '下阶段落地行动' }, style: { fontSize: 32, color: '#111827' } },
+                    { id: 'body', type: 'text', x: 88, y: 200, width: 900, height: 220, content: { text: '两周内完成试点上线与复盘' }, style: { fontSize: 20, color: '#111827' } }
+                ]
+            }
+        ]
+    });
+
+    for (const tpl of builtIns) {
+        const applied = applyTemplateLayoutLayers(corrupted, tpl, { templateChanged: true, reflow: true, normalizePresentation });
+        assert.equal(applied.slides[0].layoutId, 'design-cover', `${tpl.id} 第 1 页应保持封面`);
+        assert.equal(applied.slides[0].type, 'cover');
+        assert.equal(applied.slides[1].layoutId, 'design-title-content', `${tpl.id} 第 2 页应从污染封面自愈为正文`);
+        assert.equal(applied.slides[1].type, 'content');
+        assert.notEqual(applied.slides[2].layoutId, 'design-cover', `${tpl.id} 第 3 页 closing-cta 不应退回封面`);
+        assert.equal(applied.slides[2].type, 'content');
+        const coverDecs = new Set((tpl.layouts.find(l => l.id === 'design-cover')?.decorations || [])
+            .filter(d => d.type === 'text' && d.content?.text)
+            .map(d => d.content.text));
+        for (const textEl of applied.slides[1].elements.filter(el => el.locked && el.type === 'text' && el.content?.text)) {
+            assert.equal(coverDecs.has(textEl.content.text), false, `${tpl.id} 第 2 页不应混入封面文案: ${textEl.content.text}`);
         }
     }
 });

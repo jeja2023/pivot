@@ -3,7 +3,7 @@
 const sharp = require('sharp');
 const { normalizePresentation } = require('./presentation-schema');
 const { renderPresentation } = require('./presentation-renderer');
-const { runPresentationValidation } = require('./presentation-validation');
+const { runPresentationValidation, applyIssueAcknowledgements } = require('./presentation-validation');
 const { diagramScene } = require('../../../client/chat/presentation-graphics');
 
 function makeIssue(level, code, slideId, message, suggestion = '') {
@@ -50,13 +50,20 @@ async function runRenderedPresentationQuality(input, { assetResolver, signal, me
             renderIssues.push(makeIssue('blocking', 'RENDER_FAILED', slide.id, '页面无法完成渲染。', '请检查受控素材、页面对象和字体后重试。'));
         }
     }
-    const issues = [...structural.issues, ...renderIssues];
-    const blocking = issues.filter(issue => issue.level === 'blocking').length;
-    const warnings = issues.filter(issue => issue.level === 'warning').length;
+    const combined = [...(structural.issues || []), ...(structural.acknowledgedIssues || []), ...renderIssues];
+    const filtered = applyIssueAcknowledgements(presentation, combined);
     return {
-        status: blocking ? 'blocked' : warnings ? 'warning' : 'passed',
-        summary: { slides: presentation.slides.length, renderedSlides: presentation.slides.length - renderIssues.filter(issue => issue.code === 'RENDER_FAILED').length, blocking, warnings, info: issues.length - blocking - warnings },
-        issues,
+        status: filtered.status,
+        summary: {
+            slides: presentation.slides.length,
+            renderedSlides: presentation.slides.length - renderIssues.filter(issue => issue.code === 'RENDER_FAILED').length,
+            blocking: filtered.blocking,
+            warnings: filtered.warnings,
+            info: filtered.info,
+            acknowledged: filtered.acknowledged
+        },
+        issues: filtered.issues,
+        acknowledgedIssues: filtered.acknowledgedIssues,
         semantics: structural.semantics,
         textMeasurement: metrics.measured ? 'controlled_font' : 'estimated',
         visualReview: { status: 'not_requested', message: '已完成结构与渲染检查，尚未进行视觉模型复核。' }

@@ -7,7 +7,7 @@ function buildDataLayout(kind, palette, grid) {
     const { surface, surfaceAlt, primary, secondary, accent, ink, muted, onPrimary, tint } = palette;
     const radius = palette.radius?.card ?? 10;
     const s = styleOf(palette);
-    const cBg = (s === 'swiss' || s === 'journalism' || s === 'esg') ? surface : surfaceAlt;
+    const cBg = surfaceAlt;
     const { title, decorations } = buildHeader(palette, grid);
 
     if (kind === 'key-metrics') {
@@ -50,9 +50,12 @@ function buildDataLayout(kind, palette, grid) {
         const isPitch = s === 'pitch';
         decorations.push(
             ...(isPitch
-                ? [makeShape('insight_panel', sideX, contentTop + 8, sideW, contentH - 16, primary, 1, radius)]
+                ? [
+                    makeShape('insight_panel', sideX, contentTop + 8, sideW, contentH - 16, primary, 1, radius),
+                    makeShape('insight_panel_top', sideX, contentTop + 8, sideW, 6, accent, 1, 3, 1)
+                ]
                 : cardSurface('insight_panel', sideX, contentTop + 8, sideW, contentH - 16, palette, accent, radius, { highlight: true })),
-            makeLabel('insight_label', '核心解读', sideX + 20, contentTop + 26, sideW - 40, isPitch ? readableOn(primary, onPrimary || '#FFFFFF') : accentOn(cBg, accent, ink), 17)
+            makeLabel('insight_label', '核心解读', sideX + 20, contentTop + 28, sideW - 40, isPitch ? readableOn(primary, onPrimary || '#FFFFFF') : accentOn(cBg, accent, ink), 17)
         );
         return {
             background: { fill: surface, pattern: palette.backgroundPattern || 'none' },
