@@ -332,9 +332,11 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
     await page.evaluate(() => document.dispatchEvent(new window.CustomEvent('pivot:chat-session-changing')));
     assert.equal(await page.locator('.chat-result-preview, .chat-office').count(), 0);
     assert.deepEqual(errors, []);
+    const excelRequest = requests.find(item => item.language === 'pivot-excel');
+    assert.ok(excelRequest, '应记录 Excel 导出请求');
     const post = (changes, actor = 'owner') => fetch(endpoint, {
         method: 'POST', headers: { 'Content-Type': 'application/json', 'x-test-user': actor },
-        body: JSON.stringify({ ...requests[1], ...changes })
+        body: JSON.stringify({ ...excelRequest, ...changes })
     });
     assert.equal((await post({}, 'other')).status, 404);
     assert.equal((await post({}, 'anonymous')).status, 401);

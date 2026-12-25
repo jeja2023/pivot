@@ -754,7 +754,7 @@ function applyTemplateLayoutLayers(content, template, { reflow = false, recolor 
             ...(master.background.pattern ? { pattern: master.background.pattern } : {})
         } : slide.background;
         const templateLayers = templateLayerElements(template, layout, slideIndex + slideNumberOffset, content);
-        if (shouldOverrideBackground && slide.emphasis) {
+        if ((shouldOverrideBackground || (slide.emphasis === 'dark' && colors.contrast(background?.fill || '#FFFFFF', '#FFFFFF') >= 4.5)) && slide.emphasis) {
             background = applySlideEmphasis(slide, { background, templateLayers, elements, definition, template, layout, master, theme });
         }
         if (!reflow && recolor && !background?.imageAssetRef) {

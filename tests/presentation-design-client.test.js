@@ -6,12 +6,14 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 
 function moduleUnderTest() {
-    let api;
-    vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentation-design.js', 'utf8'), {
+    const modules = {};
+    const context = {
         document: { getElementById: () => ({ setAttribute() { }, removeAttribute() { } }) },
-        window: { Pivot: { moduleApi: () => null, exposeModule: (_name, value) => { api = value; } } }
-    });
-    return api;
+        window: { Pivot: { moduleApi: name => modules[name] || null, exposeModule: (name, value) => { modules[name] = value; } } }
+    };
+    vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentation-issues.js', 'utf8'), context);
+    vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentation-design.js', 'utf8'), context);
+    return modules['apps.presentations.design'];
 }
 
 test('视觉复核明确单页与未复核状态，内容或版本变化后不沿用通过提示', () => {
@@ -274,17 +276,20 @@ test('检查面板支持人工核验无误并移入已核验分组，可恢复�
         getElementById: id => id === 'presentation-issues-list' ? listPanel : null,
         createElement: tag => createNode(tag, doc)
     };
-    let api;
-    vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentation-design.js', 'utf8'), {
+    const modules = {};
+    const context = {
         document: doc,
         window: {
             Pivot: {
                 legacy: { currentUser: { id: 1 }, showInputPrompt: async () => '人工确认显示正常' },
-                moduleApi: () => null,
-                exposeModule: (_name, value) => { api = value; }
+                moduleApi: name => modules[name] || null,
+                exposeModule: (name, value) => { modules[name] = value; }
             }
         }
-    });
+    };
+    vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentation-issues.js', 'utf8'), context);
+    vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentation-design.js', 'utf8'), context);
+    const api = modules['apps.presentations.design'];
     const state = {
         editRevision: 1,
         active: {

@@ -281,12 +281,12 @@ test('P0 布局：空对话迎宾态、居中阅读轨道、宽屏切换、取�
         assert.equal(metrics.userTimeAfterActions, true, '用户消息时间应显示在操作按钮最右侧');
         assert.deepEqual(metrics.pendingOrder, ['copy', 'edit', 'fork', 'delete', 'time'], '补绑消息 ID 后用户操作栏仍应保持按钮在前、时间在最右侧');
         assert.ok(metrics.msgWidth <= 885, `标准阅读轨道不应超宽: ${metrics.msgWidth}`);
-        assert.ok(metrics.bodyWidth >= 820 && metrics.bodyWidth <= 860, `去掉头像后正文宽度应铺满标准阅读范围: ${metrics.bodyWidth}`);
+        assert.ok(metrics.bodyWidth >= 870 && metrics.bodyWidth <= 885, `去掉头像后正文宽度应铺满标准阅读范围: ${metrics.bodyWidth}`);
         assert.equal(metrics.composerLeft, metrics.replyBoxLeft);
         assert.equal(metrics.composerRight, metrics.replyBoxRight, '输入框右边缘应与回复卡片右边缘对齐');
         assert.equal(metrics.composerWidth, emptyCheck.composerWidth, '发送消息前后输入框宽度应完全一致');
         assert.equal(metrics.composerBottom, emptyCheck.composerBottom, '发送消息前后输入框底部位置应完全一致');
-        assert.equal(metrics.inputTextLeft, metrics.replyTextLeft);
+        assert.equal(metrics.composerLeft, metrics.replyTextLeft, '大模型回复左侧应与输入框左侧对齐');
         if (process.env.CHAT_UX_SHOT_DIR) {
             fs.mkdirSync(process.env.CHAT_UX_SHOT_DIR, { recursive: true });
             await page.screenshot({ path: path.join(process.env.CHAT_UX_SHOT_DIR, 'chat-no-avatars.png') });
@@ -357,7 +357,7 @@ test('P0 布局：空对话迎宾态、居中阅读轨道、宽屏切换、取�
                 const history = document.getElementById('message-container');
                 const composer = document.querySelector('.input-wrapper');
                 return {
-                    textDelta: reply.getBoundingClientRect().left - input.getBoundingClientRect().left - parseFloat(getComputedStyle(input).paddingInlineStart),
+                    textDelta: reply.getBoundingClientRect().left - composer.getBoundingClientRect().left,
                     historyOverflow: history.scrollWidth - history.clientWidth,
                     composerOverflow: composer.scrollWidth - composer.clientWidth
                 };

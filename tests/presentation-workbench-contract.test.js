@@ -40,7 +40,7 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(workspace, /id="presentation-submit-template-review-btn"/);
     assert.match(workspace, /id="presentation-review-template-btn"/);
     assert.match(editor, /const reapplying = String\(templateId\) === String\(currentTemplateId \|\| ''\)/);
-    assert.match(editor, /重新排版当前封面/);
+    assert.match(editor, /重新套用当前模板/);
     assert.match(workspace, /id="presentation-ai-continue-btn"/);
     assert.match(workspace, /id="presentation-ai-layout-variants-btn"/);
     assert.match(workspace, /id="presentation-layout-variants"/);

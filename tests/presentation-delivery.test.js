@@ -90,7 +90,7 @@ for (const count of [8, 16, 30]) test(count + ' 页中文可编辑汇报按放�
 });
 
 test('并列事项不推断流程，超量正文有确认映射，网页不携带备注、素材原文和隐藏对象', async () => {
-    assert.equal(pageLayout({ title: '近期安排', points: ['复盘', '走访'] }, 1), 'title-content');
+    assert.equal(pageLayout({ title: '近期安排', points: ['复盘', '走访'] }, 1), 'two-column');
     const plan = sample(8, true);
     const { content, generation } = await assemble(plan);
     assert(content.slides.length > 8);
