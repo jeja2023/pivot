@@ -538,7 +538,9 @@
             closeDataChartModal();
             recordHistory?.();
             renderEditor?.();
-            toast?.(`数据图表已插入，来源引用已保留。推荐图表类型：${chart.narrative?.recommendation || chart.chartType}。`);
+            const chartTypeNames = { bar: '柱形图', line: '折线图', area: '面积图', pie: '饼图', doughnut: '环形图', radar: '雷达图' };
+            const recommendedType = chart.narrative?.recommendation || chart.chartType;
+            toast?.(`数据图表已插入，来源引用已保留。推荐图表类型：${chartTypeNames[recommendedType] || recommendedType}。`);
         } finally {
             session.pending = false;
             if (session === chartSession || !chartSession) {
@@ -677,10 +679,13 @@
         const template = templateById?.(state.active?.template?.id);
         const layouts = template?.definition?.layouts || [];
         select.replaceChildren();
+        const templatesMod = window.Pivot?.moduleApi?.('apps.presentations.templates');
         layouts.forEach(layout => {
             const option = document.createElement('option');
             option.value = layout.id;
-            option.textContent = layout.name;
+            option.textContent = templatesMod?.presentationLayoutLabel
+                ? templatesMod.presentationLayoutLabel(layout, state, templateById)
+                : (layout.name || layout.id);
             option.selected = layout.id === slide?.layoutId;
             select.appendChild(option);
         });
@@ -699,15 +704,17 @@
         const select = byId('presentation-artifact-select');
         if (!select) return;
         select.replaceChildren();
+        const artifactTypeNames = { text: '文本', markdown: '文档', report: '报告', table: '表格', chart: '图表', presentation: '演示文稿', document: '文档', summary: '摘要', code: '代码', json: '数据' };
         artifacts.forEach(artifact => {
             const option = document.createElement('option');
             option.value = artifact.id;
-            option.textContent = (artifact.type || '产物') + ' · ' + (artifact.title || ('产物 ' + artifact.id));
+            const typeLabel = artifactTypeNames[String(artifact.type || '').toLowerCase()] || '产物';
+            option.textContent = typeLabel + ' · ' + (artifact.title || ('产物 ' + artifact.id));
             select.appendChild(option);
         });
         populateTemplateSelect?.(byId('presentation-artifact-template'));
         if (!artifacts.length) {
-            toast?.('当前没有可转换的 Agent 文本产物。', 'warning');
+            toast?.('当前没有可转换的智能体文本产物。', 'warning');
             return;
         }
         const titleInput = byId('presentation-artifact-title-input');
@@ -724,7 +731,7 @@
         byId('presentation-artifact-modal')?.classList.add('hidden');
         await loadDocuments?.();
         await openPresentation?.(data.presentation.id);
-        toast?.('已从 Agent 产物创建可编辑 PPT。');
+        toast?.('已从智能体产物创建可编辑 PPT。');
     }
 
     // ==========================================

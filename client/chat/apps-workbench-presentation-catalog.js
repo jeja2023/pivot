@@ -36,9 +36,7 @@
         helpers.openCreateModal('executive-clean');
     }
     async function preserve() {
-        const { engine } = await helpers.requestJson('/api/apps/presentations/master/info');
-        if (engine.enabled && engine.generationReady !== false) return window.Pivot.moduleApi('apps.presentations.master').open({ operation: 'edit_native', profile: 'default', template: null });
-        return window.Pivot.moduleApi('apps.presentations.native').open();
+        return free();
     }
     function updateTabs(activeGroup) {
         byId('presentation-catalog-tabs')?.querySelectorAll('.presentation-catalog-tab').forEach(tab => {
@@ -91,7 +89,6 @@
             ['all', '全部模板'],
             ['organization', '单位与个人'],
             ['starter', '通用用途'],
-            ['engine', 'PPT Master'],
             ['theme', '历史主题']
         ];
         tabDefs.forEach(([val, label]) => {
@@ -108,7 +105,7 @@
         const bar = node('div', 'presentation-catalog-toolbar');
         const filter = node('select', 'form-input presentation-catalog-filter-hidden');
         filter.id = 'presentation-catalog-filter'; filter.setAttribute('aria-label', '模板来源');
-        for (const [value, label] of Object.entries({ all: '全部模板', organization: '单位与个人', starter: '通用用途', engine: 'PPT Master', theme: '历史主题配色' })) {
+        for (const [value, label] of Object.entries({ all: '全部模板', organization: '单位与个人', starter: '通用用途', theme: '历史主题配色' })) {
             filter.appendChild(new Option(label, value));
         }
         filter.addEventListener('change', () => {
@@ -253,7 +250,7 @@
                 else if (g === 'starter') count = catalog.templates.filter(item => item.catalogGroup === 'starter').length;
                 else if (g === 'engine') count = catalog.templates.filter(item => item.catalogGroup === 'engine').length;
                 else if (g === 'theme') count = catalog.templates.filter(item => item.catalogGroup === 'theme').length;
-                const labels = { all: '全部模板', organization: '单位与个人', starter: '通用用途', engine: 'PPT Master', theme: '历史主题' };
+                const labels = { all: '全部模板', organization: '单位与个人', starter: '通用用途', theme: '历史主题' };
                 tab.textContent = `${labels[g] || g} (${count})`;
             });
         }
@@ -266,7 +263,7 @@
         if (choices.length) {
             if (tableWrap) tableWrap.classList.remove('hidden');
             if (emptyBox) emptyBox.classList.add('hidden');
-            if (status) status.textContent = `${choices.length}个可见模板。PPT Master模板通过完整制作流程使用；单位PPTX模板可选择保留原稿设计。`;
+            if (status) status.textContent = `共 ${choices.length} 个可用模板；支持预览版式并直接创建或套用到当前文稿。`;
             for (let i = 0; i < choices.length; i++) {
                 const template = choices[i];
                 const tr = node('tr');

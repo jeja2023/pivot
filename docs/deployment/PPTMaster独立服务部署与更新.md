@@ -1,3 +1,6 @@
+> [!WARNING]
+> **退役说明（自 v0.10.0 起）**：Pivot 专业 PPT 应用已升级为 **100% 纯 Node.js** 单一 IR 引擎（`fontkit` + `sharp` + `pptxgenjs` + `pdf-lib`），不再需要独立 PPT-Master Docker 容器或 `native_*.py` 服务。新建旧版容器任务入口已返回 `410`，历史交付物通过纯 Node + CAS 保留只读查看（限已有快照）、下载、归档与彻底删除。本文档仅作历史部署参考保留。
+
 # PPT Master独立服务部署与更新
 
 PPT Master 作为独立常驻 HTTP 服务运行，Pivot 通过内网服务协议调用，无需 Docker socket 或共享任务目录。自 v0.8.30 起，「智能制作 PPT」默认使用可编辑汇报，普通排版、编辑和 PPTX、PDF、HTML 交付不依赖本服务。专用风格、单页美化和自主制作仍需配置本服务。[主应用升级与回退](../生产环境离线部署.md#v0830-升级与回退)

@@ -158,7 +158,7 @@
     async function importTemplatePackage(file, state, { renderTemplatePanel, renderLibrary, toast } = {}) {
         if (!file) return;
         const importMode = await window.Pivot.legacy.showConfirm?.('PPTX 模板导入方式',
-            'PPTX 文件最大 20 MiB，解包后总量最大 12 MiB。确定后锁定可转换的母版装饰以优先保持外观，取消则保留简单装饰为可编辑对象。') === true ? 'fidelity' : 'editable';
+            'PPTX 文件最大 64 MiB，解包后总量最大 64 MiB。确定后锁定可转换的母版装饰以优先保持外观，取消则保留简单装饰为可编辑对象。') === true ? 'fidelity' : 'editable';
         const form = new FormData();
         form.append('file', file);
         form.append('importMode', importMode);
@@ -268,10 +268,12 @@
     const PRESENTATION_LAYOUT_LABELS = Object.freeze({
         cover: "封面页", agenda: "编号议程", section: "章节过渡页", "title-content": "标题与正文",
         "executive-summary": "结论与证据", "two-column": "双栏图文", comparison: "方案对比",
-        "three-card": "三栏卡片", "key-metrics": "关键指标", "image-focus": "大图重点页",
+        "three-card": "三栏卡片", "grid-cards": "多格卡片", "key-metrics": "关键指标", "image-focus": "大图重点页",
         chart: "数据图表页", "data-chart": "数据图表页", table: "数据表格页", "data-table": "数据表格页",
         timeline: "时间线", process: "执行步骤", roadmap: "阶段路线", "risk-actions": "风险与措施",
-        quote: "引用重点页", summary: "总结行动页"
+        quote: "引用重点页", summary: "总结行动页", "closing-cta": "收尾行动页",
+        "numbered-list": "编号清单", "icon-pillars": "核心支柱", "kpi-chart-split": "指标与图表",
+        "matrix-2x2": "四象限矩阵", "pyramid-layers": "金字塔层级", "funnel-cycle": "漏斗转化"
     });
 
     function normalizeLayoutKind(layoutOrId) {
@@ -316,15 +318,51 @@
         return '在此输入页面内容';
     }
 
-    function presentationLayoutLabel(layoutId, state, templateById) {
-        const id = String(layoutId || "").trim();
+    const ENGLISH_LAYOUT_NAME_MAP = Object.freeze({
+        'title slide': '封面页',
+        'title and content': '标题与正文',
+        'section header': '章节过渡页',
+        'two content': '双栏图文',
+        comparison: '方案对比',
+        'title only': '仅标题页',
+        blank: '空白页',
+        'content with caption': '内容与说明',
+        'picture with caption': '图片与说明',
+        'title and vertical text': '标题与竖排正文',
+        'vertical title and text': '竖排标题与正文',
+        'custom layout': '自定义版式',
+        custom: '自定义版式',
+        default: '默认版式'
+    });
+
+    function localizeLayoutDisplayName(rawName, layoutId = '') {
+        const raw = String(rawName || '').trim();
+        if (raw && /[\u4e00-\u9fa5]/.test(raw)) return raw;
+        const lower = raw.toLowerCase();
+        if (ENGLISH_LAYOUT_NAME_MAP[lower]) return ENGLISH_LAYOUT_NAME_MAP[lower];
+        const rawNorm = normalizeLayoutKind(lower);
+        if (PRESENTATION_LAYOUT_LABELS[rawNorm]) return PRESENTATION_LAYOUT_LABELS[rawNorm];
+        const slideLayoutMatch = /^(?:slide\s*layout|layout|master\s*layout)\s*[_#-]?\s*(\d+)$/i.exec(raw);
+        if (slideLayoutMatch) return `版式 ${slideLayoutMatch[1]}`;
+        const idNorm = normalizeLayoutKind(layoutId);
+        if (PRESENTATION_LAYOUT_LABELS[idNorm]) return PRESENTATION_LAYOUT_LABELS[idNorm];
+        if (PRESENTATION_LAYOUT_LABELS[String(layoutId || '').trim()]) return PRESENTATION_LAYOUT_LABELS[String(layoutId || '').trim()];
+        return raw || '自定义版式';
+    }
+
+    function presentationLayoutLabel(layoutOrId, state, templateById) {
+        if (layoutOrId && typeof layoutOrId === 'object') {
+            return localizeLayoutDisplayName(layoutOrId.name, layoutOrId.legacyLayoutId || layoutOrId.id);
+        }
+        const id = String(layoutOrId || "").trim();
         const normalized = normalizeLayoutKind(id);
         const layouts = templateById?.(state?.active?.template?.id)?.definition?.layouts || [];
-        const configuredName = layouts.find(layout => layout.id === id || layout.legacyLayoutId === normalized)?.name?.trim();
-        if (configuredName) return configuredName;
+        const matched = layouts.find(layout => layout.id === id || layout.legacyLayoutId === normalized);
+        if (matched) return localizeLayoutDisplayName(matched.name, matched.legacyLayoutId || matched.id);
         if (PRESENTATION_LAYOUT_LABELS[id]) return PRESENTATION_LAYOUT_LABELS[id];
         if (PRESENTATION_LAYOUT_LABELS[normalized]) return PRESENTATION_LAYOUT_LABELS[normalized];
-        return "自定义布局";
+        if (ENGLISH_LAYOUT_NAME_MAP[id.toLowerCase()]) return ENGLISH_LAYOUT_NAME_MAP[id.toLowerCase()];
+        return "自定义版式";
     }
 
     function buildEmptySlide(index, requestedLayoutId = "title-content", state = {}, { templateById, textElement } = {}) {
@@ -405,9 +443,12 @@
                 }
             });
         } else {
+            const cw = Number(state.active?.content?.width || 1280);
+            const padX = Math.round(cw * 0.0625);
+            const bodyW = cw - padX * 2;
             editableElements.push(
-                { ...textElement("title", 100, 50, 1096, 56, "新页面标题", { fontFamily: theme?.fonts?.heading || "Microsoft YaHei", fontSize: 32, fontWeight: 700, color: colors.text || "" }), zIndex: 10, animation: { type: "none", durationMs: 0, delayMs: 0, direction: "" } },
-                { ...textElement("body", 116, 165, 1048, 445, "在此输入页面内容", { fontFamily: theme?.fonts?.body || "Microsoft YaHei", fontSize: 20, color: colors.text || "" }), zIndex: 10, animation: { type: "none", durationMs: 0, delayMs: 0, direction: "" } }
+                { ...textElement("title", padX, 50, bodyW, 56, "新页面标题", { fontFamily: theme?.fonts?.heading || "Microsoft YaHei", fontSize: 32, fontWeight: 700, color: colors.text || "" }), zIndex: 10, animation: { type: "none", durationMs: 0, delayMs: 0, direction: "" } },
+                { ...textElement("body", padX + 8, 165, bodyW - 16, 445, "在此输入页面内容", { fontFamily: theme?.fonts?.body || "Microsoft YaHei", fontSize: 20, color: colors.text || "" }), zIndex: 10, animation: { type: "none", durationMs: 0, delayMs: 0, direction: "" } }
             );
         }
         return {
@@ -753,112 +794,67 @@
             slide.layoutId = layoutId;
             return;
         }
+        const cw = Number(state.active?.content?.width || 1280);
+        const padX = Math.round(cw * 0.0625);
+        const contentW = cw - padX * 2;
+        const gutter = Math.round(cw * 0.022);
         const textElements = slide.elements.filter(element => element.type === 'text').sort((a, b) => (b.style?.fontSize || 0) - (a.style?.fontSize || 0));
         const title = textElements[0];
         const body = textElements.filter(element => element !== title);
         const nonTitle = slide.elements.filter(element => element !== title);
         if (layoutId === 'cover' && title) {
-            title.x = 88; title.y = 205; title.width = 1104; title.height = 96; title.style.align = 'center';
-            body.forEach((element, index) => { element.x = 180; element.y = 345 + index * 72; element.width = 920; element.height = 54; if (element.type === 'text') element.style.align = 'center'; });
+            title.x = padX; title.y = 205; title.width = contentW; title.height = 96; title.style.align = 'center';
+            const subW = Math.round(contentW * 0.82);
+            body.forEach((element, index) => { element.x = Math.round((cw - subW) / 2); element.y = 345 + index * 72; element.width = subW; element.height = 54; if (element.type === 'text') element.style.align = 'center'; });
         }
-        if (layoutId === 'section' && title) { title.x = 130; title.y = 280; title.width = 1020; title.height = 100; title.style.align = 'center'; title.style.fontSize = Math.max(36, title.style.fontSize); }
+        if (layoutId === 'section' && title) { title.x = padX + 20; title.y = 280; title.width = Math.max(200, contentW - 40); title.height = 100; title.style.align = 'center'; title.style.fontSize = Math.max(36, title.style.fontSize); }
         if (layoutId === 'title-content' && title) {
-            title.x = 100; title.y = 50; title.width = 1096; title.height = 56; title.style.align = 'left';
-            body.forEach((element, index) => { element.x = 116; element.y = 165 + index * 120; element.width = 1048; element.height = index ? 150 : 390; });
+            title.x = padX; title.y = 50; title.width = contentW; title.height = 56; title.style.align = 'left';
+            body.forEach((element, index) => { element.x = padX + 8; element.y = 165 + index * 120; element.width = Math.max(120, contentW - 16); element.height = index ? 150 : 390; });
         }
         if (layoutId === 'two-column' && title) {
-            title.x = 100; title.y = 50; title.width = 1096; title.height = 56;
-            nonTitle.forEach((element, index) => { const column = index % 2; const row = Math.floor(index / 2); element.x = 108 + column * 576; element.y = 165 + row * 250; element.width = 488; element.height = 220; });
+            title.x = padX; title.y = 50; title.width = contentW; title.height = 56;
+            const colW = Math.floor((contentW - gutter) / 2);
+            nonTitle.forEach((element, index) => { const column = index % 2; const row = Math.floor(index / 2); element.x = padX + column * (colW + gutter); element.y = 165 + row * 250; element.width = colW; element.height = 220; });
         }
         if (layoutId === 'three-card' && title) {
-            title.x = 100; title.y = 50; title.width = 1096; title.height = 56;
-            nonTitle.forEach((element, index) => { element.x = 104 + (index % 3) * 384; element.y = 165 + Math.floor(index / 3) * 240; element.width = 304; element.height = 210; });
+            title.x = padX; title.y = 50; title.width = contentW; title.height = 56;
+            const cardW = Math.floor((contentW - gutter * 2) / 3);
+            nonTitle.forEach((element, index) => { element.x = padX + (index % 3) * (cardW + gutter); element.y = 165 + Math.floor(index / 3) * 240; element.width = cardW; element.height = 210; });
         }
         if (layoutId === 'image-focus' && title) {
-            title.x = 100; title.y = 50; title.width = 1096; title.height = 56;
-            nonTitle.forEach((element, index) => { element.x = index === 0 ? 108 : 570; element.y = index === 0 ? 165 : 155; element.width = index === 0 ? 384 : 610; element.height = index === 0 ? 445 : 465; });
+            title.x = padX; title.y = 50; title.width = contentW; title.height = 56;
+            const leftW = Math.round(contentW * 0.36);
+            const rightW = contentW - leftW - gutter;
+            nonTitle.forEach((element, index) => { element.x = index === 0 ? padX : padX + leftW + gutter; element.y = index === 0 ? 165 : 155; element.width = index === 0 ? leftW : rightW; element.height = index === 0 ? 445 : 465; });
         }
         if ((layoutId === 'chart' || layoutId === 'table') && title) {
-            title.x = 100; title.y = 50; title.width = 1096; title.height = 56;
-            nonTitle.forEach((element, index) => { element.x = index === 0 ? 108 : 495; element.y = index === 0 ? 165 : 155; element.width = index === 0 ? 304 : 680; element.height = index === 0 ? 445 : 465; });
+            title.x = padX; title.y = 50; title.width = contentW; title.height = 56;
+            const leftW = Math.round(contentW * 0.28);
+            const rightW = contentW - leftW - gutter;
+            nonTitle.forEach((element, index) => { element.x = index === 0 ? padX : padX + leftW + gutter; element.y = index === 0 ? 165 : 155; element.width = index === 0 ? leftW : rightW; element.height = index === 0 ? 445 : 465; });
         }
         if (layoutId === 'quote') {
-            if (title) { title.x = 100; title.y = 50; title.width = 1096; title.height = 56; }
-            nonTitle.forEach((element, index) => { element.x = 190; element.y = 200 + index * 200; element.width = 900; element.height = 170; if (element.type === 'text') element.style.align = 'center'; });
+            if (title) { title.x = padX; title.y = 50; title.width = contentW; title.height = 56; }
+            const qW = Math.round(contentW * 0.8);
+            nonTitle.forEach((element, index) => { element.x = Math.round((cw - qW) / 2); element.y = 200 + index * 200; element.width = qW; element.height = 170; if (element.type === 'text') element.style.align = 'center'; });
         }
         if (layoutId === 'summary' && title) {
-            title.x = 100; title.y = 50; title.width = 1096; title.height = 56;
-            nonTitle.forEach((element, index) => { element.x = 115; element.y = 160 + index * 160; element.width = 1050; element.height = 125; });
+            title.x = padX; title.y = 50; title.width = contentW; title.height = 56;
+            nonTitle.forEach((element, index) => { element.x = padX + 8; element.y = 160 + index * 160; element.width = Math.max(120, contentW - 16); element.height = 125; });
         }
         slide.layoutId = layoutId;
     }
 
-    const PRESENTATION_SVG_ICONS = {
-        '💡': { color: 'var(--warning, #D8A23A)', svg: '<path d="M9 18h6"/><path d="M10 22h4"/><path d="M12 2a7 7 0 0 0-7 7c0 2.38 1.19 4.47 3 5.74V17a1 1 0 0 0 1 1h6a1 1 0 0 0 1-1v-2.26c1.81-1.27 3-3.36 3-5.74a7 7 0 0 0-7-7z"/>' },
-        '🎯': { color: 'var(--danger, #C84A4A)', svg: '<circle cx="12" cy="12" r="10"/><circle cx="12" cy="12" r="6"/><circle cx="12" cy="12" r="2"/>' },
-        '✦': { color: 'var(--primary, #1F5EA8)', svg: '<path d="M12 2l2.4 7.2L22 12l-7.6 2.8L12 22l-2.4-7.2L2 12l7.6-2.8L12 2z" fill="currentColor"/>' },
-        '★': { color: 'var(--warning, #D8A23A)', svg: '<path d="M12 2l3.09 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l6.91-1.01L12 2z" fill="currentColor"/>' },
-        '☑': { color: 'var(--success, #2E8B57)', svg: '<rect x="3" y="3" width="18" height="18" rx="4" fill="var(--bg-canvas, #E8F5E9)" stroke="currentColor" stroke-width="2"/><path d="M9 12l2 2 4-4" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>' },
-        '□': { color: 'var(--text-muted, #94A3B8)', svg: '<rect x="3" y="3" width="18" height="18" rx="4" fill="var(--bg-canvas, #FFFFFF)" stroke="currentColor" stroke-width="2"/>' },
-        '🚀': { color: 'var(--primary, #1F5EA8)', svg: '<path d="M4.5 16.5c-1.5 1.26-2 5-2 5s3.74-.5 5-2c.71-.84.7-2.13-.09-2.91a2.18 2.18 0 0 0-2.91-.09z"/><path d="M12 15l-3-3a22 22 0 0 1 2-3.95A12.88 12.88 0 0 1 22 2c0 2.72-.78 7.5-6 11a22.35 22.35 0 0 1-4 2z"/>' },
-        '📌': { color: 'var(--cyan, #17A8C7)', svg: '<line x1="12" y1="17" x2="12" y2="22"/><path d="M5 17h14v-2l-2-2V5a1 1 0 0 0-1-1H8a1 1 0 0 0-1 1v8l-2 2v2z"/>' },
-        '⚠️': { color: 'var(--warning, #D8A23A)', svg: '<path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/><line x1="12" y1="9" x2="12" y2="13"/><line x1="12" y1="17" x2="12.01" y2="17"/>' },
-        '🛡️': { color: 'var(--purple, #7A5AF8)', svg: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>' }
-    };
-
     function renderPresentationTextWithSvgIcons(container, rawText, style = {}, zoom = 1) {
-        container.replaceChildren();
-        const text = String(rawText || '');
-        const lines = text.split('\n');
-        const iconKeys = Object.keys(PRESENTATION_SVG_ICONS);
-        const hasIcons = iconKeys.some(k => text.includes(k));
-        if (!hasIcons) {
-            container.textContent = text;
-            return;
-        }
-        lines.forEach(line => {
-            const row = document.createElement('div');
-            row.className = 'presentation-text-line';
-            row.style.display = 'flex';
-            row.style.width = '100%';
-            row.style.alignItems = 'flex-start';
-            row.style.gap = `${6 * zoom}px`;
-            row.style.lineHeight = String(style.lineHeight || 1.35);
-            if (!line.trim()) {
-                row.style.minHeight = `${Math.round(Number(style.fontSize || 18) * zoom * 0.75)}px`;
-                container.appendChild(row);
-                return;
-            }
-            let foundKey = null;
-            for (const k of iconKeys) {
-                if (line.trim().startsWith(k)) { foundKey = k; break; }
-            }
-            if (foundKey) {
-                const def = PRESENTATION_SVG_ICONS[foundKey];
-                const iconWrap = document.createElement('span');
-                iconWrap.className = 'presentation-svg-icon-wrap';
-                iconWrap.style.display = 'inline-flex';
-                iconWrap.style.alignItems = 'center';
-                iconWrap.style.justifyContent = 'center';
-                iconWrap.style.flexShrink = '0';
-                iconWrap.style.color = def.color;
-                const size = Math.max(12, Math.round(Number(style.fontSize || 18) * zoom * 0.95));
-                PivotSafeHtml.setHtml(iconWrap, `<svg viewBox="0 0 24 24" width="${size}" height="${size}" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">${def.svg}</svg>`);
-                const span = document.createElement('span');
-                span.style.flex = '1';
-                span.style.minWidth = '0';
-                span.style.wordBreak = 'break-word';
-                span.textContent = line.replace(foundKey, '').trim();
-                row.append(iconWrap, span);
-            } else {
-                row.textContent = line;
-            }
-            container.appendChild(row);
-        });
+        const mod = window.Pivot?.moduleApi?.('apps.presentations.textIcons');
+        if (mod?.renderPresentationTextWithSvgIcons) return mod.renderPresentationTextWithSvgIcons(container, rawText, style, zoom);
+        container.textContent = String(rawText || '');
     }
 
     window.Pivot?.exposeModule?.('apps.presentations.templates', {
         PRESENTATION_LAYOUT_LABELS,
+        localizeLayoutDisplayName,
         applyLayoutToSlide,
         buildEmptySlide,
         presentationLayoutLabel,

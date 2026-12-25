@@ -30,7 +30,7 @@ async function materializeToolArtifact(output, user, context = {}) {
         ir = auditReportIr(envelope.data);
         format = 'html';
     } else if (envelope.kind === 'diagram') {
-        const svg = sanitizeSvg(String(envelope.svg || ''));
+        const svg = sanitizeSvg(String(envelope.svg || ''), { diagram: true });
         const { assertTenantContext } = require('./agent-tenant-context');
         const tenant = await assertTenantContext(user);
         const { putBuffer, buildCasRef } = require('./agent-artifact-cas');

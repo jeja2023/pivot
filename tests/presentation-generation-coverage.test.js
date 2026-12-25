@@ -182,3 +182,26 @@ test('两种页面生成示例都要求原样复制大纲标识，缺失或猜�
     await assert.rejects(generateRosterPages([page], async () => ({ content: '{"slides":[{"id":"slide_1","title":"已确认页"}]}' })),
         { code: 'PRESENTATION_SLIDE_COVERAGE_INCOMPLETE' });
 });
+
+test('多批次页面生成通过受控并发调度并支持 AbortSignal 立即取消', async () => {
+    const roster = confirmedRoster({ slides: Array.from({ length: 10 }, (_, idx) => ({ title: `第 ${idx + 1} 页` })) });
+    let active = 0, peak = 0;
+    const saved = [];
+    const result = await generateRosterPages(roster, async pages => {
+        active++;
+        peak = Math.max(peak, active);
+        await new Promise(resolve => setTimeout(resolve, 25));
+        active--;
+        return { content: JSON.stringify({ slides: pages.map(p => ({ outlinePageId: p.outlinePageId, title: p.title })) }) };
+    }, { concurrency: 2, onAccepted: async pages => saved.push(...pages.map(p => p.id)) });
+    assert.equal(peak, 2);
+    assert.equal(result.slides.length, 10);
+    assert.equal(saved.length, 10);
+    assert.deepEqual(result.slides.map(s => s.id), roster.map(p => p.outlinePageId));
+
+    const ac = new AbortController();
+    ac.abort(new Error('用户取消生成'));
+    await assert.rejects(generateRosterPages(roster, async () => {
+        assert.fail('已取消时不应调用模型');
+    }, { concurrency: 2, signal: ac.signal }), /用户取消生成/);
+});

@@ -1,7 +1,7 @@
 'use strict';
 
 const { presentationError } = require('./presentation-schema');
-const { outlineNotes } = require('./master/outline-notes');
+const { outlineNotes } = require('./outline/outline-notes');
 const { compileDesignPlan } = require('./presentation-design-compiler');
 
 function layoutSlots(definition = {}) {
@@ -77,6 +77,7 @@ function pageInput(plan, page, index, kind) {
             relation: 'none', bridgeToNext: '', durationSeconds: 0 },
         ...(kind === 'key-metrics' ? { metrics: page.points.map(metricParts) } : {}),
         ...(chart ? { chart: { type: chart.type === 'column' ? 'bar' : chart.type,
+            ...(chart.type === 'bar' ? { barOrientation: 'horizontal' } : {}),
             columns: ['类别', chart.measure + '（' + chart.unit + '）'], metric: { measure: chart.measure, unit: chart.unit },
             rows: chart.rows.map(row => [row.label, Number(row.value)]) } } : {}) };
 }

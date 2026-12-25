@@ -5,6 +5,7 @@ const repository = require('../../../repositories/presentation-storyline');
 const store = require('../../tool-tasks');
 const service = require('../presentation-service');
 const { isAdmin } = require('../../../permissions');
+const { assertTenantContext } = require('../../agent-tenant-context');
 const { getRunnableModelForUserAsync, getModelDailyUsageAsync } = require('../../models');
 const { callModelTextWithBudget } = require('../../model-text-call');
 const { requireCompleteModelReply } = require('../presentation-generation-coverage');
@@ -25,7 +26,8 @@ async function modelFor(user, id) {
     return model;
 }
 async function get(user, presentationId, id) {
-    const document = await accessible(user, presentationId, false), row = await repository.read(user, presentationId, id);
+    const { tenantId, enterpriseAccess } = await assertTenantContext(user);
+    const document = await accessible(user, presentationId, false), row = await repository.read(user, presentationId, id, tenantId, enterpriseAccess);
     if (!row) return null;
     const task = await store.getForUser(row.id, user), result = row.result_json;
     return { id: row.id, status: task.status, modelQueueMessage: task.status === 'working' ? require('../../model-request-monitor').taskQueueMessage(user, row.id) : '',
@@ -63,17 +65,20 @@ async function start(user, presentationId, input) {
     const request = { presentationId, scope, slideId: scope === 'page' ? input.slideId : '', instruction: input.instruction || '', modelId: input.modelId,
         ...(typeof input.thinkingEffort === 'string' && input.thinkingEffort ? { thinkingEffort: input.thinkingEffort } : {}),
         contentDigest: computePresentationDigest(document.content), baseVersion: Number(document.version) };
+    const { tenantId, enterpriseAccess } = await assertTenantContext(user);
     const task = await repository.create(user, request, client => store.createToolTaskStore({ queryOne: client.queryOne, execute: client.execute })
-        .create({ user, toolName: repository.TOOL, inputRequest: request, ttlMs: 30 * 60 * 1000 }));
+        .create({ user, tenantId, toolName: repository.TOOL, inputRequest: request, ttlMs: 30 * 60 * 1000 }), tenantId, enterpriseAccess);
     setImmediate(() => run(user, presentationId, task.id).catch(() => {})); return { id: task.id, status: 'working', phase: 'generating' };
 }
 async function cancel(user, presentationId, id) {
-    await accessible(user, presentationId); if (!await repository.read(user, presentationId, id)) return null;
+    const { tenantId, enterpriseAccess } = await assertTenantContext(user);
+    await accessible(user, presentationId); if (!await repository.read(user, presentationId, id, tenantId, enterpriseAccess)) return null;
     if (!await repository.discard(user, id)) throw presentationError('方案正在确认保存或状态已变化，请刷新核对。', 409, 'PRESENTATION_STORY_BUSY');
     executions.get(id)?.abort(); return get(user, presentationId, id);
 }
 async function apply(user, presentationId, id, input) {
-    const document = await accessible(user, presentationId), row = await repository.read(user, presentationId, id);
+    const { tenantId, enterpriseAccess } = await assertTenantContext(user);
+    const document = await accessible(user, presentationId), row = await repository.read(user, presentationId, id, tenantId, enterpriseAccess);
     if (!row) throw presentationError('调整方案不存在或无权访问。', 404, 'PRESENTATION_STORY_NOT_FOUND');
     const previous = await repository.appliedVersion(user, presentationId, id);
     if (previous) { await repository.finished(user, id, Number(previous.version)); return { presentation: document, reused: true, appliedVersion: Number(previous.version) }; }

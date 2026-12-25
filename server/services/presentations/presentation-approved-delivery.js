@@ -5,8 +5,8 @@ const { normalizePresentation, presentationError } = require('./presentation-sch
 const { approvedParagraphs } = require('./presentation-outline-layout');
 const { applyTemplateLayoutLayers, applyTemplateBrandControls } = require('./presentation-template-reflow');
 const { adaptEditorialTemplateForTone } = require('./presentation-editorial-templates');
-const { outlineNotes } = require('./master/outline-notes');
-const { read, assertApprovedOutlineEvidence } = require('./master/outline-plans');
+const { outlineNotes } = require('./outline/outline-notes');
+const { read, assertApprovedOutlineEvidence } = require('./outline/outline-plans');
 
 function reject(page, reason) {
     throw presentationError((page ? '第 ' + page + ' 页' : '文稿') + reason + '。请核对已确认大纲后重新交付。', 422, 'PRESENTATION_APPROVAL_MISMATCH');
@@ -61,7 +61,11 @@ function checkContent(content, generation, plan, template) {
             if (chart) {
                 const { measure, unit } = chart, displayName = measure + '（' + unit + '）';
                 const element = charts[0];
-                if (element.chartType !== (chart.type === 'column' ? 'bar' : chart.type)
+                const expectedType = chart.type === 'column' ? 'bar' : chart.type;
+                const expectedHoriz = chart.type === 'bar' ? 'horizontal' : undefined;
+                const actualHoriz = element.options?.barOrientation;
+                if (element.chartType !== expectedType
+                    || (expectedHoriz && actualHoriz && actualHoriz !== expectedHoriz)
                     || element.title !== displayName || !same(element.data, { columns: ['类别', displayName],
                         metric: { measure, unit, displayName }, rows: chart.rows.map(row => [row.label, Number(row.value)]) })) {
                     reject(number, '图表的指标、单位、类别或数值有变动');
@@ -118,9 +122,11 @@ async function assertDownloadAccess(user, rendition) {
     const service = require('./presentation-service');
     const row = await service.getPresentationRow(user, entry.client_id, { includeContent: true });
     service.assertPresentationOwnerOrAdmin(user, row);
-    if (entry.plan_id) {
-        const native = row.generation_json.native;
-        await read(user, native.planId, 1, native.digest);
+    const snapshotPlanId = entry.checks_json?.planId || entry.plan_id || '';
+    const snapshotPlanDigest = entry.checks_json?.planDigest || row.generation_json?.native?.digest || '';
+    if (snapshotPlanId) {
+        if (!snapshotPlanDigest) throw presentationError('缺少已确认大纲快照摘要，请重新导出后再下载。', 409);
+        await read(user, snapshotPlanId, 1, snapshotPlanDigest);
         if (['pptx', 'pdf', 'html'].includes(rendition.format) && entry.checks_json?.approved !== true) {
             throw presentationError('此版本尚未完成交付核验。', 409);
         }
@@ -130,7 +136,7 @@ async function assertDownloadAccess(user, rendition) {
     const snapshot = JSON.parse(buffer.toString('utf8'));
     if (require('./presentation-schema').computePresentationDigest(snapshot) !== rendition.ir_digest) reject(0, '交付快照摘要无效');
     await require('./presentation-analysis-sources').assertAnalysisSources(snapshot, user);
-    if (entry.plan_id) {
+    if (snapshotPlanId) {
         const template = await service.resolveTemplateVersionForUser(user, snapshot.template.id, snapshot.template.version, { forCreation: true });
         if (!template || template.snapshotDigest !== snapshot.template.snapshotDigest) reject(0, '模板已不可用');
     }

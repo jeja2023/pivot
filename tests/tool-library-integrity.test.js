@@ -269,11 +269,15 @@ test('工具目录按最新搜索响应渲染并显示服务端总数', async ()
     });
     const older = api.loadCatalog('旧词');
     const newer = api.loadCatalog('新词');
-    pending[1]({ data: [{ name: 'report', title: '报表工具' }], meta: { total: 35, totalAuthorizedTools: 134 } });
+    pending[1]({ data: [{ name: 'report', title: '报表工具', riskLevel: 4, approvalRequired: true },
+        { name: 'diagram', title: '绘图', riskLevel: 3 }], meta: { total: 35, totalAuthorizedTools: 134 } });
     await newer;
     pending[0]({ data: [{ name: 'chart', title: '图表工具' }], meta: { total: 1, totalAuthorizedTools: 134 } });
     await older;
     assert.match(elements['mcp-product-catalog'].html, /报表工具/);
+    assert.match(elements['mcp-product-catalog'].html, /risk-high">高风险/);
+    assert.match(elements['mcp-product-catalog'].html, /risk-medium">中风险/);
+    assert.match(elements['mcp-product-catalog'].html, /需审批/);
     assert.match(elements['mcp-catalog-modal-count'].textContent, /35/);
     assert.match(elements['mcp-catalog-total-badge'].textContent, /134/);
 });

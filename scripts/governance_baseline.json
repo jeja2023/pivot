@@ -15,7 +15,7 @@
     "client/chat/agent-harness.js": 93295,
     "client/chat/agent-run-detail.js": 63192,
     "client/chat/apps-workbench-pdf-tools.js": 66632,
-    "client/chat/apps-workbench-presentations.js": 89331,
+    "client/chat/apps-workbench-presentations.js": 83584,
     "client/chat/dag-inspector.js": 76517,
     "client/chat/dag-wizard-fields.js": 66615,
     "client/chat/data-analysis/view.js": 78934,

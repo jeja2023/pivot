@@ -27,11 +27,12 @@ function coverNavigationModel(presentation = {}) {
         const chars = Array.from(section);
         return chars.length > 9 ? `${chars.slice(0, 8).join('')}…` : section;
     });
+    const canvas = presentationCanvas(presentation);
     const visuals = (coverSlide?.elements || []).filter(element => element.visible !== false
-        && element.type !== 'text' && Number(element.y) < 504 && Number(element.y) + Number(element.height) > 384
-        && Number(element.x) < 1210 && Number(element.x) + Number(element.width) > 72);
+        && element.type !== 'text' && Number(element.y) < Math.round(canvas.height * 0.7) && Number(element.y) + Number(element.height) > Math.round(canvas.height * 0.533)
+        && Number(element.x) < Math.round(canvas.width * 0.945) && Number(element.x) + Number(element.width) > Math.round(canvas.width * 0.056));
     const existingNavigation = visuals.some(element => ['diagram', 'table', 'chart'].includes(element.type)
-        || (element.type === 'shape' && Number(element.width) > 600))
+        || (element.type === 'shape' && Number(element.width) > Math.round(canvas.width * 0.468)))
         || visuals.filter(element => element.type === 'shape' && Number(element.width) >= 120 && Number(element.width) <= 260 && Number(element.height) >= 20 && Number(element.height) <= 90).length >= 4;
     return { sections, existingNavigation, visible: Boolean(sections.length || existingNavigation), generated: Boolean(sections.length && !existingNavigation) };
 }
@@ -601,10 +602,16 @@ function reflowSlideElements(elements, layout, template, presentation) {
     return editable;
 }
 
-function applyTemplateLayoutLayers(content, template, { reflow = false, recolor = false, slideNumberOffset = 0, normalizePresentation } = {}) {
+function applyTemplateLayoutLayers(content, template, { reflow = false, recolor = false, templateChanged = false, slideNumberOffset = 0, normalizePresentation } = {}) {
     const definition = template?.definition || template || {};
     if (!Array.isArray(definition.masters) || !definition.masters.length) return content;
     const theme = definition.theme || content.theme || {};
+    const controls = definition.brandControls || template?.brandControls || {};
+    const reservedBrandSlots = controls.lockBrandElements
+        ? (controls.footerText ? 1 : 0) + (controls.showPageNumber ? 1 : 0) + (controls.logoAssetRef ? 1 : 0)
+        : 0;
+    const maxSlideElements = Math.max(1, 100 - reservedBrandSlots);
+    const shouldOverrideBackground = Boolean(reflow || recolor || templateChanged);
     const slides = (content.slides || []).map((slide, slideIndex) => {
         const layout = layoutForSlide(template, slide);
         if (!layout) return slide;
@@ -617,17 +624,19 @@ function applyTemplateLayoutLayers(content, template, { reflow = false, recolor 
                 element.zIndex = Math.max(Number(element.zIndex) || 10, 10);
             });
         }
-        const background = master?.background ? {
+        const background = shouldOverrideBackground && master?.background ? {
             fill: master.background.fill || slide.background?.fill || theme.colors?.background || '#FFFFFF',
             imageAssetRef: master.background.imageAssetRef || '',
-            opacity: master.background.opacity === undefined ? 1 : master.background.opacity
+            opacity: master.background.opacity === undefined || master.background.opacity === null ? 1 : master.background.opacity,
+            ...(master.background.pattern ? { pattern: master.background.pattern } : {})
         } : slide.background;
+        const templateLayers = templateLayerElements(template, layout, slideIndex + slideNumberOffset, content);
         if (!reflow && recolor && !background?.imageAssetRef) {
             const used = new Set();
             for (const element of elements.filter(item => item.type === 'text')) {
                 const slot = slotForTextElement(element, layout.placeholders || [], used);
                 if (slot) used.add(slot.id);
-                const surface = colors.textBackground({ ...slide, background, elements: [...templateLayerElements(template, layout, slideIndex, content), ...elements] }, element);
+                const surface = colors.textBackground({ ...slide, background, elements: [...templateLayers, ...elements] }, element);
                 const previousPalette = [content.theme?.colors?.text, content.theme?.colors?.primary, content.theme?.colors?.secondary, content.theme?.colors?.accent].filter(Boolean).map(color => color.toUpperCase());
                 const current = String(element.style?.color || '').toUpperCase();
                 const inherited = previousPalette.includes(current) || (slot && ['title', 'subtitle'].includes(slot.role));
@@ -636,13 +645,14 @@ function applyTemplateLayoutLayers(content, template, { reflow = false, recolor 
                     color: colors.readable(surface, preferred || theme.colors?.text) };
             }
         }
-        return { ...slide, layoutId: layout.id, background, transition: layout.defaultTransition?.type !== 'none' ? { ...layout.defaultTransition } : slide.transition, elements: [...templateLayerElements(template, layout, slideIndex + slideNumberOffset, content), ...elements] };
+        const allowedDecorations = templateLayers.slice(0, Math.max(0, maxSlideElements - elements.length));
+        return { ...slide, layoutId: layout.id, background, transition: layout.defaultTransition?.type !== 'none' ? { ...layout.defaultTransition } : slide.transition, elements: [...allowedDecorations, ...elements] };
     });
     const result = { ...content, theme: { ...content.theme, ...theme, colors: { ...(content.theme?.colors || {}), ...(theme.colors || {}) }, fonts: { ...(content.theme?.fonts || {}), ...(theme.fonts || {}) } }, slides };
     return typeof normalizePresentation === 'function' ? normalizePresentation(result) : result;
 }
 
-function applyTemplateBrandControls(content, template, { normalizePresentation } = {}) {
+function applyTemplateBrandControls(content, template, { slideNumberOffset = 0, normalizePresentation } = {}) {
     const controls = template?.definition?.brandControls || template?.brandControls || {};
     const hasExistingBrandElements = (content.slides || []).some(slide => (slide.elements || []).some(element => String(element.id || '').startsWith('pivotBrand_')));
     if (!controls.lockBrandElements && !controls.lockFonts && !hasExistingBrandElements) return content;
@@ -656,9 +666,9 @@ function applyTemplateBrandControls(content, template, { normalizePresentation }
             const slideBg = slide.background?.fill || theme.colors?.background || '#FFFFFF';
             const textColor = colors.readable(slideBg, theme.colors?.text || '#1F2937');
             const width = content.width || 1280;
-            const footerY = Math.max(664, Number(content.height || 720) - 48);
+            const footerY = Math.max(48, Number(content.height || 720) - 48);
             if (controls.footerText) elements.push({ id: 'pivotBrand_footer', type: 'text', x: 64, y: footerY, width: Math.min(900, width - 200), height: 24, rotation: 0, zIndex: 990, locked: true, visible: true, sourceRefs: [], content: { text: controls.footerText }, style: { fontFamily: theme.fonts?.body || 'Microsoft YaHei', fontSize: 10, fontWeight: 400, color: textColor, align: 'left', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } });
-            if (controls.showPageNumber) elements.push({ id: 'pivotBrand_page', type: 'text', x: width - 120, y: footerY, width: 56, height: 24, rotation: 0, zIndex: 991, locked: true, visible: true, sourceRefs: [], content: { text: String(slideIndex + 1) }, style: { fontFamily: theme.fonts?.body || 'Microsoft YaHei', fontSize: 10, fontWeight: 400, color: textColor, align: 'right', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } });
+            if (controls.showPageNumber) elements.push({ id: 'pivotBrand_page', type: 'text', x: width - 120, y: footerY, width: 56, height: 24, rotation: 0, zIndex: 991, locked: true, visible: true, sourceRefs: [], content: { text: String(slideIndex + slideNumberOffset + 1) }, style: { fontFamily: theme.fonts?.body || 'Microsoft YaHei', fontSize: 10, fontWeight: 400, color: textColor, align: 'right', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } });
             if (controls.logoAssetRef) elements.push({ id: 'pivotBrand_logo', type: 'image', x: width - 200, y: 28, width: 120, height: 48, rotation: 0, zIndex: 992, locked: true, visible: true, sourceRefs: [], assetRef: controls.logoAssetRef, fit: 'contain', opacity: 1, alt: '组织品牌 Logo' });
         }
         return { ...slide, elements };

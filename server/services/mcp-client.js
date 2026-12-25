@@ -57,6 +57,7 @@ const MCP_TIMEOUT_MS = 20000;
 const PREVIEW_LIMIT = 1800;
 const { keyForMcpSession, getMcpSession, setMcpSession, clearMcpSessions } = require('./mcp-session-cache');
 const { mcpOutboundOptions } = require('./mcp-managed-outbound');
+const { isManagedDiagram, mcpExecutionPolicy, riskName } = require('./mcp-tool-risk');
 const SHARED_READONLY_DATABASE_TOOLS = new Set([
     'db.list_tables',
     'db.count_tables',
@@ -665,7 +666,12 @@ function formatMcpTool(row, governance, { release, items }) {
     if (serverType === 'external') {
         contract.network = true;
         if (contract.side_effect) contract.requiresApproval = true;
+        if (isManagedDiagram(row, release, releaseItem)) {
+            contract.managedDiagram = true;
+            contract.risk = 'medium';
+        }
     }
+    const policy = mcpExecutionPolicy({ ...contract, serverType, governance, serverId: row.server_id });
     return presentMcpTool({
         serverId: row.server_id,
         serverName: row.server_name,
@@ -685,6 +691,9 @@ function formatMcpTool(row, governance, { release, items }) {
         ...(releaseItem?.id ? { catalogItemId: releaseItem.id } : {}),
         ...(releaseItem?.definitionDigest ? { definitionDigest: releaseItem.definitionDigest } : {}),
         ...contract,
+        riskLevel: riskName(policy.risk),
+        approvalRequired: policy.approvalRequired,
+        approvalReason: policy.approvalReason,
         governance,
         cached_at: row.cached_at
     });
@@ -789,11 +798,18 @@ async function executeMcpTool(fullName, input, user, options = {}) {
             throw Object.assign(new Error('服务端的工具定义与当前目录版本不同，请先审核目录变更。'), { status: 409, code: 'TOOL_REFERENCE_STALE' });
         }
     }
-    const { isToolCapabilityEnabled } = require('./capability-market');
-    if (!(await isToolCapabilityEnabled(serverType, String(server.id), cachedTool.name, user))) {
+    const governance = await require('./capability-market').getCapabilityToolGovernance(serverType, String(server.id), cachedTool.name, user);
+    if (governance.enabled === false) {
         const err = new Error('该工具已在工具治理中停用。');
+        err.code = 'TOOL_NOT_AVAILABLE';
         err.status = 403;
         throw err;
+    }
+    if (options.expectedChatPolicy) {
+        const current = mcpExecutionPolicy({ ...cachedTool, governance });
+        if (current.risk !== options.expectedChatPolicy.risk || current.approvalRequired !== options.expectedChatPolicy.approval) {
+            throw Object.assign(new Error('工具审批要求已变化，请重新确认。'), { code: 'AGENT_APPROVAL_STALE', status: 409 });
+        }
     }
     if (!isInternalMcpUrl(server.base_url)) {
         validateMcpEndpointUrl(server.base_url);

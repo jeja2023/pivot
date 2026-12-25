@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { sign } = require('../scripts/lib/ppt_master_release');
+const { sign } = require('../scripts/lib/worker_release');
 const { verifyRelease } = require('../scripts/verify_workspace_release');
 const { inspectWorkspaceChecks } = require('../desktop/workspace-check');
 

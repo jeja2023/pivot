@@ -1,7 +1,7 @@
 'use strict';
 
 /** 演示文稿评论批注与协作者管理业务服务。 */
-const { query, queryOne, execute } = require('../../db/client');
+const { transaction, query, queryOne, execute } = require('../../db/client');
 const { candidates } = require('../../repositories/presentation-collaboration-directory');
 const { assertTenantContext } = require('../agent-tenant-context');
 const { isAdmin } = require('../../permissions');
@@ -50,8 +50,8 @@ function createCollabService(deps) {
             ORDER BY c.created_at ASC, c.id ASC
         `, params);
 
+        const byId = new Map();
         const roots = [];
-        const replyMap = new Map();
         rows.forEach(r => {
             const item = {
                 id: Number(r.id),
@@ -71,17 +71,14 @@ function createCollabService(deps) {
                 updatedAt: r.updated_at,
                 replies: []
             };
-            if (item.parentId) {
-                const list = replyMap.get(item.parentId) || [];
-                list.push(item);
-                replyMap.set(item.parentId, list);
+            byId.set(item.id, item);
+        });
+        byId.forEach(item => {
+            if (item.parentId && byId.has(item.parentId)) {
+                byId.get(item.parentId).replies.push(item);
             } else {
                 roots.push(item);
             }
-        });
-
-        roots.forEach(root => {
-            root.replies = replyMap.get(root.id) || [];
         });
 
         return { comments: roots, total: rows.length };
@@ -139,18 +136,16 @@ function createCollabService(deps) {
         assertPresentationEditor(user, current);
         const id = Number(commentId);
         if (!Number.isSafeInteger(id) || id < 1) throw publicError('评论标识无效。');
-        const comment = await queryOne('SELECT * FROM presentation_comments WHERE id = ? AND presentation_id = ? AND deleted_at IS NULL', [id, current.id]);
-        if (!comment) throw publicError('评论不存在。', 404, 'PRESENTATION_COMMENT_NOT_FOUND');
-
-        const nextStatus = comment.status === 'open' ? 'resolved' : 'open';
-        const resolvedBy = nextStatus === 'resolved' ? user.id : null;
-
         const row = await queryOne(`
             UPDATE presentation_comments
-            SET status = ?, resolved_by = ?, resolved_at = ${nextStatus === 'resolved' ? 'NOW()' : 'NULL'}, updated_at = NOW()
-            WHERE id = ?
+            SET status = CASE WHEN status = 'open' THEN 'resolved' ELSE 'open' END,
+                resolved_by = CASE WHEN status = 'open' THEN ?::bigint ELSE NULL END,
+                resolved_at = CASE WHEN status = 'open' THEN NOW() ELSE NULL END,
+                updated_at = NOW()
+            WHERE id = ? AND presentation_id = ? AND deleted_at IS NULL
             RETURNING *
-        `, [nextStatus, resolvedBy, id]);
+        `, [user.id, id, current.id]);
+        if (!row) throw publicError('评论不存在或已删除。', 404, 'PRESENTATION_COMMENT_NOT_FOUND');
 
         publishPresentationRealtime(current.id, 'presentation.comments', { presentationId: current.client_id, changedBy: user.id }).catch(() => {});
         return {
@@ -220,7 +215,11 @@ function createCollabService(deps) {
         if (Number(current.owner_user_id) !== Number(user.id) && !isAdmin(user)) {
             throw publicError('只有文稿所有者或管理员可以添加协作者。', 403, 'PRESENTATION_COLLABORATOR_ADMIN_REQUIRED');
         }
-        const role = ['editor', 'viewer', 'commenter'].includes(String(body.role)) ? String(body.role) : 'editor';
+        const rawRole = body.role === undefined ? 'editor' : String(body.role).trim();
+        if (!['editor', 'viewer', 'commenter'].includes(rawRole)) {
+            throw publicError('协作角色无效，仅支持 editor、commenter 或 viewer。', 400, 'PRESENTATION_COLLABORATOR_ROLE_INVALID');
+        }
+        const role = rawRole;
         const tenant = await assertTenantContext(user);
 
         const targetUnits = Array.isArray(body.units)
@@ -233,13 +232,15 @@ function createCollabService(deps) {
                 throw publicError(`所选单位（${targetUnits.join('、')}）下暂无可添加的其他成员。`, 400, 'UNIT_MEMBERS_EMPTY');
             }
 
-            for (const member of validMembers) {
-                await execute(`
-                    INSERT INTO presentation_collaborators (tenant_id, presentation_id, user_id, role, invited_by, created_at, updated_at)
-                    VALUES (?, ?, ?, ?, ?, NOW(), NOW())
-                    ON CONFLICT (presentation_id, user_id) DO UPDATE SET role = EXCLUDED.role, updated_at = NOW()
-                `, [tenant.tenantId, current.id, member.id, role, user.id]);
-            }
+            await transaction(async trx => {
+                for (const member of validMembers) {
+                    await trx.execute(`
+                        INSERT INTO presentation_collaborators (tenant_id, presentation_id, user_id, role, invited_by, created_at, updated_at)
+                        VALUES (?, ?, ?, ?, ?, NOW(), NOW())
+                        ON CONFLICT (presentation_id, user_id) DO UPDATE SET role = EXCLUDED.role, updated_at = NOW()
+                    `, [tenant.tenantId, current.id, member.id, role, user.id]);
+                }
+            });
 
             publishPresentationRealtime(current.id, 'presentation.collaborators', { presentationId: current.client_id, changedBy: user.id }).catch(() => {});
             return {

@@ -1,3 +1,211 @@
+## [v0.10.8] - 2026-12-25
+
+### PPT 创建入口精简与可视化模板选择器、对话直出 PPT 深度优化及对话独立 PDF 直出
+
+统一 PPT 制作入口并升级大纲模板选择交互，重做对话内直出 PPT 视觉与模板切换体验，彻底修复 Smart Layout 主题正文/章节槽位错位、思考块围栏误判、流式收尾重建与保存校验字段等缺陷，并复用既有 Document IR / PDF.js 链路新增普通对话独立 PDF 直出与真实分页成品预览。
+
+#### PPT 工作台入口精简与选择器优化
+
+- **修复新建弹窗叙事模式下拉框高度**（[presentations.css](client/chat/styles/workspaces/apps/presentations.css)）：将 `.presentation-ai-create-dialog .presentation-create-label > select.form-input` 高度统一收敛为 `33px`，消除「沟通与叙事模式」下拉框过高问题。
+- **可视化文稿模板选择器**（[apps-workbench-presentation-delivery.js](client/chat/apps-workbench-presentation-delivery.js)、[presentation-controls.css](client/chat/styles/workspaces/apps/presentation-controls.css)）：将确认大纲弹窗 `#presentation-delivery-template` 升级为保留隐藏同步原生 `<select>` 的自定义选择器；修正取色来源为 `colors.background`、`primary`、`accent`、`text`，卡片内升级为微型幻灯片封面预览；桌面端采用 **5 列 × 2 行宽网格**（`<= 760px` 3 列，`<= 540px` 2 列），常规 10 套模板一屏总览无默认滚动条（超出视口时才动态启用滚动）；明确区分选中态（主题色边框与 `✓` 徽章）、悬停态与焦点态，补齐 `ArrowUp`/`ArrowDown`/`Escape`/外部点击交互及左右对齐与上下翻转。
+- **合并精简重复创建入口**（[apps.html](client/chat/partials/workspaces/apps.html)、[apps-workbench-presentations.js](client/chat/apps-workbench-presentations.js)、[apps-workbench-presentation-creation.js](client/chat/apps-workbench-presentation-creation.js)）：从「更多创建与导入」移除与「智能制作 PPT」高度重叠的 `#presentation-create-standard-mode-btn`（「生成可编辑初稿」）及确认大纲弹窗内已不可达的 `#presentation-outline-fallback-btn` 与对应死代码；`openCreateModal()` 与 `creation.open()` 默认统一进入 `guided: true` 主流程（模板库「按此模板创建」仍携带初始模板，后端 `/ai/slides` 与 `/outlines/:planId/editable-draft` 保留兼容）。
+
+#### 对话内直出 PPT 视觉重构与全链路缺陷修复
+
+- **视觉重构与 10 套模板切换**（[render-presentation.js](client/chat/render-presentation.js)、[presentation-viewer.js](client/chat/presentation-viewer.js)、[presentation-viewer.css](client/chat/styles/base/presentation-viewer.css)）：重绘兜底 `draftView()`，封面/章节页采用深色沉浸光晕构图，内容页采用圆角投影卡片、编号徽章（4 条自动 2×2 双列）与中文避头尾/避孤字断行；顶栏接入 10 套内置模板切换器（入库前切换可实时重绘并请求后端重排，入库后隐藏并锁定文稿模板）；外框升级为立体圆角、居中胶囊翻页播放栏、左右分区操作栏与 `.is-error` 警示提示；清理 `sandbox()` 中旧版「原稿服务」表述。
+- **修复 7 套 Smart Layout 主题正文与章节页 422 缺陷**（[presentation-design-content.js](server/services/presentations/presentation-design-content.js)、[hero.js](server/services/presentations/smart-layouts/hero.js)）：当存在 `body` 槽时排除 `caption` 脚注槽与 `design-section` 的 `section` 眉标槽，防止正文/章节说明误塞进 `32px`/`40~64px` 窄槽触发 `422 PRESENTATION_DESIGN_CAPACITY`；同时为全部 4 种 Smart Layout 章节版式变体补充 `body` 副标题槽（`height: 140`），与 3 套编辑风格模板对齐。
+- **修复对话文稿解析、拆页、流式保活与状态同步**（[chat-document.js](server/services/presentations/chat-document.js)、[chat-document-source.js](server/services/chat-document-source.js)、[engine-streaming.js](client/chat/engine-streaming.js)、[render-presentation.js](client/chat/render-presentation.js)）：
+  - `hasBlock()` 对齐代码块附注语言标签（如 `pivot-ppt json`），并跳过闭合的 `<thought|think|thinking>` 思考块（兼容 `</tag\s*>`），避免推理模型思考草稿中的未闭合围栏误伤正式 PPT 代码块；
+  - `resolveChatPresentation()` 开启 `allowSplit: true` 避免超密页报错，统一经 `savedInfo()` 返回 `templateId`/`templateName`/`warnings`（含 `PRESENTATION_DOCUMENT_EXISTS` 并发分支），并在 `create: false` 返回 `previewSlides` 修复拆页后未保存预览的页数、标题与 `逐页文字` 错位；
+  - `engine-streaming.js` 将 `[data-chat-ppt][data-code-pending="false"]` 纳入已完成交互卡片保活白名单，消除流式收尾与二次重绘时的卡片销毁闪烁；
+  - 模板切换失败时回滚选择并保留上一份有效预览与 `templateVersion`；修复「编辑本页」保存校验提示误读 `item.severity` 的问题（改为正确的 `item.level`）；补充 `.chat-ppt[aria-busy="true"]` 指针及新建缩略图键盘锁定。
+
+#### 普通对话新增独立 PDF 直出与真实分页预览
+
+- **协议与渲染复用**（[chat-office.js](client/common/chat-office.js)、[chat-office-intent.js](server/services/chat-office-intent.js)、[chat-office-renditions.js](server/services/chat-office-renditions.js)）：新增 `'pivot-pdf': 'pdf'` 并复用 `docx` 的受控声明式块结构与校验上限，统一映射至报告类 `Document IR` 并走服务端唯一 `pdf-renderer.js`（`pdf-lib` + 内嵌中文字体），完整保留鉴权、`reply_revision`、`knowledge_evidence` 403 拦截与 CAS 去重；意图识别严格排除合并/拆分/旋转/提取/可搜索/OCR/压缩/加密/解密/水印/签章等 PDF 工具动作、多格式请求、摘要与问答。
+- **即时分页版式预览与真实成品画布预览**（[office-viewer.js](client/chat/office-viewer.js)、[render-office.js](client/chat/render-office.js)、[office-viewer.css](client/chat/styles/base/office-viewer.css)）：抽出 `appendDocBlock()` 复用 Word 渲染，PDF 卡片按 `page_break` 即时展示带 `第 X / Y 页` 页脚的 A4 纸张卡片；新增 **「预览成品 PDF」 / 「返回版式预览」**，按需懒加载现有 `/chat/apps-workbench-pdf-preview.js`（`pdf.js`）以 `<canvas>` 分页预览服务端真实 PDF，与「下载 PDF」共享缓存 rendition。
+
+#### 文档同步与验证结果
+
+- **文档更新**：同步更新 `package.json`、`package-lock.json`、`README.md` 版本徽标、[DESIGN.md](docs/design/DESIGN.md) 与 [使用帮助.md](使用帮助.md)（本版无数据库迁移与部署配置变更）。
+- **验证结果**：
+  - `npm run build:chat-css`、`node scripts/check_chat_assets.js`（35 个模板片段，100 个样式导入）、`npm run check:safe-html` 与对应文件 `eslint`（0 错误、0 警告）全部通过；
+  - PPT 入口精简与模板选择器：`tests/presentation-workbench-contract.test.js`、`tests/presentation-creation-client.test.js`、`tests/presentation-delivery.test.js`、`tests/presentation-template-catalog.test.js` 合计 **26 / 26** 通过；
+  - 对话直出 PPT 与 Smart Layout 回归：`tests/chat-presentation.test.js`、`tests/presentation-design-upgrade.test.js`、`tests/presentation-template-catalog.test.js`、`tests/presentation-phase4-expansion.test.js` 合计 **26 / 26** 通过（含真实 Chromium + PostgreSQL 模板切换与 10 套模板实色对比度核验），另完成 10 套模板 × 13 类边界场景矩阵 **130 / 130** 通过（零 `422`、零 `caption`/`section` 槽位错放）；
+  - 对话直出 Word / Excel / PDF：`tests/chat-office.test.js` **3 / 3** 通过（含真实 Chromium + `pdf-lib` CJK 字体自检 + `pdf.js` 真实双页成品预览与 `%PDF-` 文件下载）。
+- **待跟进说明**：[presentation-storyline.spec.js](tests/e2e/presentation-storyline.spec.js) 与 [presentation-free-layout.spec.js](tests/e2e/presentation-free-layout.spec.js) 两条既有 Playwright E2E 规格仍引用已移除的旧入口按钮，后续运行 E2E 前需同步调整；本版未重跑全量仓库测试矩阵，亦未做人工截图目视核对。
+
+## [v0.10.7] - 2026-12-25
+
+### 对话内单次审批与离线绘图
+
+- **直接绘图**　修复全局离线绘图因缺省高风险而反复提示前往工作流的问题。核对固定服务地址、全局归属、已发布版本和只读契约后，系统按中风险处理默认绘图工具。普通提问、`@绘图` 和基于前文的绘图请求沿用同一策略。个人登记和同名第三方服务不享受该默认分级。管理员强制审批、更高风险和停用设置继续生效。
+- **对话内确认**　普通网页对话区分会话工具授权和单次执行审批。审批卡列出服务、工具标识、风险原因、关联账户及脱敏参数，支持键盘操作、窄屏显示和提交失败后重试。选择「允许本次执行」后，系统复核原参数、工具版本、连接和权限，继续原回复。拒绝、超时或审批失效时不执行该操作。单次审批有效期为 2 分钟。
+- **调用与回执**　直接调用、模型规划、备用查询和查询后生成图表共用审批检查。重复确认只生效一次，批准后不重新规划。附加图表未获批准时保留已完成的查询。只有成功执行的工具进入「已使用工具」。本机操作、自动只读委托和工作流审批继续遵循各自授权范围。
+- **风险展示与审计**　修复数字风险等级被误显示为低风险的问题。工具目录、契约详情和治理面板展示实际生效的风险与审批原因，保留原发布快照。运行记录区分审批决定与执行结果，汇总排除重复计数和已结束的对话审批。
+- **思维导图预览**　兼容 Mermaid 的装饰性投影、零尺寸连线标签及 HTML 文字标签。移除指定投影，将支持的标签转换为纯 SVG 文字，保留脚本、外链和图形结构检查。成功后可直接预览并下载 SVG。
+
+[使用帮助](使用帮助.md#指定工具和追问资料) · [审批设计](docs/design/DESIGN.md#普通对话中的工具审批) · [升级与回退](docs/生产环境离线部署.md#v0107-升级与回退)
+
+## [v0.10.6] - 2026-12-25
+
+### PPT 十大内置模板视觉体系重构、政企藏青蓝升级、渲染对齐修复与溢出/字号/条数自适应
+
+彻底重构全部 10 套内置演示模板的视觉结构与装帧质感，将**政企正式**升级为庄重藏青蓝 + 礼制鎏金并使 10 套主题零色系重复；修复 SVG/PNG/PDF `verticalAlign` 缺失、旧版 `editorial` 图层泄露及模板预览未解析动态版式等底层缺陷，并完善溢出、字体/字号与条数自适应的实战兜底链路。
+
+#### 十大模板视觉重构与色彩体系
+
+- **7 套 Smart Layout 主题差异化重设计**（[themes/index.js](server/services/presentations/themes/index.js)、[smart-layouts/](server/services/presentations/smart-layouts/)）：为 `consulting-slate`、`dark-tech`、`swiss-editorial`、`data-journalism`、`emerald-esg`、`warm-narrative`、`cobalt-pitch` 分配 7 组互不重复的 `coverVariant` + `layoutStyle`，涵盖封面构图、页眉装饰、卡片圆角/描边、底部解读带（`data-journalism`）与实心高对比解读卡（`cobalt-pitch`），全部装饰圆/环严格收敛于 `16:9`/`4:3` 画幅内并通过 WCAG 4.5:1 对比度检查；`consulting-slate` 调整为建筑石墨灰 `#263238` + 翡翠青 `#0F766E` 消除蓝系撞色；缩略图预览 [presentation-template-preview.js](client/chat/presentation-template-preview.js) 补齐 `ellipse`、`opacity`、`radius`、`stroke` 支持。
+- **3 套编辑风格模板深度精修**（[presentation-editorial-templates.js](server/services/presentations/presentation-editorial-templates.js)、[presentation-editorial-layout.js](server/services/presentations/presentation-editorial-layout.js)）：`executive-clean`（咨询式简报）引入 `subtle-grid`、建筑阶梯右侧封面与双色细描边卡片；`institutional-report`（政企正式）全面升级为**政务藏青蓝 `#163A6E` + 礼制鎏金 `#C59B4F`**（含对应深午夜蓝深色模式），配备双层鎏金内框封面与红蓝金秩序页眉；`learning-studio`（培训讲解）引入 `dot-matrix`/`corner-arcs`、实色胶囊徽章、双层圆角封面卡（消除副标题断行）与底部进度圆点；全部半透明徽章改为实色 `primary` + 强调细边保证换底可读性。
+
+#### 底层根因修复与对齐精修
+
+- **SVG/PNG/PDF 补齐 `verticalAlign` 垂直居中**（[presentation-renderer.js](server/services/presentations/presentation-renderer.js)）：`slideSvg` 与 `drawPdfText` 此前忽略 `middle`/`bottom` 对齐（仅 PPTX 生效），导致胶囊、按钮、徽章、金字塔/漏斗层与 `◈` 图标贴顶错行；现与 PPTX 行为完全一致，同步更新视觉回归基准 [presentation-template-visual-baselines.json](tests/fixtures/presentation-template-visual-baselines.json)。
+- **移除旧版 `editorial` 字段泄露**（[presentation-editorial-templates.js](server/services/presentations/presentation-editorial-templates.js)、[presentation-design-layout.js](server/services/presentations/presentation-design-layout.js)）：阻止 `resolveEditorialLayout` 向 7 套 Smart Layout 卡片页误注入重复 `01` 与白色横线，并防止深色适配误覆写模板。
+- **动态布局内边距与预览解析修复**（[presentation-design-layout.js](server/services/presentations/presentation-design-layout.js)、[presentation-catalog-preview.js](server/services/presentations/presentation-catalog-preview.js)）：修复 Smart Layout 重排时清除卡片 `22px`/`18px` 左右内边距的问题；`buildLayoutExample` 改为先调用 `resolveDesignLayout` 再生成示例元素，解决模板库预览中目录页错位、右侧空列及多卡折叠问题。
+- **逐页对齐与排版精修**：修复 `executive-clean` / `institutional-report` / `learning-studio` 三套目录页 `01–08` 编号与行高居中、`numbered-list` 编号方块垂直居中、`icon-pillars` 实心编号徽章、`swiss-editorial` 封面重叠、`timeline_axis` 齐边、`quote` 与 `process`/`two-column` 字号防孤字。
+
+#### 溢出、字体字号与多条数自适应策略
+
+- **字体配对与中文避头尾**（[presentation-design-content.js](server/services/presentations/presentation-design-content.js)、[presentation-text-metrics.js](server/services/presentations/presentation-text-metrics.js)）：`title`/`quote`/`value*` 使用 `theme.fonts.heading`，非 Office 预览模式补齐闭标点跟随规则消除行首孤立标点。
+- **分级字号拟合**（[presentation-text-metrics.js](server/services/presentations/presentation-text-metrics.js)）：KPI 大数字单行自动缩字（下限 `22px`）；紧凑槽位（`grid-cards`、`icon-pillars`、`matrix-2x2`、`label*`、`caption` 等）尊重原设计字号不再强行放大至 `24px`；标准正文先缩字至首选下限，再轻微收紧行距（`1.28`→`1.24`），最后按版式语义下探应急下限（标准三栏/双栏保持 `≥22px`，超密优先降级/拆页）；编辑风格 `title-content` 5–8 条自动收敛字号与行距。
+- **5 级不丢字溢出兜底与智能升/降格**（[presentation-design-compiler.js](server/services/presentations/presentation-design-compiler.js)、[presentation-design-content.js](server/services/presentations/presentation-design-content.js)、[presentation-design-layout.js](server/services/presentations/presentation-design-layout.js)）：支持 `three-card` 遇 4–6 条简短要点（总字数 ≤180）自动升格 `grid-cards`、单条退回 `title-content`；`preSplitOversizedSlide` 覆盖 `points > 8` 与 `left/right > 8`；采用商+余数均衡分配槽位杜绝尾部空卡；Smart Layout 动态隐藏超出条数的幽灵卡片（4 格 `grid-cards` 自动重排 2×2）；3 套编辑风格模板动态支持 4 项 KPI 指标不丢失第 4 项。
+
+#### 验证结果
+
+- **全量仓库门禁与静态检查**：`npm run check`（**25 / 25** 项子门禁）、`npm run typecheck`（**0 错误**）、`npm run lint`（**0 错误**，PPT 模块 **0 警告**）全部通过。
+- **PPTX 导出矩阵**：`node scripts/verify_presentation_office_matrix.js` → **12 / 12 份文稿、312 / 312 组合全部通过（0 问题）**。
+- **全部 37 个 PPT 测试文件**：首次全跑 **236 / 238 通过**（仅 `tests/presentation-workbench-integration.test.js` 两处断言误选新增的锁定装饰标签 `cover_chip_lbl`，且末尾多库并发清理触发一次 PG 共享内存报错）；修正选择器为 `!element.locked` 后单独复跑该文件 **5 / 5 全部通过**（ESLint 0 错误/警告）。
+- **视觉复核**：渲染并逐张目视复核 10 套模板封面、三栏、目录、图表、总结、流程、指标及 6 张压力测试图（2 卡去空卡、5 项升格多格、4 格 2×2、长 KPI 单行、政企 4 指标、ESG 2 卡圆点对齐）。
+
+## [v0.10.5] - 2026-12-25
+
+### PPT 应用前端界面与模板页面名称全面中文化
+
+将 PPT 专业应用面向用户的前端界面、下拉选项、状态提示以及全部内置模板的页面版式名称、母版名称与分类标签统一为中文，并补充自动化中文化守卫测试。
+
+#### 主要改动
+
+- **内置模板页面名称、母版与标签全面中文化**：[presentation-editorial-templates.js](server/services/presentations/presentation-editorial-templates.js) 将 7 套专业主题（`consulting-slate`、`dark-tech`、`swiss-editorial`、`data-journalism`、`emerald-esg`、`warm-narrative`、`cobalt-pitch`）中全部 **26 套版式名称**由英文 ID 映射为中文页面名称（`封面页`、`标题与正文`、`四象限矩阵`、`收尾行动页` 等），并将主题分类标签统一为中文（`商务汇报`、`科技发布`、`叙事设计`、`数据洞察`、`可持续发展`、`专业版式`）；[presentation-templates.js](server/services/presentations/presentation-templates.js) 移除森林绿模板装饰文案中的英文残余（`专题简报 · BRIEFING` → `专题简报`，`CHAPTER 专题章节` → `专题章节`）；[presentation-template-catalog.js](server/services/presentations/presentation-template-catalog.js) 去除引擎提示文案中的技术英文词。
+- **前端版式展示统一中文化兜底**：[apps-workbench-presentations-templates.js](client/chat/apps-workbench-presentations-templates.js) 新增 `localizeLayoutDisplayName` 并升级 `presentationLayoutLabel`，兼容内置版式 ID 及常见外部导入英文母版名称（`Title Slide`、`Title and Content`、`Section Header`、`Two Content`、`Comparison`、`Title Only`、`Blank`、`Content with Caption`、`Picture with Caption`、`Slide Layout N` 等）；同步接入 [apps-workbench-presentations-presenter.js](client/chat/apps-workbench-presentations-presenter.js)（同时中文化推荐图表类型与智能体产物类型标签）、[presentation-template-preview.js](client/chat/presentation-template-preview.js) 与 [apps-workbench-presentation-creation.js](client/chat/apps-workbench-presentation-creation.js)。
+- **前端面板、弹窗与提示文案全面中文化**：[apps.html](client/chat/partials/workspaces/apps.html) 统一中文化演示者模式、输出语言、动画时长（毫秒）、最小字号（磅）、智能体产物入口、标准可编辑演示文稿及受控素材库引用等文案；[apps-workbench-presentation-design.js](client/chat/apps-workbench-presentation-design.js) 中文化拼图审稿标题、AI 拼图建议动作与强调底色标签、`办公软件渲染核验` 与字号单位（`磅`）；[apps-workbench-presentation-catalog.js](client/chat/apps-workbench-presentation-catalog.js) 移除已退役的 `PPT Master` 空白分类页签与旧说明；[apps-workbench-presentation-storyline.js](client/chat/apps-workbench-presentation-storyline.js)、[apps-workbench-presentation-delivery.js](client/chat/apps-workbench-presentation-delivery.js)、[apps-workbench-presentation-legacy-viewer.js](client/chat/apps-workbench-presentation-legacy-viewer.js) 与 [apps-workbench-presentation-data-editor.js](client/chat/apps-workbench-presentation-data-editor.js) 将 `P1` 改为 `第 1 页`、清理剩余技术英文词并中文化历史任务状态与图表选项校验提示。
+- **自动化守卫测试**：[presentation-phase4-expansion.test.js](tests/presentation-phase4-expansion.test.js) 新增用例校验全部 12 套内置模板的名称、母版名称、全部页面版式名称与分类标签均包含中文且不含技术词。
+
+#### 验证结果
+
+- **单元与契约测试**：通过 6 个 PPT 测试文件（`presentation-phase4-expansion`、`presentation-template-catalog`、`presentation-workbench`、`presentation-workbench-contract`、`presentation-creation-client`、`presentation-delivery`）共 **78 / 78 项全部通过**。
+- **Playwright Chromium 浏览器端 E2E**：通过 `presentation-basic`、`presentation-storyline`、`presentation-template-catalog` 共 **7 / 7 项全部通过**。
+- **仓库门禁与静态检查**：通过 `npm run check:governance`、`npm run check:standards`（含 raw SQL）、`npm run check:safe-html`、`node scripts/check_chat_assets.js` 与 `npm run lint`（0 错误、PPT 模块 0 警告）。
+
+## [v0.10.4] - 2026-12-25
+
+### 新一代专业 PPT 改造全量清零收尾、AI 拼图审稿闭环与全量浏览器 E2E 回归
+
+完成《Pivot 新一代专业 PPT 可执行改造方案》（v4.3）最后 4 项代码微缺口与真实 SVG 矢量图标跨端统一渲染，修复 Playwright 实跑检出的弹窗焦点循环缺陷，并通过全部 11 个 PPT/应用服务 Playwright Chromium E2E 规格与全量 25 项仓库门禁。
+
+#### 核心优化与闭环补全
+
+- **智能编译降级与 IR 1.1 完整透传**：[presentation-design-compiler.js](server/services/presentations/presentation-design-compiler.js) 复用已构造的 `fontkit` `metrics`，在多栏/卡片版式超密溢出时优先尝试平滑降级为 `title-content` 再拆页，并升级 `designSkillVersion` 至 `3.0.0`；[presentation-design-content.js](server/services/presentations/presentation-design-content.js) 完整透传 `evidenceBadge`、`emphasis`、`background`（含纹样）与 `iconHints`/`iconId` 并同步 `3.0.0`。
+- **导出快照计划核验加固**：[presentation-export-service.js](server/services/presentations/presentation-export-service.js) 在正式核准导出时向 `presentation_exports.checks_json` 固化 `planId` 与 `planDigest`；[presentation-approved-delivery.js](server/services/presentations/presentation-approved-delivery.js) 的 `assertDownloadAccess` 优先校验导出记录自带的快照计划，不再依赖文稿后续可变的 `generation_json.native`。
+- **Contact Sheet AI 一次视觉审稿与重编译闭环**：[presentation-contact-sheet.js](server/services/presentations/presentation-contact-sheet.js) 新增 `reviewContactSheetWithModel`（调用视觉模型返回最多 8 条受控 `VisualReviewPatch`）与 `recompileContactSheetContent`（`switch_layout` / `split_page` 真实执行模板坐标重排，`toggle_emphasis` 同步刷新主题强调底色与 WCAG 文本对比度，`split_page` 兼容编译后 IR 文本拆分）；[presentation-design.js](server/routes/apps/presentation-design.js) 新增 `POST /apps/presentations/:id/contact-sheet/review` 并在 `/contact-sheet/patches` 执行重编译；[apps-workbench-presentation-design.js](client/chat/apps-workbench-presentation-design.js) 拼图审稿弹窗新增「生成 AI 拼图建议」、逐条应用与一键「应用全部建议」。
+- **画布与远程投屏真实 SVG 矢量图标渲染**：[presentation-design.js](server/routes/apps/presentation-design.js) 与 [presentation-remote.js](server/routes/apps/presentation-remote.js) 分别提供只读图标路径目录 `GET /apps/presentations/icons` 与 `GET /apps/presentations/remote/icons`；[apps-workbench-presentation-canvas.js](client/chat/apps-workbench-presentation-canvas.js) 与 [presentation-display.js](client/presentation-display.js) 通过安全白名单 `DOMParser` + `createElementNS` 渲染真实 SVG 矢量图标路径，与 SVG/PDF/PPTX 导出完全一致。
+- **可访问性焦点循环修复与 E2E 回归适配**：修复 [apps-workbench-presentation-creation-dialog.js](client/chat/apps-workbench-presentation-creation-dialog.js) 在清理旧脚本后缺失 `trapDialogFocus` 导致的 `#presentation-create-modal` `Tab`/`Shift+Tab` 焦点逃逸缺陷；同步更新 [presentation-template-catalog.spec.js](tests/e2e/presentation-template-catalog.spec.js)（10 套推荐主题、0 旧引擎模板与纯 Node 主题窄屏预览）与 [presentation-service-fallback.spec.js](tests/e2e/presentation-service-fallback.spec.js)（纯 Node 交付与 `/outlines/:id/editable-draft` 回归）。
+
+#### 验证结果
+
+- **Playwright Chromium 浏览器端 E2E 实跑**：全部 **11 个** PPT 及应用服务 E2E 规格（`application-services-settings`、`presentation-basic`、`presentation-delivery`、`presentation-storyline`、`presentation-studio`、`analysis-presentation`、`presentation-design-workflow`、`presentation-free-layout`、`presentation-service-fallback`、`presentation-template-catalog`、`presentation-usability`）共 **22 / 22 项全部通过**。
+- **单元、HTTP 与 PostgreSQL 集成测试**：全部 **43 个**测试文件（含新增编译器降级/IR 1.1 透传与 Contact Sheet AI 审稿重编译测试）共 **267 / 267 项全部通过**。
+- **仓库门禁与静态检查**：全量 `npm run check`（25/25 子门禁）、`npm run typecheck`（0 错误）与 `npm run lint`（0 错误、PPT 模块 0 警告）全部通过。
+
+## [v0.10.3] - 2026-12-24
+
+### 新一代专业 PPT 改造（第四阶段）：高阶扩展、拼图审稿与通用发布解耦
+
+完成《Pivot 新一代专业 PPT 可执行改造方案》（v4.3）第四阶段，扩展至 10 套主题、26 套相对网格版式、400 个 MIT 商业图标、雷达图与可选拼图审稿补丁，并完成通用 Worker 发布工具抽离、`Dockerfile` 与预检脚本解绑及部署文档退役标注。
+
+#### 高阶视觉扩展与审稿闭环
+
+- **主题与版式扩展**：`server/services/presentations/themes/index.js` 扩展至 10 套 WCAG 守护精品主题（新增 `data-journalism`、`emerald-esg`、`warm-narrative`、`cobalt-pitch`）；`smart-layouts/` 扩展至 26 套相对网格版式（新增 `numbered-list`、`icon-pillars`、`kpi-chart-split`、`matrix-2x2`、`pyramid-layers`、`funnel-cycle`），全部支持 `16:9` 与 `4:3`。
+- **图标、图表与图示扩展**：`scripts/extract_presentation_icons.js --extended` 扩展 `server/assets/presentation-icons/icons.json` 至 **400 个 MIT 商业图标**；`presentation-schema.js`、`presentation-graphics.js`、`apps-workbench-presentation-data-editor.js`（含柱形方向与堆叠可视化控件）与 `agent-tools-presentations.js` 同步支持 `radar` 雷达图并通过 `verifyPptxExport` 回读；`DIAGRAM_TYPES` 扩展新增 `pyramid`（金字塔）、`funnel`（漏斗）、`matrix`（矩阵）三类图示，打通 SVG/PDF/原生 PPTX 导出与编辑器面板。
+- **Contact Sheet 拼图审稿全链路闭环**：新增 `server/services/presentations/presentation-contact-sheet.js`，在 `server/routes/apps/presentation-design.js` 接入 `GET /apps/presentations/:id/contact-sheet` 与 `POST /apps/presentations/:id/contact-sheet/patches`（严格限制 `switch_layout` / `split_page` / `shorten_copy` / `toggle_emphasis` 4 类结构化补丁动作），并在前端 AI 辅助面板（`client/chat/partials/workspaces/apps.html`、`client/chat/apps-workbench-presentation-design.js`、`presentation-controls.css`）上线「拼图审稿」弹窗与补丁即时应用刷新闭环。
+
+#### 旧容器彻底下线、通用工具抽离与测试迁移
+
+- **保护 Agent 工作区镜像导出**：抽离纯通用模块 `scripts/lib/worker_release.js`（仅保留 `run` / `sign`）与 `scripts/lib/worker_image_identity.py`，同步更新 `scripts/export_workspace_worker.js` 与 `tests/workspace-release.test.js`。
+- **物理清理全部旧 PPT-Master 组件与遗留别名**：彻底删除 `docker/ppt-master/`、`docker-compose.ppt-master.yml`、`config/ppt-master-{engine,templates}.json`、`server/services/presentations/master/`、`server/routes/presentation-master-settings.js`、`server/repositories/{presentation-master-settings,presentation-engine-deployment,presentation-master-workspace-cleanup}.js`、`client/chat/{apps-workbench-presentation-master*,ppt-master-settings}.js`、`presentation-master.css` 及全部 10+ 旧发布/部署/核验脚本与夹具；移除 `server/routes/apps/presentation-outlines.js` 中的过渡期 `/apps/presentations/master/outlines` 别名；同步清理 `Dockerfile`、`package.json`、`server/routes/settings.js`、`server/services/maintenance.js`、`server/config/env-registry.js`、`.env.example`、`docs/configuration-registry.md`、`agent-tools-{presentations,artifacts}.js`、`agent-tool-capabilities.js`、`agent-dag-utils.js`、`admin-extra-modals.html`、`application-services-settings.js`、`admin.js`、`apps.css`、`使用帮助.md` 与现行部署文档，并在 `audit-center.js` / `stats-monitor-utils.js` 将历史路由标签显式标注为「历史/已退役」（保留 `repositories/presentation-master-{tasks,renditions}.js` 与 `tool-tasks.js` 历史只读下载/归档/删除护栏）；同步更新 `apps-workbench-presentations-templates.js` 导入提示上限文案至 `64 MiB`。
+- **深度缺陷修复与受影响测试全量迁移**：修复 `presentation-service.js` 漏导出 `assertPresentationEditor`（导致 `POST /apps/presentations/ai/rewrite` 500）、`presentation-quality-tasks.js` 与 `presentation-storyline.js` 中 `tenant_id` 参数类型转换（`?::bigint` + 企业多租户 fail-closed 与单租户历史 `NULL` 兼容）、`presentation-blueprint.js` 未 `await` 的 `onProgress` 回调与 11 处未使用函数 ESLint 警告；更新 `scripts/raw_sql_review.json` 基线；删除纯旧容器/部署单元与 E2E 测试（含 19 个 `presentation-master*.test.js`、`tests/ppt_deployment/`、`tests/ppt_service/` 等），将 `presentation-outline-production.test.js` 改写为 `outline/` 纯函数单测，并同步适配 `presentation-workbench.test.js`、`presentation-delivery.test.js`、`presentation-storyline.test.js`、`presentation-template-catalog.test.js`、`presentation-workbench-contract.test.js`、`presentation-creation-client.test.js`、`personal-workbench-navigation.test.js`、`test-environment.test.js` 与受影响 E2E 用例。
+
+#### 验证结果
+
+- 通过全量 **43 个** PPT 及关联测试文件（全部 39 个 `tests/*presentation*.test.js` + `personal-workbench.test.js` + `personal-workbench-navigation.test.js` + `test-environment.test.js` + `workspace-release.test.js`，共 **265 项用例 265/265 全部通过，0 失败**）、`scripts/verify_presentation_office_matrix.js`（6 主题 × 2 画幅 × 26 版式 = 312 组合原生 PPTX 导出与回读 100% 通过）、52.05 MB 真实 PPTX Worker 192MB 内存压测（587ms，零 OOM）及 30 页带纹样离线 HTML 体积预算验收（0.08 MB）。
+- 通过全量 `npm run check`（全部 25 项子门禁 100% 通过，含 `check:governance`、`check:standards`、`check:no-new-raw-sql`、`check:async_db_calls`、`check:dead-exports`、`check:env-example`、`check:config-registry`、`check_syntax.js`、`check_chat_assets.js` 等）、`npm run typecheck`（0 错误）与 `npm run lint`（0 错误、PPT 模块 0 警告）。
+- 仍需发版前人工/实机补充的外部验收项：Electron 桌面端中文字体实机渲染检查、Windows PowerPoint / WPS 手工打开视觉验收，以及真实云端/自部署模型 12–15 页端到端分档耗时基准。
+
+## [v0.10.2] - 2026-12-24
+
+### 新一代专业 PPT 改造（第三阶段）：深度策划流水线与节奏引擎
+
+完成《Pivot 新一代专业 PPT 可执行改造方案》（v4.3）第三阶段，引入五套沟通模式、整稿节奏规划器与受控并发逐页填槽流水线，支持草稿期非阻断证据徽标与单页独立重试。
+
+#### 新增能力与优化
+
+- **深度策划蓝图（`presentation-blueprint.js`）**：内置 5 套沟通模式（`briefing` 简明汇报、`pyramid` 结论先行、`narrative` 故事推进、`showcase` 发布展示、`instructional` 培训讲解），自动生成整稿核心脉络摘要、章节分段与受控并发逐页填槽执行器（默认 1 路适配自部署单卡模型，可配置 1–8 路）。
+- **节奏规划器（`presentation-rhythm-planner.js`）**：自动消除连续 3 页相同版式；6 页及以上文稿自动保障视觉锚点页；长稿每 4–5 页插入强调变化。
+- **主链路全面接线**：将 `presentation-blueprint.js` 与 `presentation-rhythm-planner.js` 接入 `presentation-ai.js`、`presentation-outline-generation.js`、`presentation-generation-coverage.js`（`generateRosterPages` 通过 `fillBlueprintSlides` 调度多批次受控并发、串行化批次持久化并透传 `AbortSignal`）与 `agent-tools-presentations.js`（`presentation.create` 支持 `communicationMode` 并自动执行节奏与证据徽标生成，`presentation.master` 正式下线）；`runtime-settings-defs.js` 的 `pptPageConcurrency` 切换至 `PIVOT_PPT_PIPELINE_CONCURRENCY` 并接入 `readBlueprintConcurrency`；前端新建弹窗新增「沟通与叙事模式」选择器。
+- **弹性重试、取消与草稿徽标**：支持单页失败指数退避重试、`AbortSignal` 即时取消传播，以及草稿期非阻断 `evidenceBadge`（`verified` / `partial` / `user_asserted`）；同步更新 `presentation-design-skill.js` 至 `3.0.0`。
+
+#### 验证结果
+
+- 通过 `tests/presentation-phase3-blueprint.test.js`（3 项：5 沟通模式与节奏 anti-streak/锚点页、并发填槽与单页重试、AbortSignal 取消）。
+
+## [v0.10.1] - 2026-12-24
+
+### 新一代专业 PPT 改造（第二阶段）：MVP 视觉跃迁与 IR 1.1 契约闭环
+
+完成《Pivot 新一代专业 PPT 可执行改造方案》（v4.3）第二阶段，构建纯 Node.js 相对网格 Smart Layout、统一设计令牌主题库、商业矢量图标库、受控背景纹样与 IR 1.1 跨模块核验闭环。
+
+#### 视觉体系与跨模块闭环
+
+- **主题与统一门面**：新建 `server/services/presentations/themes/index.js`（6 套精品主题：`executive-clean`、`institutional-report`、`learning-studio`、`consulting-slate`、`dark-tech`、`swiss-editorial`），内置 WCAG 对比度守护（正文 `>= 4.5:1`、hero `>= 4.5:1`）；保留 `presentation-templates.js` 唯一门面与历史主题兼容。
+- **图标资产与许可治理**：新建 `scripts/extract_presentation_icons.js`（显式校验源包 MIT/ISC 许可）提取 120 个商业高频矢量图标至单一文件 `server/assets/presentation-icons/icons.json`，更新 `docs/licenses/THIRD_PARTY_NOTICES.md`；新建 `presentation-icons.js`（SVG 内联矢量、PPTX/PDF 4× 高 DPI `192px` 透明 PNG `pivotTemplate_icon_*`）。
+- **受控背景纹样**：新建 `presentation-patterns.js`（6 种纹样，强制 `opacity <= 0.08`）；PPTX 导出通过 `sharp` 将底色/背景图与纹样预合成为 24-bit 不透明 RGB PNG（`.flatten().removeAlpha()`），规避 `pptxgenjs@4.0.1` 丢弃 `<a:solidFill>` 缺陷；SVG/HTML 复用轻量 `<pattern>` 定义。
+- **三端渲染与编辑器/投屏视觉闭环**：`presentation-renderer.js` 为 `renderPdf()` 补齐 `element.iconId` 高 DPI 图标渲染并用 `presentation-icons.js` 统一替代旧内联 `SVG_VECTOR_ICONS`；`presentation-design-layout.js` 接入 `smart-layouts/grid.js` 相对网格；编辑器画布（`apps-workbench-presentation-canvas.js`、`apps-workbench-presentations.js`）、远程投屏（`presentation-display.js`）与离线网页（`presentation-html.js`）同步支持 `background.pattern`、`image.scrim`、`iconId` 与 `evidenceBadge` 渲染与校验；扩展 `scripts/verify_presentation_office_matrix.js` 覆盖 6 主题 × 2 画幅 × 26 版式全量 PPTX 导出与回读。
+- **IR 1.1 与校验同步**：`presentation-schema.js` 保持 `bar` 为竖向柱状图，新增 `doughnut`、`barOrientation: 'horizontal'`、`stacked`、`image.scrim`、`element.iconId`、`background.pattern` 与 `evidenceBadge`；同步更新 `presentation-graphics.js`、`apps-workbench-presentation-data-editor.js`、`presentation-pptx-charts.js`（补齐 `<c:barDir>` / `<c:grouping>` 校验）、`presentation-pptx-inspector.js`（放行白名单 `pivotTemplate_icon_*`）、`presentation-approved-delivery.js`、`presentation-outline-layout.js`、`presentation-design-content.js`（修复 `4:3` 图解硬编码、`metrics` 扩容至 4、读取实际 `aspectRatio`）与 `agent-tools-presentations.js`。
+
+#### 验证结果
+
+- 通过 `tests/presentation-phase2-visual.test.js`（6 项：6 主题 WCAG 对比度、120 图标 PNG 栅格化、不透明深色背景预合成、全版式 16:9/4:3 无越界、IR 1.1 环形/水平堆积柱形/纹样/`iconId`/`scrim` 导出核验、30 页带纹样 HTML 体积远低于 48MB）。
+- 通过 `tests/presentation-template-catalog.test.js` 与 `tests/presentation-graphics.test.js`。
+
+## [v0.10.0] - 2026-12-24
+
+### 新一代专业 PPT 改造（第一阶段）：地基止血、全链路解耦与纯 Node 兜底
+
+根据《Pivot 新一代专业 PPT 可执行改造方案》（v4.3）完成重大架构改造第一阶段，全面解除 `outline/`、`legacy/`、`native/` 与模板目录对 `master/runtime` 容器运行时的依赖，停用全部旧版写入口，保留纯 Node.js + CAS 历史只读下载与归档删除能力，并集中修复核心数据契约、渲染导出、模板导入与协作权限问题。
+
+#### 架构解耦与旧入口停用
+
+- **统一错误契约**：新增 `server/services/presentations/presentation-errors.js`，集中提供 `presentationError` 与兼容旧参数顺序的 `pptError`，`native/` 目录全部 6 个文件与 `server/routes/apps/presentation-native.js`、`server/services/presentations/presentation-template-catalog.js` 均已脱离 `master/runtime` 与 `master/deployment`。
+- **大纲与核验链独立**：新建 `server/services/presentations/outline/`（迁出 10 个大纲与导出核验模块并新增 `value-match.js`），将模板目录与已确认大纲路由独立至 `server/routes/apps/presentation-outlines.js`；前端 `apps-workbench-presentation-outline-production.js` 切换至 `/api/apps/presentations/outlines`（过渡期保留旧别名）。
+- **历史产物纯 Node + CAS 兜底**：新建 `server/services/presentations/legacy/`（`completed-source.js`、`draft-list.js`、`library-documents.js`、`read-only-tasks.js`），`presentation-master.js` 全面脱离 `master/tasks` 并仅保留只读查询/已存快照/归档删除（全部旧写与重渲染路由返回 `410`）；解除 `presentation-master-tasks.js` 与 `presentation-native.js` 对 `presentation-engine-deployment` 表锁的依赖；`personal-workbench.js` 与 `agent-artifacts.js` 联动过滤已彻底删除（purged）的历史记录；新增前端轻量只读查看器 `client/chat/apps-workbench-presentation-legacy-viewer.js`，并同步更新文稿库、个人工作台与对话产物卡点击入口；前端下线旧 PPT-Master/原生导入入口与轮询并修复标题输入撤销栈防抖、空宽高/透明度守卫、`ResizeObserver` 防抖销毁及图示非法编辑不入撤销栈等 4 项编辑器缺陷。
+- **CAS 引用计数安全递减**：`purgeDraftLibrary` 与 `presentation-native.purge` 改为在同一事务内锁定记录、下线 `agent_artifact_renditions`（`status = 'deleted'`）并仅在 `ref_count > 0` 时安全递减 CAS 引用计数。
+- **旧写入口停用与限流**：`POST /apps/presentations/master/tasks`、`POST /apps/presentations/master/outlines/:planId/produce`、`POST /apps/presentations/native/jobs`、`POST /apps/presentations/native/documents/:id/ai/page-revision` 及历史原稿新建远程投屏统一返回 `410`；单页候选 `start` 动作改为停用并导向本地版式切换；远程演示公开读取路由拆分为 `server/routes/apps/presentation-remote.js` 并增加限流保护。
+
+#### 核心缺陷修复与安全加固
+
+- **Schema 与焦点裁剪**：修复 `normalizeNumber` 将 `null` / 空串 / 布尔值误转为 `0` 的缺陷；补齐 `image.cropX` / `image.cropY`（默认 `50`、范围 `0..100`），同步修复前端 `cropX + 50%` 偏移错位与默认值。
+- **fontkit 可变字体精确测量**：`presentation-text-metrics.js` 缓存单例字体并实测启用 `NotoSansSC-VF.ttf` 的 `getVariation({ wght: 700 })`（失败回退 `1.05` 系数）；`presentation-validation.js` 保持同步签名兼容并接入精确字宽测量，扩展常用中文字体白名单。
+- **渲染与导出修复**：`presentation-renderer.js` 修复 PDF 文本内边距 `0.75` 换算与中心点旋转，表格改用行高加权分配与 `pdf-lib` 图形裁剪路径（SVG 改用 `<clipPath>`）保留完整文本流以通过 `verifyPdfExport`；`density: 144` 与像素上限仅用于 PDF 内嵌图表/图示栅格化；PPTX `applyPptxMotion` 改为 DOM 在顶层 `<p:extLst>` 之前插入 `<p:transition>` / `<p:timing>`；`presentation-export-service.js` 在 `exportRendererVersion` 纳入 `approved` 并对 `4:3` 等比缩放字号/内边距/描边/圆角。
+- **模板与导入安全**：`presentation-template-reflow.js` 仅在 `reflow` / `recolor` / `templateChanged` 时覆盖背景并预留品牌装饰槽位、修复 `4:3` 与页码偏移；`presentation-pptx-template-import.js` 解包上限升至 `64MB`（压缩比收紧至 `60`、总 XML 上限 `16MB`、单份内存存放防双份拷贝），Worker 堆上限调整为 `192MB`，修复 `Object.hasOwn` 色板读取、`<a:noFill/>`/`<a:gradFill>`、`tx1/tx2/bg1/bg2/hlink/folHlink` 别名、`alpha val="0"` 与包内 `/` 绝对路径；`presentation-pptx-inspector.js` 新增条目数/解压体积/压缩比/单元格数 Zip Bomb 防护。
+- **协作、元数据、时钟与大文件治理**：`presentation-collab-service.js` 拒绝非法角色提权、批量授权入事务、修复多级评论树与原子 `resolve`；`presentation-service.js` 修复 `updatePresentationMetadata`（软删/乐观锁/`content_json` 同步/`is_owner`）、`tags_json` 安全 JSONB 匹配、正文分段正则 `\s*`、复制重置 `slide.review` 及回滚透传模板；`outline-jobs`/`delivery-jobs`/`quality-tasks` 统一数据库时钟判活与模板失效可取消，`quality-tasks`/`storyline` 补齐 `tenant_id`；`ai/rewrite` 补齐 `assertPresentationEditor`；上传接口先校大小再 `readFile`；`presentation-colors.js` 防护非法 hex `NaN`；`presentation-layout-variants.js` 修复 `4:3` 负宽度；前端修复 `applyTemplate` 失败回滚、`document.fonts` `FontFace` 释放、`presentation-display.js` 断线指数退避重试与 `verticalAlign`/`scrim`/`cropX/Y`。
+- **模块拆分与治理基线**：拆出 `client/chat/apps-workbench-presentation-elements.js`、`client/chat/presentation-text-icons.js` 与 `server/routes/apps/presentation-remote.js`，`client/chat/apps-workbench-presentations.js` 由 `89,331` 字节收紧至 `85,896` 字节，`server/routes/apps/presentations.js` 与 `client/chat/apps-workbench-presentations-templates.js` 均控制在 `61,440` 字节以内。
+
+#### 验证结果
+
+- 通过新增 `tests/presentation-phase1-foundation.test.js`（7 项）、`tests/presentation-collaboration.test.js`、`tests/presentation-template-catalog.test.js` 及核心 PPT 回归测试（83 项中 81 项首轮通过，2 项已修复并复测通过）。
+- 通过 `npm run check:governance`、`node scripts/check_development_standards.js --changed` 与 `node scripts/check_chat_assets.js`。
+- 剩余阶段（阶段 2 视觉与 Smart Layout、阶段 3 深度策划流水线、阶段 4 高阶扩展与全量清理）将继续推进。
+
 ## [v0.9.48] - 2026-12-24
 
 ### PPT Master 密集首页排版与单页恢复

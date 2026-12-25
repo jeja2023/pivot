@@ -3,15 +3,19 @@
 const { queryOne, execute, transaction } = require('../db/client');
 const TOOL = 'presentation.storyline';
 const json = value => typeof value === 'string' ? JSON.parse(value || '{}') : value || {};
-async function read(user, presentationId, id) {
-    const row = id ? await queryOne("SELECT * FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=? AND input_request->>'presentationId'=?", [id, user.id, TOOL, presentationId])
-        : await queryOne("SELECT * FROM tool_tasks WHERE user_id=? AND tool_name=? AND input_request->>'presentationId'=? ORDER BY created_at DESC,id DESC LIMIT 1", [user.id, TOOL, presentationId]);
+async function read(user, presentationId, id, tenantId = null, enterpriseAccess = false) {
+    const safeTenant = tenantId == null ? null : Number(tenantId);
+    const strictTenant = Boolean(enterpriseAccess);
+    const row = id ? await queryOne("SELECT * FROM tool_tasks WHERE id=? AND user_id=? AND (?::bigint IS NULL OR tenant_id=?::bigint OR (tenant_id IS NULL AND NOT ?::boolean)) AND tool_name=? AND input_request->>'presentationId'=?", [id, user.id, safeTenant, safeTenant, strictTenant, TOOL, presentationId])
+        : await queryOne("SELECT * FROM tool_tasks WHERE user_id=? AND (?::bigint IS NULL OR tenant_id=?::bigint OR (tenant_id IS NULL AND NOT ?::boolean)) AND tool_name=? AND input_request->>'presentationId'=? ORDER BY created_at DESC,id DESC LIMIT 1", [user.id, safeTenant, safeTenant, strictTenant, TOOL, presentationId]);
     return row ? { ...row, input_request: json(row.input_request), result_json: json(row.result_json) } : null;
 }
-async function create(user, input, operation) {
+async function create(user, input, operation, tenantId = null, enterpriseAccess = false) {
+    const safeTenant = tenantId == null ? null : Number(tenantId);
+    const strictTenant = Boolean(enterpriseAccess);
     return transaction(async client => {
         await client.queryOne("SELECT pg_advisory_xact_lock(hashtext(?))", ['storyline:' + user.id + ':' + input.presentationId]);
-        const existing = await client.queryOne("SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? AND status IN ('working','input_required') AND expires_at>NOW() AND input_request->>'presentationId'=? LIMIT 1", [user.id, TOOL, input.presentationId]);
+        const existing = await client.queryOne("SELECT id FROM tool_tasks WHERE user_id=? AND (?::bigint IS NULL OR tenant_id=?::bigint OR (tenant_id IS NULL AND NOT ?::boolean)) AND tool_name=? AND status IN ('working','input_required') AND expires_at>NOW() AND input_request->>'presentationId'=? LIMIT 1", [user.id, safeTenant, safeTenant, strictTenant, TOOL, input.presentationId]);
         if (existing) throw Object.assign(new Error('此文稿已有故事线方案正在生成或等待确认，请先确认或放弃。'), { status: 409, code: 'PRESENTATION_STORY_BUSY' });
         const task = await operation(client);
         // 通用任务时间精确到秒；这里用数据库时钟保留取消后立即重建的真实顺序。

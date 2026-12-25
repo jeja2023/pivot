@@ -12,6 +12,7 @@ const crypto = require('crypto');
 const { query, queryOne, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { normalizeToolContract } = require('./agent-contracts');
+const { riskName } = require('./mcp-tool-risk');
 const { normalizeJsonSchema, validateJsonSchemaDefinition } = require('./agent-dag-contracts');
 
 const MAX_TOOL_COUNT = 2_000;
@@ -88,14 +89,6 @@ function normalizedSchema(raw, field, issues, toolName) {
     return schema;
 }
 
-function riskName(value) {
-    const number = Number(value);
-    if (number >= 5) return 'critical';
-    if (number >= 4) return 'high';
-    if (number >= 2) return 'medium';
-    return 'low';
-}
-
 function normalizeCatalogTool(raw = {}, { serverId, serverName = '' } = {}) {
     const toolName = String(raw.name || '').trim();
     const issues = [];
@@ -121,6 +114,10 @@ function normalizeCatalogTool(raw = {}, { serverId, serverName = '' } = {}) {
         idempotent: raw.idempotent ?? annotations.idempotentHint,
         network: raw.network ?? annotations.openWorldHint
     });
+    // 历史快照未区分缺省与主动指定的高风险。新登记保留显式声明，避免按内置默认值处理。
+    if (toolName === 'render_diagram' && contract.risk_level >= 4 && (raw.risk_level ?? raw.riskLevel ?? raw.risk) !== undefined) {
+        annotations.explicitRisk = true;
+    }
     const capabilities = Array.isArray(raw.capabilities) ? raw.capabilities.map(item => String(item || '').trim()).filter(Boolean) : contract.capabilities;
     const examples = Array.isArray(raw.examples) ? raw.examples.slice(0, 20) : [];
     const tags = Array.isArray(raw.tags) ? raw.tags.map(tag => cleanText(tag, 80)).filter(Boolean).slice(0, 30) : [];

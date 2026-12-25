@@ -19,15 +19,27 @@ const excel = { title: '项目台账', sheets: [
     { name: '进度', rows: [['编号', '数量', '完成', '备注'], ['003', 42, false, '=1+1']] },
     { name: '验收', rows: [['项目', '状态'], ['项目名称'.repeat(50), '待核对']] }
 ] };
+const pdfDoc = { title: '项目汇报', blocks: [
+    { type: 'heading', level: 1, text: '第一部分：背景目标' },
+    { type: 'paragraph', text: '汇报内容与核对要点。' },
+    { type: 'page_break' },
+    { type: 'heading', level: 2, text: '第二部分：任务清单' },
+    { type: 'list', ordered: true, items: ['完成核心联调', '开展验收评审'] }
+] };
 
 test('对话办公文稿限定单一创作目标，排除教学、输入资料、工具和多格式任务', () => {
     assert.equal(chatOfficeIntent('请制作一份 Word 文档'), 'docx');
     assert.equal(chatOfficeIntent('请把附件做成 Excel 工作簿'), 'xlsx');
     assert.equal(chatOfficeIntent('把 Excel 文件的内容整理成 Word 报告'), 'docx');
+    assert.equal(chatOfficeIntent('请制作一份 PDF 文档'), 'pdf');
+    assert.equal(chatOfficeIntent('生成一份项目汇报 PDF 文件'), 'pdf');
+    assert.equal(chatOfficeIntent('把 Word 文件的内容整理成 PDF 报告'), 'pdf');
     assert.equal(require('../server/services/chat-mcp-context').detectExplicitMcpCapabilityIntent('生成一个 Excel 文件'), false);
+    assert.equal(require('../server/services/chat-mcp-context').detectExplicitMcpCapabilityIntent('生成一个 PDF 文件'), false);
     for (const prompt of ['教我生成 Excel 表格', 'Word 文档怎么制作', '不要制作 Word', '生成 Excel 和 PDF',
         '请制作 Excel 宏命令', '生成 Word 文档的摘要', '下载现有 Word 文件', '写代码生成 Excel', '制作一个网页导出 Excel',
-        '读取数据库后生成 Excel', '> 制作 Word', '总结\n---\n【参考文档: 文件】\n生成 Excel', '```txt\n生成 Word\n```']) {
+        '读取数据库后生成 Excel', '> 制作 Word', '总结\n---\n【参考文档: 文件】\n生成 Excel', '```txt\n生成 Word\n```',
+        '合并附件 PDF', '拆分这份 PDF', '把扫描件做成可搜索 PDF', '生成 Word 和 PDF', '生成 PPT 和 PDF', 'PDF 怎么制作', '生成 PDF 的摘要']) {
         assert.equal(chatOfficeIntent(prompt), '', prompt);
     }
 });
@@ -35,6 +47,7 @@ test('对话办公文稿限定单一创作目标，排除教学、输入资料�
 test('文稿校验拒绝未知字段、空内容、公式对象、重名表和越界行列，历史表格仍为文本', () => {
     assert.equal(parse(JSON.stringify(word), 'docx').blocks[0].level, 1);
     assert.deepEqual(parse(JSON.stringify(excel), 'xlsx'), excel);
+    assert.equal(parse(JSON.stringify(pdfDoc), 'pdf').blocks.some(block => block.type === 'page_break'), true);
     const sheet = excel.sheets[0];
     for (const sheets of [[], [sheet, sheet], [{ ...sheet, name: '表/一' }], [{ ...sheet, name: 'History' }],
         [{ ...sheet, rows: [] }], [{ ...sheet, rows: [['表头'], [1, 2]] }], [{ ...sheet, rows: [['值'], [{ formula: '1+1' }]] }],
@@ -64,8 +77,9 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
             if (!body.stream) return res.end('{}');
             const prompt = body.messages.filter(item => item.role === 'system').map(item => item.content).join('\n');
             prompts.push(prompt);
-            const data = prompt.includes('pivot-excel') ? excel : word;
-            const content = '```pivot-' + (data === word ? 'word' : 'excel') + '\n' + JSON.stringify(data) + '\n```';
+            const data = prompt.includes('pivot-excel') ? excel : prompt.includes('pivot-pdf') ? pdfDoc : word;
+            const lang = data === excel ? 'excel' : data === pdfDoc ? 'pdf' : 'word';
+            const content = '```pivot-' + lang + '\n' + JSON.stringify(data) + '\n```';
             res.writeHead(200, { 'Content-Type': 'text/event-stream' });
             res.end('data: ' + JSON.stringify({ choices: [{ delta: { content } }] }) + '\n\ndata: [DONE]\n\n');
         });
@@ -76,13 +90,13 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
     t.after(() => fixture.cleanup());
     const server = await startChatRouteServer({ fixture });
     t.after(() => server.close());
-    for (const [content, language] of [['制作一份项目工作安排 Word 文档', 'pivot-word'], ['制作一份项目台账 Excel 工作簿', 'pivot-excel']]) {
+    for (const [content, language] of [['制作一份项目工作安排 Word 文档', 'pivot-word'], ['制作一份项目台账 Excel 工作簿', 'pivot-excel'], ['制作一份项目汇报 PDF 文档', 'pivot-pdf']]) {
         const reply = await postChat(server.port, { sessionId, modelId, content, ragEnabled: false });
         assert.ok(prompts.at(-1)?.includes(language), language + ' 未生成对应提示');
         assert.ok(reply.streamedContent.includes(language));
     }
     const replies = readSessionMessages(fixture).filter(m => m.role === 'assistant');
-    assert.equal(replies.length, 2);
+    assert.equal(replies.length, 3);
     const app = express();
     app.use(express.json({ limit: '2mb' }));
     app.use('/api', createAgentDeliveryRouter({ authMiddleware(req, res, next) {
@@ -92,6 +106,7 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
     } }));
     app.use('/common', express.static('client/common'));
     app.use('/chat', express.static('client/chat'));
+    require('../server/routes/document-preview-assets').registerDocumentPreviewAssets(app);
     const scripts = ['common/vendor/marked.min', 'common/vendor/purify.min', 'chat/pivot-core', 'chat/safe-html', 'common/code-formats',
         'common/sandbox-office', 'common/sandbox-documents', 'common/chat-office', 'chat/presentation-viewer', 'chat/office-viewer', 'chat/render-office',
         'chat/render-markdown-emphasis', 'chat/render', 'chat/render-charts', 'chat/render-messages', 'chat/engine-streaming', 'chat/code-delivery', 'chat/chat-task-actions'];
@@ -141,17 +156,19 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
         }
     }, { sessionId, user, replies });
     const button = name => page.getByRole('button', { name, exact: true });
-    assert.equal(await page.locator('.chat-office').count(), 2, errors.join(' '));
+    assert.equal(await page.locator('.chat-office').count(), 3, errors.join(' '));
+    assert.equal(await page.locator('.chat-office-paper.is-pdf').count(), 2);
+    await page.getByText('第 2 / 2 页', { exact: true }).waitFor();
     assert.equal(await page.locator('.chat-office-paper img').count(), 0);
-    assert.match(await page.locator('.chat-office-paper').innerText(), /核对 <img src=x> & 文本/);
-    assert.equal(await page.locator('.chat-office-paper ol li').count(), 2);
+    assert.match(await page.locator('.chat-office-paper').first().innerText(), /核对 <img src=x> & 文本/);
+    assert.equal(await page.locator('.chat-office-paper').first().locator('ol li').count(), 2);
     await page.getByRole('tab', { name: '进度' }).press('ArrowRight');
     await page.evaluate(content => {
         const body = document.querySelectorAll('.message-content')[1];
         window.Pivot.moduleApi('chat.streaming').applyAssistantMessageHtml(body, window.Pivot.legacy.renderMarkdown(content), { preserveThought: false });
     }, replies[1].content);
     await page.getByText('待核对', { exact: true }).waitFor();
-    await button('查看源码').last().click();
+    await button('查看源码').nth(1).click();
     assert.equal(await page.locator('.chat-office-source:visible').textContent(), JSON.stringify(excel));
     await button('返回预览').click();
     await button('全屏').last().click();
@@ -169,15 +186,32 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
     assert.equal(requests.length, 0);
     await page.evaluate(() => { window.Pivot.legacy.showConfirm = async () => true; });
     let xlsx;
-    for (const format of ['docx', 'xlsx']) {
-        const response = page.waitForResponse(r => r.url() === endpoint);
+    for (const format of ['docx', 'xlsx', 'pdf']) {
+        const response = format === 'pdf' ? null : page.waitForResponse(r => r.url() === endpoint);
+        if (format === 'pdf') {
+            const pdfRes = page.waitForResponse(r => r.url() === endpoint);
+            await button('预览成品 PDF').click();
+            const createdPdf = await pdfRes;
+            assert.equal(createdPdf.status(), 201);
+            await page.locator('.chat-office-pdf-canvas-wrap canvas').waitFor({ timeout: 15000 }).catch(async err => {
+                const notice = await page.locator('.chat-office .chat-ppt-notice').last().textContent().catch(() => '');
+                throw new Error(err.message + ' ｜ 提示=' + notice + ' ｜ 错误=' + errors.join('; '));
+            });
+            await page.getByText(/已加载真实 PDF 分页成品（共 2 页）/).waitFor();
+            await button('返回版式预览').click();
+            await page.locator('.chat-office-paper.is-pdf').first().waitFor();
+        }
         const download = page.waitForEvent('download');
         await button('下载 ' + format.toUpperCase()).click();
+        const file = await download;
+        const bytes = await fs.readFile(await file.path());
+        if (format === 'pdf') {
+            assert.equal(bytes.subarray(0, 5).toString(), '%PDF-');
+            continue;
+        }
         const result = await response;
         const payload = await result.json();
         assert.equal(result.status(), 201, JSON.stringify(payload));
-        const file = await download;
-        const bytes = await fs.readFile(await file.path());
         if (format === 'docx') {
             const zip = await require('jszip').loadAsync(bytes);
             const xml = await zip.file('word/document.xml').async('string');

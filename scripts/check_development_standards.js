@@ -389,7 +389,8 @@ function checkFrontendAddedLine(file, item) {
         'client/chat/presentation-geometry.js',
         'client/chat/presentation-colors.js',
         'client/chat/apps-workbench-presentation-native-properties.js',
-        'client/chat/apps-workbench-presentation-canvas.js'
+        'client/chat/apps-workbench-presentation-canvas.js',
+        'client/presentation-display.js'
     ].includes(file);
     if (/(^|[^\w-])#[0-9a-fA-F]{3,8}\b|rgba?\(/.test(text) && !text.includes('var(')
         && !isGlobalThemeColorToken(file, text) && !isMindmapPalette && !isPresentationDocumentRenderer) {

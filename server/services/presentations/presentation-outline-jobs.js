@@ -91,20 +91,22 @@ function createOutlineJobs({ resolveTemplate, resolveModel, callModel }) {
     }
 
     function schedule(user, tenantId, row) {
-        if (row.status === 'working' && Date.parse(row.expires_at) > Date.now()
-            && Number(row.lease_until) <= Date.now() / 1000) {
+        const nowEpoch = row.db_now_epoch !== undefined ? Number(row.db_now_epoch) : Date.now() / 1000;
+        if (row.status === 'working' && Date.parse(row.expires_at) > nowEpoch * 1000
+            && Number(row.lease_until) <= nowEpoch) {
             setImmediate(() => run(user, tenantId, row.id).catch(error =>
                 logger.error({ taskId: row.id, code: error.code }, 'PPT 大纲后台任务执行失败')));
         }
     }
 
-    async function describe(user, tenantId, row) {
+    async function describe(user, tenantId, row, { skipTemplateCheck = false } = {}) {
         if (!row) return null;
-        const expired = Date.parse(row.expires_at) <= Date.now();
+        const nowMs = row.db_now_epoch !== undefined ? Number(row.db_now_epoch) * 1000 : Date.now();
+        const expired = Date.parse(row.expires_at) <= nowMs;
         const error = expired ? { code: 'PRESENTATION_OUTLINE_JOB_EXPIRED', message: '大纲任务已过期，请重新生成。' }
             : row.error_code ? { code: row.error_code, message: row.error_message } : undefined;
-        if (row.request) await resolveTemplate(user, row.request);
-        schedule(user, tenantId, row);
+        if (row.request && !skipTemplateCheck) await resolveTemplate(user, row.request);
+        if (!skipTemplateCheck) schedule(user, tenantId, row);
         return {
             id: row.id, topic: row.topic, guided: row.guided, status: expired ? 'expired' : row.status,
             pollAfterMs: row.poll_after_ms, progress: row.progress, error,
@@ -138,7 +140,7 @@ function createOutlineJobs({ resolveTemplate, resolveModel, callModel }) {
         const { tenantId } = await assertTenantContext(user);
         if (!await repository.read(user, tenantId, id)) return null;
         await tasks.requestCancel(id, user, { outlineTenantId: tenantId });
-        return describe(user, tenantId, await repository.read(user, tenantId, id));
+        return describe(user, tenantId, await repository.read(user, tenantId, id), { skipTemplateCheck: true });
     }
 
     return { start, get, cancel };

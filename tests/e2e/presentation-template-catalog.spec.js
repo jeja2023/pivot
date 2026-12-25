@@ -46,18 +46,16 @@ test('模板库可预览实际版式和制作风格，返回保留搜索，窄�
     await expect(search).toHaveValue('培训讲解');
 
     await page.setViewportSize({ width: 390, height: 844 });
-    await search.fill('事件复盘');
-    await dialog.getByRole('button', { name: '预览 事件复盘' }).click();
-    await expect(dialog.getByText('风格示例 · 实际配色与排版由制作内容决定。')).toBeVisible();
+    await search.fill('咨询石板');
+    await dialog.getByRole('button', { name: '预览 咨询石板' }).click();
+    await expect(dialog.getByRole('combobox', { name: '预览版式' })).toBeVisible();
     await expect(slide).toBeVisible();
     expect(await slide.evaluate(el => el.getBoundingClientRect().right)).toBeLessThanOrEqual(390);
-    await expect(dialog.getByRole('button', { name: '使用此制作模板' })).toBeVisible();
+    await expect(dialog.getByRole('button', { name: '按此模板创建' })).toBeVisible();
     await page.screenshot({ path: path.join(evidence, 'template-preview-mobile.png') });
-    await dialog.getByRole('button', { name: '预览替代模板', exact: true }).click();
-    await expect(dialog.getByRole('combobox', { name: '预览版式' })).toBeVisible();
     await dialog.getByRole('button', { name: '返回列表' }).click();
-    await expect(search).toHaveValue('事件复盘');
-    await expect(dialog.getByRole('button', { name: '预览 事件复盘' })).toBeFocused();
+    await expect(search).toHaveValue('咨询石板');
+    await expect(dialog.getByRole('button', { name: '预览 咨询石板' })).toBeFocused();
 });
 
 test('统一模板入口保留历史版本，深色封面在画布、缩略图与导出中清晰且主题切换恢复背景', async ({ page }, testInfo) => {
@@ -66,9 +64,9 @@ test('统一模板入口保留历史版本，深色封面在画布、缩略图�
     const csrf = async () => ({ 'x-csrf-token': (await page.context().cookies()).find(cookie => cookie.name === 'pivot_csrf_token')?.value });
     const choices = (await (await page.request.get('/api/apps/presentations/templates')).json()).templates;
     const { templates: catalog } = await (await page.request.get('/api/apps/presentations/template-catalog')).json();
-    expect(catalog.filter(item => item.recommended)).toHaveLength(3);
+    expect(catalog.filter(item => item.recommended)).toHaveLength(10);
     expect(catalog.filter(item => item.legacyTheme)).toHaveLength(2);
-    expect(catalog.filter(item => item.ownerType === 'engine').length).toBeGreaterThan(0);
+    expect(catalog.filter(item => item.ownerType === 'engine')).toHaveLength(0);
     await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
     await expect(page.getByRole('button', { name: '智能制作 PPT', exact: true })).toBeVisible();
@@ -133,33 +131,4 @@ test('统一模板入口保留历史版本，深色封面在画布、缩略图�
     await page.locator('#presentation-stage').screenshot({ path: path.join(evidence, 'restored-cover.png') });
     const image = await sharp(path.join(evidence, 'restored-cover.png')).stats(); expect(image.channels[0].mean).toBeLessThan(180);
     expect(errors).toEqual([]);
-});
-
-test('AI自由设计与上游模板从统一入口进入完整制作，所选模板不会丢失', async ({ page }) => {
-    const endpoint = process.env.PIVOT_E2E_PPT_MASTER_SERVICE_URL;
-    test.skip(!endpoint && process.env.PIVOT_PPT_MASTER_ENABLED !== 'true', '需要独立制作服务或已登记完整制作镜像');
-    const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' } }); expect(login.ok()).toBeTruthy();
-    if (endpoint) {
-        expect(process.env.PIVOT_E2E_ISOLATED).toBe('true');
-        const csrf = (await page.context().cookies()).find(cookie => cookie.name === 'pivot_csrf_token').value;
-        const { config } = await (await page.request.get('/api/settings/ppt-master')).json();
-        const setup = await page.request.put('/api/settings/ppt-master', { headers: { 'x-csrf-token': csrf }, data: {
-            revision: config.revision, endpoint, token: process.env.PIVOT_E2E_PPT_MASTER_SERVICE_TOKEN, enabled: true
-        } });
-        expect(setup.ok(), await setup.text()).toBeTruthy();
-    }
-    await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
-    await expect(page.locator('#app')).toBeVisible();
-    await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
-    await page.locator('#presentation-more-create-dropdown summary').click();
-    await page.locator('#presentation-create-master-mode-btn').click();
-    await expect(page.locator('#presentation-master-operation')).toHaveValue('generate'); await expect(page.locator('#presentation-master-template-note')).toContainText('未指定固定模板');
-    await page.getByRole('dialog', { name: '完整演示制作' }).getByRole('button', { name: '关闭', exact: true }).click();
-    await page.getByRole('button', { name: '模板库', exact: true }).click();
-    await page.locator('#presentation-catalog-tabs [data-catalog-group="engine"]').click();
-    const row = page.locator('#presentation-catalog-body tr').filter({ hasText: '咨询决策' });
-    await row.getByRole('button', { name: '使用此制作模板', exact: true }).click();
-    await expect(page.locator('#presentation-master-template-note')).toContainText('咨询决策');
-    await expect(page.locator('#presentation-master-operation')).toBeDisabled(); await expect(page.locator('#presentation-master-profile')).toBeDisabled();
-    await expect(page.locator('#presentation-master-profile')).toHaveValue('default');
 });

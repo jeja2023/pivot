@@ -1,7 +1,7 @@
 (function () {
     'use strict';
 
-    const types = { bar: '柱形图', line: '折线图', area: '面积图', pie: '饼图' };
+    const types = { bar: '柱形图', line: '折线图', area: '面积图', pie: '饼图', doughnut: '环形图', radar: '雷达图' };
     const element = (tag, className, text) => {
         const node = document.createElement(tag);
         if (className) node.className = className;
@@ -41,12 +41,15 @@
         };
         if (!chart) return result;
         if (typeof candidate.chartType !== 'string' || !Object.hasOwn(types, candidate.chartType)) throw new Error('请选择可用的图表类型。');
-        if (candidate.chartType === 'pie' && (columns.length !== 2 || result.rows.some(row => row[1] < 0) || !result.rows.some(row => row[1] > 0))) {
-            throw new Error('饼图需要一个非负序列，且至少有一个正数。多系列或负值可使用柱形图。');
+        if (['pie', 'doughnut'].includes(candidate.chartType) && (columns.length !== 2 || result.rows.some(row => row[1] < 0) || !result.rows.some(row => row[1] > 0))) {
+            throw new Error('饼图或环形图需要一个非负序列，且至少有一个正数。多系列或负值可使用柱形图。');
         }
         const options = candidate.options ?? {};
-        if (typeof options !== 'object' || Array.isArray(options) || ['showLabels', 'showLegend'].some(key =>
-            options[key] !== undefined && typeof options[key] !== 'boolean')) throw new Error('图表选项无效，图例和数据标签请使用 true 或 false。');
+        if (typeof options !== 'object' || Array.isArray(options) || ['showLabels', 'showLegend', 'stacked'].some(key =>
+            options[key] !== undefined && typeof options[key] !== 'boolean')) throw new Error('图表选项无效，图例、数据标签和堆叠开关请填写布尔值。');
+        if (options.barOrientation !== undefined && !['vertical', 'horizontal'].includes(String(options.barOrientation))) {
+            throw new Error('柱形方向仅支持纵向或横向。');
+        }
         if (options.colors !== undefined && (!Array.isArray(options.colors) || options.colors.length > 12)
             || [...(options.colors || []), options.background, options.textColor, options.gridColor].some(color => color !== undefined && (typeof color !== 'string' || !/^#[a-f0-9]{6}$/iu.test(color)))
             || options.labelFontSize !== undefined && !(Number.isFinite(options.labelFontSize) && options.labelFontSize >= 10 && options.labelFontSize <= 32)) {
@@ -106,14 +109,32 @@
         const tools = element('div', 'presentation-data-tools');
         const form = element('div', 'presentation-data-visual');
         if (chart) {
+            draft.options = { ...(draft.options || {}) };
             const kind = element('select', 'form-input');
             kind.setAttribute('aria-label', '图表类型');
             for (const [value, label] of Object.entries(types)) kind.appendChild(new Option(label, value));
             kind.value = draft.chartType;
-            kind.addEventListener('change', () => { draft.chartType = kind.value; });
+            const orientation = element('select', 'form-input');
+            orientation.setAttribute('aria-label', '柱形方向');
+            orientation.append(new Option('纵向柱形', 'vertical'), new Option('横向条形', 'horizontal'));
+            orientation.value = draft.options.barOrientation === 'horizontal' ? 'horizontal' : 'vertical';
+            orientation.addEventListener('change', () => { draft.options.barOrientation = orientation.value; });
+            const stackedWrap = element('label', 'presentation-checkbox-pill');
+            const stackedBox = element('input');
+            stackedBox.type = 'checkbox';
+            stackedBox.checked = Boolean(draft.options.stacked);
+            stackedBox.setAttribute('aria-label', '堆叠展示');
+            stackedBox.addEventListener('change', () => { draft.options.stacked = stackedBox.checked; });
+            stackedWrap.append(stackedBox, element('span', '', '堆叠'));
+            const syncChartControls = () => {
+                orientation.hidden = draft.chartType !== 'bar';
+                stackedWrap.hidden = !['bar', 'area', 'line'].includes(draft.chartType);
+            };
+            kind.addEventListener('change', () => { draft.chartType = kind.value; syncChartControls(); });
+            syncChartControls();
             const name = field('图表标题', draft.title, value => { draft.title = value; });
             name.placeholder = '图表标题';
-            form.append(name, kind);
+            form.append(name, kind, orientation, stackedWrap);
         }
         function renderGrid() {
             const table = element('table', 'data-table compact-table');

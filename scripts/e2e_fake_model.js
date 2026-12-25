@@ -3,7 +3,6 @@ const http = require('http');
 
 const port = Number.parseInt(process.env.E2E_FAKE_MODEL_PORT || '0', 10);
 const logPath = String(process.env.E2E_FAKE_MODEL_LOG || '').trim();
-const recoveryModel = require('./test_support/ppt_recovery_model');
 function log(message) {
     if (logPath) fs.appendFileSync(logPath, `${new Date().toISOString()} ${message}\n`);
 }
@@ -65,19 +64,10 @@ const server = http.createServer((req, res) => {
             let content = '真实 E2E 回答';
             if (videoFixture) content = 'BLUE, RED';
             if (payload.model === 'policy-review-e2e') content = JSON.stringify(require('./test_support/policy_review_model').response(payload.messages || []));
-            if (payload.model === 'ppt-master-e2e') content = JSON.stringify(require('./test_support/ppt_master_model').pptMasterModelTurn(payload.messages || []));
-            if (['ppt-master-recovery-e2e', 'ppt-master-recovery-finish-e2e'].includes(payload.model)) {
-                content = JSON.stringify(recoveryModel.master(payload.messages || [], payload.model.endsWith('-finish-e2e')));
-            }
-            if (payload.model === 'ppt-master-citations-e2e') content = JSON.stringify(recoveryModel.master(payload.messages || [], false, true));
-            if (payload.model?.startsWith('ppt-master-automatic-e2e-')) content = JSON.stringify(recoveryModel.master(payload.messages || [], false, false, true));
             if (typeof payload.messages?.[0]?.content === 'string' && payload.messages[0].content.startsWith('按用户要求改写当前页现有文本对象')) {
                 const { objects } = JSON.parse(payload.messages[1].content);
                 const { objectId, runs: [run] } = objects[0];
                 content = JSON.stringify({ edits: [{ objectId, paragraph: run.paragraph, run: run.run, text: '复核后的页面标题' }] });
-            }
-            if (payload.model === 'ppt-standard-recovery-fail-e2e' || payload.model === 'ppt-standard-recovery-finish-e2e') {
-                content = JSON.stringify(recoveryModel.standard(payload.messages || [], payload.model.endsWith('-fail-e2e')));
             }
             if (outlineTextFixture || payload.model === 'ppt-storyline-e2e-slow') content = JSON.stringify(require('./test_support/ppt_storyline_model').turn(payload.messages || [], { outlineTextFixture }));
             if (payload.model === 'ppt-e2e-vision-slow') content = JSON.stringify({ issues: [] });

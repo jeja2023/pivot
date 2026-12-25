@@ -239,18 +239,6 @@
       "verification": "agent-memory-evidence-postgres真实PostgreSQL回归通过：自报metadata、candidate和其他用户均无注入凭据；内容更正、停用和遗忘后旧快照均失效。agent-memory-evidence回归覆盖核验期间撤销及记忆不代替业务执行证据。"
     },
     {
-      "file": "server/repositories/presentation-master-settings.js",
-      "count": 2,
-      "rationale": "PPT全站服务配置仅由系统admin路由写入，完整配置先按独立用途加密。仓储只接收固定设置键、预期旧密文、新密文及鉴权操作者；在与PPT任务接纳相同的事务锁下读取并比较旧值、核对活动任务，再参数化登记新值和审计操作者，避免多实例覆盖或中途切断任务。",
-      "verification": "presentation-master-settings-postgres验证并发保存仅一方成功、未提交任务与切换串行、活动任务拒绝、密文及操作者持久化、保存后实际连接立即切换和停用生效。"
-    },
-    {
-      "file": "server/repositories/presentation-engine-deployment.js",
-      "count": 2,
-      "rationale": "PPT引擎更新复用PostgreSQL事务锁；更新接纳与完整制作/原稿任务接纳使用同一个固定advisory键。活动任务只按固定工具名、非终态及期限计数；查询不返回任何任务内容或用户资料。无外部SQL拼接。",
-      "verification": "presentation-engine-deployment-postgres验证未提交任务与维护检查串行、活动任务拒绝、维护期间双任务入口拒绝及更新标识隔离；实际隔离容器更新/回退验证服务保留。"
-    },
-    {
       "file": "server/services/app-availability.js",
       "count": 1,
       "rationale": "应用可见性按固定八个应用的设置键做参数化只读查询，仅返回键和值；复用 app_settings 保存和审计操作者，不缓存授权结果，不拼接用户输入，旧安装没有记录时维持原入口。",
@@ -258,10 +246,10 @@
     },
     {
       "file": "server/services/agent-artifacts.js",
-      "count": 29,
-      "rationale": "统一产物版本在所有者及未删除条件的行锁内分配递增版本，兼容旧当前快照并同步当前指针；版本元数据与内容参数化写入，保留业务来源保护和预期版本冲突检查。",
-      "verification": "batch-3：真实 PostgreSQL 初始版本、并发冲突、旧记录补齐、回滚及 PPT 来源撤回回归 14 项通过；迁移及完整测试另行验证。",
-      "reviewedAt": "2026-11-10"
+      "count": 30,
+      "rationale": "统一产物版本在所有者及未删除条件的行锁内分配递增版本，兼容旧当前快照并同步当前指针；版本元数据与内容参数化写入，保留业务来源保护和预期版本冲突检查；列表查询同步过滤已彻底删除的历史 ppt_master 任务记录。",
+      "verification": "batch-3 与全量 PPT/个人工作台隔离 PostgreSQL 回归验证通过。",
+      "reviewedAt": "2026-12-25"
     },
     {
       "file": "server/repositories/presentation-storyline.js",
@@ -277,9 +265,9 @@
     },
     {
       "file": "server/repositories/presentation-master-tasks.js",
-      "count": 24,
-      "rationale": "制作查询、执行租约及归档彻底删除均额外校验租户与所有者。彻底删除仅对已归档且未删除的任务标记 library.deleted，保留底层任务审计台账；在线执行使用轻量租约查询，授权材料、制作产物和清理状态复核继续生效。",
-      "verification": "tests/presentation-master-postgres.test.js 覆盖任务租约与交付权限。tests/e2e/presentation-outline-production.spec.js 检查文稿库打开及资料更新。"
+      "count": 19,
+      "rationale": "历史只读查询与归档彻底删除均额外校验租户与所有者；彻底删除在同一事务内锁定目标行、标记 library.deleted、下线关联 renditions 并仅在 ref_count > 0 时安全递减 CAS 引用计数，全部参数绑定且已剥离旧部署锁。",
+      "verification": "tests/presentation-phase1-foundation.test.js 与全量 PPT 隔离 PostgreSQL 回归验证通过。"
     },
     {
       "file": "server/repositories/presentation-outline-plans.js",
@@ -323,6 +311,13 @@
       "rationale": "在会话仓储边界内新增参数化查询：消息来源元数据单会话与批量 ANY($1) 只读查询（消除侧边栏 N+1）、搜索定位 aroundMessageId 补拉及更早页判断、分叉会话克隆附件权限与新令牌（?::jsonb）、按归属更新单条助手消息统计、编辑重发事务级软删截断（从 routes/sessions.js 下沉 2 条并扩展 cascadeAfter），均绑定 userId/sessionId 参数且不在路由层新增 SQL。",
       "verification": "新增定点重答来源和有限列上下文查询，继续按用户、会话、删除状态和消息截点过滤。tests/chat-pipeline-optimization.test.js 与 chat-deep-hardening 验证重答与附件隔离；tests/chat-reply-versions-http.test.js 覆盖超过四百条记录的历史定位。",
       "reviewedAt": "2026-12-09"
+    },
+    {
+      "file": "server/repositories/chat-tool-approvals.js",
+      "count": 4,
+      "rationale": "沿用普通对话的请求租约，限定活跃账号、未删除会话和原提问。审批键及有效期只在当前回合内生效，决定仅能从待确认状态原子更新一次。查询均使用参数绑定，不写入工具原始参数。",
+      "verification": "tests/chat-mcp-planner.test.js 验证跨会话、错误审批键、重复提交、拒绝、过期和工具连接变更。",
+      "reviewedAt": "2026-12-25"
     },
     {
       "file": "server/repositories/chat-context-compaction.js",
@@ -1115,9 +1110,9 @@
     },
     {
       "file": "server/repositories/presentation-native.js",
-      "count": 31,
-      "rationale": "原稿读取限制租户与所有者或协作者，写入校验编辑权限与执行租约。复制时锁定所有者的原稿，关联首次导入任务和当前版本。归档在事务内停止投屏并清理在线记录，恢复与彻底删除均仅允许同租户所有者操作已归档原稿。",
-      "verification": "tests/presentation-native-postgres.test.js、tests/presentation-native-page-revision.test.js、tests/e2e/presentation-outline-production.spec.js 覆盖任务、角色、复制版本和归档恢复。"
+      "count": 36,
+      "rationale": "原稿读取限制租户与所有者或协作者，写入校验编辑权限与执行租约。复制时锁定所有者的原稿，关联首次导入任务和当前版本。归档在事务内停止投屏并清理在线记录，彻底删除在同一事务内下线 renditions 并按 ref_count > 0 安全递减 CAS 引用计数。",
+      "verification": "tests/presentation-native-postgres.test.js、tests/presentation-native-page-revision.test.js、tests/presentation-native.test.js 全量通过。"
     },
     {
       "file": "server/services/presentations/native/collab-remote.js",
@@ -1262,12 +1257,6 @@
       "count": 10,
       "rationale": "归档、恢复和彻底删除都在事务中按租户、所有者和文稿标识筛选。恢复锁定已归档文稿，只还原时间匹配的独立个人产物；彻底删除仅允许删除已归档文稿并级联清理子表及无引用个人产物。",
       "verification": "tests/presentation-hardening.test.js、tests/e2e/presentation-usability.spec.js 覆盖归档、筛选和恢复。"
-    },
-    {
-      "file": "server/repositories/presentation-master-workspace-cleanup.js",
-      "count": 3,
-      "rationale": "在过期且未占用的制作任务行锁内清理，仅按持久任务账号及标识定位本地目录。",
-      "verification": "tests/presentation-hardening.test.js 与 PPT 隔离 PostgreSQL 专项回归。"
     },
     {
       "file": "server/services/presentations/presentation-asset-service.js",

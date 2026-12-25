@@ -1,6 +1,6 @@
 'use strict';
 
-const { error } = require('../master/runtime');
+const { pptError: error } = require('../presentation-errors');
 const { parseAiJsonObject } = require('../presentation-ai');
 const documents = require('./documents');
 

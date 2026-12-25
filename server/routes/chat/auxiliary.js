@@ -15,6 +15,19 @@ function registerChatAuxiliaryRoutes(router, {
 }) {
     require('./voice-recognition').registerVoiceRecognitionRoutes(router, { authMiddleware });
 
+    router.post('/chat/turns/:requestId/tool-approval', authMiddleware, asyncHandler(async (req, res) => {
+        const { sessionId, key, approve } = req.body || {};
+        if (typeof sessionId !== 'string' || !sessionId || sessionId.length > 128 || typeof approve !== 'boolean'
+            || typeof key !== 'string' || !/^cta_[a-f0-9-]{36}$/.test(key) || !/^[A-Za-z0-9_-]{8,128}$/.test(req.params.requestId)) {
+            return res.status(400).json({ error: '审批参数无效，请核对当前对话。' });
+        }
+        const row = await require('../../repositories/chat-tool-approvals').decide(req.user.id, sessionId, req.params.requestId, key, approve);
+        if (!row) return res.status(409).json({ error: '该审批已处理或已失效，请查看当前回复。' });
+        logAction(req, approve ? '允许本次工具调用' : '拒绝本次工具调用', `对话回合 ${row.id}，审批 ${key}`,
+            { objectType: 'sessions', objectId: sessionId });
+        res.json({ success: true });
+    }));
+
     router.get('/chat/turns', authMiddleware, asyncHandler(async (req, res) => {
         const sessionId = typeof req.query.sessionId === 'string' ? req.query.sessionId : '';
         if (!sessionId || sessionId.length > 128) return res.status(400).json({ error: '会话标识无效。' });

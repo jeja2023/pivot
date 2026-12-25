@@ -11,18 +11,28 @@
         thumbnail.style.background = master.background?.fill || definition.theme?.colors?.background || '';
         const addItem = (item, className) => {
             const node = document.createElement('i'); node.className = className;
-            node.style.left = `${Math.max(0, Math.min(100, Number(item.x || 0) / (template.aspectRatio === '4:3' ? 9.6 : 12.8)))}%`;
+            const wScale = template.aspectRatio === '4:3' ? 9.6 : 12.8;
+            node.style.left = `${Math.max(0, Math.min(100, Number(item.x || 0) / wScale))}%`;
             node.style.top = `${Math.max(0, Math.min(100, Number(item.y || 0) / 7.2))}%`;
-            node.style.width = `${Math.max(1, Math.min(100, Number(item.width || 100) / (template.aspectRatio === '4:3' ? 9.6 : 12.8)))}%`;
+            node.style.width = `${Math.max(1, Math.min(100, Number(item.width || 100) / wScale))}%`;
             node.style.height = `${Math.max(1, Math.min(100, Number(item.height || 60) / 7.2))}%`;
-            if (item.type === 'shape') node.style.background = item.style?.fill || definition.theme?.colors?.secondary || '';
+            if (item.style?.opacity !== undefined) node.style.opacity = String(item.style.opacity);
+            if (item.type === 'shape') {
+                node.style.background = item.style?.fill || definition.theme?.colors?.secondary || '';
+                if (item.shapeType === 'ellipse') node.style.borderRadius = '50%';
+                else if (Number(item.style?.radius) > 0) node.style.borderRadius = `${Math.max(1, Math.round(Number(item.style.radius) / 6))}px`;
+                if (Number(item.style?.strokeWidth) > 0 && item.style?.stroke) {
+                    node.style.boxSizing = 'border-box';
+                    node.style.border = `1px solid ${item.style.stroke}`;
+                }
+            }
             if (item.type === 'text') node.style.background = item.style?.color || definition.theme?.colors?.text || '';
             thumbnail.appendChild(node);
         };
         const decorations = [...(master.decorations || []), ...(layout.decorations || [])];
         const placeholders = layout.placeholders || [];
         if (decorations.length || placeholders.length) {
-            decorations.slice(0, 12).forEach(item => addItem(item, 'presentation-template-thumbnail-decoration'));
+            decorations.slice(0, 16).forEach(item => addItem(item, 'presentation-template-thumbnail-decoration'));
             placeholders.slice(0, 12).forEach(item => addItem(item, 'presentation-template-thumbnail-slot'));
         } else {
             const colors = definition.theme?.colors || template.theme?.colors || {};
@@ -85,7 +95,13 @@
         if (!isStyle && layouts.length) {
             select = node('select', 'form-input presentation-catalog-preview-layout');
             select.setAttribute('aria-label', '预览版式');
-            for (const layout of layouts) select.appendChild(new Option(layout.name || layout.id, layout.id));
+            const templatesMod = window.Pivot?.moduleApi?.('apps.presentations.templates');
+            for (const layout of layouts) {
+                const displayName = templatesMod?.localizeLayoutDisplayName
+                    ? templatesMod.localizeLayoutDisplayName(layout.name, layout.legacyLayoutId || layout.id)
+                    : (layout.name || layout.id);
+                select.appendChild(new Option(displayName, layout.id));
+            }
             select.value = (layouts.find(item => item.legacyLayoutId === 'cover' || /封面|cover/i.test(item.name)) || layouts[0]).id;
             select.addEventListener('change', load);
             controls.appendChild(select);

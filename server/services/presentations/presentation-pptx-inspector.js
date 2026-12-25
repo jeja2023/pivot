@@ -5,7 +5,9 @@ const { diagramScene } = require('../../../client/chat/presentation-graphics');
 const { NS, parse: parsePptxXml, all, children, text, compact, relationships, objectRecords } = require('./presentation-pptx-xml');
 const { inspectNativeChart } = require('./presentation-pptx-charts');
 
+const { hasIcon } = require('./presentation-icons');
 const objectName = element => `pivotAnim_${element.id}`;
+const isTemplateIconName = name => typeof name === 'string' && name.startsWith('pivotTemplate_icon_');
 function equalText(node, value) { return compact(text(node)) === compact(value); }
 
 function inspectDiagram(document, byName, element, add) {
@@ -23,10 +25,41 @@ function inspectDiagram(document, byName, element, add) {
     }
 }
 
+const MAX_ZIP_ENTRIES = 2000;
+const MAX_ZIP_UNCOMPRESSED_BYTES = 128 * 1024 * 1024;
+const MAX_ZIP_RATIO = 80;
+const MAX_TABLE_CELLS_INSPECT = 5000;
+
+function assertSafeZip(zip, compressedBytes) {
+    const entries = Object.values(zip.files || {}).filter(item => !item.dir);
+    if (entries.length > MAX_ZIP_ENTRIES) {
+        throw new Error('PPTX 压缩包条目数超出安全上限。');
+    }
+    let totalUncompressed = 0;
+    for (const entry of entries) {
+        const size = Number(entry?._data?.uncompressedSize || 0);
+        if (size < 0 || !Number.isFinite(size)) continue;
+        totalUncompressed += size;
+        if (totalUncompressed > MAX_ZIP_UNCOMPRESSED_BYTES) {
+            throw new Error('PPTX 压缩包解压体积超出安全上限。');
+        }
+    }
+    if (compressedBytes > 0 && totalUncompressed > 1024 * 1024 && (totalUncompressed / compressedBytes) > MAX_ZIP_RATIO) {
+        throw new Error('PPTX 压缩比过高，疑似异常压缩包。');
+    }
+}
+
 function inspectTable(record, element, add) {
     const table = record && all(record.node, NS.a, 'tbl')[0];
     if (!table) { add('EXPORT_NATIVE_TABLE_MISSING', element, 'PPTX 缺少对应原生表格。'); return; }
-    const actual = children(table, NS.a, 'tr').map(row => children(row, NS.a, 'tc').map(cell => compact(text(cell))));
+    const rows = children(table, NS.a, 'tr');
+    let cellCount = 0;
+    const actual = rows.map(row => {
+        const cells = children(row, NS.a, 'tc');
+        cellCount += cells.length;
+        if (cellCount > MAX_TABLE_CELLS_INSPECT) throw new Error('原生表格单元格数量超出核验上限。');
+        return cells.map(cell => compact(text(cell)));
+    });
     const expected = [element.columns, ...element.rows].map(row => row.map(compact));
     if (JSON.stringify(actual) !== JSON.stringify(expected)) add('EXPORT_TEXT_MISSING', element, '原生表格的行列或单元格内容与源稿不一致。');
 }
@@ -42,7 +75,9 @@ async function verifyPptxExport(buffer, presentation, options = {}) {
     const counts = { textElements: 0, tables: 0, charts: 0, diagrams: 0, images: 0, shapes: 0, media: 0 };
     let slideCount = 0;
     try {
+        const compressedSize = buffer ? (buffer.byteLength ?? buffer.length ?? 0) : 0;
         const zip = await Zip.loadAsync(buffer);
+        assertSafeZip(zip, compressedSize);
         const root = 'ppt/presentation.xml';
         const rels = await relationships(zip, root);
         const files = all(parsePptxXml(await zip.file(root).async('string')), NS.p, 'sldId').map(node => {
@@ -70,7 +105,7 @@ async function verifyPptxExport(buffer, presentation, options = {}) {
                     for (const edge of scene.edges) if (edge.label) expected.add(objectName(element) + '__edge_label_' + edge.id);
                 }
                 if (['0', 'false'].includes(document.documentElement.getAttribute('show'))
-                    || records.some(item => !expected.has(item.name) && (compact(text(item.node)) || item.kind === 'graphicFrame'))
+                    || records.some(item => !expected.has(item.name) && !(isTemplateIconName(item.name) && item.kind === 'pic' && hasIcon(item.name.slice('pivotTemplate_icon_'.length).split('__')[0])) && (compact(text(item.node)) || item.kind === 'graphicFrame'))
                     || all(document, NS.p, 'sp').some(shape => compact(text(shape)) && !records.some(record => record.node === shape))) {
                     add('EXPORT_UNAPPROVED_CONTENT', null, '存在隐藏页面或未确认的正文、图表对象。');
                 }

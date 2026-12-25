@@ -23,11 +23,15 @@ async function captureToolApprovalBinding(run, tool, input, user, deps = {}) {
             scopes: connection.scopes, expiry: connection.expires_at, updated: connection.updated_at }) : '' };
 }
 
-async function assertToolApprovalCurrent({ run, tool, input, user, key = '' }, deps = {}) {
+async function assertToolApprovalCurrent({ run, tool, input, user, key = '', required = false }, deps = {}) {
     const grant = findApprovalGrant(run, tool.name, key, input);
+    if (required && !grant) throw Object.assign(new Error('本次审批已失效，请重新确认操作。'), { code: 'AGENT_APPROVAL_STALE', status: 409 });
     if (!grant) return;
     if (!grant.binding) throw Object.assign(new Error('旧操作授权缺少版本与连接绑定，请重新确认本次操作。'), { code: 'AGENT_APPROVAL_STALE', status: 409, category: 'policy' });
     const current = await captureToolApprovalBinding(run, tool, input, user, deps);
+    if (required && grant.governanceHash !== approvalInputHash(tool.governance || {})) {
+        throw Object.assign(new Error('工具治理已变化，请重新确认操作。'), { code: 'AGENT_APPROVAL_STALE', status: 409 });
+    }
     if (approvalInputHash(current) !== approvalInputHash(grant.binding)) throw Object.assign(new Error('工具版本、目标连接或授权范围已变化，请重新确认本次操作。'),
         { code: 'AGENT_APPROVAL_STALE', status: 409, category: 'policy' });
 }

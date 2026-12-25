@@ -8,11 +8,11 @@ const { getBuiltInTemplate, listBuiltInTemplates } = require('../server/services
 const { applyTemplateLayoutLayers } = require('../server/services/presentations/presentation-template-reflow');
 const { runPresentationValidation } = require('../server/services/presentations/presentation-validation');
 const { classify, runtimeTemplate } = require('../server/services/presentations/presentation-template-catalog');
-const { normalize } = require('../server/services/presentations/master/contract');
+const { buildLayoutExample } = require('../server/services/presentations/presentation-catalog-preview');
 
 test('通用用途与历史主题在同一目录中分类，历史模板版本和摘要保持可解析', () => {
     const templates = listBuiltInTemplates().map(classify);
-    assert.equal(templates.filter(item => item.recommended).length, 3);
+    assert.equal(templates.filter(item => item.recommended).length, 10);
     assert.equal(templates.filter(item => item.legacyTheme).length, 2);
     for (const item of templates) { assert.ok(getBuiltInTemplate(item.id, item.version)); assert.equal(getBuiltInTemplate(item.id, item.version).snapshotDigest, item.snapshotDigest); }
     assert.ok(getBuiltInTemplate('executive-clean', 1));
@@ -22,7 +22,7 @@ test('通用用途与历史主题在同一目录中分类，历史模板版本�
     assert.ok(runtimeTemplate('master-style-consulting-decision'));
     assert.equal(runtimeTemplate('../../secrets'), null);
     assert.ok(!classify({ id: 'private', ownerType: 'user', sourceAvailable: true, sourceFormat: 'pivot' }).supportedEngines.includes('master'));
-    assert.ok(classify({ id: 'unit', ownerType: 'user', sourceAvailable: true, definition: { importMetadata: { sourceFormat: 'pptx' } } }).supportedEngines.includes('master'));
+    assert.deepStrictEqual(classify({ id: 'unit', ownerType: 'user', sourceAvailable: true, definition: { importMetadata: { sourceFormat: 'pptx' } } }).supportedEngines, ['structured']);
 });
 
 test('新版内置模板所有明确实色背景上的文字槽位和装饰达到4.5对比度，旧版仍可原样读取', () => {
@@ -61,16 +61,6 @@ test('对比度检查考虑文字下面的实色卡片，拒绝白字白底且�
     ] }] });
     const issues = runPresentationValidation(content).issues.filter(item => item.code === 'LOW_CONTRAST');
     assert.deepEqual(issues.map(item => item.elementId), ['bad']);
-});
-
-test('完整引擎模板合同固定目录与版本，拒绝模板和原稿来源混用', () => {
-    const request = { title: '模板制作', instruction: '根据授权材料生成汇报。', modelId: '1' };
-    assert.equal(normalize({ ...request, template: { type: 'runtime', id: 'master-style-consulting-decision' } }).template.id, 'master-style-consulting-decision');
-    assert.equal(normalize({ ...request, operation: 'edit_native', template: { type: 'organization', id: 'unit-template', version: 2 } }).template.version, 2);
-    assert.throws(() => normalize({ ...request, template: { type: 'runtime', id: '../../secrets' } }), /固定发行包/);
-    assert.throws(() => normalize({ ...request, profile: 'quick', template: { type: 'runtime', id: 'master-style-consulting-decision' } }), /流程/);
-    assert.throws(() => normalize({ ...request, operation: 'edit_native', template: { type: 'organization', id: 'unit-template', version: 0 } }), /版本/);
-    assert.throws(() => normalize({ ...request, sourceAssetId: '12', template: { type: 'runtime', id: 'master-style-consulting-decision' } }), /流程/);
 });
 
 test('PPT模板弹窗点击外部遮罩层不关闭，仅点击关闭按钮关闭（含数据分析已挂载场景）', async () => {
@@ -184,4 +174,85 @@ test('PPT模板弹窗点击外部遮罩层不关闭，仅点击关闭按钮关�
     assert.equal(closeBtn.textContent, '关闭');
     closeBtn.dispatchClick(closeBtn);
     assert.equal(catalogModal.classList.contains('hidden'), true);
+});
+
+test('模板库预览示例（封面/章节/总结/收尾）正确套用母版背景并保持高对比度', () => {
+    for (const raw of listBuiltInTemplates()) {
+        const template = {
+            id: raw.id,
+            name: raw.name,
+            version: raw.version,
+            aspectRatio: raw.aspectRatio || '16:9',
+            snapshotDigest: raw.snapshotDigest,
+            definition: raw.definition || raw
+        };
+        for (const layout of template.definition.layouts) {
+            if (!['cover', 'section', 'summary', 'closing-cta'].includes(layout.legacyLayoutId)) continue;
+            const example = buildLayoutExample(template, layout.id);
+            const slide = example.slides[0];
+            const master = template.definition.masters.find(item => item.id === layout.masterId);
+            if (master?.background?.fill) {
+                assert.equal(
+                    String(slide.background.fill).toUpperCase(),
+                    String(master.background.fill).toUpperCase(),
+                    `${template.id}/${layout.id} 预览应使用对应母版背景`
+                );
+            }
+            for (const element of slide.elements.filter(item => item.type === 'text')) {
+                const bg = textBackground(slide, element);
+                const ratio = contrast(element.style?.color, bg);
+                assert.ok(ratio >= 4.5, `${template.id}/${layout.id}/${element.id} 对比度不足: ${element.style?.color} on ${bg} (${ratio.toFixed(2)})`);
+            }
+        }
+    }
+});
+
+test('十大主题模板具备互不重复的封面结构，且七套 Smart Layout 主题不泄露旧版 editorial 图层与越界图形', () => {
+    const { listThemes, toLegacyEditorialPalette } = require('../server/services/presentations/themes');
+    const { MVP_LAYOUT_TYPES, buildSmartLayout } = require('../server/services/presentations/smart-layouts');
+    const editorialIds = new Set(['executive-clean', 'institutional-report', 'learning-studio']);
+    const coverSignatures = new Set();
+    const byId = new Map(listBuiltInTemplates().map(item => [item.id, item]));
+
+    for (const theme of listThemes()) {
+        const tpl = byId.get(theme.id);
+        assert.ok(tpl, `缺少内置主题模板: ${theme.id}`);
+        const cover = tpl.layouts.find(layout => layout.legacyLayoutId === 'cover');
+        assert.ok(cover, `${theme.id} 缺少 cover 版式`);
+        const sig = [...(cover.decorations || [])]
+            .map(item => `${item.type}:${item.shapeType || ''}:${item.x},${item.y},${item.width}x${item.height}`)
+            .sort()
+            .join('|');
+        assert.ok(!coverSignatures.has(sig), `${theme.id} 的封面几何结构与其他主题重复`);
+        coverSignatures.add(sig);
+
+        if (editorialIds.has(theme.id)) continue;
+        for (const layout of tpl.layouts) {
+            assert.equal(layout.editorial, undefined, `${theme.id}/${layout.id} 不应携带 editorial 标记以免注入旧版装饰层`);
+        }
+
+        const palette = toLegacyEditorialPalette(theme);
+        for (const aspectRatio of ['16:9', '4:3']) {
+            const maxW = aspectRatio === '4:3' ? 960 : 1280;
+            for (const kind of MVP_LAYOUT_TYPES) {
+                const built = buildSmartLayout(kind, palette, { aspectRatio, coverVariant: palette.coverVariant });
+                const elements = [
+                    ...(built.decorations || []),
+                    ...(built.slots || []).map(slot => ({ ...slot, zIndex: slot.zIndex ?? 2 }))
+                ];
+                for (const item of elements) {
+                    assert.ok(
+                        item.x >= 0 && item.y >= 0 && item.x + item.width <= maxW && item.y + item.height <= 720,
+                        `${theme.id}/${aspectRatio}/${kind}/${item.id} 超出画幅边界: (${item.x},${item.y},${item.width}x${item.height}) > ${maxW}x720`
+                    );
+                    if (item.type === 'text' || (item.kind === 'text' && item.style?.color)) {
+                        const bg = textBackground({ background: built.background, elements }, item);
+                        const ratio = contrast(item.style?.color, bg);
+                        assert.ok(ratio >= 4.5, `${theme.id}/${aspectRatio}/${kind}/${item.id} 对比度不足: ${item.style?.color} on ${bg} (${ratio.toFixed(2)})`);
+                    }
+                }
+            }
+        }
+    }
+    assert.equal(coverSignatures.size, 10);
 });

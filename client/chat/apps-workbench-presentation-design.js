@@ -176,9 +176,9 @@
                             : `已复核 ${checks.visual?.checkedSlides || 0} / ${slideCount} 页`
                 },
                 {
-                    name: '独立 Office 渲染',
+                    name: '办公软件渲染核验',
                     status: checks.office?.status || 'not_checked',
-                    detail: checks.office?.message || '尚未针对最终文件执行独立 Office 渲染核验'
+                    detail: checks.office?.message || '尚未针对最终文件执行办公软件渲染核验'
                 },
                 {
                     name: '素材与字体可用性',
@@ -190,7 +190,7 @@
                 {
                     name: '字号可读性标准',
                     status: allIssues.some(item => item.code === 'PRODUCTION_READABILITY') ? 'warning' : 'passed',
-                    detail: `目标最小正文字号：${production.summary?.minimumBodyFontPt || 18}pt`
+                    detail: `目标最小正文字号：${production.summary?.minimumBodyFontPt || 18} 磅`
                 }
             ];
             for (const row of rows) {
@@ -416,7 +416,281 @@
         finally { buttons.forEach(button => { if (button) button.disabled = false; }); }
     }
 
+    let activeDesignContext = null;
+    let contactSheetBound = false;
+
+    const CONTACT_SHEET_LAYOUT_OPTIONS = [
+        ['two-column', '双栏对比'],
+        ['three-card', '三栏卡片'],
+        ['key-metrics', '关键指标'],
+        ['grid-cards', '多格卡片'],
+        ['comparison', '方案对比'],
+        ['roadmap', '路线图'],
+        ['timeline', '时间轴'],
+        ['process', '流程步骤'],
+        ['chart', '数据图表'],
+        ['table', '结构表格'],
+        ['quote', '金句引用'],
+        ['summary', '总结收尾']
+    ];
+
+    async function fetchContactSheetBlobUrl(presentationId) {
+        const res = await fetch(`/api/apps/presentations/${encodeURIComponent(presentationId)}/contact-sheet?columns=3`, {
+            credentials: 'same-origin',
+            cache: 'no-store'
+        });
+        if (!res.ok) {
+            const detail = await res.json().catch(() => ({}));
+            throw new Error(detail.error || '生成拼图审稿预览失败。');
+        }
+        const blob = await res.blob();
+        return URL.createObjectURL(blob);
+    }
+
+    async function openContactSheet(state, helpers) {
+        if (!state?.active?.id || !document.body) return;
+        const btn = document.getElementById('presentation-contact-sheet-btn');
+        if (btn) btn.disabled = true;
+        let objectUrl = '';
+        try {
+            if (state.dirty && typeof helpers.saveActive === 'function') await helpers.saveActive();
+            const id = state.active.id;
+            objectUrl = await fetchContactSheetBlobUrl(id);
+            document.getElementById('presentation-contact-sheet-modal')?.remove();
+
+            const overlay = el('div', 'modal-overlay presentation-deck-report-overlay');
+            overlay.id = 'presentation-contact-sheet-modal';
+            const dialog = el('section', 'workspace-modal presentation-deck-report-dialog');
+            dialog.setAttribute('role', 'dialog');
+            dialog.setAttribute('aria-modal', 'true');
+            dialog.setAttribute('aria-label', '整稿拼图审稿');
+
+            const close = () => {
+                document.removeEventListener('keydown', onKeydown);
+                if (objectUrl) { URL.revokeObjectURL(objectUrl); objectUrl = ''; }
+                overlay.remove();
+            };
+            const onKeydown = event => { if (event.key === 'Escape') close(); };
+            document.addEventListener('keydown', onKeydown);
+            overlay.addEventListener('click', event => { if (event.target === overlay) event.stopPropagation(); });
+
+            const head = el('div', 'presentation-create-dialog-head presentation-deck-report-head');
+            const titleRow = el('div', 'presentation-create-dialog-title-row');
+            const titleGroup = el('div', 'presentation-create-dialog-title-group');
+            const slides = state.active?.content?.slides || [];
+            titleGroup.append(
+                el('h3', '', '整稿拼图审稿'),
+                el('p', '', `当前展示前 ${Math.min(18, slides.length)} / ${slides.length} 页缩略图拼图，可直接应用受控结构化审稿补丁。`)
+            );
+            const closeBtn = el('button', 'btn-secondary workspace-modal-close', '关闭');
+            closeBtn.type = 'button';
+            closeBtn.addEventListener('click', close);
+            titleRow.append(titleGroup, closeBtn);
+            head.appendChild(titleRow);
+
+            const body = el('div', 'workspace-modal-body presentation-deck-report-body');
+            const previewSection = el('section', 'presentation-deck-report-section');
+            const img = el('img', 'presentation-contact-sheet-img');
+            img.src = objectUrl;
+            img.alt = '演示文稿整稿拼图预览';
+            previewSection.appendChild(img);
+            body.appendChild(previewSection);
+
+            const applyPatchesAndRefresh = async patchesToApply => {
+                const data = await helpers.requestJson(`/api/apps/presentations/${encodeURIComponent(id)}/contact-sheet/patches`, post({ patches: patchesToApply }));
+                if (data.presentation) {
+                    state.active = data.presentation;
+                    helpers.recordHistory?.();
+                    helpers.renderEditor?.();
+                }
+                const nextUrl = await fetchContactSheetBlobUrl(id);
+                if (objectUrl) URL.revokeObjectURL(objectUrl);
+                objectUrl = nextUrl;
+                img.src = objectUrl;
+                helpers.toast?.(`已应用 ${data.applied?.length || 0} 条拼图审稿补丁并重排。`, 'success');
+            };
+
+            const aiSection = el('section', 'presentation-deck-report-section');
+            const aiHead = el('div', 'presentation-deck-report-issues-head');
+            aiHead.appendChild(el('h4', 'presentation-deck-report-section-title', '可选 AI 一次拼图视觉审稿'));
+            const aiBtn = el('button', 'btn-secondary', '生成 AI 拼图建议');
+            aiBtn.type = 'button';
+            aiHead.appendChild(aiBtn);
+            const aiSummary = el('p', 'presentation-deck-report-empty', '点击「生成 AI 拼图建议」，将整稿拼图提交至当前视觉模型，生成最多 8 条受控结构化优化补丁。');
+            const aiList = el('div', 'presentation-deck-report-issues-list');
+            aiSection.append(aiHead, aiSummary, aiList);
+            aiBtn.addEventListener('click', async () => {
+                const modelId = document.getElementById('presentation-ai-model')?.value || '';
+                aiBtn.disabled = true;
+                aiSummary.textContent = '正在调用视觉模型分析整稿拼图…';
+                aiList.replaceChildren();
+                try {
+                    const data = await helpers.requestJson(`/api/apps/presentations/${encodeURIComponent(id)}/contact-sheet/review`, post({ model: modelId, columns: 3 }));
+                    const review = data.review || {};
+                    aiSummary.textContent = review.summary || review.message || '拼图审稿已完成。';
+                    const patches = Array.isArray(review.patches) ? review.patches : [];
+                    if (!patches.length) return;
+                    const applyAllBtn = el('button', 'btn-primary', `应用全部 ${patches.length} 条建议`);
+                    applyAllBtn.type = 'button';
+                    applyAllBtn.addEventListener('click', async () => {
+                        applyAllBtn.disabled = true;
+                        try { await applyPatchesAndRefresh(patches); }
+                        catch (err) { helpers.toast?.(err.message || '应用全部建议失败。', 'error'); }
+                        finally { applyAllBtn.disabled = false; }
+                    });
+                    aiList.appendChild(applyAllBtn);
+                    const actionLabels = { switch_layout: '切换版式', toggle_emphasis: '切换底色强调', shorten_copy: '精简正文', split_page: '拆分页面' };
+                    const emphasisLabels = { dark: '深色强强调', tint: '浅色柔强调', light: '标准亮底' };
+                    const layoutLabelMap = Object.fromEntries(CONTACT_SHEET_LAYOUT_OPTIONS);
+                    const templatesMod = window.Pivot?.moduleApi?.('apps.presentations.templates');
+                    patches.forEach(patch => {
+                        const item = el('div', 'presentation-deck-report-issue is-warning');
+                        const meta = el('div', 'presentation-deck-report-issue-meta');
+                        meta.append(
+                            el('span', 'presentation-deck-task-badge is-warning', actionLabels[patch.action] || '结构优化'),
+                            el('span', 'presentation-deck-report-slide-tag', `第 ${patch.slideIndex + 1} 页`)
+                        );
+                        const applyOne = el('button', 'btn-secondary presentation-deck-report-locate-btn', '应用此条');
+                        applyOne.type = 'button';
+                        applyOne.addEventListener('click', async () => {
+                            applyOne.disabled = true;
+                            try { await applyPatchesAndRefresh([patch]); }
+                            catch (err) { helpers.toast?.(err.message || '应用补丁失败。', 'error'); }
+                            finally { applyOne.disabled = false; }
+                        });
+                        meta.appendChild(applyOne);
+                        const targetLayoutName = layoutLabelMap[patch.targetLayout]
+                            || templatesMod?.presentationLayoutLabel?.(patch.targetLayout)
+                            || patch.targetLayout;
+                        const detail = patch.action === 'switch_layout' ? `切换版式 → ${targetLayoutName}`
+                            : patch.action === 'toggle_emphasis' ? `切换强调底色 → ${emphasisLabels[patch.emphasis] || patch.emphasis}`
+                                : patch.action === 'shorten_copy' ? `精简正文至 ${patch.maxChars} 字以内` : '拆分拥挤页面';
+                        item.append(meta, el('strong', 'presentation-deck-report-issue-title', detail));
+                        if (patch.reason) item.appendChild(el('p', 'presentation-deck-report-issue-tip', patch.reason));
+                        aiList.appendChild(item);
+                    });
+                } catch (err) {
+                    aiSummary.textContent = err.message || 'AI 拼图审稿失败。';
+                    helpers.toast?.(err.message || 'AI 拼图审稿失败。', 'error');
+                } finally {
+                    aiBtn.disabled = false;
+                }
+            });
+            body.appendChild(aiSection);
+
+            const patchSection = el('section', 'presentation-deck-report-section');
+            patchSection.appendChild(el('h4', 'presentation-deck-report-section-title', '手动应用结构化审稿补丁'));
+            const form = el('form', 'presentation-contact-sheet-patch-form');
+            const row = el('div', 'presentation-contact-sheet-patch-row');
+
+            const slideSelect = el('select', 'form-input');
+            slideSelect.setAttribute('aria-label', '选择目标页面');
+            slides.forEach((slide, idx) => {
+                const opt = document.createElement('option');
+                opt.value = String(idx);
+                opt.textContent = `第 ${idx + 1} 页`;
+                slideSelect.appendChild(opt);
+            });
+
+            const actionSelect = el('select', 'form-input');
+            actionSelect.setAttribute('aria-label', '选择审稿补丁动作');
+            for (const [val, label] of [
+                ['switch_layout', '切换推荐版式'],
+                ['toggle_emphasis', '切换底色强调'],
+                ['shorten_copy', '精简过长正文'],
+                ['split_page', '自动拆分拥挤页']
+            ]) {
+                const opt = document.createElement('option');
+                opt.value = val;
+                opt.textContent = label;
+                actionSelect.appendChild(opt);
+            }
+
+            const layoutSelect = el('select', 'form-input');
+            layoutSelect.setAttribute('aria-label', '目标版式');
+            for (const [val, label] of CONTACT_SHEET_LAYOUT_OPTIONS) {
+                const opt = document.createElement('option');
+                opt.value = val;
+                opt.textContent = label;
+                layoutSelect.appendChild(opt);
+            }
+
+            const emphasisSelect = el('select', 'form-input hidden');
+            emphasisSelect.setAttribute('aria-label', '底色强调');
+            for (const [val, label] of [['dark', '深色强强调'], ['tint', '浅色柔强调'], ['light', '标准亮底']]) {
+                const opt = document.createElement('option');
+                opt.value = val;
+                opt.textContent = label;
+                emphasisSelect.appendChild(opt);
+            }
+
+            const maxCharsInput = el('input', 'form-input hidden');
+            maxCharsInput.type = 'number';
+            maxCharsInput.min = '20';
+            maxCharsInput.max = '240';
+            maxCharsInput.value = '120';
+            maxCharsInput.setAttribute('aria-label', '正文最大字数');
+
+            const syncParamControls = () => {
+                const action = actionSelect.value;
+                layoutSelect.classList.toggle('hidden', action !== 'switch_layout');
+                emphasisSelect.classList.toggle('hidden', action !== 'toggle_emphasis');
+                maxCharsInput.classList.toggle('hidden', action !== 'shorten_copy');
+            };
+            actionSelect.addEventListener('change', syncParamControls);
+            syncParamControls();
+
+            const submitBtn = el('button', 'btn-primary', '应用审稿补丁');
+            submitBtn.type = 'submit';
+
+            row.append(slideSelect, actionSelect, layoutSelect, emphasisSelect, maxCharsInput, submitBtn);
+            form.appendChild(row);
+            form.addEventListener('submit', async event => {
+                event.preventDefault();
+                submitBtn.disabled = true;
+                try {
+                    const patch = {
+                        action: actionSelect.value,
+                        slideIndex: Number(slideSelect.value) || 0,
+                        ...(actionSelect.value === 'switch_layout' ? { targetLayout: layoutSelect.value } : {}),
+                        ...(actionSelect.value === 'toggle_emphasis' ? { emphasis: emphasisSelect.value } : {}),
+                        ...(actionSelect.value === 'shorten_copy' ? { maxChars: Number(maxCharsInput.value) || 120 } : {})
+                    };
+                    await applyPatchesAndRefresh([patch]);
+                } catch (error) {
+                    helpers.toast?.(error.message || '应用审稿补丁失败。', 'error');
+                } finally {
+                    submitBtn.disabled = false;
+                }
+            });
+
+            patchSection.appendChild(form);
+            body.appendChild(patchSection);
+            dialog.append(head, body);
+            overlay.appendChild(dialog);
+            document.body.appendChild(overlay);
+        } catch (error) {
+            if (objectUrl) URL.revokeObjectURL(objectUrl);
+            helpers.toast?.(error.message || '打开拼图审稿失败。', 'error');
+        } finally {
+            if (btn) btn.disabled = false;
+        }
+    }
+
+    function bindContactSheetButton() {
+        if (contactSheetBound || typeof document === 'undefined') return;
+        const view = document.getElementById('presentations-view');
+        if (!view) return;
+        contactSheetBound = true;
+        view.addEventListener('click', event => {
+            if (!event.target?.closest?.('#presentation-contact-sheet-btn')) return;
+            if (activeDesignContext) void openContactSheet(activeDesignContext.state, activeDesignContext.helpers);
+        });
+    }
+
     async function restoreDeckTask(state, helpers) {
+        activeDesignContext = { state, helpers };
+        bindContactSheetButton();
         const id = state.active?.id; if (!id) return;
         const revision = state.editRevision, sequence = state.designTaskSequence = (state.designTaskSequence || 0) + 1;
         document.getElementById('presentation-design-task-status')?.replaceChildren();
@@ -427,5 +701,5 @@
         } catch (_) { /* 检查记录不可用不阻断文稿编辑。 */ }
     }
 
-    window.Pivot?.exposeModule?.('apps.presentations.design', { ready: true, runVisualReview, reviewMessage, generationMessage, renderDesignIssues, startDeckTask, restoreDeckTask });
+    window.Pivot?.exposeModule?.('apps.presentations.design', { ready: true, runVisualReview, reviewMessage, generationMessage, renderDesignIssues, startDeckTask, restoreDeckTask, openContactSheet });
 })();

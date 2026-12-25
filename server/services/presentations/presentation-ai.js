@@ -3,6 +3,7 @@
 const { normalizePresentation, presentationError } = require('./presentation-schema');
 const { getBuiltInTemplate } = require('./presentation-templates');
 const { MAX_SOURCE_EXCERPT_CHARS } = require('./presentation-evidence');
+const { COMMUNICATION_MODES, normalizeCommunicationMode, buildBlueprint, buildEvidenceBadge } = require('./presentation-blueprint');
 
 function clamp(value, max) {
     const text = String(value ?? '').trim();
@@ -95,6 +96,11 @@ function buildOutlineMessages(body = {}) {
                 body.existingTitles?.length ? '此前已生成的页面按顺序为 ' + JSON.stringify(body.existingTitles)
                     + '。只规划缺失的后续页面，避免与已有页重复。' : '',
                 `输出语言：${clamp(body.language || 'zh-CN', 40)}`,
+                (() => {
+                    const modeKey = normalizeCommunicationMode(body.communicationMode);
+                    const mode = COMMUNICATION_MODES[modeKey];
+                    return `沟通模式：${mode.name}（${mode.id}）— ${mode.guidance}`;
+                })(),
                 `风格：${clamp(body.style || '专业、简洁、可演示', 200)}`,
                 body.instruction ? `修改要求：${clamp(body.instruction, 2000)}` : '',
                 `允许布局：${templateLayoutSummary(template).map(item => item.id).filter(id => !/image-focus$/iu.test(id)).join('、') || 'cover、section、title-content、two-column、three-card、chart、table、quote、summary'}（未上传受控图片素材时请勿使用 image-focus 布局）`,
@@ -743,4 +749,41 @@ async function compileRewriteProposal(content, options) {
     return { proposal, changeImpact: buildSlideChangeImpact(slide, merged) };
 }
 
-module.exports = { outlinePageCount, buildOutlineMessages, buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, buildLayoutVariantsMessages, filterOutlineSourceRefs, parseAiJsonObject, parsePresentationProposal, compilePresentationProposal, compileRewriteProposal, parseValidationProposal, parseLayoutVariantsProposal, repairAiPresentationProposal };
+function applyBlueprintRhythmToOutline(outline, body = {}) {
+    if (!outline || !Array.isArray(outline.outline)) return outline;
+    const flatSlides = [];
+    for (const section of outline.outline) {
+        if (!Array.isArray(section?.slides)) continue;
+        for (const slide of section.slides) flatSlides.push(slide);
+    }
+    if (!flatSlides.length) return outline;
+    const mode = normalizeCommunicationMode(body.communicationMode);
+    const materialIds = new Set((Array.isArray(body.materials) ? body.materials : []).map((m, i) => String(m?.id || `source_${i + 1}`)));
+    const blueprint = buildBlueprint({
+        title: outline.title || body.topic || '演示文稿',
+        communicationMode: mode,
+        themeId: body.templateId || 'executive-clean',
+        aspectRatio: body.aspectRatio || '16:9',
+        slides: flatSlides.map((s, idx) => ({
+            title: s.title,
+            layout: s.layoutHint,
+            role: idx === 0 ? 'cover' : idx === flatSlides.length - 1 ? 'summary' : 'content',
+            evidenceIds: Array.isArray(s.sourceRefs) ? s.sourceRefs : []
+        }))
+    });
+    const template = templateForAi(body);
+    const hasDesignPrefix = (template.layouts || []).some(l => String(l.id).startsWith('design-'));
+    flatSlides.forEach((slide, idx) => {
+        const paced = blueprint.slides[idx];
+        if (!paced) return;
+        const candidateLayout = hasDesignPrefix ? `design-${paced.layout}` : paced.layout;
+        if ((template.layouts || []).some(l => l.id === candidateLayout || l.legacyLayoutId === paced.layout)) {
+            slide.layoutHint = (template.layouts || []).find(l => l.id === candidateLayout || l.legacyLayoutId === paced.layout).id;
+        }
+        slide.evidenceBadge = buildEvidenceBadge(paced, materialIds);
+    });
+    outline.communicationMode = mode;
+    return outline;
+}
+
+module.exports = { outlinePageCount, buildOutlineMessages, applyBlueprintRhythmToOutline, buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, buildLayoutVariantsMessages, filterOutlineSourceRefs, parseAiJsonObject, parsePresentationProposal, compilePresentationProposal, compileRewriteProposal, parseValidationProposal, parseLayoutVariantsProposal, repairAiPresentationProposal };

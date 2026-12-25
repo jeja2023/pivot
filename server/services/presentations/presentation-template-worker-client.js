@@ -5,7 +5,7 @@ async function parsePptxTemplateInWorker(buffer, options, { publicError, Worker,
     if (!Buffer.isBuffer(buffer)) throw publicError('PPTX 模板内容无效。', 400, 'PRESENTATION_PPTX_TEMPLATE_INVALID');
     if (templateWorkers >= 2) throw publicError('模板解析任务较多，请稍后重试。', 429, 'PRESENTATION_PPTX_TEMPLATE_BUSY');
     const worker = new Worker(path.join(__dirname, 'presentation-pptx-template-worker.js'), {
-        resourceLimits: { maxOldGenerationSizeMb: 96, maxYoungGenerationSizeMb: 24, stackSizeMb: 4 }
+        resourceLimits: { maxOldGenerationSizeMb: 192, maxYoungGenerationSizeMb: 32, stackSizeMb: 4 }
     });
     templateWorkers++;
     return await new Promise((resolve, reject) => {

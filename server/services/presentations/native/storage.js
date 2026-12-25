@@ -10,7 +10,8 @@ const renditionRepository = require('../../../repositories/presentation-master-r
 const repository = require('../../../repositories/presentation-native');
 const documents = require('./documents');
 const service = require('../presentation-service');
-const runtime = require('../master/runtime');
+const { pptError } = require('../presentation-errors');
+const runtime = { error: pptError };
 
 const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 const digest = buffer => crypto.createHash('sha256').update(buffer).digest('hex');

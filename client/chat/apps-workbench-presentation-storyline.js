@@ -105,7 +105,7 @@
         prevNode.append(node('span', 'flow-tag', '上页'), node('span', 'flow-text', prevTitle));
         const arrow1 = node('span', 'presentation-story-flow-arrow', '➔');
         const currNode = node('div', 'presentation-story-flow-node is-current');
-        currNode.append(node('span', 'flow-tag', '当前 P' + (index + 1)));
+        currNode.append(node('span', 'flow-tag', '当前第 ' + (index + 1) + ' 页'));
         const arrow2 = node('span', 'presentation-story-flow-arrow', '➔');
         const nextNode = node('div', 'presentation-story-flow-node is-next');
         nextNode.title = '下一页：' + nextTitle;
@@ -219,7 +219,7 @@
             button.type = 'button';
             button.dataset.presentationSlideId = item.id;
 
-            const numBadge = node('span', 'presentation-story-page-num', 'P' + (i + 1));
+            const numBadge = node('span', 'presentation-story-page-num', '第 ' + (i + 1) + ' 页');
             const mainWrap = node('div', 'presentation-story-item-main');
             const titleElem = node('strong', 'presentation-story-item-title', title(item));
             const metaElem = node('div', 'presentation-story-item-meta');

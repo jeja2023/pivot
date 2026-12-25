@@ -8,6 +8,8 @@
     const OPERATION_SOURCE_LABEL_MAP = {
         agent: '智能体任务',
         chat: '对话直调',
+        chat_fallback: '对话辅助调用',
+        chat_auto_chart: '对话生成图表',
         workflow: '工作流',
         manual_test: '单步测试',
         mcp_rpc: '工具服务接口',
@@ -43,6 +45,11 @@
         denied: '已被拒绝',
         blocked: '已被拦截',
         pending_approval: '等待审批',
+        approval_approved: '已允许本次调用',
+        approval_rejected: '已拒绝本次调用',
+        approval_cancelled: '审批已取消',
+        approval_expired: '审批已过期',
+        approval_stale: '审批已失效',
         waiting_approval: '等待审批',
         waiting_user: '等待确认',
         running: '执行中',
@@ -151,6 +158,8 @@
 
     function operationStatusClass(value = '') {
         const key = String(value || '').trim().toLowerCase();
+        if (key === 'approval_approved') return 'status-success';
+        if (['approval_rejected', 'approval_cancelled', 'approval_expired', 'approval_stale'].includes(key)) return 'status-error';
         if (key === 'success' || key === 'succeeded' || key === 'completed') return 'status-success';
         if (key === 'error' || key === 'failed' || key === 'denied' || key === 'blocked' || key === 'timeout' || key === 'timed_out') return 'status-error';
         if (key === 'pending_approval' || key === 'waiting_approval' || key === 'waiting_user' || key === 'queued' || key === 'pending') return 'status-pending_approval';

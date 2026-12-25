@@ -74,37 +74,57 @@
         show(0);
     }
 
+    function appendDocBlock(paper, block) {
+        if (block.type === 'table') {
+            const wrap = node('div', 'table-container chat-office-table');
+            wrap.tabIndex = 0;
+            wrap.append(table([block.header, ...block.rows], false));
+            paper.append(wrap);
+        } else if (block.type === 'list') {
+            const list = node(block.ordered ? 'ol' : 'ul', '');
+            for (const item of block.items) list.append(node('li', '', item));
+            paper.append(list);
+        } else if (block.type === 'page_break') {
+            paper.append(node('hr', 'chat-office-break'));
+        } else {
+            paper.append(node(block.type === 'heading' ? 'h' + (block.level + 2) : 'p', '', block.text));
+        }
+    }
+
     function word(root, data) {
         const paper = node('article', 'chat-office-paper');
         if (data.title) paper.append(node('h2', '', data.title));
-        for (const block of data.blocks) {
-            if (block.type === 'table') {
-                const wrap = node('div', 'table-container chat-office-table');
-                wrap.tabIndex = 0;
-                wrap.append(table([block.header, ...block.rows], false));
-                paper.append(wrap);
-            } else if (block.type === 'list') {
-                const list = node(block.ordered ? 'ol' : 'ul', '');
-                for (const item of block.items) list.append(node('li', '', item));
-                paper.append(list);
-            } else if (block.type === 'page_break') {
-                paper.append(node('hr', 'chat-office-break'));
-            } else {
-                paper.append(node(block.type === 'heading' ? 'h' + (block.level + 2) : 'p', '', block.text));
-            }
-        }
+        for (const block of data.blocks) appendDocBlock(paper, block);
         root.replaceChildren(paper);
+    }
+
+    function pdf(root, data) {
+        const pages = [[]];
+        for (const block of data.blocks || []) {
+            if (block.type === 'page_break') { pages.push([]); continue; }
+            pages[pages.length - 1].push(block);
+        }
+        const stack = node('div', 'chat-office-pdf-pages');
+        pages.forEach((blocks, idx) => {
+            const sheet = node('article', 'chat-office-paper is-pdf');
+            if (idx === 0 && data.title) sheet.append(node('h2', '', data.title));
+            for (const block of blocks) appendDocBlock(sheet, block);
+            sheet.append(node('footer', 'chat-office-pdf-page-num', '第 ' + (idx + 1) + ' / ' + pages.length + ' 页'));
+            stack.append(sheet);
+        });
+        root.replaceChildren(stack);
     }
 
     function viewer(root, format, title, current) {
         dispose(root);
         const isWord = format === 'docx';
+        const isPdf = format === 'pdf';
         const box = node('section', 'chat-office');
-        const label = isWord ? 'Word 文档' : 'Excel 工作簿';
+        const label = isWord ? 'Word 文档' : isPdf ? 'PDF 文档' : 'Excel 工作簿';
         box.setAttribute('aria-label', label);
         const header = node('div', 'chat-ppt-head');
         const area = node('div', 'chat-office-stage');
-        if (isWord) area.tabIndex = 0;
+        if (isWord || isPdf) area.tabIndex = 0;
         const actions = node('div', 'chat-ppt-actions');
         const notice = node('div', 'chat-ppt-notice');
         notice.setAttribute('role', 'status');
@@ -124,6 +144,7 @@
         root.replaceChildren(box);
         function show(data) {
             if (isWord) word(area, data);
+            else if (isPdf) pdf(area, data);
             else workbook(area, data);
         }
         function close() {
@@ -134,5 +155,5 @@
         return track(root, { box, area, actions, notice, signal, valid, show, exit, close });
     }
 
-    scope.Pivot.exposeModule('chat.officeViewer', { viewer, workbook });
+    scope.Pivot.exposeModule('chat.officeViewer', { viewer, workbook, pdf });
 })(window);

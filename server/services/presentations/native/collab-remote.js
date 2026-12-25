@@ -9,7 +9,7 @@ const { isEnterpriseAccessEnabled } = require('../../enterprise-access');
 const cas = require('../../agent-artifact-cas');
 const { isAdmin } = require('../../../permissions');
 const documents = require('./documents');
-const { error } = require('../master/runtime');
+const { pptError: error } = require('../presentation-errors');
 
 function remoteTokenHash(token) {
     return crypto.createHash('sha256').update(String(token || '')).digest('hex');

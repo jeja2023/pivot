@@ -2288,6 +2288,34 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     background: var(--surface);
 }
 
+.presentation-contact-sheet-img {
+    display: block;
+    width: 100%;
+    height: auto;
+    border-radius: 10px;
+    border: 1px solid var(--border);
+    background: var(--bg-side);
+}
+
+.presentation-contact-sheet-patch-form {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.presentation-contact-sheet-patch-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.presentation-contact-sheet-patch-row .form-input {
+    width: auto;
+    min-width: 120px;
+    flex: 1 1 130px;
+}
+
 @media (max-width: 720px) {
     .presentation-deck-report-stats {
         grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -3907,6 +3935,269 @@ body.dark-mode .presentation-create-dialog-title-row .workspace-modal-close:hove
     min-width: 0;
     width: 100%;
     max-width: 100%;
+}
+
+.presentation-tpl-picker {
+    position: relative;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.presentation-create-form .presentation-outline-template-field .presentation-tpl-trigger.form-input {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    width: 100%;
+    height: 33px;
+    padding: 0 10px;
+    cursor: pointer;
+    text-align: left;
+}
+
+.presentation-tpl-picker.is-open .presentation-tpl-trigger.form-input {
+    border-color: var(--primary, #10a37f);
+    box-shadow: 0 0 0 3px color-mix(in srgb, var(--primary) 14%, transparent);
+}
+
+.presentation-tpl-trigger-content {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    min-width: 0;
+    overflow: hidden;
+}
+
+.presentation-tpl-trigger-name {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+    font-size: 0.82rem;
+    font-weight: 500;
+    color: var(--text-main);
+}
+
+.presentation-tpl-caret {
+    flex: none;
+    width: 7px;
+    height: 7px;
+    border-right: 1.6px solid var(--text-muted);
+    border-bottom: 1.6px solid var(--text-muted);
+    transform: rotate(45deg) translateY(-1px);
+    transition: transform 0.15s ease;
+    margin-right: 2px;
+}
+
+.presentation-tpl-picker.is-open .presentation-tpl-caret {
+    transform: rotate(-135deg) translateY(-1px);
+}
+
+.presentation-tpl-menu {
+    position: absolute;
+    left: auto;
+    right: 0;
+    top: calc(100% + 6px);
+    z-index: 40;
+    width: min(600px, calc(100vw - 48px));
+    padding: 10px 12px 12px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 12px;
+    box-shadow: var(--shadow-md);
+    scrollbar-width: thin;
+}
+
+.presentation-tpl-menu.is-align-left {
+    left: 0;
+    right: auto;
+}
+
+.presentation-tpl-menu.is-above {
+    top: auto;
+    bottom: calc(100% + 6px);
+}
+
+.presentation-tpl-group-label {
+    padding: 0 2px 8px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    color: var(--text-muted);
+    letter-spacing: 0.03em;
+}
+
+.presentation-tpl-group-label:not(:first-child) {
+    margin-top: 10px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+}
+
+.presentation-tpl-grid {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.presentation-tpl-option {
+    position: relative;
+    display: flex;
+    flex-direction: column;
+    align-items: stretch;
+    gap: 6px;
+    min-width: 0;
+    padding: 6px 6px 7px;
+    border: 1px solid var(--border);
+    border-radius: 9px;
+    background: var(--surface);
+    color: var(--text-main);
+    text-align: left;
+    cursor: pointer;
+    transition: transform 0.12s ease, border-color 0.12s ease, box-shadow 0.12s ease, background-color 0.12s ease;
+}
+
+.presentation-tpl-option:hover {
+    border-color: color-mix(in srgb, var(--primary, #10a37f) 45%, var(--border));
+    box-shadow: var(--shadow-sm);
+    transform: translateY(-1px);
+}
+
+.presentation-tpl-option:focus-visible {
+    outline: none;
+    border-color: color-mix(in srgb, var(--primary, #10a37f) 70%, var(--border));
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary, #10a37f) 24%, transparent);
+}
+
+.presentation-tpl-option.is-selected {
+    background: color-mix(in srgb, var(--primary, #10a37f) 7%, var(--surface));
+    border-color: var(--primary, #10a37f);
+    box-shadow: 0 0 0 1px var(--primary, #10a37f);
+}
+
+.presentation-tpl-option.is-selected::after {
+    content: '✓';
+    position: absolute;
+    top: 3px;
+    right: 3px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 15px;
+    height: 15px;
+    border-radius: 999px;
+    background: var(--primary, #10a37f);
+    color: var(--pwa-update-action-text);
+    font-size: 9px;
+    font-weight: 700;
+    line-height: 1;
+    box-shadow: var(--shadow-sm);
+}
+
+.presentation-tpl-preview {
+    display: grid;
+    grid-template-columns: 30% 1fr;
+    width: 100%;
+    height: 36px;
+    border-radius: 5px;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--text-main) 14%, transparent);
+}
+
+.presentation-tpl-preview-spine {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.presentation-tpl-preview-body {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 3px;
+    padding: 0 6px;
+    min-width: 0;
+}
+
+.presentation-tpl-preview-accent {
+    display: block;
+    width: 16px;
+    height: 3px;
+    border-radius: 2px;
+}
+
+.presentation-tpl-preview-line {
+    display: block;
+    height: 2.5px;
+    border-radius: 2px;
+}
+
+.presentation-tpl-preview-line.is-title {
+    width: 78%;
+    opacity: 0.42;
+}
+
+.presentation-tpl-preview-line.is-sub {
+    width: 54%;
+    opacity: 0.22;
+}
+
+.presentation-tpl-swatch {
+    flex: none;
+    display: grid;
+    grid-template-columns: 10px 5px 7px;
+    width: 22px;
+    height: 16px;
+    border-radius: 4px;
+    overflow: hidden;
+    border: 1px solid color-mix(in srgb, var(--text-main) 18%, transparent);
+}
+
+.presentation-tpl-swatch.is-compact {
+    grid-template-columns: 9px 4px 7px;
+    width: 20px;
+    height: 14px;
+    border-radius: 3px;
+}
+
+.presentation-tpl-swatch i {
+    display: block;
+    width: 100%;
+    height: 100%;
+}
+
+.presentation-tpl-option-meta {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    gap: 1px;
+    padding: 0 1px;
+}
+
+.presentation-tpl-option-name {
+    font-size: 0.76rem;
+    font-weight: 650;
+    line-height: 1.25;
+    color: var(--text-main);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.presentation-tpl-option-tag {
+    font-size: 0.65rem;
+    line-height: 1.2;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+@media (max-width: 760px) {
+    .presentation-tpl-menu { width: min(420px, calc(100vw - 32px)); }
+    .presentation-tpl-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+
+@media (max-width: 540px) {
+    .presentation-tpl-menu { left: 0; right: 0; width: 100%; }
+    .presentation-tpl-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
 
 .presentation-outline-config-hint {

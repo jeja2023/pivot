@@ -23,9 +23,12 @@ const ASPECT_RATIOS = Object.freeze({
 const ELEMENT_TYPES = Object.freeze(['text', 'image', 'shape', 'table', 'chart', 'media', 'diagram', 'attachment']);
 const MEDIA_TYPES = Object.freeze(['audio', 'video']);
 const TRANSITION_TYPES = Object.freeze(['none', 'fade', 'push', 'wipe', 'split', 'cover', 'uncover']);
-const DIAGRAM_TYPES = Object.freeze(['process', 'cycle', 'hierarchy', 'relationship']);
+const DIAGRAM_TYPES = Object.freeze(['process', 'cycle', 'hierarchy', 'relationship', 'pyramid', 'funnel', 'matrix']);
 const ANIMATION_TYPES = Object.freeze(['none', 'fade', 'zoom', 'wipe', 'fly']);
-const CHART_TYPES = Object.freeze(['bar', 'line', 'area', 'pie']);
+const CHART_TYPES = Object.freeze(['bar', 'line', 'area', 'pie', 'doughnut', 'radar']);
+const PATTERN_TYPES = Object.freeze(['none', 'subtle-grid', 'dot-matrix', 'diagonal-lines', 'aurora-glow', 'corner-arcs']);
+const BAR_ORIENTATIONS = Object.freeze(['vertical', 'horizontal']);
+const EVIDENCE_BADGE_STATUSES = Object.freeze(['verified', 'partial', 'user_asserted']);
 const SHAPE_TYPES = Object.freeze(geometry.list());
 const ALIGNMENTS = Object.freeze(['left', 'center', 'right', 'justify']);
 const V_ALIGNMENTS = Object.freeze(['top', 'middle', 'bottom']);
@@ -70,6 +73,7 @@ function normalizeBoundedText(value, fallback, maxLength, label, { trim = true, 
 }
 
 function normalizeNumber(value, fallback, min, max, label) {
+    if (value === null || value === undefined || value === '' || typeof value === 'boolean') return fallback;
     const number = Number(value);
     if (!Number.isFinite(number)) return fallback;
     if (number < min || number > max) throw presentationError(`${label}超出允许范围。`, 400, 'PRESENTATION_NUMBER_INVALID');
@@ -160,6 +164,7 @@ function normalizeElement(input, canvas, index, { strictChartCategories = false 
         locked: normalizeBoolean(input.locked),
         visible: normalizeBoolean(input.visible, true),
         sourceRefs: normalizeStringArray(input.sourceRefs, 50, 160, '元素来源引用'),
+        ...(input.iconId && /^[a-z0-9][a-z0-9-]{0,47}$/.test(String(input.iconId).trim()) ? { iconId: String(input.iconId).trim() } : {}),
         animation: normalizeAnimation(input.animation)
     };
     if (type === 'text') {
@@ -178,6 +183,9 @@ function normalizeElement(input, canvas, index, { strictChartCategories = false 
             ...base,
             assetRef,
             fit: ['cover', 'contain', 'stretch'].includes(String(input.fit || 'cover')) ? String(input.fit || 'cover') : 'cover',
+            cropX: normalizeNumber(input.cropX ?? input.crop_x, 50, 0, 100, '图片水平焦点'),
+            cropY: normalizeNumber(input.cropY ?? input.crop_y, 50, 0, 100, '图片垂直焦点'),
+            scrim: normalizeNumber(input.scrim, 0, 0, 0.85, '图片遮罩强度'),
             opacity: normalizeNumber(input.opacity, 1, 0, 1, '图片透明度'),
             intrinsicWidth: normalizeNumber(input.intrinsicWidth ?? input.intrinsic_width, 0, 0, 100000, '图片像素宽度'),
             intrinsicHeight: normalizeNumber(input.intrinsicHeight ?? input.intrinsic_height, 0, 0, 100000, '图片像素高度'),
@@ -276,7 +284,7 @@ function normalizeElement(input, canvas, index, { strictChartCategories = false 
             return number;
         });
     });
-    if (chartType === 'pie' && (columns.length !== 2 || rows.some(row => row[1] < 0) || !rows.some(row => row[1] > 0))) throw presentationError('饼图需要单个非负数值序列且合计大于零；比较多条序列或负数请使用柱形图或折线图。', 400, 'PRESENTATION_CHART_INVALID');
+    if (['pie', 'doughnut'].includes(chartType) && (columns.length !== 2 || rows.some(row => row[1] < 0) || !rows.some(row => row[1] > 0))) throw presentationError('饼图或环形图需要单个非负数值序列且合计大于零；比较多条序列或负数请使用柱形图或折线图。', 400, 'PRESENTATION_CHART_INVALID');
     let metric;
     if (input.data.metric !== undefined) {
         const measure = normalizeBoundedText(input.data.metric?.measure, '', 24, '图表指标');
@@ -296,6 +304,8 @@ function normalizeElement(input, canvas, index, { strictChartCategories = false 
             showLabels: normalizeBoolean(input.options?.showLabels, false),
             labelFontSize: normalizeNumber(input.options?.labelFontSize, 14, 10, 32, '图表标注字号'),
             colors: normalizeStringArray(input.options?.colors, 12, 7, '图表颜色').map(color => normalizeColor(color)),
+            ...(input.options?.barOrientation !== undefined && BAR_ORIENTATIONS.includes(String(input.options.barOrientation)) ? { barOrientation: String(input.options.barOrientation) } : {}),
+            ...(input.options?.stacked !== undefined ? { stacked: normalizeBoolean(input.options.stacked, false) } : {}),
             ...(input.options?.background ? { background: normalizeColor(input.options.background, '#FFFFFF') } : {}),
             ...(input.options?.textColor ? { textColor: normalizeColor(input.options.textColor, '#475467') } : {}),
             ...(input.options?.gridColor ? { gridColor: normalizeColor(input.options.gridColor, '#E4E7EC') } : {})
@@ -376,8 +386,12 @@ function normalizeSlide(input, canvas, index, options) {
                 if (!CAS_REF_PATTERN.test(ref)) throw presentationError('背景图片必须引用受控素材对象。', 400, 'PRESENTATION_ASSET_REF_INVALID');
                 return ref;
             })() : '',
-            opacity: normalizeNumber(input.background?.opacity, 1, 0, 1, '背景透明度')
+            opacity: normalizeNumber(input.background?.opacity, 1, 0, 1, '背景透明度'),
+            ...(input.background?.pattern && PATTERN_TYPES.includes(String(input.background.pattern)) ? { pattern: String(input.background.pattern) } : {})
         },
+        ...(input.evidenceBadge && isPlainObject(input.evidenceBadge) && EVIDENCE_BADGE_STATUSES.includes(String(input.evidenceBadge.status))
+            ? { evidenceBadge: { status: String(input.evidenceBadge.status), notes: normalizeStringArray(input.evidenceBadge.notes, 12, 240, '证据提示') } }
+            : {}),
         elements,
         speakerNotes: normalizeBoundedText(input.speakerNotes, '', 12000, '演讲者备注', { allowEmpty: true, trim: false }),
         sourceRefs: normalizeStringArray(input.sourceRefs, 100, 160, '页面来源引用'),

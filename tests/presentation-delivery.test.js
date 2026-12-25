@@ -10,7 +10,7 @@ const { verifyHtml } = require('../server/services/presentations/presentation-ht
 const { checkContent } = require('../server/services/presentations/presentation-approved-delivery');
 const { normalizeMaterials, sha256 } = require('../server/services/presentations/presentation-evidence');
 const { getBuiltInTemplate } = require('../server/services/presentations/presentation-templates');
-const plans = require('../server/services/presentations/master/outline-plans');
+const plans = require('../server/services/presentations/outline/outline-plans');
 const { normalizeRequest, deliver } = require('../server/services/presentations/presentation-delivery-jobs');
 const { applyTemplateLayoutLayers } = require('../server/services/presentations/presentation-template-reflow');
 const { normalizePresentation } = require('../server/services/presentations/presentation-schema');
@@ -159,7 +159,7 @@ test('单页高级设计仅映射可核对的原生形状，拒绝未确认文�
     await assert.rejects(mappedSlide((await renderPresentation(candidate, 'pptx')).buffer, content, slide), { code: 'PRESENTATION_CANDIDATE_PREVIEW_ONLY' });
 });
 
-test('服务未启用时从已确认大纲异步制稿，拒绝跨账号访问及旧版写回', { skip: !process.env.DATABASE_URL, timeout: 90000 }, async t => {
+test('服务未启用时从已确认大纲异步制稿，拒绝跨账号访问及旧版写回', { skip: !process.env.DATABASE_URL, timeout: 90000 }, async () => {
     const db = require('../server/db/client');
     const tasks = require('../server/services/tool-tasks');
     const jobs = require('../server/services/presentations/presentation-delivery-jobs');
@@ -197,10 +197,7 @@ test('服务未启用时从已确认大纲异步制稿，拒绝跨账号访问�
     assert.equal(retry.result.files[0].reused, true, JSON.stringify(retry.result.files));
     const { pageCandidate } = require('../server/services/presentations/presentation-page-candidates');
     const request = { slideId: current.content.slides[4].id, variant: 'diagram', baseDigest, baseVersion };
-    const master = require('../server/services/presentations/master/tasks');
-    const start = t.mock.method(master, 'startOutline', async () => { throw new Error('美化超时'); });
-    await assert.rejects(pageCandidate(user, draftId, { ...request, action: 'start' }), /美化超时/u);
-    start.mock.restore();
+    await assert.rejects(pageCandidate(user, draftId, { ...request, action: 'start' }), { code: 'PRESENTATION_MASTER_DISABLED' });
     const cancelled = AbortSignal.abort();
     await assert.rejects(pageCandidate(user, draftId, { ...request, action: 'preview' }, cancelled));
     assert.equal((await service.getPresentation(user, draftId)).contentDigest, baseDigest);

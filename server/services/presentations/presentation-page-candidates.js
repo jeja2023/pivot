@@ -11,8 +11,7 @@ const { verifyPage, applyProposal } = require('./presentation-free-layout');
 const { checkContent, checkReadability } = require('./presentation-approved-delivery');
 const { compilePage, diagramKind } = require('./presentation-outline-layout');
 const service = require('./presentation-service');
-const plans = require('./master/outline-plans');
-const tasks = require('./master/tasks');
+const plans = require('./outline/outline-plans');
 
 const stale = () => presentationError('原页、主题、来源或版本已变化，请保存最新内容后重新生成。', 409, 'PRESENTATION_CANDIDATE_STALE');
 const unsupported = () => presentationError('设计含无法无损映射的对象，请单独预览，原页已保留。', 422, 'PRESENTATION_CANDIDATE_PREVIEW_ONLY');
@@ -90,19 +89,15 @@ async function pageCandidate(user, id, body, signal = AbortSignal.timeout(60000)
         throw presentationError('拆分页请先在大纲中调整内容，原页已保留。', 422);
     }
     const origin = { index, presentationId: current.id, slideId, baseVersion, baseDigest };
-    if (action === 'start') return { task: await tasks.startOutline(user, planId, { revision: 1, digest }, origin) };
+    if (action === 'start') {
+        throw presentationError('旧版 PPT-Master 单页候选任务已停用，请直接使用本地版式切换（variant）生成候选预览。', 410, 'PRESENTATION_MASTER_DISABLED');
+    }
     let slide;
     if (action === 'undo') {
         if (undo?.slide.id !== slideId || undo.version !== current.version || undo.digest !== baseDigest) throw stale();
         slide = undo.slide;
     } else if (taskId) {
-        const { candidate, rendition } = await tasks.candidateSource(user, taskId);
-        if (canonicalJson(origin) !== canonicalJson(candidate)) throw stale();
-        const { buffer } = await require('../agent-artifact-cas').readBuffer({ ref: rendition.storage_ref,
-            tenantId: rendition.tenant_id, userId: user.id, tenantScoped: true });
-        if (sha256(buffer) !== rendition.content_digest) throw stale();
-        try { slide = await mappedSlide(buffer, canvas, original); }
-        catch (_) { throw unsupported(); }
+        throw presentationError('旧版 PPT-Master 单页候选已停用，请直接使用本地版式切换（variant）生成候选预览。', 410, 'PRESENTATION_MASTER_DISABLED');
     } else if (variant === 'diagram') {
         const page = plan.pages[index];
         const diagramType = diagramKind(page, index);

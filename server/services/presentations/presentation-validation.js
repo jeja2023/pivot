@@ -1,6 +1,7 @@
 'use strict';
 
 const { normalizePresentation } = require('./presentation-schema');
+const { createSyncTextMetrics } = require('./presentation-text-metrics');
 const { analyzePresentationSemantics } = require('./presentation-semantics');
 const { hasSensitiveContent } = require('../long-term-memory/memory-utils');
 const { contrast: contrastRatio, textBackground } = require('../../../client/chat/presentation-colors');
@@ -8,7 +9,12 @@ const { contrast: contrastRatio, textBackground } = require('../../../client/cha
 // 记忆治理规则覆盖常见凭据与证件格式；演示场景再补充中文字段标签，
 // 避免“密码：***”这类面向展示的文本因 Unicode 单词边界而漏报。
 const PRESENTATION_SENSITIVE_LABEL_RE = /(?:密码|密钥|令牌|访问令牌|授权码|API\s*(?:密钥|Key)|身份证(?:号)?|银行卡(?:号)?|手机号|手机号码)\s*[:：=]/i;
-const SYSTEM_FONT_FAMILIES = new Set(['microsoft yahei', '微软雅黑', 'noto sans sc', 'noto sans cjk sc', 'arial', 'helvetica', 'times new roman', 'calibri', 'cambria', 'sans-serif', 'serif']);
+const SYSTEM_FONT_FAMILIES = new Set([
+    'microsoft yahei', '微软雅黑', 'noto sans sc', 'noto sans cjk sc', 'source han sans sc', '思源黑体',
+    'source han serif sc', '思源宋体', 'pingfang sc', '苹方', 'hiragino sans gb', 'simhei', '黑体',
+    'simsun', '宋体', 'kaiti', '楷体', 'fangsong', '仿宋', 'dengxian', '等线', 'wenquanyi micro hei',
+    'arial', 'helvetica', 'times new roman', 'calibri', 'cambria', 'georgia', 'inter', 'sans-serif', 'serif'
+]);
 const PLACEHOLDER_RE = /\b(?:xxx|todo|tbd)\b|请填写|待补充|待完善|示例文本|(?:[\[【]\s*(?:xxx|todo|tbd|请填写|待补充|待完善|占位|此处填写|填入|输入)[^\]】]{0,24}[\]】])/i;
 
 function hasKnownFont(element, presentation) {
@@ -37,14 +43,18 @@ function overlapArea(a, b) {
     return width * height;
 }
 
-function estimatedTextLines(element) {
+function estimatedTextLines(element, metrics) {
+    if (metrics?.lines) {
+        return Math.max(1, metrics.lines(element).length);
+    }
     const text = String(element.content?.text || '');
     const charsPerLine = Math.max(4, Math.floor(element.width / Math.max(1, element.style.fontSize * 0.58)));
     return text.split('\n').reduce((total, line) => total + Math.max(1, Math.ceil(line.length / charsPerLine)), 0);
 }
 
-function runPresentationValidation(input) {
+function runPresentationValidation(input, options = {}) {
     const presentation = normalizePresentation(input);
+    const metrics = options.metrics || createSyncTextMetrics(presentation);
     const issues = [];
     const sourcesById = new Map(presentation.sources.map(source => [source.id, source]));
     presentation.slides.forEach(slide => {
@@ -72,7 +82,7 @@ function runPresentationValidation(input) {
         }
         visible.forEach(element => {
             if (element.type === 'text') {
-                const lines = estimatedTextLines(element);
+                const lines = estimatedTextLines(element, metrics);
                 const requiredHeight = lines * element.style.fontSize * element.style.lineHeight + element.style.padding * 2;
                 if (requiredHeight > element.height + 2) {
                     issues.push(makeIssue('blocking', 'TEXT_OVERFLOW', slide.id, element.id, '文本可能超出文本框边界。', '请缩短文本、增加文本框高度或减小字号。'));

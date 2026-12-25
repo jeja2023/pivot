@@ -107,8 +107,8 @@ const RUNTIME_SETTING_DEFINITIONS = Object.freeze([
     },
     {
         prop: 'pptPageConcurrency', key: RUNTIME_SETTING_KEYS.pptPageConcurrency, group: 'concurrency',
-        label: 'PPT 精排并发数', env: 'PIVOT_PPT_MASTER_PAGE_CONCURRENCY', defaultValue: 1, min: 1, max: 6, strictInteger: true,
-        hint: '单个任务同时精排的页数。自部署模型建议从 1 路开始，避免多页同时等待同一端点。'
+        label: 'PPT 蓝图并发数', env: 'PIVOT_PPT_PIPELINE_CONCURRENCY', defaultValue: 1, min: 1, max: 6, strictInteger: true,
+        hint: '单份演示文稿蓝图逐页填槽的并发路数。自部署模型建议 1 路，云端高并发 API 可调至 4-6 路。'
     },
     {
         prop: 'modelAuxiliaryTimeoutMs', key: RUNTIME_SETTING_KEYS.modelAuxiliaryTimeoutMs, group: 'concurrency',

@@ -2,6 +2,7 @@
 
 const { estimateMessagesTokens, getModelContextBudget } = require('../context-budget');
 const { parseAiJsonObject } = require('./presentation-ai');
+const { fillBlueprintSlides, readBlueprintConcurrency } = require('./presentation-blueprint');
 const { presentationError } = require('./presentation-schema');
 const { MAX_MATERIAL_TEXT_CHARS } = require('./presentation-evidence');
 const PAGE_BATCH_SIZE = 5;
@@ -198,11 +199,19 @@ function confirmedRoster(outline) {
     return rows.map(({ section, slide }, index) => ({ ...slide, section, outlinePageId: 'outline_page_' + (index + 1) }));
 }
 
-async function generateRosterPages(roster, callPages, { compilePage, onAccepted } = {}) {
+async function generateRosterPages(roster, callPages, { compilePage, onAccepted, signal, concurrency } = {}) {
     const completed = new Map(), issues = new Map(), warnings = [];
     const invalidJson = 'PRESENTATION_AI_JSON_INVALID';
     const responseErrors = [OUTPUT_TRUNCATED, invalidJson];
+    let saveChain = Promise.resolve();
+    const persistAccepted = async accepted => {
+        if (!accepted.length || !onAccepted) return;
+        const next = saveChain.then(() => onAccepted(accepted));
+        saveChain = next.then(() => {}, () => {});
+        await next;
+    };
     async function collectGeneratedBatch(pages, compact) {
+        signal?.throwIfAborted?.();
         const requested = new Map(pages.map(page => [page.outlinePageId, page]));
         const feedback = pages.flatMap(page => {
             const issue = issues.get(page.outlinePageId);
@@ -242,16 +251,23 @@ async function generateRosterPages(roster, callPages, { compilePage, onAccepted 
                 issues.set(id, error);
             }
         }
-        if (accepted.length && onAccepted) await onAccepted(accepted);
+        await persistAccepted(accepted);
         if (Array.isArray(proposal.warnings)) warnings.push(...proposal.warnings.slice(0, 20).map(String));
     }
+    const batches = [];
     for (let index = 0; index < roster.length; index += PAGE_BATCH_SIZE) {
-        const batch = roster.slice(index, index + PAGE_BATCH_SIZE);
-        await collectGeneratedBatch(batch, false);
-        const missing = batch.filter(page => !completed.has(page.outlinePageId));
-        if (!missing.length) continue;
-        const retryBatches = missing.some(page => issues.get(page.outlinePageId)?.code === OUTPUT_TRUNCATED) ? missing.map(page => [page]) : [missing];
-        for (const retry of retryBatches) await collectGeneratedBatch(retry, true);
+        batches.push({ index: batches.length + 1, batch: roster.slice(index, index + PAGE_BATCH_SIZE) });
+    }
+    if (batches.length) {
+        await fillBlueprintSlides({ slides: batches }, async ({ batch }) => {
+            await collectGeneratedBatch(batch, false);
+            const missing = batch.filter(page => !completed.has(page.outlinePageId));
+            if (!missing.length) return { ok: true };
+            const retryBatches = missing.some(page => issues.get(page.outlinePageId)?.code === OUTPUT_TRUNCATED)
+                ? missing.map(page => [page]) : [missing];
+            for (const retry of retryBatches) await collectGeneratedBatch(retry, true);
+            return { ok: true };
+        }, { concurrency: readBlueprintConcurrency(concurrency), maxRetries: 0, signal });
     }
     const missing = roster.filter(page => !completed.has(page.outlinePageId));
     if (missing.length) {

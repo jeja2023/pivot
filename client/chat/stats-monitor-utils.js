@@ -224,7 +224,7 @@ const ROUTE_NAME_MAP = {
     '/api/apps/ocr/jobs': '文字识别任务处理',
     '/api/apps/pdf/jobs': 'PDF 处理任务',
     '/api/apps/transcription/jobs': '音视频转写任务',
-    '/api/settings/ppt-master': 'PPT Master 服务配置',
+    '/api/settings/ppt-master': 'PPT Master 服务配置（已退役）',
     '/api/settings/ocr': 'OCR 服务配置',
     '/api/settings/speech': '语音识别服务配置',
     '/api/mcp': '工具服务配置管理',

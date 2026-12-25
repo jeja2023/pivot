@@ -79,33 +79,40 @@ async function updateDraftLibrary(user, tenantId, id, changes) {
     [JSON.stringify(changes), id, user.id, tenantId, TOOL, String(changes.archived === false)]);
 }
 async function purgeDraftLibrary(user, tenantId, id) {
-    return queryOne(`UPDATE tool_tasks SET result_json=jsonb_set(result_json,'{library}',COALESCE(result_json->'library','{}'::jsonb)||jsonb_build_object('archived',true,'deleted',true,'deletedAt',NOW()))
-        WHERE id=? AND user_id=? AND (tenant_id IS NULL OR tenant_id=?) AND tool_name=?
-            AND (status='completed' OR result_json->>'publishedRevision' IS NOT NULL)
-            AND COALESCE(result_json->'library'->>'archived','false')='true'
-            AND COALESCE(result_json->'library'->>'deleted','false')<>'true' RETURNING id`,
-    [id, user.id, tenantId, TOOL]);
-}
-async function saveReviewPages(user, id, revision, snapshot, commit) {
+    const { parseCasRef } = require('../services/agent-artifact-cas');
     return transaction(async client => {
-        const row = await client.queryOne(`SELECT COALESCE(result_json->>'publishedRevision',updated_at::text) AS review_revision,
-            result_json->'savedReviewPages' AS saved FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=?
-            AND (status IN ('failed','expired','completed') OR result_json->>'publishedRevision' IS NOT NULL) FOR UPDATE`, [id, user.id, TOOL]);
-        if (!row || row.review_revision !== revision) return null;
-        if (row.saved?.exportRevision === snapshot.exportRevision && row.saved.sourceRevision === revision) return row.saved;
-        await commit(client, row.saved);
-        await client.execute(`UPDATE tool_tasks SET result_json=result_json||jsonb_build_object('savedReviewPages', ?::jsonb)
-            WHERE id=? AND user_id=? AND tool_name=?`, [JSON.stringify(snapshot), id, user.id, TOOL]);
-        return snapshot;
+        const locked = await client.queryOne(`SELECT id, result_json FROM tool_tasks
+            WHERE id=? AND user_id=? AND (tenant_id IS NULL OR tenant_id=?) AND tool_name=?
+                AND (status='completed' OR result_json->>'publishedRevision' IS NOT NULL)
+                AND COALESCE(result_json->'library'->>'archived','false')='true'
+                AND COALESCE(result_json->'library'->>'deleted','false')<>'true'
+            FOR UPDATE`,
+        [id, user.id, tenantId, TOOL]);
+        if (!locked) return null;
+        await client.execute(`UPDATE tool_tasks SET result_json=jsonb_set(result_json,'{library}',COALESCE(result_json->'library','{}'::jsonb)||jsonb_build_object('archived',true,'deleted',true,'deletedAt',NOW()))
+            WHERE id=?`, [id]);
+        const toolCallId = 'ppt-master:' + id;
+        const renditions = await client.query(`SELECT id, ir_ref, storage_ref FROM agent_artifact_renditions
+            WHERE tenant_id=? AND tool_call_id=? AND status<>'deleted' FOR UPDATE`, [tenantId, toolCallId]);
+        if (renditions.length) {
+            await client.execute(`UPDATE agent_artifact_renditions SET status='deleted'
+                WHERE tenant_id=? AND tool_call_id=? AND status<>'deleted'`, [tenantId, toolCallId]);
+            const objectIds = new Set();
+            for (const item of renditions) {
+                const sId = parseCasRef(item.storage_ref || '');
+                const iId = parseCasRef(item.ir_ref || '');
+                if (sId) objectIds.add(sId);
+                if (iId) objectIds.add(iId);
+            }
+            for (const objectId of objectIds) {
+                await client.execute(`UPDATE agent_artifact_objects
+                    SET ref_count = ref_count - 1,
+                        orphan_expires_at = CASE WHEN ref_count - 1 <= 0 THEN NOW() + INTERVAL '1 day' ELSE orphan_expires_at END
+                    WHERE id=? AND ref_count > 0`, [objectId]);
+            }
+        }
+        return { id: locked.id };
     });
-}
-async function findActive(user) {
-    return queryOne(`SELECT id FROM tool_tasks WHERE user_id=? AND tool_name=? AND ${tenantScope} AND status IN ('working','input_required') AND expires_at>NOW() ORDER BY created_at DESC LIMIT 1`, [user.id, TOOL, ...await scope(user)]);
-}
-async function executionStatus(user, id) {
-    return queryOne(`SELECT CASE WHEN expires_at>NOW() THEN status ELSE 'expired' END AS status,
-        result_json->>'_lease' AS lease,(result_json->>'_leaseUntil')::numeric AS "leaseUntil"
-        FROM tool_tasks WHERE id=? AND user_id=? AND tool_name=? AND ${tenantScope}`, [id, user.id, TOOL, ...await scope(user)]);
 }
 async function withExecution(user, id, lease, commit) {
     return transaction(async client => {
@@ -113,19 +120,6 @@ async function withExecution(user, id, lease, commit) {
         if (!owned) throw Object.assign(new Error('制作任务已停止或执行租约已失效。'), { code: 'PPT_MASTER_LEASE_LOST', status: 409 });
         return commit(client);
     });
-}
-async function saveProgressSnapshot(user, id, lease, prepared, updateReferences) {
-    return withExecution(user, id, lease, async client => {
-        const row = await client.queryOne("SELECT result_json->'progressSnapshots' AS snapshots FROM tool_tasks WHERE id=?", [id]);
-        const before = row.snapshots || {}, after = { ...before, ...prepared };
-        await updateReferences(client, before, after);
-        await client.execute("UPDATE tool_tasks SET result_json=result_json||jsonb_build_object('progressSnapshots',?::jsonb) WHERE id=?", [JSON.stringify(after), id]);
-    });
-}
-async function updateProgressRetention(executor, objectId) {
-    return executor.execute(`UPDATE agent_artifact_objects
-        SET expires_at=CASE WHEN ref_count>0 THEN NULL ELSE NOW()+INTERVAL '24 hours' END
-        WHERE id=? AND kind='ppt_master_progress'`, [objectId]);
 }
 async function claim(user, id, leaseId) {
     return queryOne(`UPDATE tool_tasks SET result_json=COALESCE(result_json,'{}'::jsonb)||jsonb_build_object(
@@ -151,17 +145,6 @@ async function renew(user, id, leaseId) {
 async function release(user, id, leaseId) {
     await execute("UPDATE tool_tasks SET result_json=result_json-'_lease'-'_leaseUntil' WHERE id=? AND user_id=? AND tool_name=? AND result_json->>'_lease'=?", [id, user.id, TOOL, leaseId]);
 }
-async function parentActive(runId, user) {
-    if (!runId) return true;
-    const run = await queryOne('SELECT status FROM agent_runs WHERE id=? AND user_id=? AND deleted_at IS NULL', [runId, user.id]);
-    return Boolean(run && !['completed', 'completed_with_errors', 'partial', 'cancelled', 'deleted', 'failed', 'error', 'needs_input'].includes(run.status));
-}
-async function acceptResponse(user, id, state) {
-    return queryOne(`UPDATE tool_tasks SET status='working',error_code='',error_message='',expires_at=NOW()+INTERVAL '1 hour',result_json=(COALESCE(result_json,'{}'::jsonb)-'_lease'-'_leaseUntil'-'_runDeadline')||jsonb_build_object('state',?::jsonb),updated_at=NOW()
-        WHERE id=? AND user_id=? AND tool_name=? AND result_json->'state'->>'steps' IS NOT DISTINCT FROM ?::text AND COALESCE(result_json->'state'->>'response','')=''
-          AND NOT jsonb_exists(result_json,'workspaceCleanedAt')
-          AND (status='input_required' AND expires_at>NOW() OR status IN ('expired','failed') AND result_json->'state'->>'pendingKind' IN ('confirmation','clarification')) RETURNING id`, [JSON.stringify(state), id, user.id, TOOL, state.steps == null ? null : String(state.steps)]);
-}
 async function resume(user, id, state, expectedDraft = null, allowCompleted = false, expectedRevision = null) {
     // 重排只启动候选版本。沿用原交付文件和预览修订，直至新交付在同一事务内提交。
     return queryOne(`UPDATE tool_tasks SET status='working',error_code='',error_message='',expires_at=NOW()+INTERVAL '1 hour',
@@ -177,7 +160,6 @@ async function resume(user, id, state, expectedDraft = null, allowCompleted = fa
 }
 async function admit(user, create, excludedTaskId = '', outlineKey = '') {
     return transaction(async client => {
-        await require('./presentation-engine-deployment').lock(client);
         await client.queryOne("SELECT pg_advisory_xact_lock(hashtext('ppt-master:admission'))");
         if (outlineKey) {
             // 确认大纲可重新开工，历史副本和中止任务不能占用本次请求。
@@ -194,4 +176,4 @@ async function admit(user, create, excludedTaskId = '', outlineKey = '') {
     });
 }
 
-module.exports = { TOOL, read, latest, recent, draftCandidates, updateDraftLibrary, purgeDraftLibrary, saveReviewPages, findActive, executionStatus, withExecution, saveProgressSnapshot, updateProgressRetention, claim, save, renew, release, parentActive, acceptResponse, resume, admit };
+module.exports = { TOOL, read, latest, recent, draftCandidates, updateDraftLibrary, purgeDraftLibrary, withExecution, claim, save, renew, release, resume, admit };

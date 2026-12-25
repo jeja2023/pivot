@@ -2,7 +2,7 @@
 (function (scope) {
     'use strict';
 
-    const formats = Object.freeze({ 'pivot-word': 'docx', 'pivot-docx': 'docx', 'pivot-excel': 'xlsx', 'pivot-xlsx': 'xlsx' });
+    const formats = Object.freeze({ 'pivot-word': 'docx', 'pivot-docx': 'docx', 'pivot-excel': 'xlsx', 'pivot-xlsx': 'xlsx', 'pivot-pdf': 'pdf' });
 
     function check(ok, message = '文稿结构不完整或包含不支持的字段，请重新生成。') {
         if (!ok) throw new Error(message);
@@ -27,8 +27,8 @@
         check(typeof source === 'string' && source.length <= 160000, '文稿过长，请拆分后重试。');
         let data;
         try { data = JSON.parse(source); } catch (_) { throw new Error('文稿数据不完整，请重新生成。'); }
-        check(format === 'docx' || format === 'xlsx');
-        fields(data, ['title', format === 'docx' ? 'blocks' : 'sheets']);
+        check(format === 'docx' || format === 'xlsx' || format === 'pdf');
+        fields(data, ['title', format === 'xlsx' ? 'sheets' : 'blocks']);
         const title = text(data.title, 120).trim();
         let remaining = 20000;
         function table(rows) {

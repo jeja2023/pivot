@@ -8,7 +8,8 @@ const {
     normalizeToolAllowlist,
     normalizeToolPolicy
 } = require('./agent-validators');
-const { normalizeToolContract, normalizeRisk } = require('./agent-contracts');
+const { normalizeToolContract } = require('./agent-contracts');
+const { mcpExecutionPolicy, builtinExecutionPolicy } = require('./mcp-tool-risk');
 const { listWorkflowApiOperations } = require('./workflow-api-operations');
 
 const KNOWN_MCP_TOOL_TITLES = {
@@ -73,11 +74,10 @@ async function formatToolList(user, options = {}) {
         input_schema: tool.input_schema,
         ...(tool.output_schema ? { output_schema: tool.output_schema } : {}),
         source: 'builtin',
-        risk: 'low',
+        ...builtinExecutionPolicy(tool),
         // 工具契约里显式声明的 capabilities 必须透传，否则 normalizeToolContract 会退回登记表结果，
         // 使显式声明在目录投影这一层被静默丢弃（落地方案 v1.2 阶段 0.3）。
         ...(Array.isArray(tool.capabilities) ? { capabilities: tool.capabilities } : {}),
-        requiresApproval: Boolean(tool.alwaysRequiresApproval),
         alwaysRequiresApproval: Boolean(tool.alwaysRequiresApproval),
         ...(tool.side_effect !== undefined ? { side_effect: Boolean(tool.side_effect) } : {}),
         ...(tool.network !== undefined ? { network: Boolean(tool.network) } : {}),
@@ -106,7 +106,6 @@ async function formatToolList(user, options = {}) {
     const mcpTools = cachedMcpTools
         .filter(tool => tool.serverType !== 'database')
         .map(tool => {
-            const observation = require('./local-interactive-tools').sessionObservation(tool);
             const shortName = String(tool.name || '').replace(/^(?:mcp\.\d+\.)?/, '');
             const title = tool.displayTitle || ((tool.title && tool.title !== tool.name && hasCJK(tool.title))
                 ? tool.title
@@ -121,8 +120,7 @@ async function formatToolList(user, options = {}) {
                 ...(Array.isArray(tool.capabilities) ? { capabilities: tool.capabilities } : {}),
                 source: 'mcp',
                 serverType: tool.serverType,
-                risk: Math.max(normalizeRisk(tool.risk, 1), normalizeRisk(tool.governance?.riskLevel, observation ? 3 : tool.localBrowserConnector === true ? 4 : 1)),
-                approvalRequired: Boolean(tool.requiresApproval || !observation && tool.localBrowserConnector === true || tool.localWorkspaceConnector === true || tool.localDesktopControl === true || tool.governance?.approvalRequired || tool.governance?.riskLevel === 'high' || !observation && !tool.governance),
+                ...mcpExecutionPolicy(tool),
                 governance: tool.governance || {},
                 serverName: tool.serverName,
                 owner: tool.owner || null,
@@ -218,7 +216,7 @@ async function formatToolList(user, options = {}) {
     return [...grouped.entries()].map(([name, items]) => {
         const first = items[0] || {};
         const governance = items.reduce((current, item) => {
-            const next = item.governance || {};
+            const next = { ...item.governance, approvalRequired: Boolean(item.approvalRequired || item.requiresApproval || item.governance?.approvalRequired) };
             if (!current) return next;
             return {
                 ...current,

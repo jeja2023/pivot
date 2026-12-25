@@ -209,7 +209,7 @@ const MCP_CARD_METADATA = {
     local_workspace: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '高风险', workflowAvailability: '仅当前设备在线且需本机确认' },
     local_blender: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '高风险', workflowAvailability: '仅当前设备在线且需本机确认' },
     local_desktop_control: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '高风险', workflowAvailability: '仅当前设备在线且需本机确认' },
-    external: { executionLocation: '外部服务', ownerScope: '个人/全局', riskLevel: '中风险', workflowAvailability: '按服务策略' },
+    external: { executionLocation: '外部服务', ownerScope: '个人/全局', riskLevel: '按工具评估', workflowAvailability: '按服务策略' },
     im: { executionLocation: '外部服务', ownerScope: '个人/全局', riskLevel: '中风险', workflowAvailability: '可用于工作流' },
     visualization: { executionLocation: '服务器', ownerScope: '个人/全局', riskLevel: '低风险', workflowAvailability: '可用于工作流' },
     report: { executionLocation: '服务器', ownerScope: '个人/全局', riskLevel: '低风险', workflowAvailability: '可用于工作流' },

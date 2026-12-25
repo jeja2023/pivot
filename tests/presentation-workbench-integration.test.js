@@ -96,7 +96,7 @@ test('同一里程碑上的两个编辑者自动保存时保留先提交的正�
     const shared = await getPresentation(editor, original.id);
     assert.equal(shared.collaboratorRole, 'editor');
     const ownerContent = JSON.parse(JSON.stringify(original.content)), editorContent = JSON.parse(JSON.stringify(shared.content));
-    ownerContent.slides[0].elements.find(element => element.type === 'text').content.text = '所有者编辑的正文';
+    ownerContent.slides[0].elements.find(element => element.type === 'text' && !element.locked).content.text = '所有者编辑的正文';
     editorContent.slides[0].speakerNotes = '编辑者补充的讲稿';
     const baseline = { baseVersion: original.version, baseDigest: original.contentDigest, autoSave: true };
     const first = await savePresentationContent(owner, original.id, { ...baseline, content: ownerContent });
@@ -110,7 +110,7 @@ test('同一里程碑上的两个编辑者自动保存时保留先提交的正�
     assert.equal(merged.content.slides[0].speakerNotes, '编辑者补充的讲稿');
     assert.equal(merged.isOwner, false);
     assert.equal(merged.collaboratorRole, 'editor');
-    assert.equal(merged.content.slides[0].elements.find(element => element.type === 'text').content.text, '所有者编辑的正文');
+    assert.equal(merged.content.slides[0].elements.find(element => element.type === 'text' && !element.locked).content.text, '所有者编辑的正文');
     assert.equal((await listPresentationVersions(owner, original.id)).length, 1);
     assert.equal(await deletePresentation(editor, original.id), false);
     assert.equal(await deletePresentation(owner, original.id), true);
@@ -152,9 +152,9 @@ test('历史里程碑仍可自动保存，单页导出按 ID 解析并拒绝删�
     const second = JSON.parse(JSON.stringify(cover));
     second.id = 'second_page';
     second.index = 0;
-    second.elements.find(element => element.type === 'text').content.text = '调整到第一页的演示内容';
+    second.elements.find(element => element.type === 'text' && !element.locked).content.text = '调整到第一页的演示内容';
     cover.index = 1;
-    cover.elements.find(element => element.type === 'text').content.text = '按页面标识选中的封面';
+    cover.elements.find(element => element.type === 'text' && !element.locked).content.text = '按页面标识选中的封面';
     legacy.content.slides = [second, cover];
     const saved = await savePresentationContent(user, original.id, { baseVersion: legacy.version, baseDigest: legacy.contentDigest, content: legacy.content, autoSave: true });
     assert.notEqual(saved.contentDigest, legacy.contentDigest);

@@ -17,7 +17,7 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     const generation = source('client/chat/apps-workbench-presentations-generation.js');
     const creation = source('client/chat/apps-workbench-presentation-creation.js');
     const catalog = source('client/chat/apps-workbench-presentation-catalog.js');
-    const master = source('client/chat/apps-workbench-presentation-master.js');
+    const legacyViewer = source('client/chat/apps-workbench-presentation-legacy-viewer.js');
     const generationDrafts = source('server/services/presentations/presentation-generation-drafts.js');
     const presenter = source('client/chat/apps-workbench-presentations-presenter.js');
     assert.match(registry, /id:\s*'presentations'/);
@@ -51,11 +51,13 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(workspace, /id="presentation-outline-review"/);
     assert.match(workspace, /id="presentation-outline-confirm-btn"[^>]+>确认大纲并生成页面/);
     assert.match(workspace, /id="presentation-create-ai-btn"[^>]+>智能制作 PPT/);
-    assert.match(workspace, /id="presentation-create-master-mode-btn"[\s\S]*?<strong>PPT Master 自主制作<\/strong>/);
-    assert.match(workspace, /id="presentation-create-standard-mode-btn"[\s\S]*?<strong>生成可编辑初稿<\/strong>/);
+    assert.match(workspace, /id="presentation-create-communication-mode"/);
+    assert.doesNotMatch(workspace, /id="presentation-create-master-mode-btn"/);
+    assert.doesNotMatch(workspace, /id="presentation-create-standard-mode-btn"/);
+    assert.doesNotMatch(workspace, /id="presentation-outline-fallback-btn"/);
     assert.match(workspace, /id="presentation-blank-create-modal"/);
     assert.doesNotMatch(workspace, /高保真/);
-    assert.doesNotMatch(master, /高保真/);
+    assert.doesNotMatch(legacyViewer, /高保真/);
     assert.match(workspace, /id="presentation-speaker-notes"/);
     assert.match(workspace, /id="presentation-delivery-guide-btn"/);
     assert.match(workspace, /id="presentation-chart-insert-narrative"/);
@@ -91,8 +93,8 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.doesNotMatch(catalog, /按大纲制作/);
     assert.match(catalog, /使用此制作模板/);
     const nativeScript = fs.readFileSync(path.join(__dirname, '../client/chat/apps-workbench-presentation-native.js'), 'utf8');
-    assert.match(workspace, /<strong>导入本地 PPTX<\/strong>/);
-    assert.match(workspace, /data-presentation-open-current-native/);
+    assert.doesNotMatch(workspace, /<strong>导入本地 PPTX<\/strong>/);
+    assert.doesNotMatch(workspace, /data-presentation-open-current-native/);
     assert.doesNotMatch(nativeScript, /继续编辑 PPTX|presentation-native-documents|presentation-native-current-btn|presentation-native-entry-grid|presentation-native-picker-modal/);
     assert.match(nativeScript, /function pickLocalPptx/);
     assert.match(nativeScript, /data-presentation-open-current-native/);
@@ -128,7 +130,8 @@ test('PPT API 提供文稿、版本、素材、模板包、AI、检查与导出�
         'post:/apps/presentations/ai/outline',
         'post:/apps/presentations/ai/slides',
         'post:/apps/presentations/:id/ai/fill-missing',
-        'get:/apps/presentations/master/tasks/:taskId/snapshots/:kind',
+        'get:/apps/presentations/:id/contact-sheet',
+        'post:/apps/presentations/:id/contact-sheet/patches',
         'post:/apps/presentations/ai/continue',
         'post:/apps/presentations/layout-variants',
         'post:/apps/presentations/ai/rewrite',

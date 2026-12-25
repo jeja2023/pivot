@@ -56,6 +56,20 @@ async function inspectNativeChart(zip, slideFile, record, element, workbookCache
     const file = rel && /\/chart$/.test(rel.type) && !rel.external && zip.file(rel.target);
     if (!file) { add('EXPORT_CHART_RELATION_INVALID', '原生图表与当前页面的引用关系无效。'); return issues; }
     const document = parse(await file.async('string')), series = all(document, NS.c, 'ser');
+    if (element.chartType === 'bar') {
+        const barChart = all(document, NS.c, 'barChart')[0];
+        if (barChart) {
+            const expectedDir = element.options?.barOrientation === 'horizontal' ? 'bar' : 'col';
+            const actualDir = all(barChart, NS.c, 'barDir')[0]?.getAttribute('val') || 'col';
+            if (actualDir !== expectedDir) add('EXPORT_CHART_DIRECTION_MISMATCH', 'PPTX 柱形图方向与源稿不一致。');
+            const expectedGrouping = element.options?.stacked ? 'stacked' : 'clustered';
+            const actualGrouping = all(barChart, NS.c, 'grouping')[0]?.getAttribute('val') || 'clustered';
+            if (element.options?.stacked && actualGrouping !== 'stacked') {
+                add('EXPORT_CHART_GROUPING_MISMATCH', 'PPTX 堆积柱形图分组类型与源稿不一致。');
+            }
+            void expectedGrouping;
+        }
+    }
     if (element.data.metric) {
         const chart = all(document, NS.c, 'chart')[0];
         const title = chart && children(chart, NS.c, 'title')[0];

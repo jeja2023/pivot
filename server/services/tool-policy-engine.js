@@ -13,6 +13,7 @@ const { formatToolList } = require('./agent-tool-catalog');
 const { buildToolExecutionPlan } = require('./agent-tool-execution-plan');
 const { PolicyError, normalizeToolInput } = require('./agent-policy');
 const { normalizeToolContract, normalizeRisk, validateToolInput } = require('./agent-contracts');
+const { mcpExecutionPolicy } = require('./mcp-tool-risk');
 const { schemaHasRules, validateValueAgainstSchema } = require('./agent-dag-contracts');
 const { getCapabilityToolGovernance } = require('./capability-market');
 const { listCachedMcpTools } = require('./mcp-client');
@@ -81,8 +82,7 @@ async function resolveInvocationTool({ safeName, suppliedTool = null, toolList =
         const shortName = directMatch[2];
         const cached = (await listMcpTools(serverId, user)).find(item => String(item.fullName || '') === safeName || String(item.name || '') === shortName);
         if (cached) {
-            const managedReadSource = ['database', 'reports', 'imported_dataset', 'imported_report'].includes(String(cached.serverType || ''))
-                || Number(serverId) === 0;
+            const policy = mcpExecutionPolicy({ ...cached, serverId });
             // `formatToolList` intentionally folds database connections into
             // db.* generic tools. A caller that already selected mcp.<id>.*
             // must keep the concrete contract, otherwise the synthetic
@@ -98,15 +98,17 @@ async function resolveInvocationTool({ safeName, suppliedTool = null, toolList =
                     // 不能擅自收窄为 object，否则数组/文本型查询结果会在 PEP 被拒绝。
                     output_schema: cached.output_schema || cached.outputSchema || {},
                     source: 'mcp',
-                    risk: Math.max(normalizeRisk(cached.governance?.riskLevel, managedReadSource || require('./local-interactive-tools').sessionObservation(cached) ? 3 : 4), normalizeRisk(cached.risk, 1)),
-                    // 与工作区目录保持相同审批属性，避免只读操作确认后因契约摘要不同被误判为过期。
-                    approvalRequired: cached.localWorkspaceConnector === true || cached.governance?.approvalRequired || cached.requiresApproval,
+                    risk_level: policy.risk,
+                    approval_required: policy.approvalRequired,
                     localBrowserConnector: cached.localBrowserConnector === true,
                     localWorkspaceConnector: cached.localWorkspaceConnector === true,
                     localDesktopControl: cached.localDesktopControl === true,
                     network: cached.network
                 }),
                 serverId,
+                approvalReason: policy.approvalReason,
+                managedDiagram: cached.managedDiagram === true,
+                definitionDigest: cached.definitionDigest,
                 serverType: cached.serverType,
                 serverName: cached.serverName || '',
                 fullName: safeName,
@@ -302,6 +304,21 @@ function createToolPolicyEngine(deps = {}) {
             const cached = (await listMcpTools(catalog.serverId, user)).find(item => item.fullName === safeName || item.name === shortToolName(safeName));
             const type = tool.databaseTool || cached?.serverType === 'database' ? 'database_connection' : 'mcp_server';
             const governance = await resolveGovernance(type, String(catalog.serverId ?? ''), shortToolName(safeName), user);
+            if (!cached && effectiveOptions.entrypoint === 'chat' && catalog.serverId > 0) {
+                throw Object.assign(new Error('工具已不可用，请重新选择。'), { code: 'TOOL_NOT_AVAILABLE', status: 403 });
+            }
+            if (cached && safeName.startsWith('mcp.')) {
+                const current = mcpExecutionPolicy({ ...cached, serverId: catalog.serverId, governance });
+                if (tool.managedDiagram && (!cached.managedDiagram || !catalog.item
+                    || cached.definitionDigest !== tool.definitionDigest || cached.definitionDigest !== catalog.item.definitionDigest)) {
+                    throw Object.assign(new Error('离线绘图服务已变化，请重新选择工具。'), { code: 'TOOL_REFERENCE_STALE', status: 409 });
+                }
+                const risk = tool.serverType === 'external' && catalog.item && !tool.managedDiagram
+                    ? normalizeRisk(catalog.item.risk_level ?? catalog.item.riskLevel, 4) : 1;
+                tool = { ...tool, risk_level: Math.max(normalizeRisk(tool.risk_level, 1), current.risk, risk),
+                    approval_required: Boolean(tool.approval_required || current.approvalRequired || risk >= 4),
+                    approvalReason: current.approvalReason || tool.approvalReason, governance };
+            }
             if (governance.enabled === false) {
                 const error = policyErrorForDecision({ decision: 'denied', tool, reasons: ['该工具已在工具治理中停用。'], reasonCodes: ['capability_denied'] });
                 await recordEvent({ actorId: user.id, serverId: catalog.serverId, releaseId: catalog.release?.id, toolItemId: catalog.item?.id, toolName: safeName, policyDecision: 'denied', reasonCodes: ['capability_denied'], source: sourceName(source), input: sanitizedInput, error, status: 'denied', ...traceIdentifiers(traceContext) });
@@ -309,7 +326,8 @@ function createToolPolicyEngine(deps = {}) {
             }
         }
         const resolvedConnection = connection || credential || await resolveConnection({ input: sanitizedInput, item: catalog.item, user, options: effectiveOptions, serverId: catalog.serverId }, deps);
-        await require('./tool-approval-binding').assertToolApprovalCurrent({ run: effectiveRun, tool, input, user, key: effectiveOptions.approvalKey }, deps);
+        await require('./tool-approval-binding').assertToolApprovalCurrent({ run: effectiveRun, tool, input, user, key: effectiveOptions.approvalKey,
+            required: effectiveOptions.chatGrant === true }, deps);
         const executionPlan = await buildPlan({
             run: effectiveRun,
             tool,
@@ -321,13 +339,25 @@ function createToolPolicyEngine(deps = {}) {
                 consumeBudget: effectiveOptions.consumeBudget === true
             }
         });
+        if (effectiveOptions.entrypoint === 'chat' && !tool.localBrowserConnector && executionPlan.policy.decision !== 'denied'
+            && (executionPlan.network?.preflight === 'denied' || executionPlan.sandbox?.preflight === 'denied')) {
+            const blocked = executionPlan.network?.preflight === 'denied' ? 'network' : 'sandbox';
+            executionPlan.policy = { ...executionPlan.policy, decision: 'denied', reasonCodes: [blocked + '_denied'] };
+        }
         if (executionPlan.policy.decision === 'denied' || executionPlan.policy.decision === 'require_approval') {
             const error = policyErrorForDecision({ ...executionPlan.policy, tool });
+            if (executionPlan.policy.decision === 'require_approval' && effectiveOptions.entrypoint === 'chat') {
+                // 只有策略层可以生成待确认操作，不接受工具或模型自行返回的审批指令。
+                Object.defineProperty(error, 'chatApproval', { value: { tool, input: executionPlan.input,
+                    releaseId: catalog.release?.id, definitionDigest: catalog.item?.definitionDigest, connectionId: resolvedConnection?.id } });
+            }
             await recordEvent({
                 actorId: user.id, tenantId: tenant?.id || tenant, serverId: catalog.serverId, releaseId: catalog.release?.id, toolItemId: catalog.item?.id,
                 connectionAccountId: resolvedConnection?.id, toolName: safeName || tool.name, definitionDigest: catalog.item?.definitionDigest || catalog.item?.definition_digest || '',
                 policyDecision: executionPlan.policy.decision, reasonCodes: executionPlan.policy.reasonCodes || [], source: sourceName(source), input: sanitizedInput, error,
-                status: executionPlan.policy.decision === 'require_approval' ? 'pending_approval' : 'denied', ...traceIdentifiers(traceContext)
+                status: executionPlan.policy.decision === 'require_approval' ? 'pending_approval' : 'denied',
+                approvalId: error.chatApproval || effectiveOptions.chatGrant ? effectiveOptions.approvalKey : '',
+                sessionId: effectiveOptions.chatSessionId, stepId: effectiveOptions.stepId, ...traceIdentifiers(traceContext)
             });
             throw error;
         }
@@ -374,18 +404,26 @@ function createToolPolicyEngine(deps = {}) {
                 stepId: request.options?.stepId || '', serverId: evaluation.serverId, releaseId: evaluation.release?.id, toolItemId: evaluation.toolItem?.id,
                 connectionAccountId: evaluation.connection?.id, toolName: request.toolName || evaluation.tool.name,
                 definitionDigest: evaluation.toolItem?.definitionDigest || evaluation.toolItem?.definition_digest || '', policyDecision: 'allow', source: evaluation.source,
+                approvalId: request.options?.chatGrant ? request.options.approvalKey : '', sessionId: request.options?.chatSessionId,
                 input: evaluation.input, output, attempt: attempts, status: 'success', startedAt, executionMs: Date.now() - startedAt, totalMs: Date.now() - startedAt, ...evaluation.trace
             });
             guardLease?.release();
             return { output, evaluation, invocationEventId };
         } catch (error) {
             guardLease?.release({ error });
+            if (!evaluation && request.options?.chatGrant && !error.details?.decision) {
+                await recordEvent({ actorId: request.actor.id, toolName: request.toolName, input: request.input,
+                    approvalId: request.options.approvalKey, sessionId: request.options.chatSessionId, stepId: request.options.stepId,
+                    source: sourceName(request.source), policyDecision: 'denied', status: 'approval_stale',
+                    reasonCodes: ['chat_approval_stale'], error });
+            }
             if (evaluation) {
                 await recordEvent({
                     actorId: request.actor?.id || request.user?.id, tenantId: request.tenant?.id || request.tenant, runId: evaluation.run.id || null,
                     stepId: request.options?.stepId || '', serverId: evaluation.serverId, releaseId: evaluation.release?.id, toolItemId: evaluation.toolItem?.id,
                     connectionAccountId: evaluation.connection?.id, toolName: request.toolName || evaluation.tool.name,
                     definitionDigest: evaluation.toolItem?.definitionDigest || evaluation.toolItem?.definition_digest || '', policyDecision: error.code === 'AGENT_APPROVAL_REQUIRED' ? 'require_approval' : 'allow',
+                    approvalId: request.options?.chatGrant ? request.options.approvalKey : '', sessionId: request.options?.chatSessionId,
                     source: evaluation.source, input: evaluation.input, error, attempt: attempts, status: error.code === 'AGENT_APPROVAL_REQUIRED' ? 'pending_approval' : 'error', startedAt, executionMs: Date.now() - startedAt, totalMs: Date.now() - startedAt, retryable: Boolean(evaluation.executionPlan?.retry?.retryable), ...evaluation.trace
                 });
             }

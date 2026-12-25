@@ -288,7 +288,9 @@ async function resolveLiveArtifactsAndPresentations(user, artifacts = []) {
             GROUP BY artifact_id
         `, uPptIds), null) : null,
         uMasterIds.length ? safe(() => query(`
-            SELECT id, COALESCE((result_json->'library'->>'archived')::boolean, false) AS is_archived
+            SELECT id,
+                   COALESCE((result_json->'library'->>'archived')::boolean, false) AS is_archived,
+                   COALESCE((result_json->'library'->>'deleted')::boolean, false) AS is_deleted
             FROM tool_tasks
             WHERE user_id = ? AND id IN (${uMasterIds.map(() => '?').join(',')})
         `, [user.id, ...uMasterIds]), null) : null,
@@ -318,7 +320,7 @@ async function resolveLiveArtifactsAndPresentations(user, artifacts = []) {
         if (r?.artifact_id && r?.active_client_id) presentationMap.set(Number(r.artifact_id), String(r.active_client_id));
         else if (r?.artifact_id && Number(r.total_rows || 0) > 0) deletedPptArtifactIds.add(Number(r.artifact_id));
     });
-    const liveMasterTaskSet = masterRows ? new Set(masterRows.filter(r => !r.is_archived).map(r => String(r.id))) : null;
+    const liveMasterTaskSet = masterRows ? new Set(masterRows.filter(r => !r.is_archived && !r.is_deleted).map(r => String(r.id))) : null;
     const liveNativeDocSet = nativeRows ? new Set(nativeRows.map(r => String(r.id))) : null;
     const liveOfficialDocSet = officialRows ? new Set(officialRows.map(r => String(r.client_id))) : null;
     const liveLinkedRuns = runRows ? await filterLiveRuns(runRows) : null;

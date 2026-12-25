@@ -29,7 +29,7 @@ async function createChatOfficeRendition(user, body) {
     const blocks = data.blocks || data.sheets.map(({ name, rows }) => ({
         type: 'table', sheet_name: name, header: rows[0], rows: rows.slice(1)
     }));
-    const { ir } = validateDocumentIr({ doc_type: format === 'docx' ? 'report' : 'table', meta: { title: data.title }, blocks });
+    const { ir } = validateDocumentIr({ doc_type: format === 'xlsx' ? 'table' : 'report', meta: { title: data.title }, blocks });
     if (!ir) throw invalid('无法排版当前文稿，请检查段落和表格后重新生成。');
     const note = '对话文稿 · 消息 ' + messageId + ' · 版本 ' + reply.reply_revision + ' · ' + format.toUpperCase();
     // 短事务串行核对重答版本和重复点击，渲染与文件存储不占用会话锁。

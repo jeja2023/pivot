@@ -311,7 +311,7 @@ function toolExecutionTimeoutMs(toolName, run, defaultToolTimeoutMs) {
         const metadata = typeof run.metadata === 'string' ? require('./agent-validators').parseJsonObject(run.metadata) : run.metadata;
         return metadata?.explicitToolTimeout || toolMs !== defaultToolTimeoutMs ? toolMs : Math.max(toolMs, 360000);
     }
-    if (!['agent.llm', 'agent.content_review', 'agent.delegate', 'presentation.master', 'presentation.review',
+    if (!['agent.llm', 'agent.content_review', 'agent.delegate', 'presentation.review',
         'agent.image_generate', 'agent.text_to_speech'].includes(toolName)) return toolMs;
     // 旧任务只保存了工具时限，保留与默认值不同的约束。新任务显式传入相同数值也要生效。
     const metadata = typeof run.metadata === 'string' ? require('./agent-validators').parseJsonObject(run.metadata) : run.metadata;

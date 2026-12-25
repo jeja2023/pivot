@@ -727,10 +727,11 @@
         if (artifactType === 'ppt_master') {
             const masterTaskId = button.dataset.personalRecentMasterTaskId;
             if (masterTaskId) {
-                return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
-                    app: 'presentations',
-                    masterTaskId
-                });
+                const viewer = window.Pivot.moduleApi?.('apps.presentations.legacyViewer');
+                if (viewer?.openLegacyMaster) return viewer.openLegacyMaster(masterTaskId);
+                return window.Pivot.loadScriptOnce('/chat/apps-workbench-presentation-legacy-viewer.js')
+                    .then(() => window.Pivot.moduleApi('apps.presentations.legacyViewer').openLegacyMaster(masterTaskId))
+                    .catch(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: 'presentations', masterTaskId }));
             }
             const artifactId = targetId || id;
             if (artifactId) {
@@ -741,11 +742,15 @@
         if (artifactType === 'presentation_native') {
             const nativeDocumentId = button.dataset.personalRecentNativeDocumentId;
             if (nativeDocumentId) {
-                return window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
-                    app: 'presentations',
-                    nativeDocumentId,
-                    title: button.dataset.personalRecentTitle || ''
-                });
+                const viewer = window.Pivot.moduleApi?.('apps.presentations.legacyViewer');
+                if (viewer?.openLegacyNative) return viewer.openLegacyNative(nativeDocumentId);
+                return window.Pivot.loadScriptOnce('/chat/apps-workbench-presentation-legacy-viewer.js')
+                    .then(() => window.Pivot.moduleApi('apps.presentations.legacyViewer').openLegacyNative(nativeDocumentId))
+                    .catch(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
+                        app: 'presentations',
+                        nativeDocumentId,
+                        title: button.dataset.personalRecentTitle || ''
+                    }));
             }
             const artifactId = targetId || id;
             if (artifactId) {

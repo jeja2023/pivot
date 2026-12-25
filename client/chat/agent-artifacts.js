@@ -348,21 +348,24 @@ function bindStructuredViewActions(modal, container, artifactTitle) {
     if (openMasterBtn) {
         openMasterBtn.addEventListener('click', () => {
             modal.classList.add('hidden');
-            void window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
-                app: 'presentations',
-                masterTaskId: openMasterBtn.dataset.artifactOpenPptMaster
-            });
+            const taskId = openMasterBtn.dataset.artifactOpenPptMaster;
+            void window.Pivot.loadScriptOnce('/chat/apps-workbench-presentation-legacy-viewer.js')
+                .then(() => window.Pivot.moduleApi('apps.presentations.legacyViewer').openLegacyMaster(taskId))
+                .catch(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({ app: 'presentations', masterTaskId: taskId }));
         });
     }
     const openNativeBtn = container.querySelector('[data-artifact-open-ppt-native]');
     if (openNativeBtn) {
         openNativeBtn.addEventListener('click', () => {
             modal.classList.add('hidden');
-            void window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
-                app: 'presentations',
-                nativeDocumentId: openNativeBtn.dataset.artifactOpenPptNative,
-                title: artifactTitle || ''
-            });
+            const docId = openNativeBtn.dataset.artifactOpenPptNative;
+            void window.Pivot.loadScriptOnce('/chat/apps-workbench-presentation-legacy-viewer.js')
+                .then(() => window.Pivot.moduleApi('apps.presentations.legacyViewer').openLegacyNative(docId))
+                .catch(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench?.({
+                    app: 'presentations',
+                    nativeDocumentId: docId,
+                    title: artifactTitle || ''
+                }));
         });
     }
     const openOfficialBtn = container.querySelector('[data-artifact-open-official-doc]');

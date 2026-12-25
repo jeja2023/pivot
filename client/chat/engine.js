@@ -447,6 +447,9 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
         regenerateMessageId, replaceReplyId, editMessageId, continuationKind, autoRouteEnabled, ragPreference,
         routeOverrides, ragEnabled, mcpConfirmed, localMcpBridgeDebug });
     generations.bind(generation, { requestId: request.clientRequestId, remoteStop: request.resumeOnDisconnect });
+    const toolStream = window.Pivot.moduleApi('chat.mcpTools')?.createToolStream?.(aiMsgEl, request, {
+        signal: myController.signal, isCurrent: isRequestMessageVisible, ownsRequest: () => generations.owned(generation), updateStatus: updateAssistantStatus
+    });
     const retry = (retryOverrides = null) => sendState.retry(request, generation, options.onRequest, retryOverrides);
     generation.retry = retry;
     options.onRequest?.(retry);
@@ -703,6 +706,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
                     }
                     return;
                 }
+                if (toolStream?.handle(data)) return;
                 if (data.type === 'mcp_consent_required') {
                     awaitingMcpConsent = true;
                     generation.consentMessageId = Number(data.userMessageId);
@@ -715,15 +719,6 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
                         PivotSafeHtml.setHtml(textBody, '');
                         textBody.classList.add('hidden');
                     }
-                    return;
-                }
-                if (data.type === 'mcp') {
-                    window.Pivot.legacy.renderAssistantTraceEvent?.(aiMsgEl, data);
-                    updateAssistantStatus(data.message || '正在处理工具库工具');
-                    if (data.status === 'error') showToast(data.message || '工具库工具调用失败', 'warning');
-                    return;
-                }
-                if (data.type === 'chart') {
                     return;
                 }
                 if (data.type === 'rag' || data.type === 'rag_grounding') {
@@ -982,6 +977,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
         }
         return false;
     } finally {
+        toolStream?.close();
         if (reader) {
             try { await reader.cancel(); } catch (_e) { /* reader already closed */ }
             try { reader.releaseLock(); } catch (_e) { /* lock already released */ }

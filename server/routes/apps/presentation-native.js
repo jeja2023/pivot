@@ -3,12 +3,19 @@
 const documents = require('../../services/presentations/native/documents');
 const collabRemote = require('../../services/presentations/native/collab-remote');
 const jobs = require('../../services/presentations/native/jobs');
-const runtime = require('../../services/presentations/master/runtime');
+const { pptError } = require('../../services/presentations/presentation-errors');
 
 function registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler, writeLog }) {
     const root = '/apps/presentations/native';
     const networkStatus = 'disabled';
-    router.get(root + '/info', authMiddleware, asyncHandler(async (_req, res) => res.json({ engine: await runtime.availability(), videoMode: 'page_video', network: networkStatus })));
+    router.get(root + '/info', authMiddleware, asyncHandler(async (_req, res) => {
+        const videoMode = 'none';
+        res.json({
+            engine: { enabled: false, mode: 'pure_node', message: '已切换为纯 Node.js 引擎，历史原稿仅保留只读下载与归档删除。' },
+            videoMode,
+            network: networkStatus
+        });
+    }));
     router.get(root + '/remote/:token/state', asyncHandler(async (req, res) => {
         const remote = await collabRemote.getRemoteState(req.params.token);
         if (!remote) return res.status(404).json({ error: '远程演示链接不存在、已关闭或已过期。', code: 'PRESENTATION_REMOTE_SESSION_NOT_FOUND' });
@@ -75,18 +82,18 @@ function registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler
         writeLog(req, '移除原稿协作者', `文稿: ${req.params.id}，用户: ${req.params.userId}`);
         res.json(result);
     }));
-    router.post(root + '/documents/:id/remote-sessions', authMiddleware, asyncHandler(async (req, res) => {
-        const session = await collabRemote.createRemoteSession(req.user, req.params.id, req.body || {});
-        writeLog(req, '创建原稿远程演示会话', `文稿: ${req.params.id}，会话: ${session.id}`);
-        res.status(201).json({ success: true, session, displayUrl: '/presentation-display.html?token=' + encodeURIComponent(session.token) + '&mode=native' });
-    }));
+    router.post(root + '/documents/:id/remote-sessions', authMiddleware, (_req, res) => {
+        return res.status(410).json({ error: '历史原稿不再支持新建远程投屏会话，请使用标准纯 Node 演示文稿投屏。', code: 'PRESENTATION_NATIVE_REMOTE_DISABLED' });
+    });
     router.put(root + '/remote-sessions/:sessionId/slide', authMiddleware, asyncHandler(async (req, res) => res.json({ success: true, session: await collabRemote.setRemoteSlide(req.user, req.params.sessionId, req.body?.slideIndex) })));
     router.delete(root + '/remote-sessions/:sessionId', authMiddleware, asyncHandler(async (req, res) => {
         const session = await collabRemote.closeRemoteSession(req.user, req.params.sessionId);
         writeLog(req, '关闭原稿远程演示会话', `会话: ${req.params.sessionId}`);
         res.json({ success: true, session });
     }));
-    router.post(root + '/jobs', authMiddleware, asyncHandler(async (req, res) => { const task = await jobs.start(req.user, req.body || {}); writeLog(req, '创建原稿离线任务', `任务: ${task.id}`); res.status(202).json({ task }); }));
+    router.post(root + '/jobs', authMiddleware, (_req, res) => {
+        return res.status(410).json({ error: '旧版原生原稿容器任务已停用，保留历史只读下载与归档删除。', code: 'PRESENTATION_NATIVE_DISABLED' });
+    });
     router.get(root + '/jobs/latest', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await jobs.latest(req.user) })));
     router.get(root + '/jobs/:id', authMiddleware, asyncHandler(async (req, res) => {
         const task = await jobs.get(req.user, req.params.id);
@@ -94,6 +101,6 @@ function registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler
         res.json({ task });
     }));
     router.post(root + '/jobs/:id/cancel', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await jobs.cancel(req.user, req.params.id) })));
-    router.post(root + '/jobs/:id/resume', authMiddleware, asyncHandler(async (req, res) => res.json({ task: await jobs.resume(req.user, req.params.id) })));
+    router.post(root + '/jobs/:id/resume', authMiddleware, (_req, _res, next) => next(pptError('旧版原生原稿容器任务已停用，不再支持续跑。', 'PRESENTATION_NATIVE_DISABLED', 410)));
 }
 module.exports = { registerPresentationNativeRoutes };

@@ -140,8 +140,11 @@ function verifyHtml(buffer, presentation) {
                 issues.push({ slideId: slide.id, code: 'HTML_CONTENT', message: '第 ' + (index + 1) + ' 页网页内容与文稿不一致。' });
             }
         }
+        if (slide.background?.pattern && slide.background.pattern !== 'none' && !page.includes('data:image/svg+xml;base64,')) {
+            issues.push({ slideId: slide.id, code: 'HTML_VISUAL_LAYER', message: '第 ' + (index + 1) + ' 页背景视觉层缺失。' });
+        }
     }
-    return { status: issues.length ? 'blocked' : 'passed', slideCount: pages.length, issues, checkedScope: ['page_count', 'text', 'chart_data', 'offline_controls'] };
+    return { status: issues.length ? 'blocked' : 'passed', slideCount: pages.length, issues, checkedScope: ['page_count', 'text', 'chart_data', 'visual_layers', 'offline_controls'] };
 }
 
 module.exports = { renderHtml, verifyHtml };

@@ -17,6 +17,7 @@ async function executeCatalogTool(name, input, user, evaluation, context = {}, d
     const tool = evaluation.tool;
     const mcpOptions = {
         ...context,
+        ...(tool.managedDiagram ? { managedEndpoint: require('./mcp-tool-risk').OFFLINE_ENDPOINT } : {}),
         // 本机交互从审批时的实时契约提取设备版本，不能由调用参数指定或覆盖。
         localActivations: tool.input_schema?.localActivations,
         connectionAccountId: evaluation.connection?.id || null,

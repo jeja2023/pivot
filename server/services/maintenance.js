@@ -577,15 +577,6 @@ async function runPresentationNativeCleanup() {
     catch (error) { logger.warn({ err: error.message }, '原稿离线任务临时文件清理失败'); }
 }
 
-async function runPresentationMasterCleanup() {
-    const repository = require('../repositories/presentation-master-workspace-cleanup');
-    const { cleanupLocalWorkspace } = require('./presentations/master/runtime');
-    for (const row of await repository.candidates()) {
-        await repository.cleanOne(row.id, row.user_id, cleanupLocalWorkspace).catch(error =>
-            logger.warn({ taskId: row.id, code: error.code }, 'PPT 制作任务工作区清理失败'));
-    }
-}
-
 async function sweepAgentResidency() {
     try {
         const changes = await agentResidencyStore.sweepResidents();
@@ -621,7 +612,7 @@ function startMaintenanceTasks() {
         () => require('../repositories/audit-records').cleanupTools(readTypedEnv('MCP_LOG_RETENTION_DAYS')),
         () => cleanupOldLogs(retentionDays), () => cleanupApiCallLogs(apiCallLogRetentionDays),
         cleanupExpiredRefreshTokens, cleanupRateLimitCounters, () => cleanupSoftDeletedStorageJob(storageGcRetentionDays),
-        () => reconcileUploadStorageJob(storageGcRetentionDays), runAnalysisWorkspaceCleanup, runDocumentProcessingCleanup, runPresentationNativeCleanup, runPresentationMasterCleanup,
+        () => reconcileUploadStorageJob(storageGcRetentionDays), runAnalysisWorkspaceCleanup, runDocumentProcessingCleanup, runPresentationNativeCleanup,
         cleanupTranscriptions, () => backupDatabase({ backupDir, retentionDays: backupRetentionDays, maxVersions: backupMaxVersions }), optimizeDatabase
     ];
     // 重型清理、备份与统计维护顺序执行，避免同时争抢磁盘和数据库连接。

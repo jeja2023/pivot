@@ -103,7 +103,6 @@ async function lockImportedVersion(executor, user, tenantId, documentId, renditi
 }
 async function admit(user, create, excluded = '') {
     return transaction(async client => {
-        await require('./presentation-engine-deployment').lock(client);
         await client.queryOne("SELECT pg_advisory_xact_lock(hashtext('presentation-native:admission'))");
         const usage = await client.queryOne("SELECT COUNT(*)::int AS total,COUNT(*) FILTER (WHERE user_id=?)::int AS owned FROM tool_tasks WHERE tool_name=? AND id<>? AND status='working' AND expires_at>NOW()", [user.id, TOOL, excluded]);
         if (Number(usage.owned) >= 1 || Number(usage.total) >= 2) throw invalid('原稿编辑或视频任务正在执行，请等待完成或停止后重试。', 'PRESENTATION_NATIVE_BUSY', 429);
@@ -168,8 +167,45 @@ async function remove(user, tenantId, id) {
 function restoreArchive(user, tenantId, id) {
     return queryOne('UPDATE presentation_native_documents SET deleted_at=NULL,updated_at=NOW() WHERE id=? AND tenant_id=? AND owner_user_id=? AND deleted_at IS NOT NULL RETURNING id', [id, tenantId, user.id]);
 }
-function purge(user, tenantId, id) {
-    return queryOne('DELETE FROM presentation_native_documents WHERE id=? AND tenant_id=? AND owner_user_id=? AND deleted_at IS NOT NULL RETURNING id', [id, tenantId, user.id]);
+async function purge(user, tenantId, id) {
+    const { parseCasRef } = require('../services/agent-artifact-cas');
+    return transaction(async client => {
+        const locked = await client.queryOne(`SELECT id FROM presentation_native_documents
+            WHERE id=? AND tenant_id=? AND owner_user_id=? AND deleted_at IS NOT NULL FOR UPDATE`, [id, tenantId, user.id]);
+        if (!locked) return null;
+        const versions = await client.query(`SELECT package_ref, manifest_json FROM presentation_native_versions WHERE document_id=?`, [id]);
+        const objectIds = new Set();
+        for (const version of versions) {
+            const pkgId = parseCasRef(version.package_ref || '');
+            if (pkgId) objectIds.add(pkgId);
+            const manifest = json(version.manifest_json);
+            for (const slide of (Array.isArray(manifest?.slides) ? manifest.slides : [])) {
+                const previewId = parseCasRef(slide?.previewRef || '');
+                if (previewId) objectIds.add(previewId);
+            }
+        }
+        const toolCallId = 'presentation-native:' + id;
+        const renditions = await client.query(`SELECT ir_ref, storage_ref FROM agent_artifact_renditions
+            WHERE tenant_id=? AND tool_call_id=? AND status<>'deleted' FOR UPDATE`, [tenantId, toolCallId]);
+        if (renditions.length) {
+            await client.execute(`UPDATE agent_artifact_renditions SET status='deleted'
+                WHERE tenant_id=? AND tool_call_id=? AND status<>'deleted'`, [tenantId, toolCallId]);
+            for (const item of renditions) {
+                const sId = parseCasRef(item.storage_ref || '');
+                const iId = parseCasRef(item.ir_ref || '');
+                if (sId) objectIds.add(sId);
+                if (iId) objectIds.add(iId);
+            }
+        }
+        await client.execute('DELETE FROM presentation_native_documents WHERE id=? AND tenant_id=? AND owner_user_id=?', [id, tenantId, user.id]);
+        for (const objectId of objectIds) {
+            await client.execute(`UPDATE agent_artifact_objects
+                SET ref_count = ref_count - 1,
+                    orphan_expires_at = CASE WHEN ref_count - 1 <= 0 THEN NOW() + INTERVAL '1 day' ELSE orphan_expires_at END
+                WHERE id=? AND ref_count > 0`, [objectId]);
+        }
+        return { id: locked.id };
+    });
 }
 async function cleanupCandidates() {
     return query(`SELECT id,user_id FROM tool_tasks WHERE tool_name=? AND ${DISPOSABLE_WORKSPACE} LIMIT 100`, [TOOL]);

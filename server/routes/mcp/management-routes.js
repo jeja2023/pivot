@@ -144,12 +144,15 @@ function mountMcpManagementRoutes(deps = {}) {
         if (item.type === 'builtin_tool') {
             const definition = getBuiltInToolDefinitions(user).find(tool => tool.name === item.source_ref);
             if (definition) {
+                const governance = getCapabilityToolGovernanceFromPackage(item, definition.name, user);
+                const policy = require('../../services/mcp-tool-risk').builtinExecutionPolicy(definition, governance);
                 tools = [{
                     name: definition.name,
                     fullName: definition.name,
                     title: definition.title || definition.name,
                     description: definition.description || '',
-                    governance: getCapabilityToolGovernanceFromPackage(item, definition.name, user)
+                    riskLevel: policy.risk, approvalRequired: policy.requiresApproval, approvalReason: policy.approvalReason,
+                    governance
                 }];
             }
         } else {
@@ -167,6 +170,9 @@ function mountMcpManagementRoutes(deps = {}) {
                     fullName: tool.fullName,
                     title,
                     description: tool.description || '',
+                    riskLevel: tool.riskLevel,
+                    approvalRequired: tool.approvalRequired,
+                    approvalReason: tool.approvalReason,
                     governance: gov
                 });
             }

@@ -37,7 +37,7 @@ function testPresentation() {
 }
 
 test('内置 PPT 模板覆盖标准主题与十个标准布局', () => {
-    assert.equal(listBuiltInTemplates().length, 5);
+    assert.equal(listBuiltInTemplates().length, 12);
     assert.equal(STANDARD_LAYOUTS.length, 10);
     assert.ok(getBuiltInTemplate('business-blue').snapshotDigest);
     assert.equal(getBuiltInTemplate('does-not-exist'), null);
@@ -240,7 +240,7 @@ test('页面版式探索生成三种可编辑候选，并保持锁定元素坐�
         const logo = variant.slide.elements.find(element => element.id === 'locked_logo');
         assert.equal(logo.x, 20);
         assert.equal(logo.y, 20);
-        assert.equal(variant.slide.elements.find(element => element.id === 'title').y, 58);
+        assert.equal(variant.slide.elements.find(element => element.id === 'title').y, 54);
     });
 });
 

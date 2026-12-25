@@ -7,9 +7,94 @@
     const endpoint = '/api/apps/presentations';
     const mounted = new WeakMap();
 
-    function draftView(data, root, pages) {
-        const style = getComputedStyle(root);
-        const color = key => style.getPropertyValue('--' + key).trim();
+    const CHAT_TEMPLATES = [
+        { id: 'executive-clean', name: '咨询式简报' },
+        { id: 'institutional-report', name: '政企正式' },
+        { id: 'learning-studio', name: '培训讲解' },
+        { id: 'consulting-slate', name: '咨询石板' },
+        { id: 'dark-tech', name: '暗夜科技' },
+        { id: 'swiss-editorial', name: '瑞士网格' },
+        { id: 'data-journalism', name: '数据新闻' },
+        { id: 'emerald-esg', name: '绿意ESG' },
+        { id: 'warm-narrative', name: '暖调叙事' },
+        { id: 'cobalt-pitch', name: '钴蓝路演' }
+    ];
+    const remotePalettes = new Map();
+    let paletteLoadPromise = null;
+    const luminanceOf = color => {
+        const m = String(color || '').trim().match(/^#?([0-9a-f]{6})$/i);
+        if (!m) return 1;
+        const n = parseInt(m[1], 16);
+        const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
+        return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
+    };
+    function cssPalette(root) {
+        const style = getComputedStyle(root || document.documentElement);
+        const v = key => style.getPropertyValue('--' + key).trim();
+        const bg = v('surface-subtle') || v('surface');
+        const dark = luminanceOf(bg) < 0.35;
+        return {
+            bg,
+            hero: v('text-main'),
+            primary: v('primary'),
+            accent: v('warning') || v('primary'),
+            ink: v('text-main'),
+            muted: v('text-muted'),
+            card: v('surface'),
+            border: v('border'),
+            heroText: v('pwa-update-action-text') || v('surface'),
+            dark
+        };
+    }
+    const templatePalette = (id, root) => {
+        const entry = CHAT_TEMPLATES.find(item => item.id === id) || CHAT_TEMPLATES[0];
+        const fallback = cssPalette(root);
+        const remote = remotePalettes.get(entry.id);
+        return remote ? { ...fallback, ...remote, id: entry.id, name: entry.name } : { ...fallback, id: entry.id, name: entry.name };
+    };
+    function ensurePalettes() {
+        if (paletteLoadPromise || typeof apiFetch !== 'function') return paletteLoadPromise;
+        paletteLoadPromise = apiFetch(endpoint + '/templates', { cache: 'no-store' })
+            .then(res => (res.ok ? res.json() : null))
+            .then(payload => {
+                for (const tpl of payload?.templates || []) {
+                    const colors = tpl?.theme?.colors || tpl?.definition?.theme?.colors;
+                    if (!tpl?.id || !colors) continue;
+                    const masters = tpl?.masters || tpl?.definition?.masters || [];
+                    const hero = masters.find(m => /hero|dark|cover/i.test(m.id || ''))?.background?.fill || colors.primary;
+                    const bg = colors.background;
+                    remotePalettes.set(tpl.id, {
+                        bg,
+                        hero,
+                        primary: colors.primary,
+                        accent: colors.accent || colors.secondary || colors.primary,
+                        ink: colors.text,
+                        muted: colors.text,
+                        card: luminanceOf(bg) < 0.35 ? hero : bg,
+                        border: colors.secondary || colors.primary,
+                        dark: luminanceOf(bg) < 0.35
+                    });
+                }
+            })
+            .catch(() => { paletteLoadPromise = null; });
+        return paletteLoadPromise;
+    }
+
+    function roundRectPath(ctx, x, y, w, h, r) {
+        const radius = Math.min(r, w / 2, h / 2);
+        ctx.beginPath();
+        ctx.moveTo(x + radius, y);
+        ctx.arcTo(x + w, y, x + w, y + h, radius);
+        ctx.arcTo(x + w, y + h, x, y + h, radius);
+        ctx.arcTo(x, y + h, x, y, radius);
+        ctx.arcTo(x, y, x + w, y, radius);
+        ctx.closePath();
+    }
+
+    function draftView(data, root, pages, templateId = 'executive-clean', previewSlides = null) {
+        const palette = templatePalette(templateId, root);
+        void ensurePalettes();
+        const fontFamily = '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", system-ui, sans-serif';
         async function draw(canvas, i, signal) {
             const ctx = canvas.getContext('2d');
             canvas.width = 1280; canvas.height = 720;
@@ -25,67 +110,229 @@
                 } finally { URL.revokeObjectURL(url); }
             }
             const slide = data.slides[i];
-            const cover = slide.layout === 'cover' || slide.layout === 'section';
-            const accent = color('primary'), ink = color('text-main');
-            ctx.fillStyle = color('surface'); ctx.fillRect(0, 0, 1280, 720);
-            ctx.fillStyle = color('surface-subtle'); ctx.fillRect(0, 588, 1280, 132);
-            ctx.fillStyle = accent; ctx.fillRect(78, 72, 74, 7);
-            ctx.font = 'bold 22px sans-serif';
-            ctx.fillText(String(i + 1).padStart(2, '0') + '    /    ' + data.slides.length, 80, 666);
-            ctx.fillStyle = color('text-muted'); ctx.textAlign = 'right';
-            ctx.fillText(data.title, 1200, 666, 905);
-            ctx.textAlign = 'left'; ctx.textBaseline = 'top';
+            const isHero = slide.layout === 'cover' || slide.layout === 'section';
+            const total = data.slides.length;
+            const noStart = new Set('，。；：、！？）》】”’.,;:!?)]}');
+
             function lines(value, size, width, weight) {
-                ctx.font = weight + ' ' + size + 'px sans-serif';
+                ctx.font = weight + ' ' + size + 'px ' + fontFamily;
                 const rows = [];
-                for (const paragraph of value.split('\n')) {
+                for (const paragraph of String(value || '').split('\n')) {
                     let row = '', used = 0;
                     for (const char of paragraph) {
                         const advance = ctx.measureText(char).width;
-                        if (used + advance > width && row) { rows.push(row); used = 0; row = ''; }
+                        if (used + advance > width && row) {
+                            if (noStart.has(char) && row.length > 2) {
+                                const carry = row.slice(-1);
+                                rows.push(row.slice(0, -1));
+                                row = carry + char;
+                                used = ctx.measureText(row).width;
+                                continue;
+                            }
+                            rows.push(row); used = 0; row = '';
+                        }
                         row += char; used += advance;
                     }
                     rows.push(row);
                 }
+                // 避免中文段落最后一行只剩 1 个孤字
+                if (rows.length >= 2 && rows.at(-1).length === 1 && rows.at(-2).length >= 5) {
+                    const prev = rows.at(-2);
+                    rows[rows.length - 2] = prev.slice(0, -2);
+                    rows[rows.length - 1] = prev.slice(-2) + rows.at(-1);
+                }
                 return rows;
             }
-            let size = cover ? 66 : 50;
-            const start = cover && slide.points.length <= 1 ? 200 : 112;
-            let titleLines;
-            do { titleLines = lines(slide.title, size, 1120, 700); if (titleLines.length * size <= 108) break; size -= 2; } while (size > 22);
-            ctx.fillStyle = ink;
-            titleLines.forEach((line, row) => ctx.fillText(line, 80, start + row * size * 1.23));
-            const top = start + size * 1.23 * titleLines.length + 40;
-            const two = slide.layout === 'two-column';
-            const middle = Math.ceil(slide.points.length / 2);
-            const cols = two ? [slide.points.slice(0, middle), slide.points.slice(middle)] : [slide.points];
-            let clipped = false;
-            cols.forEach((points, column) => {
-                let font = cover ? 34 : 31, rows;
-                for (; font >= 15; font--) {
-                    rows = points.map(point => lines(point, font, two ? 478 : 1060, 400));
-                    if (rows.reduce((height, item) => height + item.length * font * 1.33 + 19, 0) <= 605 - top) break;
+
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
+
+            if (isHero) {
+                ctx.fillStyle = palette.hero;
+                ctx.fillRect(0, 0, 1280, 720);
+                // 柔和径向光晕与装饰几何线条
+                ctx.save();
+                ctx.globalAlpha = 0.28;
+                const glow = ctx.createRadialGradient(1080, 140, 20, 1080, 140, 520);
+                glow.addColorStop(0, palette.primary);
+                glow.addColorStop(1, palette.hero);
+                ctx.fillStyle = glow;
+                ctx.fillRect(0, 0, 1280, 720);
+                ctx.restore();
+                ctx.fillStyle = palette.accent;
+                ctx.fillRect(0, 0, 14, 720);
+                ctx.save();
+                ctx.globalAlpha = 0.1;
+                ctx.strokeStyle = palette.heroText;
+                ctx.lineWidth = 2;
+                ctx.beginPath(); ctx.arc(1160, 620, 220, 0, Math.PI * 2); ctx.stroke();
+                ctx.beginPath(); ctx.arc(1160, 620, 150, 0, Math.PI * 2); ctx.stroke();
+                ctx.restore();
+
+                // 章节 / 封面铭牌
+                ctx.fillStyle = palette.accent;
+                ctx.fillRect(92, 196, 68, 6);
+                ctx.font = '600 18px ' + fontFamily;
+                ctx.save();
+                ctx.globalAlpha = 0.72;
+                ctx.fillStyle = palette.heroText;
+                ctx.fillText(slide.layout === 'section' ? '章节导航  ·  PART ' + String(i + 1).padStart(2, '0') : palette.name + '  ·  演示文稿', 92, 156);
+                ctx.restore();
+
+                let titleSize = slide.layout === 'cover' ? 60 : 52;
+                let titleLines;
+                do { titleLines = lines(slide.title, titleSize, 1020, 700); if (titleLines.length * titleSize * 1.2 <= 180) break; titleSize -= 2; } while (titleSize > 28);
+                ctx.fillStyle = palette.heroText;
+                ctx.font = '700 ' + titleSize + 'px ' + fontFamily;
+                titleLines.forEach((line, row) => ctx.fillText(line, 92, 232 + row * titleSize * 1.24));
+
+                const subTop = 232 + titleLines.length * titleSize * 1.24 + 34;
+                if (slide.points.length) {
+                    ctx.save();
+                    ctx.globalAlpha = 0.82;
+                    ctx.fillStyle = palette.heroText;
+                    const subLines = lines(slide.points.slice(0, 2).join('  ·  '), 26, 980, 400).slice(0, 3);
+                    subLines.forEach((line, row) => ctx.fillText(line, 92, subTop + row * 38));
+                    ctx.restore();
                 }
-                const x = 80 + column * 570;
-                let y = top;
-                rows.forEach((items, n) => {
-                    if (y > 590) { clipped = true; return; }
-                    if (!cover) {
-                        ctx.fillStyle = accent;
-                        ctx.fillText(String(n + 1 + column * middle).padStart(2, '0'), x, y);
-                    }
-                    ctx.fillStyle = ink;
-                    for (const line of items) {
-                        if (y > 590) { clipped = true; break; }
-                        ctx.fillText(line, x + (cover ? 0 : 57), y);
-                        y += font * 1.33;
-                    }
-                    y += 19;
-                });
+
+                // 底部页码
+                ctx.save();
+                ctx.globalAlpha = 0.16;
+                ctx.fillStyle = palette.heroText;
+                ctx.fillRect(92, 636, 1096, 1);
+                ctx.globalAlpha = 0.62;
+                ctx.font = '500 18px ' + fontFamily;
+                ctx.fillText(data.title, 92, 654, 900);
+                ctx.textAlign = 'right';
+                ctx.fillText(String(i + 1).padStart(2, '0') + ' / ' + String(total).padStart(2, '0'), 1188, 654);
+                ctx.restore();
+                ctx.textAlign = 'left';
+                return '';
+            }
+
+            // 内容 / 双栏 / 小结页：清晰层次与卡片网格
+            ctx.fillStyle = palette.bg;
+            ctx.fillRect(0, 0, 1280, 720);
+            // 顶部主题细彩带
+            ctx.fillStyle = palette.primary;
+            ctx.fillRect(0, 0, 1280, 8);
+            ctx.fillStyle = palette.accent;
+            ctx.fillRect(0, 0, 260, 8);
+
+            // 顶部标头装饰与标题
+            ctx.fillStyle = palette.accent;
+            ctx.fillRect(72, 48, 36, 5);
+            ctx.font = '600 15px ' + fontFamily;
+            ctx.fillStyle = palette.muted;
+            ctx.fillText(palette.name, 118, 42);
+
+            let size = 42;
+            let titleLines;
+            do { titleLines = lines(slide.title, size, 1120, 700); if (titleLines.length * size * 1.18 <= 96) break; size -= 2; } while (size > 24);
+            ctx.fillStyle = palette.ink;
+            ctx.font = '700 ' + size + 'px ' + fontFamily;
+            titleLines.forEach((line, row) => ctx.fillText(line, 72, 74 + row * size * 1.2));
+
+            const dividerY = 74 + titleLines.length * size * 1.2 + 16;
+            ctx.fillStyle = palette.border;
+            ctx.fillRect(72, dividerY, 1136, 1.5);
+            ctx.fillStyle = palette.primary;
+            ctx.fillRect(72, dividerY, 96, 3);
+
+            const areaTop = dividerY + 30;
+            const areaBottom = 626;
+            const areaHeight = areaBottom - areaTop;
+            const points = slide.points;
+            const useTwoCol = slide.layout === 'two-column' || points.length === 4 || points.length >= 5;
+            const cols = useTwoCol ? 2 : 1;
+            const rowsCount = Math.ceil(Math.max(1, points.length) / cols);
+            const gapX = 24, gapY = 20;
+            const cardW = (1136 - gapX * (cols - 1)) / cols;
+            const cardH = Math.min(180, Math.max(82, (areaHeight - gapY * (rowsCount - 1)) / rowsCount));
+            const totalGridH = rowsCount * cardH + (rowsCount - 1) * gapY;
+            const gridStartY = areaTop + Math.max(0, (areaHeight - totalGridH) * 0.25);
+            let clipped = false;
+
+            points.forEach((point, idx) => {
+                const col = idx % cols;
+                const row = Math.floor(idx / cols);
+                const x = 72 + col * (cardW + gapX);
+                const y = gridStartY + row * (cardH + gapY);
+                if (y + 56 > areaBottom + 10) { clipped = true; return; }
+
+                // 卡片背景与强调左边条
+                ctx.save();
+                roundRectPath(ctx, x, y, cardW, cardH, 12);
+                ctx.fillStyle = palette.card;
+                ctx.fill();
+                ctx.globalAlpha = 0.28;
+                ctx.strokeStyle = palette.border;
+                ctx.lineWidth = 1.25;
+                ctx.stroke();
+                ctx.restore();
+
+                // 左侧强调竖条
+                ctx.save();
+                roundRectPath(ctx, x, y + 18, 5, Math.max(24, cardH - 36), 3);
+                ctx.fillStyle = idx % 2 === 0 ? palette.primary : palette.accent;
+                ctx.fill();
+                ctx.restore();
+
+                // 编号圆角徽章
+                roundRectPath(ctx, x + 22, y + Math.max(18, (cardH - 34) / 2), 40, 34, 8);
+                ctx.fillStyle = palette.dark ? palette.primary + '28' : palette.primary + '14';
+                ctx.fill();
+                ctx.font = '700 18px ' + fontFamily;
+                ctx.fillStyle = palette.primary;
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(String(idx + 1).padStart(2, '0'), x + 42, y + Math.max(18, (cardH - 34) / 2) + 17);
+
+                // 正文自适应字号与垂直居中
+                ctx.textAlign = 'left';
+                ctx.textBaseline = 'top';
+                const textX = x + 78;
+                const textMaxW = cardW - 102;
+                let font = cols === 2 ? 23 : 25;
+                let wrapped = [];
+                for (; font >= 15; font--) {
+                    wrapped = lines(point, font, textMaxW, 500);
+                    if (wrapped.length * font * 1.42 <= cardH - 28) break;
+                }
+                const blockH = wrapped.length * font * 1.42;
+                let textY = y + Math.max(14, (cardH - blockH) / 2);
+                ctx.fillStyle = palette.ink;
+                ctx.font = '500 ' + font + 'px ' + fontFamily;
+                for (const line of wrapped) {
+                    if (textY + font > y + cardH - 6) { clipped = true; break; }
+                    ctx.fillText(line, textX, textY);
+                    textY += font * 1.42;
+                }
             });
+
+            // 精致页脚与胶囊页码
+            ctx.fillStyle = palette.border;
+            ctx.fillRect(72, 646, 1136, 1);
+            ctx.font = '500 16px ' + fontFamily;
+            ctx.fillStyle = palette.muted;
+            ctx.textBaseline = 'middle';
+            ctx.fillText(data.title, 72, 680, 920);
+            roundRectPath(ctx, 1116, 665, 92, 30, 15);
+            ctx.fillStyle = palette.dark ? palette.card : palette.primary + '12';
+            ctx.fill();
+            ctx.font = '700 15px ' + fontFamily;
+            ctx.fillStyle = palette.primary;
+            ctx.textAlign = 'center';
+            ctx.fillText(String(i + 1).padStart(2, '0') + ' / ' + String(total).padStart(2, '0'), 1162, 680);
+            ctx.textAlign = 'left';
+            ctx.textBaseline = 'top';
             return clipped ? '文字较多，请展开逐页文字查看完整内容。' : '';
         }
-        return { title: data.title, badge: '文稿草稿', slides: data.slides.map(s => ({ ...s, description: s.points.join('。') })), draw };
+        const slides = pages && Array.isArray(previewSlides) && previewSlides.length === pages.length
+            ? previewSlides
+            : data.slides.map(s => ({ ...s, description: s.points.join('。') }));
+        return { title: data.title, badge: '文稿草稿', slides, draw };
     }
 
     async function request(url, { method, body, signal, image, key } = {}) {
@@ -131,8 +378,20 @@
             && card.querySelector('code')?.textContent === source);
         const { actions, signal, notice, valid } = view;
         const id = () => Number(card.closest('.message-content[data-message-id],.message[data-message-id]')?.dataset.messageId);
-        let doc, busy = false, editor, linked = 0, templateVersion;
+        let doc, busy = false, editor, linked = 0, templateVersion, selectedTemplateId = 'executive-clean', lastPages = null, lastPreviewSlides = null;
         let visible = !scope.IntersectionObserver;
+        const tplWrap = node('label', 'chat-ppt-template-wrap');
+        tplWrap.append(node('span', 'chat-ppt-template-label', '模板'));
+        const tplSelect = node('select', 'form-input chat-ppt-template-select');
+        tplSelect.setAttribute('aria-label', '选择预览与保存模板');
+        CHAT_TEMPLATES.forEach(item => tplSelect.append(new Option(item.name, item.id)));
+        tplSelect.value = selectedTemplateId;
+        tplWrap.append(tplSelect);
+        view.header.append(tplWrap);
+        const setNotice = (msg, isError = false) => {
+            notice.textContent = msg;
+            notice.classList.toggle('is-error', isError);
+        };
         const readout = node('details', 'chat-ppt-notes');
         readout.append(node('summary', '', '逐页文字'));
         view.box.append(readout);
@@ -141,21 +400,43 @@
             deck.slides.forEach((s, i) => readout.append(node('strong', '', (i + 1) + ' · ' + (s.title || '')), node('div', 'chat-ppt-script', s.description)));
             return view.show(deck);
         }
-        void display(draftView(data, card));
+        void display(draftView(data, card, null, selectedTemplateId));
+        tplSelect.addEventListener('change', () => {
+            if (doc || busy || !valid()) { tplSelect.value = selectedTemplateId; return; }
+            const nextTemplateId = tplSelect.value || 'executive-clean';
+            if (nextTemplateId === selectedTemplateId && lastPages) return;
+            if (id() && sessionId) {
+                void run(async () => {
+                    try {
+                        await refresh(false, { templateId: nextTemplateId });
+                    } catch (error) {
+                        tplSelect.value = selectedTemplateId;
+                        throw error;
+                    }
+                }, '正在按所选模板重新排版…');
+            } else {
+                selectedTemplateId = nextTemplateId;
+                templateVersion = undefined;
+                lastPages = null;
+                lastPreviewSlides = null;
+                void display(draftView(data, card, null, selectedTemplateId));
+                setNotice('已切换本地模板预览：' + templatePalette(selectedTemplateId).name + '。', false);
+            }
+        });
 
         async function run(operation, message) {
             if (!valid() || busy) return;
             busy = true;
             view.box.setAttribute('aria-busy', 'true');
             view.stop();
-            notice.textContent = message;
-            const inputs = [...view.box.querySelectorAll('button,textarea')].filter(el => !el.disabled);
+            setNotice(message, false);
+            const inputs = [...view.box.querySelectorAll('button,textarea,select')].filter(el => !el.disabled);
             for (const el of inputs) el.disabled = true;
             try {
                 if (document.fullscreenElement === view.box) await document.exitFullscreen();
                 if (valid()) await operation();
             } catch (error) {
-                if (valid()) notice.textContent = error.message || '操作未完成，请重试。';
+                if (valid()) setNotice(error.message || '操作未完成，请重试。', true);
             } finally {
                 busy = false;
                 view.box.removeAttribute('aria-busy');
@@ -163,22 +444,35 @@
                 if (valid()) view.sync();
             }
         }
-        async function refresh(create) {
+        async function refresh(create, { templateId: requestedTemplateId } = {}) {
             const messageId = id();
             if (!messageId || !sessionId) throw new Error('请等待回复保存后再操作，或在原会话中打开文稿。');
-            const result = await request('/chat/document', { body: { source, messageId, sessionId, create, templateVersion }, signal });
+            const targetTemplateId = requestedTemplateId || selectedTemplateId;
+            const versionToSend = requestedTemplateId && requestedTemplateId !== selectedTemplateId ? undefined : templateVersion;
+            const result = await request('/chat/document', { body: { source, messageId, sessionId, create, templateId: targetTemplateId, templateVersion: versionToSend }, signal });
             if (!valid() || messageId !== id()) throw new Error('原回复已变化，请重新打开。');
             linked = messageId;
             doc = result.presentation;
+            const warnText = Array.isArray(result.warnings) && result.warnings.length ? ' · 提示：' + result.warnings[0] : '';
             if (doc) {
+                tplWrap.hidden = true;
+                if (result.templateId) {
+                    selectedTemplateId = result.templateId;
+                    tplSelect.value = result.templateId;
+                }
                 await display(documentView(doc));
                 save.textContent = '刷新文稿';
-                notice.textContent = result.created ? '已保存到文稿库。预览和下载使用同一版本。' : '已加载最新保存版本。';
+                setNotice((result.created ? '已保存到文稿库。预览和下载使用同一版本。' : '已加载最新保存版本。') + warnText, false);
             } else {
+                tplWrap.hidden = false;
+                selectedTemplateId = result.templateId || targetTemplateId;
+                tplSelect.value = selectedTemplateId;
                 templateVersion = result.templateVersion;
-                await display(draftView(data, card, result.pages));
+                lastPages = result.pages;
+                lastPreviewSlides = result.previewSlides || null;
+                await display(draftView(data, card, lastPages, selectedTemplateId, lastPreviewSlides));
                 save.textContent = '保存到文稿库';
-                notice.textContent = '已按工作台模板预览 · 编辑或导出时保存到文稿库。';
+                setNotice('已按工作台模板预览（' + (result.templateName || templatePalette(selectedTemplateId).name) + '）· 编辑或导出时保存到文稿库。' + warnText, false);
             }
             return doc;
         }
@@ -218,7 +512,11 @@
                 doc = result.presentation;
                 panel.remove(); editor = null;
                 await display(documentView(doc));
-                notice.textContent = '第 ' + (index + 1) + ' 页已保存。';
+                const slideId = doc.content.slides[index]?.id;
+                const slideIssues = (doc.validation?.issues || []).filter(item => item.slideId === slideId && ['blocking', 'warning'].includes(item.level));
+                setNotice(slideIssues.length
+                    ? '第 ' + (index + 1) + ' 页已保存（提示：' + slideIssues[0].message + '，建议前往工作台精修）。'
+                    : '第 ' + (index + 1) + ' 页已保存。', false);
             }, '正在保存本页…'), true), button('取消', () => { panel.remove(); editor = null; notice.textContent = '已保留原稿。'; }));
             panel.append(row);
             view.box.append(panel);
@@ -241,7 +539,9 @@
         const manual = action('编辑本页', (file, i) => edit(i, structuredClone(editable(file, i)), '修改只作用于所选页面。'));
         async function rewrite(i, initial = '', model = document.getElementById('model-selector')?.value) {
             if (editor) throw new Error('请先保存本页修改或取消编辑。');
-            const active = doc?.content || data;
+            const active = doc?.content || (lastPages && Array.isArray(lastPreviewSlides) && lastPreviewSlides.length === lastPages.length
+                ? { title: data.title, slides: lastPreviewSlides }
+                : data);
             if (!active.slides[i]) throw new Error('页码超出范围，请核对文稿页数。');
             if (!model) throw new Error('请先选择对话模型。');
             const instruction = await legacy.showInputPrompt({ title: '改写第 ' + (i + 1) + ' 页', value: initial,
@@ -277,14 +577,18 @@
             await api('chat.codeDelivery').downloadRendition(result.rendition, file.title + '.' + format, valid);
             if (valid()) notice.textContent = '已提交下载请求。';
         }, format === 'pptx');
-        actions.append(save, manual, ai, open, download('pptx'), download('pdf'), download('html'));
+        const manageGroup = node('div', 'chat-ppt-actions-group');
+        const exportGroup = node('div', 'chat-ppt-actions-export');
+        manageGroup.append(save, manual, ai, open);
+        exportGroup.append(download('pptx'), download('pdf'), download('html'));
+        actions.append(manageGroup, exportGroup);
         function load() {
             if (visible && valid() && id() && sessionId && linked !== id() && !busy) {
                 linked = id();
                 void run(() => refresh(false), '正在检查已保存版本…');
             }
         }
-        notice.textContent = '本地预览 · 编辑或导出时保存到 PPT 制作并按模板排版。';
+        setNotice('本地预览 · 编辑或导出时保存到 PPT 制作并按模板排版。', false);
         mounted.set(card, { load, valid, revision: async (i, snapshot) => {
             if (busy || !valid()) {
                 legacy.showToast?.('文稿正在加载或已失效，请稍后重试。', 'warning');
@@ -338,7 +642,7 @@
         const edit = button('原稿编辑', async () => {
             view.stop();
             if (document.fullscreenElement === view.box) await document.exitFullscreen();
-            if (!await legacy.showConfirm('导入 PPT 制作', '将此 PPTX 上传到当前站点并在原稿工作台编辑，需要已启用的原稿服务。继续吗？') || !view.valid()) return;
+            if (!await legacy.showConfirm('导入 PPT 制作', '将此 PPTX 导入当前站点的 PPT 制作工作台进行编辑。继续吗？') || !view.valid()) return;
             try {
                 await api('workspaces.navigation').openAppsWorkbench({ app: 'presentations', localPptx: new File([file], name, { type: file.type }) });
             } catch (_) { if (view.valid()) view.notice.textContent = '无法打开工作台，请检查应用是否启用。'; }

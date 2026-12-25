@@ -223,6 +223,11 @@
         }
         freeLayout?.leave();
         persistence.invalidate();
+        if (state.active?.id !== id && state.remoteSession?.id) stopRemotePresentation().catch(() => { });
+        if (state.active?.id !== id) {
+            state.imageUrls.forEach(url => URL.revokeObjectURL(url)); state.imageUrls.clear();
+            window.Pivot?.moduleApi?.('apps.presentations.canvas')?.releaseThemeFonts?.(state);
+        }
         presenter()?.closeDataChartModal?.();
         byId('presentation-export-options-modal')?.classList.add('hidden');
         if (state.active?.id !== id) {
@@ -254,7 +259,11 @@
         stopCollaboration();
         state.active = null; state.selectedSlideId = ''; state.selectedElementId = ''; state.history = []; state.historyIndex = -1;
         state.dirty = false;
-        state.imageUrls.forEach(url => URL.revokeObjectURL(url)); state.imageUrls.clear(); state.fontFaceUrls.forEach(url => URL.revokeObjectURL(url)); state.fontFaceUrls.clear(); if (state.coverUrls instanceof Map) { state.coverUrls.forEach(url => URL.revokeObjectURL(url)); state.coverUrls.clear(); }
+        state.imageUrls.forEach(url => URL.revokeObjectURL(url)); state.imageUrls.clear();
+        const canvasApi = window.Pivot?.moduleApi?.('apps.presentations.canvas');
+        if (canvasApi?.releaseThemeFonts) canvasApi.releaseThemeFonts(state);
+        else { state.fontFaceUrls.forEach(url => URL.revokeObjectURL(url)); state.fontFaceUrls.clear(); }
+        if (state.coverUrls instanceof Map) { state.coverUrls.forEach(url => URL.revokeObjectURL(url)); state.coverUrls.clear(); }
         byId('presentation-editor')?.classList.add('hidden');
         byId('presentation-library')?.classList.remove('hidden');
         loadDocuments().catch(error => toast(error.message, 'error'));
@@ -316,6 +325,7 @@
             stage.classList.add('presentation-transition-' + transitionType);
         }
         if (slide.background.imageAssetRef) renderImage({ assetRef: slide.background.imageAssetRef }, stage);
+        else window.Pivot.moduleApi('apps.presentations.canvas').applyStagePattern(stage, slide, content.theme);
         slide.elements.filter(element => element.visible).sort((a, b) => a.zIndex - b.zIndex).forEach(element => {
             const isTemplateLayer = String(element.id || '').startsWith('pivotTemplate_');
             const isLocked = element.locked === true || isTemplateLayer;
@@ -347,7 +357,8 @@
             } else if (element.type === 'shape') {
                 window.Pivot.presentationGraphics.mountSvg(node, window.Pivot.presentationGeometry.shapeSvg(element), window.Pivot.presentationGeometry.label(element.shapeType));
             } else if (element.type === 'image') {
-                node.style.backgroundSize = element.fit === 'contain' ? 'contain' : element.fit === 'stretch' ? '100% 100%' : 'cover'; node.style.backgroundPosition = `${Math.max(0, Math.min(100, Number(element.cropX || 0))) + 50}% ${Math.max(0, Math.min(100, Number(element.cropY || 0))) + 50}%`; node.style.backgroundRepeat = 'no-repeat'; node.style.opacity = String(element.opacity ?? 1); renderImage(element, node);
+                node.style.backgroundSize = element.fit === 'contain' ? 'contain' : element.fit === 'stretch' ? '100% 100%' : 'cover'; node.style.backgroundPosition = `${Math.max(0, Math.min(100, Number(element.cropX ?? 50)))}% ${Math.max(0, Math.min(100, Number(element.cropY ?? 50)))}%`; node.style.backgroundRepeat = 'no-repeat'; node.style.opacity = String(element.opacity ?? 1); renderImage(element, node);
+                window.Pivot.moduleApi('apps.presentations.canvas').applyImageScrim(node, element);
             } else if (element.type === 'table') {
                 renderTableElement(node, element);
             } else if (element.type === 'chart') {
@@ -359,8 +370,10 @@
             } else if (element.type === 'attachment') {
                 renderAttachmentElement(node, element);
             }
+            if (element.iconId) window.Pivot.moduleApi('apps.presentations.canvas').renderElementIcon(node, element, state.zoom, content.theme);
             stage.appendChild(node);
         });
+        window.Pivot.moduleApi('apps.presentations.canvas').renderEvidenceBadge(stage, slide);
         studioApi()?.fitStageText?.(stage);
         const meta = byId('presentation-slide-meta');
         if (meta) meta.textContent = `第 ${slide.index + 1} / ${content.slides.length} 页 · ${presentationLayoutLabel(slide.layoutId)}`;
@@ -396,7 +409,7 @@
         byId('presentation-shape-style-fields')?.classList.toggle('hidden', element.type !== 'shape');
         if (element.type === 'shape') { setInput('presentation-shape-fill', element.style.fill); setInput('presentation-shape-stroke', element.style.stroke); setInput('presentation-shape-stroke-width', element.style.strokeWidth); setInput('presentation-shape-opacity', element.style.opacity); }
         byId('presentation-image-style-fields')?.classList.toggle('hidden', element.type !== 'image');
-        if (element.type === 'image') { setInput('presentation-image-fit', element.fit); setInput('presentation-image-opacity', element.opacity); setInput('presentation-image-crop-x', element.cropX || 0); setInput('presentation-image-crop-y', element.cropY || 0); }
+        if (element.type === 'image') { setInput('presentation-image-fit', element.fit); setInput('presentation-image-opacity', element.opacity); setInput('presentation-image-crop-x', element.cropX ?? 50); setInput('presentation-image-crop-y', element.cropY ?? 50); }
         const studio = window.Pivot.moduleApi('apps.presentations.studio');
         if (element.type === 'shape') studio?.renderShapeProperties(element);
         studio?.renderDiagramProperties(element);
@@ -444,36 +457,7 @@
         if (!element || element.type !== 'image' || !content) { toast('请先选择图片元素。', 'warning'); return; }
         content.metadata = { ...(content.metadata || {}), coverAssetRef: element.assetRef }; recordHistory(); renderEditor(); toast('已将所选图片设为文稿封面。');
     }
-    function updateElementFromForm() {
-        const element = selectedElement(); if (!element) return;
-        if (element.locked) { toast('该元素由组织品牌模板锁定，不能编辑。', 'warning'); return; }
-        ['x', 'y', 'width', 'height', 'rotation'].forEach(key => { const value = Number(byId(`presentation-element-${key}`)?.value); if (Number.isFinite(value)) element[key] = Math.round(value); });
-        const animationType = byId('presentation-element-animation')?.value || element.animation?.type || 'none'; const animationDuration = Number(byId('presentation-element-animation-duration')?.value); element.animation = { type: animationType, durationMs: animationType === 'none' ? 0 : (Number.isFinite(animationDuration) ? animationDuration : 500), delayMs: 0, direction: '' };
-        if (element.type === 'text') {
-            element.content.text = byId('presentation-element-text')?.value || '';
-            element.style.fontSize = Number(byId('presentation-element-font-size')?.value) || element.style.fontSize;
-            element.style.color = byId('presentation-element-color')?.value || element.style.color;
-            element.style.align = byId('presentation-element-align')?.value || element.style.align;
-            element.style.fontWeight = Number(byId('presentation-element-weight')?.value) || element.style.fontWeight;
-        }
-        if (element.type === 'shape') {
-            window.Pivot.moduleApi('apps.presentations.studio')?.applyShapeProperties(element);
-            element.style.fill = byId('presentation-shape-fill')?.value || element.style.fill;
-            element.style.stroke = byId('presentation-shape-stroke')?.value || element.style.stroke;
-            element.style.strokeWidth = Number(byId('presentation-shape-stroke-width')?.value) || 0;
-            element.style.opacity = Number(byId('presentation-shape-opacity')?.value);
-            if (!Number.isFinite(element.style.opacity)) element.style.opacity = 1;
-        }
-        if (element.type === 'image') {
-            element.fit = byId('presentation-image-fit')?.value || element.fit;
-            element.opacity = Number(byId('presentation-image-opacity')?.value);
-            if (!Number.isFinite(element.opacity)) element.opacity = 1;
-            element.cropX = Math.max(0, Math.min(100, Number(byId('presentation-image-crop-x')?.value) || 0));
-            element.cropY = Math.max(0, Math.min(100, Number(byId('presentation-image-crop-y')?.value) || 0));
-        }
-        if (element.type === 'diagram') window.Pivot.moduleApi('apps.presentations.studio')?.applyDiagramProperties(element, toast);
-        recordHistory(); renderEditor();
-    }
+    function updateElementFromForm() { return elementOpsApi()?.updateElementFromForm?.(byId); }
     function addText() {
         const slide = activeSlide(); if (!slide) return;
         const id = `text_${Date.now()}`; slide.elements.push(textElement(id, 120, 260, 600, 80, '双击或在右侧编辑文字')); state.selectedElementId = id; recordHistory(); renderEditor();
@@ -525,7 +509,7 @@
         const appModels = window.Pivot?.legacy?.PivotAppModels;
         await Promise.all([appModels?.refresh?.('presentations', 'presentation-create-model'), appModels?.refresh?.('presentations', 'presentation-ai-model')]);
     }
-    function openCreateModal(templateId = DEFAULT_TEMPLATE_ID, note = '') { creation?.open({ templateId, note }); }
+    function openCreateModal(templateId = DEFAULT_TEMPLATE_ID, note = '') { creation?.open({ templateId, note, guided: true }); }
     function openCreationMode() { creation?.open({ guided: true }); }
     function populateTemplateSelect(select, selected = '') {
         if (!select) return; window.Pivot.moduleApi('apps.presentations.catalog').populate(select, selected);
@@ -583,9 +567,21 @@
             toast('文稿包含已批准的页面，请先解除批准后再更换主题或重新排版。', 'warning');
             return;
         }
+        const prevTemplate = deepClone(state.active.content.template);
+        const prevApplyMode = state.pendingTemplateApplyMode;
         state.active.content.template = { id: template.id, version: template.version, snapshotDigest: template.snapshotDigest };
         // 主题背景和文字配色由服务端使用同一模板快照处理，避免保存前先把白字写到浅色背景上。
-        state.pendingTemplateApplyMode = reflow ? 'reflow' : 'theme'; recordHistory(); await saveActive({ force: true, templateApplyMode: state.pendingTemplateApplyMode }); renderEditor(); toast(reflow ? '模板已重新套版。' : '主题模板已应用。');
+        state.pendingTemplateApplyMode = reflow ? 'reflow' : 'theme'; recordHistory();
+        try {
+            await saveActive({ force: true, templateApplyMode: state.pendingTemplateApplyMode });
+            renderEditor();
+            toast(reflow ? '模板已重新套版。' : '主题模板已应用。');
+        } catch (error) {
+            state.active.content.template = prevTemplate;
+            state.pendingTemplateApplyMode = prevApplyMode || '';
+            renderEditor();
+            throw error;
+        }
     }
     function startDrag(event, element) {
         if (event.button !== 0 || element.locked || !canMutateSlide()) return;
@@ -609,50 +605,16 @@
         const content = activeContent(); const slide = activeSlide(); if (!content || content.slides.length <= 1 || !slide) { toast('演示文稿至少保留一页。', 'warning'); return; }
         const index = content.slides.findIndex(item => item.id === slide.id); content.slides.splice(index, 1); content.slides.forEach((item, itemIndex) => { item.index = itemIndex; }); state.selectedSlideId = content.slides[Math.max(0, index - 1)]?.id || content.slides[0].id; state.selectedElementId = ''; state.selectedElementIds = []; recordHistory(); renderEditor();
     }
-    function selectedElements() {
-        const slide = activeSlide(), primary = state.selectedElementId;
-        if (!slide || !primary) return [];
-        const ids = state.selectedElementIds?.includes(primary) ? state.selectedElementIds : [primary];
-        return slide.elements.filter(element => ids.includes(element.id));
-    }
-    function selectPresentationElement(id, { additive = false } = {}) { const current = new Set(selectedElements().map(element => element.id)); if (additive) current.has(id) ? current.delete(id) : current.add(id); else { current.clear(); current.add(id); } state.selectedElementIds = [...current]; state.selectedElementId = state.selectedElementIds.at(-1) || ''; renderStage(); renderProperties(); }
-    function copySelectedElements() { const elements = selectedElements(); if (!elements.length) { toast('请先选择要复制的元素。', 'warning'); return; } state.elementClipboard = deepClone(elements); toast('已复制 ' + elements.length + ' 个元素。'); }
-    function pasteSelectedElements() { const slide = activeSlide(); const copied = state.elementClipboard; if (!slide || !Array.isArray(copied) || !copied.length) { toast('剪贴板中没有可粘贴的元素。', 'warning'); return; } const created = copied.map((element, index) => ({ ...deepClone(element), id: element.id + '_copy_' + Date.now() + '_' + index, x: Math.min(state.active.content.width - element.width, Math.max(0, Number(element.x || 0) + 24)), y: Math.min(state.active.content.height - element.height, Math.max(0, Number(element.y || 0) + 24)), groupId: '' })); slide.elements.push(...created); state.selectedElementIds = created.map(element => element.id); state.selectedElementId = state.selectedElementIds.at(-1) || ''; recordHistory(); renderEditor(); toast('已粘贴 ' + created.length + ' 个元素。'); }
-    function groupSelectedElements() {
-        const elements = selectedElements().filter(element => !element.locked);
-        if (elements.length < 2) { toast('请至少选择两个未锁定元素后再组合。', 'warning'); return; }
-        const groupId = 'group_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7);
-        elements.forEach(element => { element.groupId = groupId; }); recordHistory(); renderEditor(); toast('已组合所选元素。');
-    }
-    function ungroupSelectedElements() {
-        const elements = selectedElements().filter(element => element.groupId && !element.locked);
-        if (!elements.length) { toast('请选择已组合的元素。', 'warning'); return; }
-        const groupIds = new Set(elements.map(element => element.groupId)); activeSlide().elements.forEach(element => { if (groupIds.has(element.groupId) && !element.locked) element.groupId = ''; }); recordHistory(); renderEditor(); toast('已取消组合。');
-    }
-    function alignSelectedElements(mode) {
-        const elements = selectedElements().filter(element => !element.locked);
-        if (elements.length < 2) { toast('请至少选择两个未锁定元素后再对齐。', 'warning'); return; }
-        const left = Math.min(...elements.map(element => element.x)); const right = Math.max(...elements.map(element => element.x + element.width));
-        if (mode === 'left') elements.forEach(element => { element.x = left; });
-        if (mode === 'center') elements.forEach(element => { element.x = Math.round((left + right - element.width) / 2); });
-        if (mode === 'distribute') { const ordered = [...elements].sort((a, b) => a.x - b.x); const occupied = ordered.reduce((sum, element) => sum + element.width, 0); const gap = ordered.length > 1 ? Math.max(0, (right - left - occupied) / (ordered.length - 1)) : 0; let cursor = left; ordered.forEach(element => { element.x = Math.round(cursor); cursor += element.width + gap; }); }
-        recordHistory(); renderEditor();
-    }
-    function adjustTableStructure(action) {
-        const element = selectedElement(); if (!element || element.type !== 'table' || element.locked) { toast('请先选择可编辑的表格。', 'warning'); return; }
-        const columns = Array.isArray(element.columns) ? element.columns : []; const rows = Array.isArray(element.rows) ? element.rows : [];
-        if (action === 'add-row' && rows.length < 100) rows.push(columns.map(() => ''));
-        if (action === 'remove-row' && rows.length) rows.pop();
-        if (action === 'add-column' && columns.length < 20) { columns.push('字段 ' + (columns.length + 1)); rows.forEach(row => row.push('')); }
-        if (action === 'remove-column' && columns.length > 1) { columns.pop(); rows.forEach(row => row.pop()); }
-        element.columns = columns; element.rows = rows; recordHistory(); renderEditor();
-    }
+    const elementOpsApi = () => window.Pivot?.moduleApi?.('apps.presentations.elementOps')?.createElementOps(state, { activeSlide, selectedElement, recordHistory, renderEditor, renderStage, renderProperties, toast });
+    function selectPresentationElement(id, opts) { return elementOpsApi()?.selectPresentationElement(id, opts); }
+    function copySelectedElements() { return elementOpsApi()?.copySelectedElements(); }
+    function pasteSelectedElements() { return elementOpsApi()?.pasteSelectedElements(); }
+    function groupSelectedElements() { return elementOpsApi()?.groupSelectedElements(); }
+    function ungroupSelectedElements() { return elementOpsApi()?.ungroupSelectedElements(); }
+    function alignSelectedElements(mode) { return elementOpsApi()?.alignSelectedElements(mode); }
+    function adjustTableStructure(action) { return elementOpsApi()?.adjustTableStructure(action); }
     async function replaceSelectedImage(file) { return editing.uploadImage(file, true); }
-    function changeLayer(delta) {
-        const element = selectedElement(); if (!element) return;
-        if (element.locked) { toast('该元素由组织品牌模板锁定，不能调整层级。', 'warning'); return; }
-        element.zIndex = Math.max(-1000, Math.min(1000, Number(element.zIndex || 0) + delta)); recordHistory(); renderEditor();
-    }
+    function changeLayer(delta) { return elementOpsApi()?.changeLayer(delta); }
     function moveDrag(event) {
         const drag = state.drag;
         if (!drag || drag.pointerId !== event.pointerId || !drag.current() || drag.slide !== activeSlide() || !canMutateSlide()) return;
@@ -744,8 +706,6 @@
             const issue = event.target.closest('[data-presentation-issue-slide]'); if (issue) { state.selectedSlideId = issue.dataset.presentationIssueSlide || state.selectedSlideId; const elementId = String(issue.dataset.presentationIssueElement || '').split(',')[0]; state.selectedElementId = elementId; state.selectedElementIds = elementId ? [elementId] : []; renderEditor(); return; }
             if (collab()?.handleCollabClick?.(event)) return;
             if (event.target.closest('#presentation-create-ai-btn')) { openCreationMode(); return; }
-            if (event.target.closest('#presentation-create-standard-mode-btn')) { openCreateModal(); return; }
-            if (event.target.closest('#presentation-create-master-mode-btn')) { window.Pivot.moduleApi('apps.presentations.master').open({ operation: 'generate', profile: 'default', template: null }).catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-create-blank-btn')) { openBlankCreateModal(); return; }
             if (event.target.closest('#presentation-blank-create-template-btn')) { createBlank(byId('presentation-blank-create-template')?.value).catch(error => toast(error.message, 'error')); return; }
             if (event.target.closest('#presentation-blank-create-canvas-btn')) { createBlank(byId('presentation-blank-create-template')?.value, true).catch(error => toast(error.message, 'error')); return; }
@@ -832,8 +792,13 @@
             if (event.target?.id === 'presentation-artifact-form') { event.preventDefault(); createFromArtifact().catch(error => toast(error.message, 'error')); }
             if (event.target?.id === 'presentation-data-chart-form') { event.preventDefault(); importDataChart().catch(error => toast(error.message, 'error')); }
         });
-        view.addEventListener('input', event => { if (['presentation-library-search', 'presentation-library-tag', 'presentation-library-created-by'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-title-input' && state.active?.content && canEditActivePresentation() && !state.versionAction) { state.active.content.title = event.target.value.slice(0, 160); state.active.title = state.active.content.title; recordHistory(); } if (event.target?.id === 'presentation-speaker-notes') { const slide = activeSlide(); if (slide && canMutateSlide()) { slide.speakerNotes = event.target.value.slice(0, 8000); scheduleSave(); } } if (event.target?.closest('#presentation-properties-form') && canMutateSlide()) updateElementFromForm(); });
-        view.addEventListener('change', event => { if (['presentation-library-template', 'presentation-library-status', 'presentation-library-updated-from', 'presentation-library-updated-to'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-blank-create-template') { updateBlankCreateNote(); return; } if (event.target?.id === 'presentation-library-favorite-only') { state.libraryPage = 1; state.libraryFilters.favorite = Boolean(event.target.checked); loadDocuments().catch(error => toast(error.message, 'error')); return; } if (event.target?.id === 'presentation-speaker-notes') { recordHistory(); return; } if (['presentation-image-input', 'presentation-replace-image-input'].includes(event.target?.id)) {
+        let titleHistoryTimer = null;
+        const scheduleTitleHistory = () => {
+            if (titleHistoryTimer) clearTimeout(titleHistoryTimer);
+            titleHistoryTimer = setTimeout(() => { titleHistoryTimer = null; if (state.active?.content && canEditActivePresentation() && !state.versionAction) recordHistory(); }, 400);
+        };
+        view.addEventListener('input', event => { if (['presentation-library-search', 'presentation-library-tag', 'presentation-library-created-by'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-title-input' && state.active?.content && canEditActivePresentation() && !state.versionAction) { state.active.content.title = event.target.value.slice(0, 160); state.active.title = state.active.content.title; scheduleSave(); scheduleTitleHistory(); } if (event.target?.id === 'presentation-speaker-notes') { const slide = activeSlide(); if (slide && canMutateSlide()) { slide.speakerNotes = event.target.value.slice(0, 8000); scheduleSave(); } } if (event.target?.closest('#presentation-properties-form') && canMutateSlide()) updateElementFromForm(); });
+        view.addEventListener('change', event => { if (event.target?.id === 'presentation-title-input' && state.active?.content && canEditActivePresentation() && !state.versionAction) { if (titleHistoryTimer) { clearTimeout(titleHistoryTimer); titleHistoryTimer = null; } recordHistory(); return; } if (['presentation-library-template', 'presentation-library-status', 'presentation-library-updated-from', 'presentation-library-updated-to'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-blank-create-template') { updateBlankCreateNote(); return; } if (event.target?.id === 'presentation-library-favorite-only') { state.libraryPage = 1; state.libraryFilters.favorite = Boolean(event.target.checked); loadDocuments().catch(error => toast(error.message, 'error')); return; } if (event.target?.id === 'presentation-speaker-notes') { recordHistory(); return; } if (['presentation-image-input', 'presentation-replace-image-input'].includes(event.target?.id)) {
                 const upload = event.target.id === 'presentation-image-input' ? uploadImage : replaceSelectedImage;
                 upload(event.target.files?.[0]).catch(error => toast(error.message, 'error'));
                 event.target.value = '';
@@ -853,9 +818,9 @@
     async function showPresentationsApp(options = {}) {
         const showSequence = state.showSequence = (state.showSequence || 0) + 1;
         const load = async list => { for (const name of list) await window.Pivot.loadScriptOnce(`/chat/${name}.js`); };
-        await load(['apps-workbench-presentation-goals', 'presentation-colors', 'apps-workbench-presentation-canvas', 'presentation-template-preview', 'presentation-graphics', 'presentation-geometry']);
+        await load(['apps-workbench-presentation-goals', 'presentation-colors', 'presentation-text-icons', 'apps-workbench-presentation-canvas', 'presentation-template-preview', 'presentation-graphics', 'presentation-geometry', 'apps-workbench-presentation-elements']);
         await window.Pivot.presentationGeometry.loadDefaultCatalog();
-        await load(['apps-workbench-presentation-editing', 'apps-workbench-presentation-data-editor', 'apps-workbench-presentation-storyline', 'apps-workbench-presentation-studio', 'apps-workbench-presentation-master', 'apps-workbench-presentation-master-page-review', 'apps-workbench-presentations-generation',
+        await load(['apps-workbench-presentation-editing', 'apps-workbench-presentation-data-editor', 'apps-workbench-presentation-storyline', 'apps-workbench-presentation-studio', 'apps-workbench-presentation-legacy-viewer', 'apps-workbench-presentations-generation',
             'apps-workbench-presentation-outline-production', 'apps-workbench-presentation-outline-jobs', 'apps-workbench-presentation-creation-dialog', 'apps-workbench-presentation-creation', 'apps-workbench-presentation-free-layout', 'apps-workbench-presentations-library', 'apps-workbench-presentation-delivery']);
         editing ||= window.Pivot.moduleApi('apps.presentations.editing').create(state, {
             activeSlide, selectedElement, editorTarget, canMutateSlide, canEdit: canEditActivePresentation,
@@ -882,11 +847,9 @@
             requestJson, beginAiRequest, endAiRequest, abortAiRequest, aiJsonOptions, isAiAbort, toast,
             populateTemplateSelect, templateById, defaultTemplateId, getModelId: getPresentationAiModelId,
             requireModel: requirePresentationAiModel, refreshModels: refreshPresentationAiModelSelectors,
-            openMasterTask: id => window.Pivot.moduleApi('apps.presentations.master').openDraft(id, byId('presentation-create-ai-btn')),
+            openMasterTask: id => window.Pivot.moduleApi('apps.presentations.legacyViewer')?.openLegacyMaster(id),
             generation
         });
-        window.Pivot.moduleApi('apps.presentations.master').bind(state, { requestJson, openCreateModal, loadDocuments, toast,
-            openOutline: id => { openCreationMode(); return creation.reopenConfirmed(id); } });
         await load(['presentation-native-geometry', 'apps-workbench-presentation-native-properties', 'apps-workbench-presentation-native-canvas', 'apps-workbench-presentation-native']);
         nativeEditor().bind(state, { requestJson, loadDocuments, resumePresence, suspend: suspendStandard });
         await load(['apps-workbench-presentation-catalog']);

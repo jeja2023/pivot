@@ -1,6 +1,6 @@
 (function () {
     'use strict';
-    const API = '/api/apps/presentations/master/outlines';
+    const API = '/api/apps/presentations/outlines';
     const byId = id => document.getElementById(id);
     const node = (tag, text) => Object.assign(document.createElement(tag), { textContent: text || '' });
     const post = (body, signal) => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body), signal });

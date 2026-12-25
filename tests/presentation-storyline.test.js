@@ -6,7 +6,6 @@ const { defaultPresentation, normalizePresentation, computePresentationDigest } 
 const { prepare, messages } = require('../server/services/presentations/storyline/plan');
 const profile = require('../server/services/presentations/presentation-production-profile');
 const ai = require('../server/services/presentations/presentation-ai');
-const master = require('../server/services/presentations/master/contract');
 const { getBuiltInTemplate } = require('../server/services/presentations/presentation-templates');
 
 function document() {
@@ -63,7 +62,7 @@ test('单页方案不能改动别页或页序，整稿可重排且预览标明�
     assert.throws(() => prepare({ summary: '不需要改动', slideOrder: ['slide_1', 'slide_2'], updates: [] }, document()), /未提出实际修改/);
 });
 
-test('统一目标进入创建、续写和Master契约，标准与语义生成结果保留目标和逐页衔接', async () => {
+test('统一目标进入创建与续写，标准与语义生成结果保留目标和逐页衔接', async () => {
     const source = document(), productionProfile = source.content.metadata.productionProfile;
     for (const builder of [ai.buildOutlineMessages, ai.buildSlidesMessages]) assert.ok(JSON.stringify(builder({ topic: '经营安排', productionProfile })).includes('确定后续行动'));
     assert.ok(JSON.stringify(ai.buildContinueMessages({ presentation: source.content })).includes('决策人员'));
@@ -72,9 +71,6 @@ test('统一目标进入创建、续写和Master契约，标准与语义生成�
     const semantic = await ai.compilePresentationProposal(JSON.stringify({ title: '语义生成', slides: [{ title: '说明经营情况', layout: 'content', points: ['收入120万元'], intent: plan().updates[0].intent }] }), { template: getBuiltInTemplate('learning-studio'), productionProfile });
     assert.deepEqual(semantic.presentation.metadata.productionProfile, productionProfile);
     assert.equal(semantic.presentation.slides[0].intent.bridgeToNext, '转入后续行动');
-    const request = master.normalize({ title: '制作目标', instruction: '生成经营安排', modelId: '1', productionProfile });
-    assert.deepEqual(request.productionProfile, productionProfile);
-    assert.notEqual(request.sourceDigest, master.normalize({ title: '制作目标', instruction: '生成经营安排', modelId: '1' }).sourceDigest);
     assert.throws(() => profile.fromRequest({ productionProfile: { targetDurationSeconds: -1 } }));
     assert.ok(messages(source, 'page', 'slide_1', '突出结论')[1].content.includes('确定后续行动'));
 });

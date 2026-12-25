@@ -17,11 +17,13 @@ function unavailable() {
 // 仅从当前账号的已保存回复派生文稿。客户端不能提供目标文稿 ID、资源地址或执行指令。
 async function resolveChatPresentation(user, body, signal) {
     await assertChatApplicationEnabled('presentations');
-    const { sessionId, messageId, source, create } = body;
+    const { sessionId, messageId, source, create, templateId: rawTemplateId } = body;
     if (!Number.isSafeInteger(messageId) || messageId < 1 || typeof sessionId !== 'string' || !sessionId || sessionId.length > 160
-        || typeof create !== 'boolean' || typeof source !== 'string' || !source || source.length > 160000) {
+        || typeof create !== 'boolean' || typeof source !== 'string' || !source || source.length > 160000
+        || (rawTemplateId !== undefined && (typeof rawTemplateId !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/iu.test(rawTemplateId)))) {
         throw presentationError('对话文稿参数无效，请重新打开原回复。');
     }
+    const requestedTemplateId = rawTemplateId || 'executive-clean';
     const { raw, target, reply, message } = await readChatDocumentSource(user, body, 'pivot-ppt', unavailable);
     let data;
     try { data = parseChatDeck(raw); } catch (error) { throw presentationError(error.message); }
@@ -31,13 +33,18 @@ async function resolveChatPresentation(user, body, signal) {
         if (item && (!item.isOwner || item.status === 'archived')) throw unavailable();
         return item;
     };
+    const savedInfo = async (item, created = false, warnings = []) => {
+        const tplId = item.template?.id;
+        const resolved = tplId ? await service.resolveTemplateForUser(user, tplId).catch(() => null) : null;
+        return { presentation: item, created, templateId: tplId, templateName: resolved?.name || tplId || '', warnings };
+    };
     const saved = await readLinkedDocument();
-    if (saved) return { presentation: saved, created: false };
+    if (saved) return savedInfo(saved, false, []);
     // 受治理回复没有转存授权时，不把资料复制为独立可共享文件。
     if (create && message.knowledge_evidence) throw presentationError('回复包含受控知识库资料，请在 PPT 制作中选择有权使用的原始材料。', 403, 'CHAT_PRESENTATION_SOURCE_REQUIRED');
-    const template = await service.resolveTemplateForUser(user, 'executive-clean');
+    const template = await service.resolveTemplateForUser(user, requestedTemplateId);
     if (!template) throw unavailable();
-    const compiled = await compileDesignPlan(data, template, [], { signal, preserveVisible: true, allowSplit: false });
+    const compiled = await compileDesignPlan(data, template, [], { signal, preserveVisible: true, allowSplit: true });
     const draft = { id, title: data.title, templateId: template.id,
         templateVersion: template.version, content: compiled.presentation, tags: ['聊天生成'] };
     if (!create) {
@@ -52,7 +59,11 @@ async function resolveChatPresentation(user, body, signal) {
             if (bytes > 4 * 1024 * 1024) throw presentationError('整套预览过大，请保存后按页查看。', 413);
             pages.push(buffer.toString('utf8'));
         }
-        return { presentation: null, created: false, pages, templateVersion: template.version };
+        const previewSlides = content.slides.map(slide => {
+            const texts = slide.elements.filter(el => el.type === 'text' && el.visible !== false && !el.locked).map(el => el.content.text);
+            return { title: texts[0] || '', description: texts.slice(1).join('。'), speakerNotes: slide.speakerNotes || '' };
+        });
+        return { presentation: null, created: false, pages, previewSlides, templateId: template.id, templateName: template.name, templateVersion: template.version, warnings: compiled.warnings };
     }
     if (body.templateVersion !== undefined && body.templateVersion !== template.version) {
         throw presentationError('排版模板已更新，请重新打开对话文稿后再保存。', 409, 'CHAT_PRESENTATION_TEMPLATE_CHANGED');
@@ -65,12 +76,12 @@ async function resolveChatPresentation(user, body, signal) {
                 if (!latest || latest.reply_revision !== reply.reply_revision) throw unavailable();
             }
         });
-        return { presentation, created: true };
+        return { presentation, created: true, templateId: template.id, templateName: template.name, warnings: compiled.warnings };
     } catch (error) {
         if (error.code !== 'PRESENTATION_DOCUMENT_EXISTS') throw error;
         const existing = await readLinkedDocument();
         if (!existing) throw unavailable();
-        return { presentation: existing, created: false };
+        return savedInfo(existing, false, []);
     }
 }
 

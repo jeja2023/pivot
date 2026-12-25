@@ -35,7 +35,7 @@ function normalizeRequest(input) {
 }
 
 async function access(user, request) {
-    if (request.planId) await require('./master/outline-plans').read(user, request.planId, 1, request.digest);
+    if (request.planId) await require('./outline/outline-plans').read(user, request.planId, 1, request.digest);
     if (request.draftId) {
         const row = await service.getPresentationRow(user, request.draftId, { includeContent: true });
         service.assertPresentationOwnerOrAdmin(user, row);
@@ -122,9 +122,10 @@ async function run(user, tenantId, id) {
 
 async function describe(user, tenantId, row) {
     if (!row) throw presentationError('制作任务不存在或无权查看。', 404, 'PRESENTATION_JOB_NOT_FOUND');
-    if (Date.parse(row.expires_at) <= Date.now()) return { id: row.id, status: 'expired' };
+    const nowEpoch = row.db_now_epoch !== undefined ? Number(row.db_now_epoch) : Date.now() / 1000;
+    if (Date.parse(row.expires_at) <= nowEpoch * 1000) return { id: row.id, status: 'expired' };
     const title = row.request && await access(user, { ...row.request, draftId: row.output?.draftId || row.request.draftId });
-    if (row.status === 'working' && Number(row.lease_until) <= Date.now() / 1000) {
+    if (row.status === 'working' && (row.lease_expired === true || Number(row.lease_until) <= nowEpoch)) {
         setImmediate(() => run(user, tenantId, row.id).catch(error => logger.error({ code: error.code }, '无法恢复演示交付任务')));
     }
     return { id: row.id, status: row.status, progress: row.progress, pollAfterMs: row.poll_after_ms,

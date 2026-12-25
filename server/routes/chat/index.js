@@ -610,10 +610,16 @@ function createChatRouter({
         releaseActiveSlots = releaseSemaphore;
 
 
+        const chatApproval = req.body.inlineToolApproval === true && mcpAuthorized && !stagesHistoryChange
+            ? require('../../services/chat-tool-approval').createChatApproval({
+                turn: conversationTurn, user: req.user, signal: abortController.signal, writeSse
+            }) : null;
         const toolTurn = !stagesHistoryChange && await require('../../services/chat-direct-tools').resolveDirectToolTurn({
+            chatApproval,
             state: chatState, user: req.user, userMessageId, mcpAuthorized, signal: abortController.signal, writeSse, log: req.log
         });
         const contextResult = toolTurn || await withObservabilitySpan(chatTrace, 'context_assembly', () => assembleChatContext({
+            chatApproval,
             req,
             state: chatState,
             modelCfg,

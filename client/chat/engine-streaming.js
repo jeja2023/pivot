@@ -572,6 +572,9 @@ function getInteractiveCardPreservationKey(card) {
     if (card.hasAttribute('data-chat-office') && card.dataset.incomplete === 'false') {
         return `office\0${card.dataset.chatOffice}\0${source}`;
     }
+    if (card.hasAttribute('data-chat-ppt') && card.dataset.codePending === 'false') {
+        return `ppt\0${source}`;
+    }
     return '';
 }
 
@@ -673,7 +676,7 @@ function patchTopLevelBlocks(textBody, html, startAt = 0) {
 }
 
 // 终态重绘保留已完成的预览，避免重建隔离页或重置用户选中的工作表。
-const completedInteractiveCards = '[data-mermaid-card][data-mermaid-pending="false"], [data-code-preview][data-code-pending="false"], [data-chat-office][data-incomplete="false"]';
+const completedInteractiveCards = '[data-mermaid-card][data-mermaid-pending="false"], [data-code-preview][data-code-pending="false"], [data-chat-office][data-incomplete="false"], [data-chat-ppt][data-code-pending="false"]';
 function collectCompletedInteractiveCards(root) {
     const preserved = new Map();
     if (!root?.querySelectorAll) return preserved;
@@ -915,6 +918,7 @@ function renderRetryableChatError(textBody, message, options = {}) {
 }
 
 window.Pivot.exposeModule('chat.streaming', {
+    ensureAssistantTracePanel,
     renderAssistantRouteMetadata,
     renderAssistantTraceEvent,
     resolveStreamInterval,

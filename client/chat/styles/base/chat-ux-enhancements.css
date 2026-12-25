@@ -724,6 +724,39 @@
     border-color: color-mix(in srgb, var(--warning) 30%, var(--border));
 }
 
+.chat-answer-trace-item.chat-tool-approval {
+    width: 100%;
+    min-width: 0;
+    box-sizing: border-box;
+    padding: 12px;
+    gap: 8px;
+    color: var(--text-main);
+    overflow-wrap: anywhere;
+}
+
+.chat-tool-approval > div,
+.chat-tool-approval > details {
+    flex-basis: 100%;
+    min-width: 0;
+}
+
+.chat-tool-approval summary {
+    cursor: pointer;
+}
+
+.chat-tool-approval pre {
+    max-height: 12rem;
+    margin: 6px 0 0;
+    padding: 8px;
+    overflow: auto;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    color: var(--text-main);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+}
+
 .chat-answer-trace-item.is-error {
     color: var(--danger);
     background: color-mix(in srgb, var(--danger) 10%, var(--surface));

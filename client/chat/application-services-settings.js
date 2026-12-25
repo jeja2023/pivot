@@ -30,8 +30,7 @@
     }
     const services = [
         { id: 'ocr', name: '文字识别 OCR', description: '扫描材料、图片和文档识别共用。', render: ocrCard },
-        { id: 'speech', name: '语音识别', description: '语音输入与实时语音共用。', render: () => window.Pivot.moduleApi('settings.speech', {}).renderCard?.(settings.speechConfig) || '' },
-        { id: 'ppt-master', name: 'PPT Master', description: '完整PPT制作、原稿编辑和页面视频；标准制作可独立使用。', render: () => window.Pivot.moduleApi('settings.pptMaster', {}).renderCard?.(settings.pptMasterConfig) || '' }
+        { id: 'speech', name: '语音识别', description: '语音输入与实时语音共用。', render: () => window.Pivot.moduleApi('settings.speech', {}).renderCard?.(settings.speechConfig) || '' }
     ];
     function render(value = settings) {
         if (!active()) return;
@@ -40,7 +39,7 @@
             let entry = target.querySelector(`[data-application-service="${service.id}"]`);
             const fresh = !entry;
             if (!entry) { entry = document.createElement('section'); entry.className = 'settings-service-entry'; entry.dataset.applicationService = service.id; target.appendChild(entry); }
-            if (fresh || (service.id === 'ocr' ? value.ocrConfig || value.ocrEngineStatus || Object.hasOwn(value, 'ocrVlStatus') : service.id === 'speech' ? value.speechConfig : value.pptMasterConfig)) {
+            if (fresh || (service.id === 'ocr' ? value.ocrConfig || value.ocrEngineStatus || Object.hasOwn(value, 'ocrVlStatus') : value.speechConfig)) {
                 PivotSafeHtml.setHtml(entry, `<h4>${escapeHtml(service.name)}</h4><p class="model-modal-desc">${escapeHtml(service.description)}</p>${service.render()}`);
             }
         }

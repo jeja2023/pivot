@@ -50,7 +50,7 @@
         panel.classList.toggle('hidden', element?.type !== 'diagram');
         if (element?.type !== 'diagram' || panel.contains(document.activeElement)) return;
         panel.replaceChildren(node('div', 'presentation-form-section-title', '图示节点与连接'));
-        const layout = field('布局方式', element.diagramType, { id: 'presentation-diagram-type', options: { process: '流程', cycle: '循环', hierarchy: '层级', relationship: '关系' } });
+        const layout = field('布局方式', element.diagramType, { id: 'presentation-diagram-type', options: { process: '流程', cycle: '循环', hierarchy: '层级', relationship: '关系', pyramid: '金字塔', funnel: '漏斗', matrix: '矩阵' } });
         panel.appendChild(layout.wrapper);
         const scene = graphics().diagramScene(element);
         for (const item of scene.nodes) {
@@ -75,26 +75,39 @@
         return row;
     }
     function applyDiagramProperties(element, toast) {
-        const panel = byId('presentation-diagram-style-fields'); if (!panel) return;
+        const panel = byId('presentation-diagram-style-fields'); if (!panel) return false;
         const nodes = [...panel.querySelectorAll('[data-presentation-diagram-node]')].map(input => ({ id: input.dataset.presentationDiagramNode, label: input.value }));
-        if (!nodes.length) return;
+        if (!nodes.length) return false;
         const edges = [...panel.querySelectorAll('[data-presentation-diagram-edge]')].map(row => ({ id: row.dataset.presentationDiagramEdge,
             ...Object.fromEntries([...row.querySelectorAll('[data-edge-field]')].map(input => [input.dataset.edgeField, input.dataset.edgeField === 'directed' ? input.value === 'true' : input.value])) }));
         const diagramType = byId('presentation-diagram-type')?.value || element.diagramType;
         const ids = new Set(nodes.map(item => item.id)), pairs = new Set();
-        if (nodes.some(item => !item.label.trim()) || edges.some(edge => !ids.has(edge.from) || !ids.has(edge.to) || edge.from === edge.to || pairs.has(`${edge.from}:${edge.to}`) || !pairs.add(`${edge.from}:${edge.to}`))) { toast('请保留有效节点，避免重复连接或连接自身。', 'warning'); return; }
+        if (nodes.some(item => !item.label.trim()) || edges.some(edge => !ids.has(edge.from) || !ids.has(edge.to) || edge.from === edge.to || pairs.has(`${edge.from}:${edge.to}`) || !pairs.add(`${edge.from}:${edge.to}`))) { toast('请保留有效节点，避免重复连接或连接自身。', 'warning'); return false; }
         const next = { ...element, diagramType, items: nodes.map(item => item.label), graph: { nodes, edges } };
-        try { graphics().diagramScene(next); Object.assign(element, next); }
-        catch (error) { if (byId('presentation-diagram-type')) byId('presentation-diagram-type').value = element.diagramType; toast(error.message, 'warning'); }
+        try { graphics().diagramScene(next); Object.assign(element, next); return true; }
+        catch (error) { if (byId('presentation-diagram-type')) byId('presentation-diagram-type').value = element.diagramType; toast(error.message, 'warning'); return false; }
     }
     function renderStory(state, helpers) { window.Pivot.moduleApi('apps.presentations.storyline')?.render(state, helpers); }
+    let stageResizeObserver = null, stageResizeTimer = null;
+    function unbind() {
+        if (stageResizeTimer) { clearTimeout(stageResizeTimer); stageResizeTimer = null; }
+        if (stageResizeObserver) { stageResizeObserver.disconnect(); stageResizeObserver = null; }
+    }
     function bind(state, helpers) {
         const view = byId('presentations-view'); if (!view || view.dataset.studioBound) return;
         view.dataset.studioBound = '1';
         const scroll = byId('presentation-stage-scroll');
         if (scroll && typeof ResizeObserver !== 'undefined') {
-            const observer = new ResizeObserver(() => { if (state.active && state.zoomMode === 'fit') helpers.renderStage(); });
-            observer.observe(scroll);
+            unbind();
+            stageResizeObserver = new ResizeObserver(() => {
+                if (!state.active || state.zoomMode !== 'fit') return;
+                if (stageResizeTimer) clearTimeout(stageResizeTimer);
+                stageResizeTimer = setTimeout(() => {
+                    stageResizeTimer = null;
+                    if (state.active && state.zoomMode === 'fit') helpers.renderStage();
+                }, 80);
+            });
+            stageResizeObserver.observe(scroll);
         }
         view.addEventListener('click', event => {
             const add = event.target.closest('#presentation-diagram-add-edge'), remove = event.target.closest('[data-presentation-remove-edge]');
@@ -109,7 +122,7 @@
                 if (!pair) return;
                 byId('presentation-diagram-edges').appendChild(edgeEditor({ id: 'edge_' + Date.now(), from: pair[0], to: pair[1], directed: true }, scene.nodes));
             }
-            applyDiagramProperties(element, helpers.toast); helpers.recordHistory(); helpers.renderEditor();
+            if (applyDiagramProperties(element, helpers.toast)) { helpers.recordHistory(); helpers.renderEditor(); }
         });
     }
     function fitStageText(stage) {

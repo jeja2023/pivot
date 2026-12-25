@@ -12,28 +12,80 @@
     background: var(--surface);
     color: var(--text-main);
     border: 1px solid var(--border);
-    border-radius: var(--radius-md);
+    border-radius: 14px;
     overflow: hidden;
     line-height: 1.5;
     container-type: inline-size;
+    box-shadow: var(--shadow-md);
 }
-.chat-ppt-head, .chat-ppt-controls, .chat-ppt-actions {
+.chat-ppt[aria-busy="true"] :is(.chat-ppt-strip, .chat-ppt-controls, .chat-ppt-actions, .chat-ppt-template-wrap) {
+    pointer-events: none;
+    opacity: 0.72;
+}
+.chat-ppt-head {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 10px;
     flex-wrap: wrap;
-    padding: 10px 12px;
+    padding: 11px 14px;
+    background: linear-gradient(180deg, var(--surface) 0%, var(--surface-subtle, var(--surface-muted)) 100%);
+    border-bottom: 1px solid var(--border);
 }
-.chat-ppt-head { border-bottom: 1px solid var(--border); }
-.chat-ppt-title { min-width: 0; flex: 1; }
-.chat-ppt-badge { font-size: 0.8rem; color: var(--primary); font-weight: 600; }
+.chat-ppt-badge {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    padding: 2px 9px;
+    border-radius: 999px;
+    font-size: 0.72rem;
+    font-weight: 700;
+    letter-spacing: 0.02em;
+    color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--primary) 26%, transparent);
+}
+.chat-ppt-title {
+    min-width: 0;
+    flex: 1 1 180px;
+    font-size: 0.92rem;
+    font-weight: 700;
+    color: var(--text-main);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+.chat-ppt-template-wrap {
+    flex: none;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    margin: 0;
+    font-size: 0.75rem;
+    color: var(--text-muted);
+}
+.chat-ppt-template-label {
+    font-weight: 600;
+    white-space: nowrap;
+}
+.chat-ppt-template-select {
+    height: 28px;
+    min-width: 116px;
+    padding: 0 26px 0 9px;
+    font-size: 0.78rem;
+    font-weight: 500;
+    color: var(--text-main);
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: 7px;
+    cursor: pointer;
+}
 .chat-ppt-body {
     display: grid;
-    grid-template-columns: minmax(84px, 15%) minmax(0, 1fr);
+    grid-template-columns: minmax(96px, 15.5%) minmax(0, 1fr);
     grid-template-rows: minmax(0, 1fr);
-    background: var(--surface-muted);
-    gap: 10px;
-    padding: 10px;
+    background: color-mix(in srgb, var(--surface-muted) 88%, var(--text-main) 3%);
+    gap: 14px;
+    padding: 14px;
 }
 .chat-ppt-stage {
     display: grid;
@@ -46,15 +98,23 @@
     overflow: hidden;
     text-align: center;
     background: var(--surface);
+    border-radius: 10px;
+    border: 1px solid color-mix(in srgb, var(--border) 85%, transparent);
+    box-shadow: var(--shadow-md);
 }
 .chat-ppt-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .chat-ppt-stage .chat-ppt-hint {
     position: absolute;
-    bottom: 0;
-    padding: 3px 8px;
-    font-size: 0.8rem;
-    background: var(--surface);
+    bottom: 6px;
+    left: 50%;
+    transform: translateX(-50%);
+    padding: 3px 10px;
+    border-radius: 999px;
+    font-size: 0.74rem;
+    background: color-mix(in srgb, var(--surface) 92%, transparent);
+    border: 1px solid var(--border);
     color: var(--text-muted);
+    box-shadow: var(--shadow-sm);
 }
 .chat-ppt-strip {
     position: relative;
@@ -63,6 +123,7 @@
     overscroll-behavior: contain;
     height: 0;
     min-height: 100%;
+    padding-right: 4px;
     scrollbar-width: thin;
 }
 .chat-ppt-strip .btn-secondary {
@@ -72,48 +133,167 @@
     height: auto;
     min-height: 0;
     padding: 2px;
-    margin-bottom: 8px;
+    margin-bottom: 9px;
     background: var(--surface);
-    border: 2px solid var(--border);
+    border: 2px solid color-mix(in srgb, var(--border) 90%, transparent);
+    border-radius: 7px;
+    overflow: hidden;
+    box-shadow: var(--shadow-sm);
+    transition: border-color 0.14s ease, transform 0.14s ease, box-shadow 0.14s ease;
 }
-.chat-ppt-strip .btn-secondary[aria-current="true"] { border-color: var(--primary); }
-.chat-ppt-strip canvas { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; }
+.chat-ppt-strip .btn-secondary:hover {
+    border-color: color-mix(in srgb, var(--primary) 50%, var(--border));
+    transform: translateY(-1px);
+}
+.chat-ppt-strip .btn-secondary[aria-current="true"] {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary) 20%, transparent), var(--shadow-sm);
+}
+.chat-ppt-strip canvas { display: block; width: 100%; height: auto; aspect-ratio: 16 / 9; object-fit: contain; border-radius: 4px; }
 .chat-ppt-strip span {
     position: absolute;
-    bottom: 0;
-    right: 0;
-    padding: 0 4px;
+    bottom: 3px;
+    right: 3px;
+    min-width: 18px;
+    padding: 1px 5px;
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--text-main) 72%, transparent);
+    color: var(--pwa-update-action-text);
+    font-size: 0.68rem;
+    font-weight: 700;
+    line-height: 1.25;
+}
+.chat-ppt-strip .btn-secondary[aria-current="true"] span {
+    background: var(--primary);
+}
+.chat-ppt-controls {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    flex-wrap: wrap;
+    width: fit-content;
+    max-width: calc(100% - 24px);
+    margin: 10px auto;
+    padding: 4px 6px;
+    border-radius: 999px;
     background: var(--surface-muted);
+    border: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+}
+.chat-ppt-controls .btn-secondary {
+    height: 28px;
+    padding: 0 11px;
+    border-radius: 999px;
+    border-color: transparent;
+    background: transparent;
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+.chat-ppt-controls .btn-secondary:hover:not(:disabled) {
+    background: var(--surface);
+    border-color: var(--border);
+}
+.chat-ppt-controls .btn-secondary[aria-pressed="true"] {
+    background: color-mix(in srgb, var(--primary) 14%, var(--surface));
+    color: var(--primary);
+    border-color: color-mix(in srgb, var(--primary) 34%, transparent);
+}
+.chat-ppt-page {
+    min-width: 4.5em;
+    padding: 2px 8px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-size: 0.76rem;
+    font-weight: 700;
     color: var(--text-main);
-    font-size: 0.75rem;
+    text-align: center;
 }
-.chat-ppt-controls { justify-content: center; font-variant-numeric: tabular-nums; }
-.chat-ppt-page { min-width: 4.5em; text-align: center; }
-.chat-ppt-actions { border-top: 1px solid var(--border); }
-.chat-ppt-notice, .chat-ppt-notes, .chat-ppt-editor {
-    font-size: 0.85rem;
+.chat-ppt-actions {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px 12px;
+    flex-wrap: wrap;
+    padding: 10px 14px;
+    background: var(--surface-subtle, var(--surface));
+    border-top: 1px solid var(--border);
+}
+.chat-ppt-actions-group,
+.chat-ppt-actions-export {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+.chat-ppt-actions-export {
+    margin-left: auto;
+    padding-left: 10px;
+    border-left: 1px solid var(--border);
+}
+.chat-ppt-actions button {
+    height: 30px;
+    padding: 0 11px;
+    border-radius: 8px;
+    font-size: 0.78rem;
+    font-weight: 600;
+}
+.chat-ppt-notice {
+    margin: 0 14px 10px;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border-left: 3px solid color-mix(in srgb, var(--primary) 55%, var(--border));
+    background: var(--surface-muted);
+    font-size: 0.78rem;
     color: var(--text-muted);
-    padding: 6px 12px 10px;
 }
-.chat-ppt-notes summary { cursor: pointer; }
+.chat-ppt-notice:empty {
+    display: none;
+}
+.chat-ppt-notice.is-error {
+    border-left-color: var(--danger, #dc2626);
+    background: color-mix(in srgb, var(--danger, #dc2626) 9%, var(--surface));
+    color: var(--danger, #b91c1c);
+}
+.chat-ppt-notes, .chat-ppt-editor {
+    margin: 0 14px 10px;
+    padding: 8px 12px;
+    border-radius: 9px;
+    border: 1px solid var(--border);
+    background: var(--surface);
+    font-size: 0.82rem;
+    color: var(--text-muted);
+}
+.chat-ppt-notes summary {
+    cursor: pointer;
+    font-weight: 600;
+    color: var(--text-main);
+    user-select: none;
+}
 .chat-ppt-notes[open] { max-height: 22rem; overflow: auto; }
 .chat-ppt-notes strong { display: block; margin-top: 8px; color: var(--text-main); }
 .chat-ppt-script { white-space: pre-wrap; }
 .chat-ppt-editor label { display: grid; gap: 4px; margin-block: 8px; }
 .chat-ppt-editor textarea { width: 100%; resize: vertical; }
-.chat-ppt-editor .chat-ppt-actions { padding-inline: 0; }
+.chat-ppt-editor .chat-ppt-actions { padding-inline: 0; background: transparent; }
 .chat-ppt:fullscreen { display: flex; flex-direction: column; border: 0; border-radius: 0; }
 .chat-ppt:fullscreen .chat-ppt-body { display: flex; flex: 1; min-height: 0; }
-.chat-ppt:fullscreen .chat-ppt-stage { height: 100%; aspect-ratio: auto; }
+.chat-ppt:fullscreen .chat-ppt-stage { height: 100%; aspect-ratio: auto; border-radius: 0; box-shadow: none; }
 .chat-ppt:fullscreen :is(.chat-ppt-strip, .chat-ppt-editor, .chat-ppt-head, .chat-ppt-actions, .chat-ppt-notice, .chat-ppt-notes) { display: none; }
 @media (max-width: 720px) {
     .message.assistant .message-content:has(.chat-ppt-block) { width: calc(100% - 44px); max-width: calc(100% - 44px); }
 }
+@container (max-width: 660px) {
+    .chat-ppt-actions-export { margin-left: 0; padding-left: 0; border-left: 0; }
+}
 @container (max-width: 610px) {
-    .chat-ppt-body { display: flex; flex-direction: column-reverse; gap: 6px; padding: 6px; }
-    .chat-ppt-strip { display: flex; gap: 6px; height: auto; min-height: 0; }
-    .chat-ppt-strip .btn-secondary { flex: 0 0 78px; margin-bottom: 0; }
-    .chat-ppt-controls, .chat-ppt-actions { gap: 5px; padding: 8px; }
-    .chat-ppt-controls button, .chat-ppt-actions button { padding-inline: 7px; }
-    .chat-ppt-page { min-width: 3em; }
+    .chat-ppt-body { display: flex; flex-direction: column-reverse; gap: 8px; padding: 8px; }
+    .chat-ppt-strip { display: flex; gap: 6px; height: auto; min-height: 0; padding-right: 0; padding-bottom: 2px; }
+    .chat-ppt-strip .btn-secondary { flex: 0 0 80px; margin-bottom: 0; }
+    .chat-ppt-controls { gap: 4px; padding: 3px 5px; }
+    .chat-ppt-actions { gap: 6px; padding: 8px 10px; }
+    .chat-ppt-controls button, .chat-ppt-actions button { padding-inline: 8px; }
+    .chat-ppt-page { min-width: 3.4em; }
+    .chat-ppt-notice, .chat-ppt-notes, .chat-ppt-editor { margin-inline: 10px; }
 }

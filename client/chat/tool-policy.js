@@ -201,6 +201,7 @@ function toolPolicyTypeLabel(type) {
 }
 
 function toolPolicyRiskLabel(level) {
+    if (level === 'critical') return '严重风险';
     if (level === 'low') return '低风险';
     if (level === 'high') return '高风险';
     return '中风险';
@@ -357,7 +358,8 @@ function renderToolPolicyGovernancePanel(entry = null) {
         </div>
         <div class="tool-policy-governance-body">
             <label class="tool-policy-form-field">
-                <span>风险等级</span>
+                <span>治理风险等级</span>
+                ${tool.riskLevel ? `<small>当前生效 · ${toolPolicyRiskLabel(tool.riskLevel)}${tool.approvalReason ? ' · ' + toolPolicyEscape(tool.approvalReason) : ''}</small>` : ''}
                 <select class="form-input" data-tool-policy-risk="${toolPolicyEscape(key)}" ${editable ? '' : 'disabled'}>
                     <option value="low" ${riskLevel === 'low' ? 'selected' : ''}>低风险</option>
                     <option value="medium" ${riskLevel === 'medium' ? 'selected' : ''}>中风险</option>
@@ -366,8 +368,8 @@ function renderToolPolicyGovernancePanel(entry = null) {
             </label>
             <label class="tool-policy-switch-row${editable ? '' : ' is-readonly'}">
                 <span>
-                    <strong>审批要求</strong>
-                    <small>${approvalRequired ? '调用前需要审批' : '无需额外审批'}</small>
+                    <strong>强制审批</strong>
+                    <small>关闭后仍执行工具契约和风险等级要求。</small>
                 </span>
                 <span class="tool-policy-switch-control">
                     <input type="checkbox" data-tool-policy-approval="${toolPolicyEscape(key)}" ${approvalRequired ? 'checked' : ''} ${editable ? '' : 'disabled'}>
@@ -410,8 +412,8 @@ function renderToolPolicyTools() {
         const governance = toolPolicyGovernance(tool);
         const enabled = governance.enabled !== false;
         const packageEnabled = item.enabled !== false;
-        const riskLevel = governance.riskLevel || 'medium';
-        const approvalRequired = Boolean(governance.approvalRequired);
+        const riskLevel = tool.riskLevel || governance.riskLevel || 'medium';
+        const approvalRequired = Boolean(tool.approvalRequired || governance.approvalRequired || ['high', 'critical'].includes(riskLevel));
         const name = toolPolicyToolName(tool);
         const title = toolPolicyToolTitle(tool);
         const desc = toolPolicyToolDescription(tool);

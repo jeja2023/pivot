@@ -5,7 +5,7 @@ const { assertTenantContext } = require('../../agent-tenant-context');
 const { isAdmin } = require('../../../permissions');
 const cas = require('../../agent-artifact-cas');
 const contract = require('./contract');
-const { error } = require('../master/runtime');
+const { pptError: error } = require('../presentation-errors');
 
 function assertEditor(user, row) {
     if (!row) throw error('原稿文稿不存在或无权访问。', 'PRESENTATION_NATIVE_NOT_FOUND', 404);

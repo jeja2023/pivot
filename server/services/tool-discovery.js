@@ -79,6 +79,7 @@ function toSummary(entry = {}) {
         riskLevel: tool.risk_level ?? tool.risk ?? 'low',
         capabilities: tool.capabilities || [],
         requiresApproval: Boolean(tool.approval_required || tool.requiresApproval),
+        approvalReason: tool.approvalReason || '',
         requiresConnection: Boolean(tool.authScopes?.length),
         score: entry.score ?? null,
         reason: entry.matchedTerms?.length ? `命中：${entry.matchedTerms.slice(0, 8).join('、')}` : ''
@@ -238,6 +239,7 @@ async function describeToolForUser(user, reference = {}, deps = {}, options = {}
         idempotent: Boolean(tool.idempotent), sideEffect: Boolean(tool.side_effect), cacheable: Boolean(tool.cacheable),
         cancellable: Boolean(tool.cancellable), network: Boolean(tool.network), concurrency: tool.concurrency || 'read',
         timeout: tool.timeout || {}, requiresApproval: Boolean(tool.approval_required || tool.requiresApproval),
+        approvalReason: tool.approvalReason || '',
         serverName: tool.serverName || '', connectionRequirements: tool.authScopes || []
     };
 }

@@ -238,7 +238,6 @@ function normalizeSettingsTab(tab, subtab) {
 
 const adminFeatureScripts = [
     '/chat/speech-settings.js',
-    '/chat/ppt-master-settings.js',
     '/chat/application-services-settings.js',
     '/chat/models.js',
     '/chat/models-actions.js',

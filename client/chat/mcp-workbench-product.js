@@ -13,9 +13,14 @@
         return `<div class="mcp-product-empty">${escape(message)}</div>`;
     }
 
+    function riskName(value) {
+        const risk = String(value ?? '');
+        if (/^[0-5]$/.test(risk)) return ['low', 'low', 'medium', 'medium', 'high', 'critical'][Number(risk)];
+        return ['low', 'medium', 'high', 'critical'].includes(risk) ? risk : 'unknown';
+    }
+
     function riskLabel(value) {
-        const risk = String(value || 'low');
-        return risk === 'critical' ? '严重风险' : risk === 'high' ? '高风险' : risk === 'medium' ? '中风险' : '低风险';
+        return ({ low: '低风险', medium: '中风险', high: '高风险', critical: '严重风险' })[riskName(value)] || '风险未标注';
     }
 
     const CAPABILITY_LABEL_MAP = {
@@ -161,18 +166,19 @@
             const capabilities = Array.isArray(item.capabilities) ? item.capabilities.slice(0, 3) : [];
             const displayTitle = toolDisplayName(item.title, toolName);
             const displayServer = serverDisplayName(item.serverName);
+            const approvalTitle = item.approvalReason || '调用前需确认';
             return `
                 <article class="mcp-product-card">
                     <div class="mcp-product-card-head">
                         <strong title="${escape(displayTitle)}">${escape(displayTitle)}</strong>
-                        <em class="risk-${escape(item.riskLevel || 'low')}">${escape(riskLabel(item.riskLevel))}</em>
+                        <em class="risk-${riskName(item.riskLevel)}">${escape(riskLabel(item.riskLevel))}</em>
                     </div>
                     <p>${escape(item.description || '暂无工具说明。')}</p>
                     <div class="mcp-product-badges">
                         ${item.source ? `<span>${escape(sourceBadgeLabel(item.source))}</span>` : ''}
                         ${displayServer ? `<span>${escape(displayServer)}</span>` : ''}
                         ${item.requiresConnection ? '<span>需连接</span>' : ''}
-                        ${item.requiresApproval || item.approvalRequired ? '<span>需审批</span>' : ''}
+                        ${item.requiresApproval || item.approvalRequired ? `<span title="${escape(approvalTitle)}">需审批</span>` : ''}
                         ${capabilities.map(capability => `<span title="${escape(capability)}">${escape(capabilityBadgeLabel(capability))}</span>`).join('')}
                     </div>
                     <div class="mcp-product-card-actions">
@@ -671,7 +677,7 @@
 
         if (!modal) return showToast(`${displayTitle}：已加载完整工具契约`, 'success');
         if (title) title.textContent = displayTitle;
-        if (subtitle) subtitle.textContent = `${detail.name || ''} · 风险：${riskLabel(detail.riskLevel)}${detail.requiresApproval ? ' · 调用前需审批' : ''}`;
+        if (subtitle) subtitle.textContent = `${detail.name || ''} · ${riskLabel(detail.riskLevel)}${detail.requiresApproval || detail.approvalRequired ? ' · ' + (detail.approvalReason || '调用前需审批') : ''}`;
         if (descEl) descEl.textContent = detail.description || '暂无详细工具说明。';
 
         if (badgesEl) {

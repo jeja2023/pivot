@@ -1,6 +1,21 @@
 (function () {
     'use strict';
 
+    function trapDialogFocus(dialog, event) {
+        if (!dialog || event.key !== 'Tab') return;
+        const selector = 'button:not([disabled]),[href],input:not([disabled]):not([type="hidden"]),select:not([disabled]),textarea:not([disabled]),[tabindex]:not([tabindex="-1"])';
+        const items = Array.from(dialog.querySelectorAll(selector)).filter(el => el.getClientRects().length > 0 && !el.closest('.hidden,[inert]'));
+        if (!items.length) return;
+        const first = items[0], last = items[items.length - 1];
+        if (event.shiftKey && (document.activeElement === first || !dialog.contains(document.activeElement))) {
+            event.preventDefault();
+            last.focus();
+        } else if (!event.shiftKey && (document.activeElement === last || !dialog.contains(document.activeElement))) {
+            event.preventDefault();
+            first.focus();
+        }
+    }
+
     function bind({ reviewing, hasReview, close, busy, committing, submit }) {
         const dialog = document.getElementById('presentation-create-modal');
         const form = document.getElementById('presentation-create-form');
@@ -24,7 +39,7 @@
                 return;
             }
             if (event.key === 'Enter' && event.target.tagName === 'INPUT' && reviewing()) event.preventDefault();
-            window.Pivot.moduleApi('apps.presentations.masterPageReview')?.trapDialogFocus(dialog, event);
+            trapDialogFocus(dialog, event);
         });
         form?.addEventListener('submit', async event => {
             event.preventDefault();

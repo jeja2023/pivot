@@ -531,34 +531,17 @@
                                 <div class="presentation-library-actions">
                                     <button id="presentation-create-ai-btn" class="btn-primary" type="button">智能制作 PPT</button>
                                     <button id="presentation-catalog-btn" class="btn-secondary" type="button" data-presentation-catalog-open="all" title="查看内置标准模板与单位规范">模板库</button>
-                                    <button class="btn-secondary" type="button" data-presentation-master-history>完整制作记录</button>
                                     <details class="presentation-dropdown" id="presentation-more-create-dropdown">
                                         <summary class="btn-secondary presentation-dropdown-summary" title="更多创建与导入方式">
                                             <span>更多创建与导入</span>
                                             <svg class="presentation-dropdown-caret" viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.5" aria-hidden="true"><polyline points="6 9 12 15 18 9"/></svg>
                                         </summary>
                                         <div class="presentation-dropdown-menu presentation-dropdown-menu-right presentation-more-create-menu">
-                                            <div class="presentation-dropdown-group-label" role="presentation">智能生成</div>
-                                            <button id="presentation-create-master-mode-btn" class="btn-secondary presentation-dropdown-item" type="button" title="使用 PPT Master 自主规划、核验并导出原生 PPTX 与项目源包">
-                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="16" height="16" aria-hidden="true"><rect x="2" y="3" width="20" height="14" rx="2" ry="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-                                                <div class="presentation-dropdown-text">
-                                                    <strong>PPT Master 自主制作</strong>
-                                                    <small>自动规划并生成初稿，需要先确认大纲时请选择智能制作 PPT</small>
-                                                </div>
-                                            </button>
-                                            <button id="presentation-create-standard-mode-btn" class="btn-secondary presentation-dropdown-item" type="button" title="先生成并确认大纲，再生成可在线编辑的演示文稿初稿">
-                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="16" height="16" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                                                <div class="presentation-dropdown-text">
-                                                    <strong>生成可编辑初稿</strong>
-                                                    <small>确认大纲后生成可在线编辑的画布页面</small>
-                                                </div>
-                                            </button>
-                                            <div class="presentation-dropdown-divider" role="separator"></div>
                                             <div class="presentation-dropdown-group-label" role="presentation">来源与空白</div>
-                                            <button id="presentation-create-from-artifact-btn" class="btn-secondary presentation-dropdown-item" type="button" title="将当前账号下的 Agent 产物转换为演示文稿初稿">
+                                            <button id="presentation-create-from-artifact-btn" class="btn-secondary presentation-dropdown-item" type="button" title="将当前账号下的智能体产物转换为演示文稿初稿">
                                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="16" height="16" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>
                                                 <div class="presentation-dropdown-text">
-                                                    <strong>从 Agent 产物创建</strong>
+                                                    <strong>从智能体产物创建</strong>
                                                     <small>将对话或研报产物一键提炼转换为 PPT</small>
                                                 </div>
                                             </button>
@@ -574,15 +557,6 @@
                                                 <div class="presentation-dropdown-text">
                                                     <strong>沿用原稿设计</strong>
                                                     <small>导入已有 PPT，继承其视觉母版风格</small>
-                                                </div>
-                                            </button>
-                                            <div class="presentation-dropdown-divider" role="separator"></div>
-                                            <div class="presentation-dropdown-group-label" role="presentation">已有文件</div>
-                                            <button class="btn-secondary presentation-dropdown-item" type="button" data-presentation-native-open title="导入本地 PPTX 原稿">
-                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" width="16" height="16" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" y1="3" x2="12" y2="15"/></svg>
-                                                <div class="presentation-dropdown-text">
-                                                    <strong>导入本地 PPTX</strong>
-                                                    <small>上传本地原稿并在工作台编辑页面对象</small>
                                                 </div>
                                             </button>
                                         </div>
@@ -725,7 +699,7 @@
                                                         <strong>导出 PPTX</strong>
                                                         <span class="presentation-tag-badge">推荐</span>
                                                     </div>
-                                                    <small>标准 PowerPoint 演示文稿文件</small>
+                                                    <small>标准可编辑演示文稿文件</small>
                                                 </div>
                                             </button>
                                             <button id="presentation-export-pdf-btn" class="btn-secondary presentation-dropdown-item" type="button">
@@ -747,10 +721,6 @@
                                                 </div>
                                             </button>
                                             <div class="presentation-dropdown-divider"></div>
-                                            <button id="presentation-open-native-btn" class="btn-secondary presentation-dropdown-item" type="button" data-presentation-open-current-native>
-                                                <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" aria-hidden="true"><path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/><path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/></svg>
-                                                <div class="presentation-dropdown-text"><strong>以原生 PPTX 微调</strong><small>转为原生 PPTX 原稿并编辑底层页面对象</small></div>
-                                            </button>
                                             <button id="presentation-delivery-history" class="btn-secondary presentation-dropdown-item" type="button">
                                                 <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="15" height="15" aria-hidden="true"><path d="M3 12a9 9 0 1 0 2-6L3 8M3 3v5h5M12 7v5l4 2"/></svg>
                                                 <div class="presentation-dropdown-text"><strong>查看交付记录</strong><small>核验状态、网页预览与文件下载</small></div>
@@ -821,7 +791,7 @@
                                                 <div class="presentation-form-section-title">动效设置</div>
                                                 <div class="presentation-property-grid">
                                                     <label>入口动画<select id="presentation-element-animation" class="form-input"><option value="none">无</option><option value="fade">淡入</option><option value="zoom">缩放</option><option value="wipe">擦除</option><option value="fly">飞入</option></select></label>
-                                                    <label>时长 (ms)<input id="presentation-element-animation-duration" class="form-input" type="number" min="100" max="10000" step="100" value="500"></label>
+                                                    <label>时长（毫秒）<input id="presentation-element-animation-duration" class="form-input" type="number" min="100" max="10000" step="100" value="500"></label>
                                                 </div>
                                             </div>
                                             <div id="presentation-text-style-fields" class="presentation-form-section">
@@ -921,7 +891,7 @@
                                             <button id="presentation-insert-attachment-btn" class="btn-secondary" type="button">附件</button>
                                         </div>
                                         <div id="presentation-assets-list" class="presentation-assets-list"></div>
-                                        <p class="presentation-ai-note">字体、音视频和附件仅以受控 CAS 素材引用进入文稿；组织或部门素材须由管理员发布。</p>
+                                        <p class="presentation-ai-note">字体、音视频和附件仅以受控素材库引用进入文稿；组织或部门素材须由管理员发布。</p>
                                     </div>
                                     <div id="presentation-metrics-panel" class="presentation-inspector-panel hidden">
                                         <div class="presentation-metrics-head">
@@ -948,7 +918,7 @@
                                         <div class="presentation-notes-actions">
                                             <button id="presentation-notes-presenter-btn" class="btn-primary" type="button">
                                                 <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" style="margin-right: 5px;"><rect x="2" y="3" width="20" height="14" rx="2"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="12" y1="17" x2="12" y2="21"/></svg>
-                                                打开演示者模式 (Presenter View)
+                                                打开演示者模式
                                             </button>
                                             <button id="presentation-delivery-guide-btn" class="btn-secondary" type="button">生成演讲交付建议</button>
                                         </div>
@@ -973,7 +943,6 @@
                                         <div id="presentation-evidence-list" class="presentation-evidence-list"></div>
                                     </div>
                                     <div id="presentation-ai-panel" class="presentation-inspector-panel hidden">
-                                        <button class="btn-secondary" type="button" data-presentation-master-open>使用完整制作流程</button>
                                         <div class="presentation-inspector-section-head">
                                             <strong>AI 辅助排版与润色</strong>
                                             <span class="presentation-ai-badge">智能助手</span>
@@ -988,7 +957,7 @@
                                                 <button type="button" class="btn-secondary presentation-ai-chip" data-ai-instruction="检查当前页逻辑流、事实数据与错别字，提出修改建议。">检查逻辑与错别字</button>
                                             </div>
                                         </div>
-                                        <div class="presentation-ai-actions"><button id="presentation-ai-rewrite-btn" class="btn-primary" type="button">AI 改写当前页</button><button id="presentation-ai-revise-deck-btn" class="btn-secondary" type="button">按要求生成整份新稿</button><button id="presentation-ai-layout-variants-btn" class="btn-secondary" type="button">生成版式方案</button><button id="presentation-ai-continue-btn" class="btn-secondary" type="button">继续生成页面</button><button id="presentation-ai-validate-btn" class="btn-secondary" type="button">AI 内容检查</button><button id="presentation-visual-review-btn" class="btn-secondary" type="button">视觉复核当前页</button><button id="presentation-deck-review-btn" class="btn-secondary" type="button">整稿视觉复核</button><button id="presentation-deck-layout-btn" class="btn-secondary" type="button">优化整稿排版</button><button id="presentation-ai-stop-btn" class="btn-secondary" type="button">停止</button></div>
+                                        <div class="presentation-ai-actions"><button id="presentation-ai-rewrite-btn" class="btn-primary" type="button">AI 改写当前页</button><button id="presentation-ai-revise-deck-btn" class="btn-secondary" type="button">按要求生成整份新稿</button><button id="presentation-ai-layout-variants-btn" class="btn-secondary" type="button">生成版式方案</button><button id="presentation-ai-continue-btn" class="btn-secondary" type="button">继续生成页面</button><button id="presentation-ai-validate-btn" class="btn-secondary" type="button">AI 内容检查</button><button id="presentation-visual-review-btn" class="btn-secondary" type="button">视觉复核当前页</button><button id="presentation-deck-review-btn" class="btn-secondary" type="button">整稿视觉复核</button><button id="presentation-deck-layout-btn" class="btn-secondary" type="button">优化整稿排版</button><button id="presentation-contact-sheet-btn" class="btn-secondary" type="button">拼图审稿</button><button id="presentation-ai-stop-btn" class="btn-secondary" type="button">停止</button></div>
                                         <section id="presentation-native-candidate" class="presentation-layout-variants hidden" aria-label="大纲页面排版">
                                             <label class="presentation-ai-model-selector" for="presentation-page-variant"><span>本页版式</span><select class="form-input" id="presentation-page-variant">
                                                 <option value="auto">按用途匹配</option><option value="title-content">标题与正文</option>
@@ -1000,7 +969,7 @@
                                                 <button id="presentation-page-undo" class="btn-secondary hidden" type="button">撤销本页换版</button>
                                                 <button id="presentation-page-evidence" class="btn-secondary" type="button">补充材料与重新确认</button>
                                             </div>
-                                            <p id="presentation-candidate-hint" class="presentation-ai-note">换版前可对比原页和候选。美化此页需要 PPT Master。</p>
+                                            <p id="presentation-candidate-hint" class="presentation-ai-note">换版前可对比原页与智能排版候选，确认后再应用到当前页。</p>
                                         </section>
                                         <div id="presentation-design-task-status" class="presentation-ai-note" aria-live="polite"></div>
                                         <div id="presentation-layout-variants" class="presentation-layout-variants hidden" aria-live="polite"></div>
@@ -1240,7 +1209,7 @@
                                 <div class="presentation-create-dialog-head">
                                     <div class="presentation-create-dialog-title-row">
                                         <div class="presentation-create-dialog-title-group">
-                                            <h3 id="presentation-artifact-title">从 Agent 产物创建</h3>
+                                            <h3 id="presentation-artifact-title">从智能体产物创建</h3>
                                             <p>将当前账号下的文本产物转换为结构化、可编辑的 PPT 初稿，并保留来源引用。</p>
                                         </div>
                                     </div>
@@ -1353,11 +1322,22 @@
                                                     <span class="presentation-label-text">输出语言</span>
                                                     <select id="presentation-create-language" class="form-input">
                                                         <option value="zh-CN">简体中文</option>
-                                                        <option value="en-US">English</option>
+                                                        <option value="en-US">英文</option>
                                                         <option value="zh-CN,en-US">中英双语</option>
                                                     </select>
                                                 </label>
                                             </div>
+
+                                            <label class="presentation-create-label">
+                                                <span class="presentation-label-text">沟通与叙事模式</span>
+                                                <select id="presentation-create-communication-mode" class="form-input">
+                                                    <option value="briefing" selected>简明汇报（背景→进展→行动）</option>
+                                                    <option value="pyramid">结论先行（金字塔决策结构）</option>
+                                                    <option value="narrative">故事推进（冲突→洞察→落地）</option>
+                                                    <option value="showcase">发布展示（高留白强视觉冲击）</option>
+                                                    <option value="instructional">培训讲解（概念→步骤→检查表）</option>
+                                                </select>
+                                            </label>
 
                                             <label class="presentation-create-label">
                                                 <span class="presentation-label-text">表达风格</span>
@@ -1373,7 +1353,7 @@
                                                     </select>
                                                 </label>
                                                 <label class="presentation-create-label">
-                                                    <span class="presentation-label-text">正文最小字号（pt）</span>
+                                                    <span class="presentation-label-text">正文最小字号（磅）</span>
                                                     <input id="presentation-create-minimum-body-font" type="number" class="form-input" min="9" max="36" step="0.5" placeholder="按演示用途自动选择">
                                                 </label>
                                             </div>
@@ -1456,7 +1436,6 @@
                                                 <label class="presentation-outline-config-item"><span class="presentation-label-text">交付方式</span>
                                                     <select id="presentation-delivery-mode" class="form-input">
                                                         <option value="native" selected>可编辑汇报与多格式交付</option>
-                                                        <option value="master">按专用风格制作</option>
                                                     </select>
                                                 </label>
                                                 <div id="presentation-delivery-template-field" class="presentation-outline-config-item">
@@ -1481,7 +1460,7 @@
                                                     </select>
                                                 </label>
                                                 <label class="presentation-outline-config-item" for="presentation-outline-minimum-body-font">
-                                                    <span class="presentation-label-text">最小字号（pt）</span>
+                                                    <span class="presentation-label-text">最小字号（磅）</span>
                                                     <input id="presentation-outline-minimum-body-font" type="number" class="form-input" min="9" max="36" step="0.5" placeholder="默认 18">
                                                 </label>
                                             </div>
@@ -1515,7 +1494,6 @@
                                             <button id="presentation-create-stop-btn" class="btn-secondary" type="button">停止生成</button>
                                             <button id="presentation-create-submit-btn" class="btn-primary" type="submit">生成大纲</button>
                                             <button id="presentation-outline-confirm-btn" class="btn-primary hidden" type="button">确认大纲并生成页面</button>
-                                            <button id="presentation-outline-fallback-btn" class="btn-secondary hidden" type="button">生成可编辑初稿</button>
                                         </div>
                                     </div>
                                 </form>

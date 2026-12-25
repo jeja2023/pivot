@@ -17,9 +17,14 @@ const labels = {
     card1: '阶段成果概览\n核心里程碑按期交付，重点任务完成率达 96%。',
     card2: '重点问题识别\n跨部门审批与数据回传环节仍有优化空间。',
     card3: '下阶段推进措施\n细化责任分工，按周复盘关键堵点并闭环。',
+    card4: '资源协同保障\n统一跨团队沟通节拍，确保关键依赖前置对齐。',
+    card5: '质量门禁守卫\n自动校验排版密度、对比度与图表数值一致性。',
+    card6: '持续迭代机制\n按月沉淀优秀案例模板，复用高频表达结构。',
     value1: '92.4%', label1: '项目按期交付率\n较上期提升 8.2%',
     value2: '+18.6%', label2: '整体运营效率\n自动化流程覆盖率提高',
     value3: '98.5分', label3: '内部满意度评分\n累计回收有效反馈 240 份',
+    value4: '14天', label4: '平均交付周期\n较上季度缩短 3.5 天',
+    cta: '立即确认下阶段重点目标与责任分工',
     step1: '明确目标与口径范围',
     step2: '梳理现状与核心堵点',
     step3: '制定分阶段落地方案',
@@ -47,9 +52,12 @@ function buildLayoutExample(template, requestedLayout) {
     if (layout) {
         slide.type = layout === cover ? 'cover' : 'content';
         slide.layoutId = layout.id;
-        slide.elements = (layout.placeholders || []).flatMap((slot, index) => {
+        const sampleStubs = (layout.placeholders || []).filter(s => s.kind === 'text')
+            .map(s => ({ id: s.role, type: 'text', content: { text: labels[s.role] || '示例内容' } }));
+        const resolvedLayout = require('./presentation-design-layout').resolveDesignLayout(layout, { ...slide, elements: sampleStubs }, template.aspectRatio);
+        slide.elements = (resolvedLayout.placeholders || []).flatMap((slot, index) => {
             const bounds = { x: slot.x, y: slot.y, width: slot.width, height: slot.height };
-            if (slot.kind === 'text') return [{ ...bounds, id: 'sample_text_' + index, type: 'text',
+            if (slot.kind === 'text') return [{ ...bounds, id: slot.role || ('sample_text_' + index), type: 'text',
                 content: { text: slot.role === 'title' ? (layout === cover ? '项目进展汇报' : '阶段目标与进展') : labels[slot.role] || '示例内容' },
                 style: slot.style }];
             const label = visualLabels[slot.kind];
@@ -60,7 +68,7 @@ function buildLayoutExample(template, requestedLayout) {
                 style: { color: content.theme.colors.text, fontSize: 16, align: 'center', verticalAlign: 'middle' } }];
         });
     }
-    content = applyTemplateLayoutLayers(content, template);
+    content = applyTemplateLayoutLayers(content, template, { templateChanged: true });
     return normalizePresentation(applyTemplateBrandControls(content, template));
 }
 
@@ -97,4 +105,4 @@ async function preview(user, id, { version, layout } = {}) {
     });
 }
 
-module.exports = { preview };
+module.exports = { preview, buildLayoutExample };

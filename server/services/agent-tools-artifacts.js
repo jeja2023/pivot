@@ -78,7 +78,7 @@ async function executeArtifactTool(name, input = {}, user, context = {}) {
     if (name === 'official_writing.create') return require('./chat-official-writing').execute(input, user, context);
     if (['chat_document.ocr', 'chat_document.pdf'].includes(name)) return require('./chat-document-apps').execute(name, input, user, context);
     if (name === 'policy.review_report') return require('./agent-tools-policy-review').execute(input, user, context);
-    if (['presentation.create', 'presentation.from_analysis', 'presentation.export', 'presentation.design_info', 'presentation.review', 'presentation.relayout', 'presentation.review_deck', 'presentation.master'].includes(name)) return require('./agent-tools-presentations').executePresentationTool(name, input, user, context);
+    if (['presentation.create', 'presentation.from_analysis', 'presentation.export', 'presentation.design_info', 'presentation.review', 'presentation.relayout', 'presentation.review_deck'].includes(name)) return require('./agent-tools-presentations').executePresentationTool(name, input, user, context);
     if (name === 'diagram.render_svg') return require('./tool-result-artifacts').materializeToolArtifact({ structuredContent: { pivotArtifact: {
         kind: 'diagram', title: input.title, svg: input.svg, format: input.format || 'svg' } } }, user, context);
     if (name === 'presentation.create_from_artifact') {

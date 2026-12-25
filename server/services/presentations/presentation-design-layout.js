@@ -1,26 +1,112 @@
 'use strict';
 
-function resolveDesignLayout(layout, slide) {
+const { canvasFor, createGrid } = require('./smart-layouts/grid');
+
+function resolveDesignLayout(layout, slide, aspectRatio = '16:9') {
     if (!layout || !String(layout.id).startsWith('design-')) return layout;
+    const grid = createGrid(aspectRatio);
     if ((slide.elements || []).some(element => element.type === 'diagram' && !element.locked)) {
         return { ...layout, placeholders: [
             ...(layout.placeholders || []).filter(slot => slot.role === 'title'),
-            { id: 'slot_diagram', role: 'diagram', kind: 'diagram', x: 88, y: 224, width: 1112, height: 400 }
+            { id: 'slot_diagram', role: 'diagram', kind: 'diagram', x: grid.padX, y: grid.contentTop + 16, width: grid.contentW, height: Math.max(320, grid.contentH - 36) }
         ], decorations: (layout.decorations || []).filter(element => !/^step_|^card_|^flow_/.test(element.id)) };
     }
-    if (layout.editorial) return require('./presentation-editorial-layout').resolveEditorialLayout(layout, slide);
+    if (layout.editorial?.templateId) return require('./presentation-editorial-layout').resolveEditorialLayout(layout, slide);
     const kind = layout.id.slice(7);
-    if (!['key-metrics', 'timeline', 'three-card', 'roadmap'].includes(kind)) return layout;
-    const expression = kind === 'key-metrics' ? /^value\d+$/ : kind === 'timeline' ? /^step\d+$/ : /^card\d+$/;
-    const count = Math.max(1, (slide.elements || []).filter(element => expression.test(element.id)).length);
-    const width = (1112 - (count - 1) * 40) / count;
-    return { ...layout, placeholders: layout.placeholders.filter(slot => !/\d+$/.test(slot.role) || Number(slot.role.match(/\d+$/)[0]) <= count).map(slot => {
+    const decIndex = id => {
+        const m = String(id || '').match(/^(card_bg_|card_num_|kpi_card_|pillar_bg_|pillar_badge_|pillar_num_|nlist_num_bg_|nlist_num_|nlist_rule_|gcard_bg_|gcard_dot_)(\d+)(?:_|$)/);
+        return m ? Number(m[2]) : null;
+    };
+    if (kind === 'grid-cards') {
+        const count = Math.max(1, Math.min(6, (slide.elements || []).filter(el => /^card\d+$/.test(el.id)).length));
+        if (count === 6) return layout;
+        const cols = count <= 3 ? count : count === 4 ? 2 : 3;
+        const rows = Math.ceil(count / cols);
+        const w = grid.colWidth(cols);
+        const origW = grid.colWidth(3);
+        const rowH = Math.floor((grid.contentH - grid.gutter * (rows - 1) - 16) / rows);
+        const origRowH = Math.floor((grid.contentH - grid.gutter - 16) / 2);
+        const placeholders = layout.placeholders.filter(slot => !/^card\d+$/.test(slot.role) || Number(slot.role.slice(4)) <= count).map(slot => {
+            if (!/^card\d+$/.test(slot.role)) return slot;
+            const i = Number(slot.role.slice(4)) - 1;
+            const col = i % cols, row = Math.floor(i / cols);
+            return { ...slot, x: grid.colX(col, cols) + 20, y: grid.contentTop + 8 + row * (rowH + grid.gutter) + 40, width: Math.max(1, w - 40), height: Math.max(40, rowH - 54) };
+        });
+        const decorations = (layout.decorations || []).filter(el => {
+            const idx = decIndex(el.id);
+            return idx === null || idx <= count;
+        }).map(el => {
+            const idx = decIndex(el.id);
+            if (idx === null) return el;
+            const i = idx - 1;
+            const origCol = i % 3, origRow = Math.floor(i / 3);
+            const origX = grid.colX(origCol, 3), origY = grid.contentTop + 8 + origRow * (origRowH + grid.gutter);
+            const col = i % cols, row = Math.floor(i / cols);
+            const newX = grid.colX(col, cols), newY = grid.contentTop + 8 + row * (rowH + grid.gutter);
+            const isFullWidth = el.type === 'shape' && el.width >= origW - 4;
+            const isFullHeight = el.type === 'shape' && el.height >= origRowH - 4;
+            const fromRight = el.x - origX > origW / 2;
+            const nextX = isFullWidth ? newX : fromRight ? (newX + w - (origX + origW - el.x)) : (newX + (el.x - origX));
+            return { ...el, x: Math.round(nextX), y: Math.round(newY + (el.y - origY)), width: isFullWidth ? w : el.width, height: isFullHeight ? rowH : el.height };
+        });
+        return { ...layout, placeholders, decorations };
+    }
+    if (kind === 'numbered-list') {
+        const count = Math.max(1, Math.min(4, (slide.elements || []).filter(el => /^item\d+$/.test(el.id)).length));
+        if (count === 4) return layout;
+        const rowH = Math.floor((grid.contentH - Math.max(0, count - 1) * grid.gutter) / count);
+        const placeholders = layout.placeholders.filter(slot => !/^item\d+$/.test(slot.role) || Number(slot.role.slice(4)) <= count).map(slot => {
+            if (!/^item\d+$/.test(slot.role)) return slot;
+            const i = Number(slot.role.slice(4)) - 1;
+            return { ...slot, y: grid.contentTop + 8 + i * (rowH + grid.gutter), height: rowH, style: { ...slot.style, fontSize: count <= 2 ? 24 : 22, verticalAlign: 'middle' } };
+        });
+        const decorations = (layout.decorations || []).filter(el => {
+            const idx = decIndex(el.id);
+            return idx === null || idx <= count;
+        }).map(el => {
+            const idx = decIndex(el.id);
+            if (idx === null) return el;
+            const i = idx - 1;
+            const y = grid.contentTop + 8 + i * (rowH + grid.gutter);
+            const boxY = y + Math.round((rowH - 48) / 2);
+            if (el.id.startsWith('nlist_rule_')) return { ...el, y: y + rowH - 1 };
+            return { ...el, y: boxY };
+        });
+        return { ...layout, placeholders, decorations };
+    }
+    if (!['key-metrics', 'timeline', 'three-card', 'roadmap', 'process', 'icon-pillars'].includes(kind)) return layout;
+    const expression = kind === 'key-metrics' ? /^value\d+$/ : (kind === 'timeline' || kind === 'process') ? /^step\d+$/ : kind === 'icon-pillars' ? /^pillar\d+$/ : /^card\d+$/;
+    const origSlots = layout.placeholders.filter(slot => expression.test(slot.role));
+    const origCount = Math.max(1, origSlots.length);
+    const activeElements = (slide.elements || []).filter(element => expression.test(element.id)).length;
+    const count = Math.max(1, Math.min(origCount, activeElements || origCount));
+    const width = grid.colWidth(count);
+    const origW = grid.colWidth(origCount);
+    const pad = kind === 'key-metrics' ? 18 : 22;
+    const placeholders = layout.placeholders.filter(slot => !/\d+$/.test(slot.role) || Number(slot.role.match(/\d+$/)[0]) <= count).map(slot => {
         const number = slot.role.match(/\d+$/);
-        return number ? { ...slot, x: 88 + (Number(number[0]) - 1) * (width + 40), width } : slot;
-    }), decorations: layout.decorations.filter(element => !/^step_rule_/.test(element.id) || Number(element.id.slice(10)) < count).map(element => {
-        const number = element.id.match(/^step_rule_(\d+)$/);
-        return number ? { ...element, x: 88 + Number(number[1]) * (width + 40), width } : element;
-    }) };
+        if (!number) return slot;
+        const idx = Number(number[0]) - 1;
+        return { ...slot, x: grid.colX(idx, count) + pad, width: Math.max(1, width - pad * 2) };
+    });
+    const decorations = (layout.decorations || []).filter(element => {
+        if (/^step_rule_/.test(element.id)) return Number(element.id.slice(10)) < count;
+        const idx = decIndex(element.id);
+        return idx === null || idx <= count;
+    }).map(element => {
+        const stepNum = element.id.match(/^step_rule_(\d+)$/);
+        if (stepNum) return { ...element, x: grid.colX(Number(stepNum[1]), count), width };
+        const idx = decIndex(element.id);
+        if (idx === null || count === origCount) return element;
+        const i = idx - 1;
+        const origX = grid.colX(i, origCount);
+        const newX = grid.colX(i, count);
+        const isFullWidth = element.type === 'shape' && element.width >= origW - 4;
+        const fromRight = element.x - origX > origW / 2;
+        const nextX = isFullWidth ? newX : fromRight ? (newX + width - (origX + origW - element.x)) : (newX + (element.x - origX));
+        return { ...element, x: Math.round(nextX), width: isFullWidth ? width : element.width };
+    });
+    return { ...layout, placeholders, decorations };
 }
 
 function estimatedTextWeight(element, slotWidth, fontSize) {
@@ -78,8 +164,9 @@ function reflowDesignElements(elements, layout, presentation = {}) {
         });
     });
     const movable = elements.filter(element => !element.locked && element.visible !== false);
-    const scale = Number(presentation.width || (presentation.aspectRatio === '4:3' ? 960 : 1280)) / 1280;
-    const slots = (layout.placeholders || []).map(slot => ({ ...slot, x: slot.x * scale, width: slot.width * scale }));
+    const targetCanvas = canvasFor(presentation.aspectRatio || (Number(presentation.width) === 960 ? '4:3' : '16:9'));
+    const scale = Number(presentation.width || targetCanvas.width) / 1280;
+    const slots = (layout.placeholders || []).map(slot => ({ ...slot, x: Math.round(slot.x * scale), width: Math.round(slot.width * scale) }));
     const assigned = new Set();
     const groups = new Map(slots.map(slot => [slot.id, []]));
     for (const element of movable) {

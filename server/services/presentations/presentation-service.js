@@ -227,8 +227,11 @@ async function listPresentations(user, options = {}) {
     if (search) { const escaped = search.replace(/[\\%_]/g, char => '\\' + char); const like = '%' + escaped + '%'; conditions.push('(d.title ILIKE ? OR pv.content_json ILIKE ?)'); params.push(like, like); }
     if (templateId) { conditions.push('d.template_id = ?'); params.push(templateId); }
     if (status) { conditions.push('d.status = ?'); params.push(status); }
-    // PostgreSQL 默认使用反斜杠转义 LIKE 通配符。
-    if (tag) { const escaped = tag.replace(/[\\%_]/g, char => '\\' + char); conditions.push('d.tags_json LIKE ?'); params.push('%' + escaped + '%'); }
+    // PostgreSQL 默认使用反斜杠转义 LIKE 通配符；tags_json 为 TEXT，安全解析防坏 JSON。
+    if (tag) {
+        conditions.push("CASE WHEN d.tags_json ~ '^\\s*\\[' THEN d.tags_json::jsonb ELSE '[]'::jsonb END @> ?::jsonb");
+        params.push(JSON.stringify([tag]));
+    }
     if (createdBy) { const escaped = createdBy.replace(/[\\%_]/g, char => '\\' + char); conditions.push("(owner.username ILIKE ? OR COALESCE(owner.nickname, '') ILIKE ?)"); params.push('%' + escaped + '%', '%' + escaped + '%'); }
     if (updatedFrom) { conditions.push('d.updated_at >= ?::date'); params.push(updatedFrom); }
     if (updatedTo) { conditions.push("d.updated_at < (?::date + INTERVAL '1 day')"); params.push(updatedTo); }
@@ -245,7 +248,7 @@ async function listPresentations(user, options = {}) {
     if (options.page !== undefined) {
         const native = require('./native/documents');
         const includeRelated = options.includeMasterDrafts === true;
-        const drafts = includeRelated ? await require('./master/tasks').listDrafts(user, { ...filters, all: true }) : [];
+        const drafts = includeRelated ? await require('./legacy/draft-list').listDrafts(user, { ...filters, all: true }) : [];
         const draftsById = new Map(drafts.map(draft => [draft.id, draft]));
         const nativeSource = includeRelated && native.includesNativeLibrary(filters)
             ? require('../../repositories/presentation-native').nativeLibrarySource(user, tenant.tenantId, filters) : null;
@@ -269,7 +272,7 @@ async function listPresentations(user, options = {}) {
     const presentations = rows.map(row => toPublicPresentation(row));
     if (options.includeMasterDrafts !== true) return presentations;
     const [drafts, sharedNative] = await Promise.all([
-        require('./master/tasks').listDrafts(user, filters),
+        require('./legacy/draft-list').listDrafts(user, filters),
         require('./native/documents').listSharedForLibrary(user, filters)
     ]);
     return [...presentations, ...drafts, ...sharedNative].sort((a, b) => Number(b.favorite || false) - Number(a.favorite || false)
@@ -358,7 +361,7 @@ function plainTextFromArtifact(content) {
 }
 
 function presentationFromArtifactText({ title, template, text, artifactId }) {
-    const chunks = text.split(/(?=s*(?:#{1,3}\s+|[一二三四五六七八九十]+[、.]))/).map(item => item.trim()).filter(Boolean);
+    const chunks = text.split(/(?=\s*(?:#{1,3}\s+|[一二三四五六七八九十]+[、.]))/).map(item => item.trim()).filter(Boolean);
     const pages = (chunks.length ? chunks : [text]).slice(0, 20).map((chunk, index) => ({
         id: 'slide_artifact_' + (index + 1), index, type: index === 0 ? 'cover' : 'content', layoutId: index === 0 ? 'cover' : 'title-content', sectionId: '',
         background: { fill: template.definition.theme.colors.background || '#FFFFFF', imageAssetRef: '', opacity: 1 },
@@ -401,7 +404,7 @@ async function preparePresentationDraft(user, body = {}) {
             : defaultPresentation({ presentationId: clientId, title, template, aspectRatio: body.aspectRatio || template.aspectRatio });
     if (!blankCanvas) {
         const tonedTemplate = require('./presentation-editorial-templates').adaptEditorialTemplateForTone(template, content.metadata?.productionProfile?.colorTone);
-        const alreadyCompiled = content.metadata?.designSkillVersion === '2.0.0' && Boolean(body.content);
+        const alreadyCompiled = ['2.0.0', '3.0.0'].includes(content.metadata?.designSkillVersion) && Boolean(body.content);
         content = applyTemplateLayoutLayers(content, tonedTemplate, { reflow: !alreadyCompiled });
         content = applyTemplateBrandControls(content, tonedTemplate);
         content = await require('./presentation-text-metrics').fitDesignPresentation(content);
@@ -500,7 +503,7 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
     if (!preserveBlankCanvas) {
         const tonedActive = require('./presentation-editorial-templates').adaptEditorialTemplateForTone(activeTemplate, content.metadata?.productionProfile?.colorTone);
         content = applyTemplateLayoutLayers(content, tonedActive, { reflow: Boolean(options.generation && !options.generation.native) || templateApplyMode === 'reflow',
-            recolor: templateApplyMode === 'theme' || templateChanged });
+            recolor: templateApplyMode === 'theme' || templateChanged, templateChanged });
         content = applyTemplateBrandControls(content, tonedActive);
         if (options.generation || templateApplyMode === 'reflow') content = await require('./presentation-text-metrics').fitDesignPresentation(content);
     }
@@ -624,9 +627,12 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
 }
 
 async function updatePresentationMetadata(user, clientId, body = {}) {
-    const current = await getPresentationRow(user, clientId, { includeContent: false });
+    const current = await getPresentationRow(user, clientId, { includeContent: true });
     if (!current) throw publicError('演示文稿不存在或无权访问。', 404, 'PRESENTATION_NOT_FOUND');
     assertPresentationEditor(user, current);
+    if (body.expectedVersion !== undefined && Number(body.expectedVersion) !== Number(current.current_version)) {
+        throw publicError('文稿已被新版本更新，请刷新后再修改资料。', 409, 'PRESENTATION_VERSION_CONFLICT');
+    }
     const title = body.title === undefined ? current.title : normalizeTitle(body.title);
     const tags = body.tags === undefined ? normalizeTags(parseJson(current.tags_json, [])) : normalizeTags(body.tags);
     if (current.generation_json?.native && (body.status === 'ready' || body.templateId && body.templateId !== current.template_id)) {
@@ -646,8 +652,23 @@ async function updatePresentationMetadata(user, clientId, body = {}) {
         templateDigest = template.snapshotDigest;
         aspectRatio = template.aspectRatio;
     }
-    const row = await queryOne('UPDATE presentation_documents SET title = ?, tags_json = ?, status = ?, template_id = ?, template_version = ?, template_digest = ?, aspect_ratio = ?, updated_at = NOW() WHERE id = ? RETURNING *', [title, serializeJson(tags), status, templateId, templateVersion, templateDigest, aspectRatio, current.id]);
-    const output = toPublicPresentation(row);
+    let nextContentJson = current.content_json;
+    const currentContent = parseJson(current.content_json, null);
+    if (currentContent && (title !== current.title || templateId !== current.template_id || Number(templateVersion) !== Number(current.template_version))) {
+        nextContentJson = serializeJson({
+            ...currentContent,
+            title,
+            template: { id: templateId, version: templateVersion, snapshotDigest: templateDigest }
+        });
+    }
+    const row = await queryOne(`
+        UPDATE presentation_documents
+        SET title = ?, tags_json = ?, status = ?, template_id = ?, template_version = ?, template_digest = ?, aspect_ratio = ?, content_json = COALESCE(?, content_json), updated_at = NOW()
+        WHERE id = ? AND current_version = ? AND deleted_at IS NULL
+        RETURNING *
+    `, [title, serializeJson(tags), status, templateId, templateVersion, templateDigest, aspectRatio, nextContentJson, current.id, Number(current.current_version)]);
+    if (!row) throw publicError('文稿已被更新或删除，请刷新列表。', 409, 'PRESENTATION_VERSION_CONFLICT');
+    const output = toPublicPresentation({ ...row, is_owner: current.is_owner, collaborator_role: current.collaborator_role });
     publishPresentationRealtime(current.id, 'presentation.updated', { presentationId: current.client_id, version: output.version, changedBy: user.id, metadataOnly: true }).catch(() => {});
     return output;
 }
@@ -685,7 +706,7 @@ async function duplicatePresentation(user, clientId, options = {}) {
         templateId: current.template.id,
         templateVersion: current.template.version,
         aspectRatio: current.aspectRatio,
-        content: { ...current.content, slides: current.content.slides.map(slide => ({ ...slide, id: `slide_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}` })) }
+        content: { ...current.content, slides: current.content.slides.map(slide => ({ ...slide, id: `slide_${crypto.randomUUID().replace(/-/g, '').slice(0, 16)}`, review: { status: 'draft', approvedAt: '', approvedBy: '' } })) }
     });
 }
 
@@ -713,7 +734,16 @@ async function rollbackPresentation(user, clientId, version, note = '', base = {
     const target = await getPresentationVersion(user, clientId, version);
     if (!target?.content) throw publicError('目标版本不存在。', 404, 'PRESENTATION_VERSION_NOT_FOUND');
     const current = await getPresentation(user, clientId);
-    return await savePresentationContent(user, clientId, { baseVersion: base.baseVersion ?? current.version, baseDigest: base.baseDigest ?? current.contentDigest, title: current.title, content: target.content, note: String(note || `恢复版本 ${target.version}`).slice(0, 500) });
+    const targetTemplate = target.content.template || current.template;
+    return await savePresentationContent(user, clientId, {
+        baseVersion: base.baseVersion ?? current.version,
+        baseDigest: base.baseDigest ?? current.contentDigest,
+        title: current.title,
+        templateId: targetTemplate?.id,
+        templateVersion: targetTemplate?.version,
+        content: target.content,
+        note: String(note || `恢复版本 ${target.version}`).slice(0, 500)
+    });
 }
 
 async function reviewPresentationSlide(user, clientId, slideId, approved = true, base = {}) {
@@ -807,6 +837,7 @@ const {
 } = exportService;
 
 module.exports = {
+    assertPresentationEditor,
     assertPresentationOwnerOrAdmin,
     accessiblePresentationAssets: assetService.accessiblePresentationAssets,
     addPresentationCollaborator,

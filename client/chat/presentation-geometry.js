@@ -162,7 +162,11 @@
     }
     function shapeSvg(element) {
         const scene = shapeScene(element.shapeType, element.width, element.height, effectiveAdjustments(element)), style = element.style || {};
-        const fill = safeColor(style.fill), stroke = safeColor(style.stroke, '#CBD5E1'), opacity = Math.max(0, Math.min(1, Number(style.opacity ?? 1))), strokeWidth = Math.max(0, Math.min(20, Number(style.strokeWidth ?? 1)));
+        const fill = safeColor(style.fill), stroke = safeColor(style.stroke, '#CBD5E1');
+        const rawOpacity = style.opacity === '' || style.opacity === null || style.opacity === undefined ? 1 : Number(style.opacity);
+        const opacity = Math.max(0, Math.min(1, Number.isFinite(rawOpacity) ? rawOpacity : 1));
+        const rawStrokeWidth = style.strokeWidth === '' || style.strokeWidth === null || style.strokeWidth === undefined ? 1 : Number(style.strokeWidth);
+        const strokeWidth = Math.max(0, Math.min(20, Number.isFinite(rawStrokeWidth) ? rawStrokeWidth : 1));
         const paths = scene.paths.map(path => `<path d="${xml(path.d)}" fill="${path.fill === 'none' ? 'none' : shade(fill, path.fill)}" fill-opacity="${opacity}" stroke="${path.stroke && strokeWidth ? stroke : 'none'}" stroke-width="${strokeWidth}" stroke-linejoin="round"/>`).join('');
         return `<svg xmlns="http://www.w3.org/2000/svg" width="${element.width}" height="${element.height}" viewBox="0 0 ${element.width} ${element.height}" role="img">${paths}</svg>`;
     }

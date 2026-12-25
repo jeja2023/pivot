@@ -11,8 +11,9 @@ function createRepository(TOOL) {
 
     function read(user, tenantId, id = '', guided = null) {
         const sql = `SELECT id,status,expires_at,poll_after_ms,error_code,error_message,
+            extract(epoch from NOW()) AS db_now_epoch,
             input_request->'request'->>'topic' AS topic,(input_request->'request'->>'guidedOutline')::boolean AS guided,
-            result_json->'progress' AS progress,${leaseUp} AS lease_until,
+            result_json->'progress' AS progress,${leaseUp} AS lease_until,(${leaseUp}<=extract(epoch from NOW())) AS lease_expired,
             CASE WHEN ?::boolean AND (status='completed' OR tool_name='presentation.delivery_job') AND expires_at>NOW() THEN input_request->'request' END AS request,
             CASE WHEN ?::boolean AND status='completed' AND expires_at>NOW() THEN result_json END AS output
             FROM tool_tasks WHERE ` + identity

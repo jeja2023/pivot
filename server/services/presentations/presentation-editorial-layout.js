@@ -107,16 +107,16 @@ function resolveEditorialLayout(layout, slide) {
             next.placeholders = slots.filter(slot => !/^step/.test(slot.role) || Number(slot.role.slice(4)) <= count).map(slot => {
                 if (!/^step/.test(slot.role)) return slot;
                 const idx = Number(slot.role.slice(4)) - 1;
-                return { ...slot, x: 184, y: top + idx * (rowHeight + gap) + Math.max(8, Math.floor((rowHeight - 40) / 2)), height: Math.max(36, rowHeight - 16), width: 984, style: { ...slot.style, fontSize: count > 5 ? 25 : 30, fontWeight: 500 } };
+                return { ...slot, x: 184, y: top + idx * (rowHeight + gap), height: rowHeight, width: 984, style: { ...slot.style, fontSize: count > 5 ? 23 : 28, fontWeight: 500, verticalAlign: 'middle' } };
             });
             for (let index = 0; index < count; index++) {
                 const y = top + index * (rowHeight + gap);
-                const badgeH = Math.min(44, rowHeight - 12);
-                const badgeY = y + Math.floor((rowHeight - badgeH) / 2);
+                const badgeH = Math.min(34, rowHeight - 10);
+                const badgeY = y + Math.round((rowHeight - badgeH) / 2);
                 next.decorations.push(
-                    shape(`agenda_card_${index}`, 80, y, 1120, rowHeight, cardFillRight, 1, 12, 0),
-                    shape(`agenda_badge_${index}`, 98, badgeY, 64, badgeH, primary, 1, 10, 1),
-                    label(`agenda_number_${index}`, String(index + 1).padStart(2, '0'), 98, badgeY + Math.max(2, Math.floor((badgeH - 28) / 2)), 64, badgeInk, 22, 'center')
+                    shape(`agenda_card_${index}`, 80, y, 1120, rowHeight, cardFillRight, 1, 12, 0, { stroke: rule, strokeWidth: 1 }),
+                    shape(`agenda_badge_${index}`, 98, badgeY, 64, badgeH, primary, 1, Math.round(badgeH / 2), 1),
+                    label(`agenda_number_${index}`, String(index + 1).padStart(2, '0'), 98, badgeY, 64, badgeInk, count > 5 ? 16 : 19, 'center', badgeH)
                 );
             }
         } else if (isFormal) {
@@ -132,7 +132,7 @@ function resolveEditorialLayout(layout, slide) {
                 const row = twoCols ? (idx % perCol) : idx;
                 const baseX = col === 0 ? 80 : 656;
                 const colW = twoCols ? 544 : 1120;
-                return { ...slot, x: baseX + 86, y: top + row * rowHeight + 14, height: Math.max(38, rowHeight - 28), width: colW - 104, style: { ...slot.style, fontSize: twoCols ? 25 : 30, fontWeight: 500 } };
+                return { ...slot, x: baseX + 86, y: top + row * rowHeight + 6, height: Math.max(38, rowHeight - 14), width: colW - 104, style: { ...slot.style, fontSize: twoCols ? 24 : 28, fontWeight: 500, verticalAlign: 'middle' } };
             });
             for (let index = 0; index < count; index++) {
                 const col = twoCols && index >= perCol ? 1 : 0;
@@ -140,81 +140,101 @@ function resolveEditorialLayout(layout, slide) {
                 const baseX = col === 0 ? 80 : 656;
                 const colW = twoCols ? 544 : 1120;
                 const y = top + row * rowHeight;
+                const boxH = rowHeight - 14;
                 next.decorations.push(
-                    shape(`agenda_box_${index}`, baseX, y + 6, colW, rowHeight - 14, cardFillRight, 1, 0, 0),
-                    shape(`agenda_num_bg_${index}`, baseX, y + 6, 68, rowHeight - 14, primary, 1, 0, 1),
-                    label(`agenda_number_${index}`, String(index + 1).padStart(2, '0'), baseX, y + Math.floor((rowHeight - 36) / 2), 68, badgeInk, 24, 'center')
+                    shape(`agenda_box_${index}`, baseX, y + 6, colW, boxH, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                    shape(`agenda_num_bg_${index}`, baseX, y + 6, 68, boxH, primary, 1, 0, 1),
+                    label(`agenda_number_${index}`, String(index + 1).padStart(2, '0'), baseX, y + 6, 68, badgeInk, 22, 'center', boxH)
                 );
             }
         } else {
-            // 咨询式简报：极简大号编号 + 细分割线
-            const rowHeight = Math.min(120, 370 / count), top = 226;
+            // 咨询式简报：极简编号 + 细分割线，序号、文字与分隔线严格居中对齐
+            const rowHeight = Math.min(96, Math.floor(408 / count));
+            const top = 216;
+            const numSize = count > 5 ? 24 : 30;
             next.placeholders = slots.filter(slot => !/^step/.test(slot.role) || Number(slot.role.slice(4)) <= count).map(slot => /^step/.test(slot.role)
-                ? { ...slot, x: 198, y: top + (Number(slot.role.slice(4)) - 1) * rowHeight + 14, height: rowHeight - 28, width: 948, style: { ...slot.style, fontSize: count > 5 ? 27 : 32, fontWeight: 500 } } : slot);
-            for (let index = 0; index < count; index++) next.decorations.push(
-                label(`agenda_number_${index}`, String(index + 1).padStart(2, '0'), 94, top + index * rowHeight + 10, 72, primary, 42),
-                shape(`agenda_rule_${index}`, 192, top + index * rowHeight + rowHeight - 5, 1004, 1, rule)
-            );
+                ? { ...slot, x: 184, y: top + (Number(slot.role.slice(4)) - 1) * rowHeight, height: rowHeight, width: 996, style: { ...slot.style, fontSize: count > 5 ? 24 : 28, fontWeight: 500, verticalAlign: 'middle' } } : slot);
+            for (let index = 0; index < count; index++) {
+                const y = top + index * rowHeight;
+                next.decorations.push(
+                    label(`agenda_number_${index}`, String(index + 1).padStart(2, '0'), 90, y, 72, primary, numSize, 'left', rowHeight),
+                    shape(`agenda_rule_${index}`, 80, y + rowHeight - 1, 1120, 1, rule)
+                );
+            }
         }
     }
     if (['process', 'timeline', 'three-card', 'roadmap', 'key-metrics'].includes(kind)) {
         const prefix = kind === 'key-metrics' ? 'value' : ['process', 'timeline'].includes(kind) ? 'step' : 'card';
         const count = Math.max(1, (slide.elements || []).filter(element => new RegExp(`^${prefix}\\d+$`).test(element.id)).length);
-        const gap = isFormal ? 24 : 34;
+        const gap = isFormal ? 24 : count >= 4 ? 22 : 34;
         const width = (1120 - gap * (count - 1)) / count;
+        if (kind === 'key-metrics' && count >= 4 && !slots.some(slot => slot.role === 'value4')) {
+            const val3 = slots.find(slot => slot.role === 'value3');
+            const lbl3 = slots.find(slot => slot.role === 'label3');
+            if (val3) slots.push({ ...val3, id: 'slot_value4', role: 'value4' });
+            if (lbl3) slots.push({ ...lbl3, id: 'slot_label4', role: 'label4' });
+        }
         next.placeholders = slots.filter(slot => !/\d+$/.test(slot.role) || Number(slot.role.match(/\d+$/)[0]) <= count).map(slot => {
             const number = slot.role.match(/\d+$/);
-            return number ? { ...slot, x: 96 + (Number(number[0]) - 1) * (width + gap), width: width - 32 } : slot;
+            if (!number) return slot;
+            const shrinkStyle = count >= 4 && kind === 'key-metrics' && slot.role.startsWith('value')
+                ? { ...slot.style, fontSize: Math.min(Number(slot.style?.fontSize || 52), 48) }
+                : slot.style;
+            return { ...slot, x: 96 + (Number(number[0]) - 1) * (width + gap), width: width - 32, style: shrinkStyle };
         });
         if (!isTraining && !isFormal && ['process', 'timeline'].includes(kind)) {
-            // 咨询式时间线：顶部贯通横向轴线
-            next.decorations.push(shape('timeline_axis', 88, 252, 1120, 2, rule));
+            // 咨询式时间线：顶部贯通横向轴线（严格对齐左右卡片边界）
+            next.decorations.push(shape('timeline_axis', 80, 252, 1120, 2, rule));
         }
         for (let index = 0; index < count; index++) {
             const x = 80 + index * (width + gap);
             if (isTraining) {
-                // 培训讲解：纯白大圆角卡片 + 顶部胶囊色条 + 深绿圆角编号徽章
+                // 培训讲解：纯白大圆角描边卡片 + 顶部胶囊色条 + 深绿圆角编号徽章
                 next.decorations.push(
-                    shape(`item_card_${index}`, x, 212, width, 388, cardFillRight, 1, 16, 0),
-                    shape(`item_rule_${index}`, x + 20, 228, 56, 6, index % 2 === 0 ? primary : (accent || secondary || primary), 1, 3, 1)
+                    shape(`item_card_${index}`, x, 212, width, 388, cardFillRight, 1, 16, 0, { stroke: rule, strokeWidth: 1 }),
+                    shape(`item_rule_${index}`, x + 22, 230, 56, 6, index % 2 === 0 ? primary : (accent || secondary || primary), 1, 3, 1)
                 );
                 if (kind !== 'key-metrics') {
                     next.decorations.push(
-                        shape(`item_badge_${index}`, x + 20, 248, 52, 34, primary, 1, 12, 1),
-                        label(`item_number_${index}`, String(index + 1).padStart(2, '0'), x + 20, 253, 52, badgeInk, 18, 'center')
+                        shape(`item_badge_${index}`, x + 22, 250, 54, 34, primary, 1, 17, 1),
+                        label(`item_number_${index}`, String(index + 1).padStart(2, '0'), x + 22, 250, 54, badgeInk, 18, 'center', 34)
                     );
                 }
             } else if (isFormal) {
-                // 政企正式：红头方框结构（指标为上下双线居中卡片；步骤/卡片为红棕顶栏+纯白方框）
+                // 政企正式：政务藏青方框结构（指标为上下蓝金双线居中卡片；步骤/卡片为蓝顶栏+金内线+细边方框）
                 if (kind === 'key-metrics') {
                     next.decorations.push(
-                        shape(`item_card_${index}`, x, 220, width, 368, cardFillRight, 1, 0, 0),
-                        shape(`item_rule_${index}`, x, 220, width, 4, primary, 1, 0, 1),
-                        shape(`item_bottom_${index}`, x, 584, width, 2, accent || rule, 1, 0, 1)
+                        shape(`item_card_${index}`, x, 220, width, 368, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                        shape(`item_rule_${index}`, x, 220, width, 5, primary, 1, 0, 1),
+                        shape(`item_bottom_${index}`, x, 584, width, 3, accent || rule, 1, 0, 1)
                     );
                 } else {
                     next.decorations.push(
-                        shape(`item_card_${index}`, x, 216, width, 384, cardFillRight, 1, 0, 0),
+                        shape(`item_card_${index}`, x, 216, width, 384, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
                         shape(`item_head_${index}`, x, 216, width, 54, index % 2 === 0 ? primary : (secondary || primary), 1, 0, 1),
-                        label(`item_number_${index}`, `第 ${String(index + 1).padStart(2, '0')} 项`, x + 16, 228, width - 32, badgeInk, 20, 'center')
+                        shape(`item_gold_${index}`, x, 270, width, 3, accent || rule, 1, 0, 1),
+                        label(`item_number_${index}`, `第 ${String(index + 1).padStart(2, '0')} 项`, x, 216, width, badgeInk, 20, 'center', 54)
                     );
                 }
             } else {
-                // 咨询式简报：极简结构线 + 左侧粗竖线（指标）/ 轴线节点（流程）
+                // 咨询式简报：精致轻描边白卡 + 顶色条分层（指标左侧粗竖线 / 流程轴线节点）
                 if (kind === 'key-metrics') {
                     next.decorations.push(
-                        shape(`item_spine_${index}`, x, 256, 4, 290, primary),
-                        shape(`item_rule_${index}`, x, 232, width, 1, rule)
+                        shape(`item_card_${index}`, x, 224, width, 364, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                        shape(`item_spine_${index}`, x, 224, 5, 364, index % 2 === 0 ? primary : (accent || primary), 1, 0, 1),
+                        shape(`item_rule_${index}`, x, 224, width, 1, rule, 1, 0, 1)
                     );
                 } else if (['process', 'timeline'].includes(kind)) {
                     next.decorations.push(
-                        shape(`item_node_${index}`, x, 244, 18, 18, primary),
+                        shape(`item_card_${index}`, x, 286, width, 304, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                        shape(`item_node_${index}`, x, 244, 18, 18, index === 0 ? (accent || primary) : primary, 1, 0, 1),
                         label(`item_number_${index}`, String(index + 1).padStart(2, '0'), x + 28, 210, width - 32, primary, 30)
                     );
                 } else {
                     next.decorations.push(
-                        shape(`item_rule_${index}`, x, 268, width, 3, index === 0 ? primary : rule),
-                        label(`item_number_${index}`, String(index + 1).padStart(2, '0'), x + 4, 210, width - 8, primary, 32)
+                        shape(`item_card_${index}`, x, 216, width, 376, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
+                        shape(`item_rule_${index}`, x, 216, width, 4, index === 0 ? primary : index === 1 ? (secondary || primary) : (accent || primary), 1, 0, 1),
+                        label(`item_number_${index}`, String(index + 1).padStart(2, '0'), x + 20, 232, width - 40, primary, 30)
                     );
                 }
             }
@@ -240,10 +260,14 @@ function resolveEditorialLayout(layout, slide) {
             let curY = isTraining ? 220 : isFormal ? 236 : original.y;
             const textX = isTraining ? 168 : isFormal ? 166 : 134;
             const textW = isTraining ? 1004 : isFormal ? 1004 : 1000;
+            const bodyFontSize = count >= 7 ? 20 : count >= 5 ? 22 : (original.style?.fontSize || 28);
+            const bodyLineHeight = count >= 5 ? 1.24 : (original.style?.lineHeight || 1.32);
+            const denseStyle = { ...original.style, fontSize: bodyFontSize, lineHeight: bodyLineHeight };
             original.x = textX;
             original.width = textW;
             original.y = curY + (isTraining ? 8 : 0);
             original.height = Math.max(32, heights[0] - (isTraining ? 14 : 0));
+            original.style = denseStyle;
             const addRowDec = (idx, yPos, hVal) => {
                 if (isTraining) {
                     next.decorations.push(

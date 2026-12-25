@@ -124,15 +124,11 @@ COPY --from=dependencies --chown=node:node /app/node_modules ./node_modules
 COPY --from=verapdf --chown=node:node /opt/verapdf /opt/verapdf
 COPY --from=speech-recognition --chown=node:node /opt/pivot-speech /opt/pivot-speech
 COPY --chown=node:node server ./server
-COPY --chown=node:node config/ppt-master-engine.json ./config/ppt-master-engine.json
-COPY --chown=node:node config/ppt-master-templates.json ./config/ppt-master-templates.json
 COPY --chown=node:node client ./client
 COPY --chown=node:node scripts/build_chat_css.js ./scripts/build_chat_css.js
 COPY --chown=node:node scripts/official_fonts.js ./scripts/official_fonts.js
-COPY --chown=node:node scripts/preflight_capability_workers.js scripts/preflight_ppt_master.js ./scripts/
+COPY --chown=node:node scripts/preflight_capability_workers.js ./scripts/
 COPY --chown=node:node docker/capability-workers/terminal-runner/runner.js /runner/runner.js
-COPY scripts/deploy_ppt_master.py /app/ppt-master-deploy/deploy_ppt_master.py
-COPY scripts/lib/ppt_release_bundle.py scripts/lib/ppt_release_deploy.py /app/ppt-master-deploy/lib/
 COPY --chown=node:node assets ./assets
 # Sharp 渲染 SVG 文字时由 Fontconfig 查找字体。注册已有的开源中文字体并预建缓存，供只读容器使用。
 RUN install -d /usr/local/share/fonts/pivot && \

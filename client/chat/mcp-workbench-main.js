@@ -322,6 +322,7 @@ async function loadMcpServers() {
 function mcpToolRiskLabel(level) {
     if (level === 'low') return '低风险';
     if (level === 'high') return '高风险';
+    if (level === 'critical') return '严重风险';
     return '中风险';
 }
 
@@ -372,8 +373,8 @@ window.Pivot.legacy.openMcpToolsModal = async function (serverId) {
             ${tools.map(tool => {
         const governance = tool.governance || {};
         const enabled = governance.enabled !== false;
-        const riskLevel = governance.riskLevel || 'medium';
-        const approvalRequired = Boolean(governance.approvalRequired);
+        const riskLevel = tool.riskLevel || governance.riskLevel || 'medium';
+        const approvalRequired = Boolean(tool.approvalRequired || tool.requiresApproval || governance.approvalRequired);
         const toolFullName = tool.fullName || tool.name || '';
         const canCustomizePresentation = window.Pivot?.legacy?.canManageMcpToolPresentation?.(server);
         const ownerLabel = mcpOwnerLabel(tool) || mcpOwnerLabel(server);
@@ -389,7 +390,7 @@ window.Pivot.legacy.openMcpToolsModal = async function (serverId) {
                         ${toolFullName ? `<details class="mcp-tool-technical-id"><summary>技术标识</summary><code>${mcpEscape(toolFullName)}</code></details>` : ''}
                         ${showOwner && ownerLabel ? `<span class="mcp-tool-owner" title="${mcpEscape(ownerLabel)}">所属：${mcpEscape(ownerLabel)}</span>` : ''}
                         <span>${mcpEscape(mcpToolRiskLabel(riskLevel))}</span>
-                        ${approvalRequired ? '<span>需审批</span>' : ''}
+                        ${approvalRequired ? `<span>需审批 · ${mcpEscape(tool.approvalReason || '调用前需确认')}</span>` : ''}
                     </div>
                     <div class="mcp-tool-actions">
                         ${canCustomizePresentation ? `<button class="btn-secondary mcp-tool-presentation-btn" type="button" data-mcp-tool-presentation="${mcpEscape(toolFullName)}">中文名称</button>` : ''}

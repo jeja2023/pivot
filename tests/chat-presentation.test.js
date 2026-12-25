@@ -34,6 +34,23 @@ test('对话文稿区分正式制作、交互演示与资料中的请求，拒�
     }
 });
 
+test('对话文稿源校验跳过思考块内草稿围栏，支持带附注语言标签并拒绝仅存在于思考块内的内容', () => {
+    const { hasBlock } = require('../server/services/chat-document-source');
+    const body = '{"title":"正式稿","slides":[{"title":"封面","layout":"cover","points":["副标题"]}]}';
+    assert.equal(hasBlock('<think>\n草稿 ```\n未闭合\n</think>\n```pivot-ppt\n' + body + '\n```', 'pivot-ppt', body), true);
+    assert.equal(hasBlock('<thought>单行草稿 ```pivot-ppt</thought>```pivot-ppt json\n' + body + '\n```', 'pivot-ppt', body), true);
+    assert.equal(hasBlock('<think>\n草稿 ```\n</think >\n```pivot-ppt\n' + body + '\n```', 'pivot-ppt', body), true);
+    assert.equal(hasBlock('<think>\n```pivot-ppt\n' + body + '\n```\n</think>\n普通说明', 'pivot-ppt', body), false);
+    const withTag = '{"title":"说明 <think>标签</think>","slides":[{"title":"封面","layout":"cover","points":["副标题"]}]}';
+    assert.equal(hasBlock('```pivot-ppt\n' + withTag + '\n```', 'pivot-ppt', withTag), true);
+    const streamingSource = require('node:fs').readFileSync(require.resolve('../client/chat/engine-streaming.js'), 'utf8');
+    assert.match(streamingSource, /\[data-chat-ppt\]\[data-code-pending="false"\]/);
+    assert.match(streamingSource, /hasAttribute\('data-chat-ppt'\)/);
+    const renderSource = require('node:fs').readFileSync(require.resolve('../client/chat/render-presentation.js'), 'utf8');
+    assert.match(renderSource, /\['blocking', 'warning'\]\.includes\(item\.level\)/);
+    assert.doesNotMatch(renderSource, /item\.severity/);
+});
+
 test('真实对话文稿首次仅预览、明确保存后按版本编辑、回读与导出，跨账号和过期页面被拒绝', async t => {
     let prompt = '';
     const upstream = await startFakeUpstream({ handler(req, res) {
@@ -69,12 +86,23 @@ test('真实对话文稿首次仅预览、明确保存后按版本编辑、回�
     assert.equal(prepared.presentation, null);
     assert.equal(prepared.pages.length, slides.length);
     assert.match(prepared.pages[1], /阶段复盘/);
+    const smartPreview = await resolveChatPresentation(user, { ...body, create: false, templateId: 'consulting-slate' });
+    assert.equal(smartPreview.templateId, 'consulting-slate');
+    assert.equal(smartPreview.pages.length, slides.length);
+    assert.equal(smartPreview.previewSlides.length, smartPreview.pages.length);
+    assert.match(smartPreview.previewSlides[1].title, /阶段复盘/);
+    assert.match(smartPreview.pages[1], /整理需求/);
     await assert.rejects(resolveChatPresentation(user, { ...body, templateVersion: -1 }), { status: 409 });
-    const { presentation: draft, created } = await resolveChatPresentation(user, body);
+    const { presentation: draft, created, templateId: savedTplId, templateName: savedTplName } = await resolveChatPresentation(user, body);
     assert.equal(created, true);
+    assert.equal(savedTplId, 'executive-clean');
+    assert.equal(typeof savedTplName, 'string');
     assert.equal(draft.content.slides.length, 3);
     assert.equal(draft.content.slides[1].speakerNotes, '说明当前安排');
-    assert.equal((await resolveChatPresentation(user, body)).presentation.id, draft.id);
+    const duplicate = await resolveChatPresentation(user, body);
+    assert.equal(duplicate.presentation.id, draft.id);
+    assert.equal(duplicate.templateId, 'executive-clean');
+    assert.equal(typeof duplicate.templateName, 'string');
     const preview = (actor, file) => previewPage(actor, file.id, '1', String(file.version), file.contentDigest);
     assert.equal((await preview(user, draft)).subarray(1, 4).toString(), 'PNG');
     await assert.rejects(preview(other, draft), { status: 404 });
@@ -158,6 +186,11 @@ test('浏览器对话卡片调用真实工作台，改写一页后重新打开�
         await open();
         await page.getByText(/已按工作台模板预览/).waitFor();
         await page.locator('.chat-ppt-stage canvas').waitFor();
+        await page.locator('.chat-ppt-template-select').selectOption('consulting-slate');
+        await page.locator('.chat-ppt-notice', { hasText: '已按工作台模板预览（咨询石板）' }).waitFor();
+        assert.equal(await page.locator('.chat-ppt-notice.is-error').count(), 0);
+        await page.locator('.chat-ppt-template-select').selectOption('executive-clean');
+        await page.locator('.chat-ppt-notice', { hasText: '已按工作台模板预览（咨询式简报）' }).waitFor();
         await button('保存到文稿库').click();
         await button('刷新文稿').waitFor();
         await button('下一页').click();

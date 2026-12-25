@@ -66,8 +66,28 @@ async function listAgentArtifacts(user, limit = 30, view = 'full') {
     `, [user.id, normalizePositiveInt(limit, 30, 1, 100)]);
     const { batchInspectRunKnowledgeAccess } = require('./knowledge-run-access');
     const checks = await batchInspectRunKnowledgeAccess(rows.map(row => row.run_id), user);
+    const purgedMasterTasks = new Set();
+    const masterTaskIds = rows.filter(r => r.type === 'ppt_master' && r.content).map(r => {
+        try { return String(JSON.parse(r.content)?.taskId || ''); } catch (_) { return ''; }
+    }).filter(Boolean);
+    if (masterTaskIds.length) {
+        try {
+            const uniqueIds = [...new Set(masterTaskIds)];
+            const taskRows = await query(
+                `SELECT id FROM tool_tasks WHERE user_id = ? AND id IN (${uniqueIds.map(() => '?').join(',')}) AND COALESCE((result_json->'library'->>'deleted')::boolean, false) = true`,
+                [user.id, ...uniqueIds]
+            );
+            (taskRows || []).forEach(tr => purgedMasterTasks.add(String(tr.id)));
+        } catch (_) { /* 兼容非 PG 或表未就绪的测试场景 */ }
+    }
     const visible = [];
     for (const row of rows) {
+        if (row.type === 'ppt_master' && purgedMasterTasks.size && row.content) {
+            try {
+                const tid = String(JSON.parse(row.content)?.taskId || '');
+                if (tid && purgedMasterTasks.has(tid)) continue;
+            } catch (_) { /* 忽略非 JSON 内容 */ }
+        }
         if (row.run_id && !checks.get(String(row.run_id))?.current) continue;
         try { await require('./artifact-source-access').assertArtifactSources(row, user); } catch (_) { continue; }
         if (view === 'selector' || view === 'summary') {

@@ -3,7 +3,7 @@
 const crypto = require('crypto');
 const express = require('express');
 const { handler: asyncHandler } = require('../services/data-analysis/bi/delivery');
-const { callMcpJsonRpc, getAccessibleMcpServer } = require('../services/mcp-client');
+const { callMcpJsonRpc, getAccessibleMcpServer, listCachedMcpTools } = require('../services/mcp-client');
 const { executeCatalogTool } = require('../services/tool-executor');
 const { enqueueLibraryTool } = require('../services/tool-library-jobs');
 const { formatToolList } = require('../services/agent-tool-catalog');
@@ -61,7 +61,7 @@ function compactCatalogItem(item = {}) {
         capabilities: item.capabilities || [],
         tags: item.tags || [],
         requiresConnection: Array.isArray(item.authScopes || item.auth_scopes) && (item.authScopes || item.auth_scopes).length > 0,
-        approvalRequired: item.risk_level === 'high' || item.risk_level === 'critical' || Boolean(item.side_effect)
+        approvalRequired: item.risk_level === 'high' || item.risk_level === 'critical' || Boolean(item.side_effect || item.annotations?.approvalRequired)
     };
 }
 
@@ -84,6 +84,7 @@ function createToolLibraryRouter({ authMiddleware, logAction }) {
             riskLevel: tool.risk_level || tool.risk || 'low', capabilities: tool.capabilities || [],
             source: tool.source || 'builtin', requiresConnection: Boolean(tool.authScopes?.length),
             serverName: tool.serverName || '',
+            approvalReason: tool.approvalReason || '',
             approvalRequired: Boolean(tool.approval_required || tool.requiresApproval)
         }));
         res.json({ data: items, meta: { total: matches.length, offset, limit } });
@@ -100,7 +101,14 @@ function createToolLibraryRouter({ authMiddleware, logAction }) {
         if (!server) return res.status(404).json({ error: '工具服务不存在。' });
         const items = await releaseItems(Number(req.params.releaseId));
         if (!items.length || items.some(item => Number(item.server_id) !== Number(server.id))) return res.status(404).json({ error: '工具目录版本不存在。' });
-        res.json({ data: items.map(compactCatalogItem) });
+        const current = new Map((await listCachedMcpTools(server.id, req.user)).map(tool => [tool.name, tool]));
+        res.json({ data: items.map(item => {
+            const snapshot = compactCatalogItem(item);
+            const tool = current.get(item.tool_name);
+            if (!tool || String(tool.catalogReleaseId) !== String(item.release_id)) return snapshot;
+            return { ...snapshot, declaredRiskLevel: snapshot.riskLevel, riskLevel: tool.riskLevel,
+                approvalRequired: tool.approvalRequired, approvalReason: tool.approvalReason };
+        }) });
     }));
 
     router.get('/tools/servers/:id/releases/:releaseId/diff', authMiddleware, asyncHandler(async (req, res) => {
@@ -312,6 +320,13 @@ function createToolLibraryRouter({ authMiddleware, logAction }) {
                    COALESCE(percentile_cont(0.95) WITHIN GROUP (ORDER BY total_ms), 0) AS p95_ms,
                    COALESCE(percentile_cont(0.99) WITHIN GROUP (ORDER BY total_ms), 0) AS p99_ms
             FROM tool_invocation_events WHERE actor_id = ?
+                AND status NOT IN ('approval_approved', 'approval_rejected', 'approval_cancelled', 'approval_expired', 'approval_stale')
+                AND NOT (status = 'pending_approval' AND LEFT(approval_id, 4) = 'cta_' AND NOT EXISTS (
+                    SELECT 1 FROM chat_conversation_turns t WHERE t.user_id = tool_invocation_events.actor_id
+                    AND t.session_id = tool_invocation_events.session_id AND t.status = 'processing' AND t.lease_until > NOW()
+                    AND t.outcome->'toolApproval'->>'key' = tool_invocation_events.approval_id
+                    AND t.outcome->'toolApproval'->>'status' = 'pending'
+                ))
         `, [req.user.id]) || {};
         const total = Number(summary.total || 0);
         res.json({ data: { ...summary, total, successRate: total ? Number(summary.success_count || 0) / total : 0 } });

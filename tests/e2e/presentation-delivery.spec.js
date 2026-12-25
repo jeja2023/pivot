@@ -199,34 +199,6 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
     await expect(button('撤销本页换版')).toBeVisible();
     await button('撤销本页换版').click();
     await expect(button('撤销本页换版')).toBeHidden();
-    const endpoint = process.env.PIVOT_E2E_PPT_MASTER_SERVICE_URL;
-    if (endpoint && process.env.PIVOT_E2E_ISOLATED === 'true') {
-        test.setTimeout(300000);
-        const headers = { 'x-csrf-token': csrf };
-        const { config } = await (await page.request.get('/api/settings/ppt-master')).json();
-        const enabled = await page.request.put('/api/settings/ppt-master', { headers, data: {
-            revision: config.revision, enabled: true, endpoint, token: process.env.PIVOT_E2E_PPT_MASTER_SERVICE_TOKEN
-        } });
-        expect(enabled.ok(), await enabled.text()).toBeTruthy();
-        const submitted = page.waitForResponse(item => item.url().endsWith('/page-candidate') && item.request().postDataJSON().action === 'start');
-        await button('美化此页').click();
-        const start = await submitted;
-        expect(start.ok(), await start.text()).toBeTruthy();
-        const { task } = await start.json();
-        let current;
-        await expect.poll(async () => {
-            current = (await (await page.request.get('/api/apps/presentations/master/tasks/' + task.id)).json()).task;
-            return current.status;
-        }, { timeout: 200000, intervals: [1800, 2500] }).not.toBe('working');
-        expect(current.status, JSON.stringify(current.error)).toBe('completed');
-        expect(current.request.pageCount).toBe(1);
-        expect(current.result.slideCount).toBe(1);
-        await expect(button('保留原页').or(button('单独查看候选'))).toBeVisible({ timeout: 20000 });
-        const saved = (await (await page.request.get('/api/apps/presentations/' + current.request.presentationId)).json()).presentation;
-        expect(saved.content.slides).toHaveLength(3);
-        expect(saved.version).toBe(3);
-        await page.keyboard.press('Escape');
-    }
     await page.locator('#presentation-back-to-library-btn').click();
     await button('智能制作 PPT').click();
     const recent = page.locator('#presentation-create-recent-plan');
@@ -235,15 +207,7 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
     await expect(page.locator('#presentation-outline-evidence')).toBeVisible();
     await expect(mode).toHaveValue('native');
     await expect(page.locator('#presentation-outline-fallback-btn')).toBeHidden();
-    await mode.selectOption('master');
-    await expect(page.locator('#presentation-create-master-template')).toBeVisible();
-    await expect(page.locator('#presentation-outline-master-model')).toBeVisible();
-    await expect(page.locator('#presentation-delivery-formats')).toBeHidden();
-    await expect(page.locator('#presentation-delivery-template')).toBeHidden();
-    await capture(page.locator('#presentation-create-master-template-field'), '专用风格设置');
-    await mode.selectOption('native');
     await expect(page.locator('#presentation-delivery-formats')).toBeVisible();
-    await expect(page.locator('#presentation-outline-fallback-btn')).toBeHidden();
     await page.locator('#presentation-create-cancel-btn').click();
     await button('智能制作 PPT').click();
     await page.locator('#presentation-create-recover-outline-btn').click();
@@ -321,7 +285,7 @@ test('普通账号默认直接制作可编辑汇报，不依赖专用风格目�
     try {
         const user = await context.newPage();
         expect((await user.request.post('/api/auth/login', { data: { username, password } })).ok()).toBeTruthy();
-        await user.route('**/presentations/master/outlines/templates', route => route.abort());
+        await user.route('**/presentations/outlines/templates', route => route.abort());
         await openPresentations(user);
         await user.locator('#presentation-create-ai-btn').click();
         await user.locator('#presentation-delivery-recent').click();

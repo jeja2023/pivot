@@ -54,10 +54,10 @@ function assertSensitiveExportAllowed(validation, options = {}) {
 function exportRendererVersion(format, options = {}) {
     const font = format === 'pdf' && verifyCjkFont();
     const renderOptions = format === 'pptx'
-        ? { includeNotes: options.includeNotes !== false }
+        ? { includeNotes: options.includeNotes !== false, approved: Boolean(options.approved) }
         : format === 'png' || format === 'svg'
             ? { imageQuality: options.imageQuality || 'standard', slideIndex: Number(options.slideIndex || 0) }
-            : format === 'html' ? { viewer: 2 } : font ? { font: font.sha256, face: font.faceName, subset: 2 } : {};
+            : format === 'html' ? { viewer: 2 } : font ? { font: font.sha256, face: font.faceName, subset: 2, approved: Boolean(options.approved) } : { approved: Boolean(options.approved) };
     const optionDigest = crypto.createHash('sha256').update(canonicalJson(renderOptions)).digest('hex').slice(0, 8);
     return `${PRESENTATION_RENDERER_VERSION}.${optionDigest}`;
 }
@@ -69,12 +69,27 @@ function preparePresentationForExport(content, options = {}) {
     const targetSize = targetRatio === '4:3' ? { width: 960, height: 720 } : { width: 1280, height: 720 };
     if (targetRatio !== source.aspectRatio) {
         const scaleX = targetSize.width / source.width; const scaleY = targetSize.height / source.height;
+        const uniformScale = Math.min(scaleX, scaleY);
         next.aspectRatio = targetRatio;
         next.slides.forEach(slide => slide.elements.forEach(element => {
             element.x = Math.max(0, Math.min(targetSize.width, Math.round(element.x * scaleX)));
             element.y = Math.max(0, Math.min(targetSize.height, Math.round(element.y * scaleY)));
             element.width = Math.max(1, Math.min(targetSize.width - element.x, Math.round(element.width * scaleX)));
             element.height = Math.max(1, Math.min(targetSize.height - element.y, Math.round(element.height * scaleY)));
+            if (element.style) {
+                if (typeof element.style.fontSize === 'number') {
+                    element.style.fontSize = Math.max(6, Math.round(element.style.fontSize * uniformScale * 100) / 100);
+                }
+                if (typeof element.style.padding === 'number') {
+                    element.style.padding = Math.max(0, Math.round(element.style.padding * uniformScale * 100) / 100);
+                }
+                if (typeof element.style.strokeWidth === 'number' && element.style.strokeWidth > 0) {
+                    element.style.strokeWidth = Math.max(0.5, Math.round(element.style.strokeWidth * uniformScale * 100) / 100);
+                }
+                if (typeof element.style.radius === 'number' && element.style.radius > 0) {
+                    element.style.radius = Math.max(0, Math.round(element.style.radius * uniformScale * 100) / 100);
+                }
+            }
         }));
     }
     next.slides.forEach((slide, index) => {
@@ -210,11 +225,17 @@ function createExportService(deps) {
         const rendered = await renderPresentation(exportContent, normalizedFormat, rendering);
         await taskContext.phase?.('readback');
         const exportChecks = normalizedFormat === 'pptx' && approved
-            ? await require('./master/outline-package-review').verifyOutlinePackage(rendered.buffer, approval.plan, { ...approval, exported: exportContent, options: rendering })
+            ? await require('./outline/outline-package-review').verifyOutlinePackage(rendered.buffer, approval.plan, { ...approval, exported: exportContent, options: rendering })
             : normalizedFormat === 'pptx' ? await require('./presentation-export-verification').verifyPptxExport(rendered.buffer, exportContent, rendering)
             : normalizedFormat === 'pdf' ? await require('./presentation-pdf-review').verifyPdfExport(rendered.buffer, exportContent, rendering)
             : normalizedFormat === 'html' ? require('./presentation-html').verifyHtml(rendered.buffer, exportContent) : null;
-        if (exportChecks) exportChecks.approved = approved;
+        if (exportChecks) {
+            exportChecks.approved = approved;
+            if (approved && approval?.plan) {
+                exportChecks.planId = approval.plan.id;
+                exportChecks.planDigest = approval.plan.digest;
+            }
+        }
         if (exportChecks?.status === 'blocked') {
             const firstIssue = (exportChecks.issues || []).find(item => item?.message)?.message;
             const detail = firstIssue ? `（${firstIssue}）` : '';

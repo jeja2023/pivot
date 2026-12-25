@@ -3,7 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { run, sign } = require('./lib/ppt_master_release');
+const { run, sign } = require('./lib/worker_release');
 const { digestFile } = require('../server/services/offline-backup-bundle');
 
 async function main() {
@@ -43,7 +43,7 @@ async function exportImage(image, folder, file) {
     const tar = path.join(folder, file);
     await run('docker', ['image', 'save', '--output', tar, image]);
     const identity = JSON.parse((await run(process.platform === 'win32' ? 'python' : 'python3',
-        ['scripts/lib/ppt_image_identity.py', tar])).stdout);
+        ['scripts/lib/worker_image_identity.py', tar])).stdout);
     if (!/^sha256:[a-f0-9]{64}$/.test(identity.configId) || identity.os !== inspect.Os || identity.architecture !== inspect.Architecture) {
         throw new Error('离线包平台与验收镜像不一致，请重新导出。');
     }

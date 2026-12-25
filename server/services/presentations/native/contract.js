@@ -1,6 +1,6 @@
 'use strict';
 
-const { error } = require('../master/runtime');
+const { pptError: error } = require('../presentation-errors');
 function id(value) { if (!/^native_[a-f0-9]{32}$/.test(String(value || ''))) throw error('原稿文稿标识无效。'); return String(value); }
 function version(value) { if (!Number.isSafeInteger(value) || value < 1) throw error('请提供有效的原稿版本号。'); return value; }
 function normalize(input = {}) {

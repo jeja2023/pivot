@@ -1,7 +1,8 @@
 'use strict';
 
 const { assert, test, db } = require('./security-helpers');
-const { createChatFixture, postChat, readSessionMessages, startChatRouteServer, startFakeUpstream, writeSseChunks } = require('./security-chat/chat-route-harness');
+const { TextDecoderStream } = require('node:stream/web');
+const { createChatFixture, parseSseEvents, postChat, readSessionMessages, startChatRouteServer, startFakeUpstream, writeSseChunks } = require('./security-chat/chat-route-harness');
 const { capture } = require('../server/services/tool-catalog-releases');
 const { planChatMcpTool } = require('../server/services/chat-mcp-planner');
 const { createMcpIntentHelpers } = require('../server/services/chat-mcp-intent');
@@ -10,6 +11,29 @@ const { filterMcpToolsForChatIntent, filterMcpToolsForPlanner } = require('../se
 
 const { resolvePlannerTool } = createMcpIntentHelpers({ cleanCapabilityDisplayName });
 const diagram = { fullName: 'mcp.42.render_diagram', name: 'render_diagram', serverName: '离线绘图服务' };
+
+async function interactiveChat(port, request, decide) {
+    const base = 'http://127.0.0.1:' + port;
+    const headers = { 'Content-Type': 'application/json' };
+    const response = await fetch(base + '/chat', { method: 'POST', headers, signal: AbortSignal.timeout(20000),
+        body: JSON.stringify({ ...request, inlineToolApproval: true }) });
+    const stream = response.body.pipeThrough(new TextDecoderStream());
+    let text = '', card;
+    for await (const chunk of stream) {
+        text += chunk;
+        if (card) continue;
+        card = parseSseEvents(text).events.find(event => event.type === 'mcp_approval_required');
+        if (!card) continue;
+        const send = async (approve, extra = {}) => (await fetch(base + '/chat/turns/' + request.clientRequestId + '/tool-approval', {
+            method: 'POST', headers, body: JSON.stringify({ sessionId: request.sessionId, key: card.key, approve, ...extra })
+        })).status;
+        await decide(card, send);
+    }
+    const { events } = parseSseEvents(text);
+    assert.ok(card, JSON.stringify(events));
+    assert.equal(events.filter(event => event.type === 'mcp_approval_required').length, 1);
+    return { events, answer: events.filter(event => !event.type).map(event => event.content).join('') };
+}
 
 test('工具名称只在本轮候选中精确解析，不跨服务或按末段猜测', () => {
     const second = { ...diagram, fullName: 'mcp.43.render_diagram', serverName: '其他服务' };
@@ -58,6 +82,84 @@ test('追问只带入近期可见素材，不把目录信息、附件指令或�
     const unknown = await invoke(userPrompt, '{"action":"tool","tool":"mcp.301.render_diagram","input":{}}');
     assert.match(unknown.result.message, /无法确定/);
     assert.equal(unknown.result.selected, undefined);
+});
+
+test('系统默认离线绘图服务在直接绘图与模型规划两条路径均无需工作流审批', async t => {
+    const { OFFLINE_ENDPOINT } = require('../server/services/mcp-tool-risk');
+    const upstream = await startFakeUpstream({ handler(req, res) {
+        req.resume();
+        res.setHeader('Content-Type', 'application/json');
+        res.end(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ action: 'tool', tool: 'render_diagram',
+            input: { diagram_type: 'mermaid', source: 'mindmap\n  root((项目))\n    调研\n    实施' } }) } }] }));
+    } });
+    t.after(() => upstream.close());
+    const fixture = createChatFixture({ prefix: 'managed_diagram', upstreamUrl: upstream.url });
+    t.after(() => fixture.cleanup());
+    const server = await startChatRouteServer({ fixture });
+    t.after(() => server.close());
+    const id = Number(db.prepare(`INSERT INTO mcp_servers (user_id, name, base_url, api_key, description, status, created_at, updated_at)
+        VALUES (NULL, '全局绘图', ?, '', '绘图', 'active', NOW(), NOW())`).run(OFFLINE_ENDPOINT).lastInsertRowid);
+    t.after(() => db.prepare('DELETE FROM mcp_servers WHERE id = ?').run(id));
+    const name = 'mcp.' + id + '.render_diagram';
+    await capture({ server: { id }, user: fixture.user, tools: [{ name: 'render_diagram',
+        description: '将 Mermaid、PlantUML 或 Graphviz 文本转换成受控矢量图产物。',
+        inputSchema: { type: 'object', required: ['source'], properties: { source: { type: 'string' }, diagram_type: { type: 'string', default: 'mermaid' } } },
+        outputSchema: { type: 'object', additionalProperties: true } }] });
+    const { formatToolList } = require('../server/services/agent-tool-catalog');
+    const tool = (await formatToolList(fixture.user)).find(row => row.name === name);
+    assert.equal(tool.risk_level, 3);
+    assert.equal(tool.approval_required, false);
+    const execute = t.mock.method(require('../server/services/mcp-client'), 'executeMcpTool', async () => ({
+        structuredContent: { pivotArtifact: { kind: 'diagram', svg: '<svg viewBox="0 0 50 50"><text>项目</text></svg>' } }
+    }));
+    for (const [prompt, type] of [['把「申请 → 审核 → 归档」画成流程图', '流程图'], ['@绘图 使用绘图工具画一个项目思维导图', '思维导图']]) {
+        const response = await postChat(server.port, { sessionId: fixture.sessionId, modelId: fixture.modelId, ragPreference: 'disabled',
+            content: prompt, mcpToolAllowlist: [name], mcpEnabled: true, mcpConfirmed: true,
+            ...(prompt.startsWith('@') ? { routeOverrides: { tools: [name] } } : {}) });
+        assert.ok(response.streamedContent.includes('已生成' + type), JSON.stringify(response.events));
+        assert.match(response.streamedContent, /image-preview/);
+        const [toolName, , , options] = execute.mock.calls.at(-1).arguments;
+        assert.equal(toolName, name);
+        assert.equal(options.managedEndpoint, OFFLINE_ENDPOINT);
+        assert.equal(options.networkPolicy.mcp_endpoints[name], OFFLINE_ENDPOINT);
+    }
+    assert.equal(execute.mock.callCount(), 2);
+    const { upsertCapabilityPackage } = require('../server/services/capability-market');
+    const setPolicy = approvalRequired => upsertCapabilityPackage({ type: 'mcp_server', sourceRef: id,
+        scope: 'global', name: '全局绘图', config: { tools: { render_diagram: { approvalRequired } } } });
+    t.after(() => db.prepare('DELETE FROM capability_packages WHERE package_key = ?').run('mcp_server:' + id));
+    await setPolicy(true);
+    const direct = { sessionId: fixture.sessionId, modelId: fixture.modelId, ragPreference: 'disabled', clientRequestId: 'managed_approve',
+        content: '把「申请 → 审核 → 归档」画成流程图', mcpToolAllowlist: [name], mcpEnabled: true, mcpConfirmed: true };
+    const result = await interactiveChat(server.port, direct, async (card, send) => {
+        assert.match(card.reason, /管理员/);
+        assert.equal(card.riskLevel, 'medium');
+        assert.equal(await send(true), 200);
+    });
+    assert.match(result.answer, /已生成流程图/);
+    assert.equal(execute.mock.callCount(), 3);
+    const changed = await interactiveChat(server.port, { ...direct, clientRequestId: 'managed_change' }, async (_, send) => {
+        await setPolicy(false);
+        assert.equal(await send(true), 200);
+    });
+    assert.match(changed.answer, /审批已失效/);
+    assert.equal(execute.mock.callCount(), 3);
+    const express = require('express');
+    const app = express();
+    app.use(require('../server/routes/tool-library').createToolLibraryRouter({
+        authMiddleware(req, res, next) { req.user = fixture.user; next(); }, logAction() {}
+    }));
+    const library = app.listen(0, '127.0.0.1');
+    t.after(() => new Promise(resolve => library.close(resolve)));
+    await new Promise(resolve => library.once('listening', resolve));
+    const base = 'http://127.0.0.1:' + library.address().port;
+    const summary = (await (await fetch(base + '/tools/operations/summary')).json()).data;
+    assert.equal(Number(summary.approval_count), 0);
+    assert.equal(Number(summary.total), 3);
+    const release = (await (await fetch(base + '/tools/servers/' + id + '/releases/' + tool.catalogReleaseId)).json()).data;
+    assert.equal(release[0].declaredRiskLevel, 'high');
+    assert.equal(release[0].riskLevel, 'medium');
+    assert.equal(release[0].approvalRequired, false);
 });
 
 test('普通对话和 @ 绘图追问使用前文，规划未选中时补判一次，真实调用后持久化图形和回执', async t => {
@@ -141,4 +243,46 @@ test('普通对话和 @ 绘图追问使用前文，规划未选中时补判一�
     assert.match(approval.streamedContent, /需要审批/);
     assert.equal(approval.events.some(event => event.type === 'mcp' && event.status === 'done'), false);
     assert.equal(calls.length, 2);
+
+    const interactive = { ...selected, mcpToolAllowlist: names, clientRequestId: 'chat_approve_once' };
+    const approved = await interactiveChat(server.port, interactive, async (card, send) => {
+        assert.equal(calls.length, 2);
+        assert.equal(card.toolFullName, names[0]);
+        assert.equal(card.riskLevel, 'high');
+        assert.deepEqual(JSON.parse(card.inputPreview), input);
+        assert.equal(await send('true'), 400);
+        assert.equal(await send(true, { sessionId: 'other' }), 409);
+        assert.equal(await send(true, { key: 'cta_' + require('node:crypto').randomUUID() }), 409);
+        const results = await Promise.all([send(true, { input: { source: 'changed' } }), send(true)]);
+        assert.deepEqual(results.sort(), [200, 409]);
+    });
+    assert.match(approved.answer, /已生成思维导图.*image-preview/s);
+    assert.equal(calls.length, 3);
+    assert.deepEqual(calls.at(-1).arguments, input);
+    const replay = await postChat(server.port, { ...interactive, inlineToolApproval: true });
+    assert.ok(replay.findByType('message_saved'));
+    assert.equal(calls.length, 3);
+    const rejected = await interactiveChat(server.port, { ...interactive, clientRequestId: 'chat_reject_once' },
+        async (_, send) => assert.equal(await send(false), 200));
+    assert.match(rejected.answer, /已拒绝/);
+    assert.equal(rejected.events.some(event => event.status === 'done' && event.type === 'mcp'), false);
+    assert.doesNotMatch(JSON.stringify(readSessionMessages(fixture).at(-1).route_metadata), /completedTools|cta_/);
+    const expired = await interactiveChat(server.port, { ...interactive, clientRequestId: 'chat_expire_once' }, async (_, send) => {
+        db.prepare(`UPDATE chat_conversation_turns SET outcome = jsonb_set(outcome, '{toolApproval,expiresAt}',
+            to_jsonb(NOW() - INTERVAL '1 minute')) WHERE user_id = ? AND request_key = ?`).run(fixture.userId, 'chat_expire_once');
+        assert.equal(await send(true), 409);
+    });
+    assert.match(expired.answer, /审批已超时/);
+    const stale = await interactiveChat(server.port, { ...interactive, clientRequestId: 'chat_changed_endpoint' }, async (_, send) => {
+        db.prepare('UPDATE mcp_servers SET base_url = ? WHERE id = ?').run('http://127.0.0.1:' + upstream.port + '/changed', other);
+        assert.equal(await send(true), 200);
+    });
+    assert.match(stale.answer, /审批已失效/);
+    assert.equal(calls.length, 3);
+    const events = db.prepare('SELECT status, approval_id FROM tool_invocation_events WHERE session_id = ? AND tool_name = ?')
+        .all(fixture.sessionId, names[0]);
+    assert.ok(events.some(row => row.status === 'approval_rejected'));
+    const executed = events.filter(row => row.status === 'success');
+    assert.equal(executed.length, 1);
+    assert.ok(events.some(row => row.approval_id === executed[0].approval_id && row.status === 'approval_approved'));
 });

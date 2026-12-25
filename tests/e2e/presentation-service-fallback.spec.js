@@ -7,11 +7,6 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     await page.addInitScript(() => { Reflect.deleteProperty(window.AbortSignal.prototype, 'throwIfAborted'); });
     expect((await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' } })).ok()).toBeTruthy();
     const csrf = async () => ({ 'x-csrf-token': (await page.context().cookies()).find(cookie => cookie.name === 'pivot_csrf_token')?.value });
-    const { config } = await (await page.request.get('/api/settings/ppt-master')).json();
-    if (config.enabled) {
-        const response = await page.request.put('/api/settings/ppt-master', { headers: await csrf(), data: { revision: config.revision, enabled: false } });
-        expect(response.ok(), await response.text()).toBeTruthy();
-    }
     const name = '标准PPT独立性-' + Date.now();
     expect((await page.request.post('/api/models', { headers: await csrf(), data: { name, url: process.env.E2E_MODEL_URL, model_name: 'ppt-storyline-e2e-slow' } })).ok()).toBeTruthy();
     const model = (await (await page.request.get('/api/models?limit=100')).json()).data.find(item => item.name === name);
@@ -19,13 +14,7 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
-    const info = await (await page.request.get('/api/apps/presentations/master/info')).json(); expect(info.engine.enabled).toBe(false); if (info.engine.transport) expect(info.engine.transport).toBe('service');
-    await page.waitForFunction(() => typeof window.Pivot?.moduleApi('apps.presentations.master')?.open === 'function');
-    await page.evaluate(() => window.Pivot.moduleApi('apps.presentations.master').open());
-    await page.locator('#presentation-master-audience').fill('标准制作的受众');
-    await page.getByRole('button', { name: '使用标准演示制作', exact: true }).click();
-    await expect(page.locator('#presentation-create-audience')).toHaveValue('标准制作的受众');
-    await page.locator('#presentation-create-modal').getByRole('button', { name: '取消', exact: true }).click();
+    const info = await (await page.request.get('/api/apps/presentations/master/info')).json(); expect(info.engine.enabled).toBe(false); expect(info.engine.mode).toBe('pure_node');
     await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
     await expect(page.locator('#presentation-create-modal')).toBeVisible();
     await page.locator('#presentation-create-topic').fill('无独立引擎时继续制作'); await page.locator('#presentation-create-pages').fill('3');
@@ -41,12 +30,11 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
     await page.getByRole('button', { name: /查看最近.*大纲/ }).click();
     await expect(page.locator('#presentation-outline-evidence')).toBeVisible();
-    await page.locator('#presentation-delivery-mode').selectOption('master');
     const chartSources = page.locator('[data-outline-chart="sourceId"]');
     await expect(chartSources).toHaveCount(0);
     const supplement = async text => {
         await page.locator('#presentation-outline-supplement').fill(text);
-        const refreshed = page.waitForResponse(response => response.url().endsWith('/master/outlines/preview'));
+        const refreshed = page.waitForResponse(response => response.url().endsWith('/outlines/preview'));
         await page.getByRole('button', { name: '重新核对', exact: true }).click();
         expect((await refreshed).ok()).toBeTruthy();
         await expect(page.locator('#presentation-outline-supplement')).toHaveValue('');
@@ -72,14 +60,14 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
         return { promise, resolve, reject };
     };
     const intercepted = createDeferred(), allowConfirmation = createDeferred();
-    const confirmUrl = '**/api/apps/presentations/master/outlines';
+    const confirmUrl = '**/api/apps/presentations/outlines';
     await page.route(confirmUrl, async route => {
         if (route.request().method() !== 'POST') return route.continue();
         intercepted.resolve();
         await allowConfirmation.promise;
         return route.continue();
     });
-    const confirming = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations/master/outlines') && response.request().method() === 'POST');
+    const confirming = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations/outlines') && response.request().method() === 'POST');
     await page.locator('#presentation-outline-confirm-btn').click();
     try {
         await intercepted.promise;
@@ -89,9 +77,9 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     await page.unroute(confirmUrl);
     expect(confirmation.status(), await confirmation.text()).toBe(201);
     const { plan } = await confirmation.json();
-    const stored = '/api/apps/presentations/master/outlines/' + plan.id;
+    const stored = '/api/apps/presentations/outlines/' + plan.id;
     const saved = (await (await page.request.get(stored)).json()).plan;
-    const repeat = await page.request.post('/api/apps/presentations/master/outlines', {
+    const repeat = await page.request.post('/api/apps/presentations/outlines', {
         headers: await csrf(), data: confirmation.request().postDataJSON()
     });
     expect(repeat.status(), await repeat.text()).toBe(201);
@@ -106,15 +94,24 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
         expect((await member.request.get('/api/apps/presentations/ai/outline/jobs/' + task.id)).status()).toBe(404);
     } finally { await member.close(); }
     expect(saved.digest).toBe(plan.digest);
-    await expect(page.locator('#presentation-outline-fallback-btn')).toBeVisible();
-    await page.locator('#presentation-create-modal').getByRole('button', { name: '取消', exact: true }).click();
+    const deliveryDialog = page.locator('dialog.presentation-delivery-dialog[open]');
+    if (await deliveryDialog.isVisible().catch(() => false)) {
+        await deliveryDialog.getByRole('button', { name: '关闭', exact: true }).click();
+    }
+    if (await page.locator('#presentation-create-modal').isVisible().catch(() => false)) {
+        await page.locator('#presentation-create-modal').getByRole('button', { name: '取消', exact: true }).click();
+    }
     await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
     await page.locator('#presentation-create-recent-plan').selectOption(plan.id);
-    await expect(page.locator('#presentation-outline-fallback-btn')).toBeVisible();
-    await expect(page.locator('#presentation-delivery-mode')).toHaveValue('master');
-    const creating = page.waitForResponse(response => response.url().endsWith('/api/apps/presentations/master/outlines/' + encodeURIComponent(plan.id) + '/editable-draft') && response.request().method() === 'POST');
-    await page.locator('#presentation-outline-fallback-btn').click(); const created = await creating; expect(created.ok(), await created.text()).toBeTruthy();
+    await expect(page.locator('#presentation-outline-review')).toBeVisible();
+    await page.locator('#presentation-create-modal').getByRole('button', { name: '取消', exact: true }).click();
+    const created = await page.request.post('/api/apps/presentations/outlines/' + encodeURIComponent(plan.id) + '/editable-draft', {
+        headers: await csrf(), data: { revision: plan.revision, digest: plan.digest }
+    });
+    expect(created.ok(), await created.text()).toBeTruthy();
     const { draftId } = await created.json();
+    await page.evaluate(id => window.Pivot.moduleApi('apps.presentations').openPresentation(id), draftId);
+    await expect(page.locator('#presentation-editor')).toBeVisible();
     const document = (await (await page.request.get('/api/apps/presentations/' + draftId)).json()).presentation; expect(document.content.slides.length).toBe(3);
     expect(document.title).toContain('初稿');
     expect(document.content.metadata.planApproval).toMatchObject({ status: 'approved', approvalMethod: 'interactive_outline_review' });

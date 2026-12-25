@@ -12,20 +12,6 @@ function presentationToolDefinitions() {
         { name: 'presentation.from_analysis', title: '从分析图表生成汇报PPT', capabilities: ['document.render'], idempotent: true, side_effect: true, concurrency: 'write', cancellable: true,
             description: '用当前账号已生成的分析图表快照直接创建并导出可编辑汇报PPTX，保留图表数值、统计口径、来源版本和全部展示数据明细，无需重新抄写数值或调用模型生成页面。artifactId必须来自真实分析图表结果；数据或字段权限变化时需重新生成图表。支持柱形、折线、面积和饼图。版式阻断时返回源稿与具体缺口，不代表已交付。',
             input_schema: schema({ artifactId: { type: 'string', pattern: '^art_[A-Za-z0-9_]{1,100}$' }, title: { type: 'string', maxLength: 90 } }, ['artifactId']) },
-        { name: 'presentation.master', title: '完整PPT制作引擎', capabilities: ['document.render', 'model.invoke'], idempotent: false, side_effect: true, concurrency: 'write', cancellable: true,
-            description: '使用固定版本PPT Master完整工作流生成PPT、创建模板或保留原稿设计地编辑PPTX。action=start登记后台任务，status查询真实进度，respond提交用户对具体确认的实际答复，cancel停止。需要平台已准备运行镜像。返回任务登记不是制作完成；最终交付原生PPTX与项目源包，复杂对象不自动变成Pivot画布。材料必须来自已授权来源，不编造确认或事实。',
-            input_schema: schema({ action: { type: 'string', enum: ['start', 'status', 'respond', 'cancel', 'resume'], default: 'start' }, taskId: { type: 'string' },
-                operation: { type: 'string', enum: ['generate', 'create_template', 'edit_native'] }, profile: { type: 'string', enum: ['default', 'quick', 'beautify', 'image_to_pptx'] },
-                title: { type: 'string', maxLength: 120 }, instruction: { type: 'string', maxLength: 16000 }, modelId: { type: 'string' }, pageCount: { type: 'integer', minimum: 1, maximum: 40 },
-                presentationId: { type: 'string' }, sourceAssetId: { type: 'string' }, assetIds: { type: 'array', maxItems: 20, items: { type: 'string' } }, answer: { type: 'string', maxLength: 12000 },
-                decision: { type: 'string', enum: ['approve', 'revise', 'clarify', 'continue'], description: '仅在用户明确批准所展示的方案时填写 approve。旧任务返回 kind=continue 且用户要求继续时使用 continue。' },
-                promptId: { type: 'string', pattern: '^[a-f0-9]{64}$' },
-                template: schema({ type: { type: 'string', enum: ['runtime', 'organization'] }, id: { type: 'string', maxLength: 96 }, version: { type: 'integer', minimum: 1 } }, ['type', 'id']),
-                materials: { type: 'array', maxItems: 20, items: schema({ title: { type: 'string' }, text: { type: 'string', maxLength: 120000 } }, ['text']) },
-                maxSteps: { type: 'integer', minimum: 5, maximum: 160 },
-                tokenBudget: { description: '累计模型用量上限。新建时省略或填写 0 表示不限，续跑时省略则沿用任务预算。', anyOf: [
-                    { type: 'integer', enum: [0] }, { type: 'integer', minimum: 10000, maximum: Number.MAX_SAFE_INTEGER }
-                ] } }) },
         { name: 'presentation.review_deck', title: '整稿检查与排版优化任务', capabilities: ['document.render', 'model.invoke'], idempotent: true, side_effect: true, concurrency: 'write', cancellable: true,
             description: '启动整稿视觉复核、保留内容的排版优化或mode=production交付检查。production核对事实证据/计算、真实字体、素材和最终PPTX原生对象/嵌入工作簿，不调用模型。后台返回taskId后用operation=status查询，operation=cancel停止。layout只提出排版建议，visual_repair复核建议稿。原稿变化或所属Agent停止时终止。结构/原生检查不等于视觉或Office通过。',
             input_schema: schema({ presentationId: { type: 'string' }, operation: { type: 'string', enum: ['start', 'status', 'cancel'], default: 'start' },
@@ -41,15 +27,16 @@ function presentationToolDefinitions() {
         { name: 'presentation.create', title: '生成完整 PPTX 演示文稿', capabilities: ['document.render'], idempotent: true, side_effect: true, concurrency: 'write', cancellable: true,
             description: '读取用户文档并规划整稿后，一次提交完整 slides 内容，生成可编辑 PPT 源稿并导出包含全部页面的 PPTX 文件，自动挂载当前任务结果。先用 chat.read_source 完整读取附件；标题、要点、讲稿和数值必须依据材料。安排封面、必要目录/章节、内容页和总结；不要只传大纲或一页示例。支持正文、双栏、表格、图表，不需要代码执行或联网。返回 presentationId 后可通过 presentation.export 导出 PDF 或指定页面 SVG/PNG。版式阻断会返回具体问题，修正 slides 后重新生成，不能反复提交同一失败输入。',
             input_schema: schema({ title: { type: 'string', maxLength: 160 }, templateId: { type: 'string', default: 'executive-clean' },
+                communicationMode: { type: 'string', enum: ['briefing', 'pyramid', 'narrative', 'showcase', 'instructional'], default: 'briefing' },
                 productionProfile: semanticContract.productionProfile,
                 sourceMessageId: { type: 'integer', minimum: 1, description: '仅使用当前任务已授权的用户来源消息编号；省略时读取创建任务的原始消息。' },
                 slides: { type: 'array', minItems: 1, maxItems: 60, items: schema({ title: { type: 'string', maxLength: 90 },
                     sourceRefs: semanticContract.sourceRefs, intent: semanticContract.intent, claims: semanticContract.claims, diagram: semanticContract.diagram,
-                    layout: { type: 'string', enum: ['cover', 'content', 'title-content', 'two-column', 'section', 'summary', 'table', 'chart', 'agenda', 'executive-summary', 'comparison', 'three-card', 'key-metrics', 'timeline', 'process', 'roadmap', 'risk-actions', 'image-focus', 'quote'] }, points, left: points, right: points,
-                    metrics: { type: 'array', minItems: 1, maxItems: 3, items: schema({ value: { type: 'string', maxLength: 48 }, label: { type: 'string', maxLength: 160 } }, ['value', 'label']) },
-                    image: schema({ assetRef: { type: 'string', pattern: '^artifact-cas://' }, caption: { type: 'string', maxLength: 500 } }, ['assetRef']),
+                    layout: { type: 'string', enum: ['cover', 'content', 'title-content', 'two-column', 'section', 'summary', 'table', 'chart', 'agenda', 'executive-summary', 'comparison', 'three-card', 'grid-cards', 'key-metrics', 'timeline', 'process', 'roadmap', 'risk-actions', 'image-focus', 'quote', 'closing-cta'] }, points, left: points, right: points,
+                    metrics: { type: 'array', minItems: 1, maxItems: 4, items: schema({ value: { type: 'string', maxLength: 48 }, label: { type: 'string', maxLength: 160 } }, ['value', 'label']) },
+                    image: schema({ assetRef: { type: 'string', pattern: '^artifact-cas://' }, caption: { type: 'string', maxLength: 500 }, scrim: { type: 'number', minimum: 0, maximum: 0.85 } }, ['assetRef']),
                     speakerNotes: { type: 'string', maxLength: 4000 }, table: schema({ columns: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 6 }, rows: { type: 'array', maxItems: 8, items: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'number' }] } } } }, ['columns', 'rows']),
-                    chart: schema({ type: { type: 'string', enum: ['bar', 'column', 'line', 'area', 'pie'] }, columns: { type: 'array', items: { type: 'string' } }, rows: { type: 'array', items: { type: 'array' } } }, ['type', 'columns', 'rows']) }, ['title']) }
+                    chart: schema({ type: { type: 'string', enum: ['bar', 'column', 'line', 'area', 'pie', 'doughnut', 'radar'] }, barOrientation: { type: 'string', enum: ['vertical', 'horizontal'] }, stacked: { type: 'boolean' }, columns: { type: 'array', items: { type: 'string' } }, rows: { type: 'array', items: { type: 'array' } } }, ['type', 'columns', 'rows']) }, ['title']) }
             }, ['title', 'slides']) },
         { name: 'presentation.export', title: '导出 PPTX、PDF、网页或单页图片', capabilities: ['document.render'], idempotent: true, side_effect: true, concurrency: 'write', cancellable: true,
             description: '导出 presentation.create 或 PPT 制作应用中已有的演示文稿。pptx/pdf/html 包含全部页面，html 支持离线交互。svg/png 只导出 slideIndex 指定的一页（从 0 开始），不得将单页图片当作完整 PPTX。无需用户提供图片 CAS 对象。文件通过当前任务结果卡下载或保存，不能自动写入本机。',
@@ -61,12 +48,7 @@ function presentationToolDefinitions() {
 async function executePresentationTool(name, input, user, context = {}) {
     await require('./chat-application-intent').assertChatApplicationEnabled('presentations');
     if (name === 'presentation.master') {
-        const tasks = require('./presentations/master/tasks'), action = input.action || 'start';
-        if (action !== 'start' && !input.taskId) throw new Error('请提供完整制作任务的taskId。');
-        const task = action === 'start' ? await tasks.start(user, { ...input, modelId: input.modelId || String(context.run?.chosen_model_id || context.run?.model_id || '') }, context)
-            : action === 'respond' ? await tasks.respond(user, input.taskId, input) : action === 'cancel' ? await tasks.cancel(user, input.taskId) : action === 'resume' ? await tasks.resume(user, input.taskId, input, context.signal) : await tasks.get(user, input.taskId);
-        if (!task) throw new Error('制作任务不存在或无权访问。');
-        return { ...task, taskId: task.id, text: task.result?.message || task.progress?.message || '任务已登记，请查询实际制作结果。' };
+        throw Object.assign(new Error('旧版 presentation.master 容器引擎已退役，请改用纯 Node.js 原生工具 presentation.create（支持蓝图节奏与专业主题）生成可编辑 PPTX。'), { code: 'PRESENTATION_MASTER_DISABLED', status: 410 });
     }
     if (name === 'presentation.review_deck') {
         const tasks = require('./presentations/presentation-quality-tasks');
@@ -104,9 +86,41 @@ async function executePresentationTool(name, input, user, context = {}) {
         if (!presentation) {
             const template = await service.resolveTemplateForUser(user, input.templateId || 'executive-clean');
             if (!template) throw new Error('所选 PPT 模板不存在或无权使用。');
+            const blueprintApi = require('./presentations/presentation-blueprint');
+            const normalizedInput = Array.isArray(input.slides) && input.slides.length
+                ? (() => {
+                    const bp = blueprintApi.buildBlueprint({
+                        title: input.title,
+                        communicationMode: input.communicationMode || 'briefing',
+                        themeId: template.id,
+                        slides: input.slides.map((s, idx) => ({
+                            title: s.title,
+                            layout: s.layout,
+                            role: idx === 0 ? 'cover' : idx === input.slides.length - 1 ? 'summary' : 'content',
+                            evidenceIds: Array.isArray(s.sourceRefs) ? s.sourceRefs : []
+                        }))
+                    });
+                    const srcSet = new Set(sources.map(s => s.id));
+                    return {
+                        ...input,
+                        slides: input.slides.map((s, idx) => ({
+                            ...s,
+                            layout: s.layout || bp.slides[idx]?.layout,
+                            evidenceBadge: blueprintApi.buildEvidenceBadge(bp.slides[idx], srcSet)
+                        }))
+                    };
+                })()
+                : input;
             const design = template.definition?.layouts?.some(layout => String(layout.id).startsWith('design-'))
-                ? await require('./presentations/presentation-design-compiler').compileDesignPlan(input, template, sources, { signal: context.signal }) : null;
-            const content = design ? design.presentation : buildTaskPresentation(input, template, sources);
+                ? await require('./presentations/presentation-design-compiler').compileDesignPlan(normalizedInput, template, sources, { signal: context.signal }) : null;
+            const content = design ? design.presentation : buildTaskPresentation(normalizedInput, template, sources);
+            if (Array.isArray(content?.slides) && Array.isArray(normalizedInput.slides)) {
+                content.slides.forEach((slide, idx) => {
+                    if (!slide.evidenceBadge && normalizedInput.slides[idx]?.evidenceBadge) {
+                        slide.evidenceBadge = normalizedInput.slides[idx].evidenceBadge;
+                    }
+                });
+            }
             designWarnings = design?.warnings || [];
             presentation = await service.createPresentation(user, { id, title: input.title, templateId: template.id, templateVersion: template.version,
                 content, tags: ['聊天生成'] });

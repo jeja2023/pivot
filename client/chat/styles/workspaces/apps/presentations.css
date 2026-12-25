@@ -266,7 +266,8 @@
     text-align: left;
 }
 
-.presentation-ai-create-dialog .presentation-property-grid .form-input {
+.presentation-ai-create-dialog .presentation-property-grid .form-input,
+.presentation-ai-create-dialog .presentation-create-label > select.form-input {
     height: 33px;
 }
 

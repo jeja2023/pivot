@@ -10,7 +10,7 @@ const {
     convertChatMessagesToResponsesInput,
     shouldUseResponsesApi
 } = require('./model-adapter');
-const { executeMcpTool } = require('./mcp-client');
+const { executeCatalogTool } = require('./tool-executor');
 const { getLocalBridgeStatus } = require('./local-device-bridge');
 const {
     cleanCapabilityDisplayName,
@@ -23,6 +23,8 @@ const { acquireModelCapacity } = require('./model-runtime');
 const { buildThinkingControlPayload, recordModelTokenUsage } = require('./models');
 const { ensureModelQuota } = require('./model-daily-quota');
 const { defaultToolPolicyEngine } = require('./tool-policy-engine');
+const { approvalFailure, approvalMessage } = require('./chat-tool-approval');
+const { OFFLINE_ENDPOINT } = require('./mcp-tool-risk');
 const { createMcpIntentHelpers } = require('./chat-mcp-intent');
 
 const MCP_CHAT_TOOL_TITLES = {
@@ -158,15 +160,19 @@ function buildMcpTraceMessage(actionName, serverName, fallback = '工具服务',
 }
 
 async function executeChatMcpTool(tool, input, user, options = {}) {
+    const name = tool.fullName || tool.name;
+    if (!/^mcp\.\d+\.[A-Za-z0-9_.-]+$/.test(name)) {
+        throw Object.assign(new Error('工具标识无效，请重新选择。'), { code: 'TOOL_NOT_AVAILABLE', status: 403 });
+    }
     if (options.executionScope?.singleRead) {
-        if (options.executionScope.invoked || !options.executionScope.toolNames?.includes(tool.fullName || tool.name)) {
+        if (options.executionScope.invoked || !options.executionScope.toolNames?.includes(name)) {
             throw Object.assign(new Error('单项只读委托已使用或目标不可用，请核对本轮结果。'), { code: 'CHAT_READ_SCOPE_EXHAUSTED' });
         }
         options.executionScope.invoked = true;
     }
     const executableTool = isLocalBrowserMcpTool(tool) ? { ...tool, source: 'mcp' } : tool;
     if (/^mcp\.0\.(?:blender\.|browser\.(?!(?:open|inspect|screenshot)$))/.test(executableTool.fullName || executableTool.name) || input?.sessionId && isLocalBrowserMcpTool(tool)) {
-        throw Object.assign(new Error('请通过显式任务确认本机操作。'), { code: 'AGENT_APPROVAL_REQUIRED', status: 409 });
+        throw approvalFailure('CHAT_LOCAL_TASK_REQUIRED');
     }
     const allowLocalBrowser = options.allowLocalBrowser === true && isLocalBrowserMcpTool(executableTool);
     const run = {
@@ -182,39 +188,61 @@ async function executeChatMcpTool(tool, input, user, options = {}) {
                 sourceMessageId: options.executionScope.sourceMessageId, authorizationRef: `user_message:${options.executionScope.sourceMessageId || ''}` } } } : {}),
             network_policy: options.networkPolicy || {}
         };
-    let detailed;
-    try {
-        detailed = await defaultToolPolicyEngine.invokeDetailed({
+    const { chatApproval, ...executionOptions } = options;
+    const key = !options.executionScope && /^mcp\.[1-9]\d*\./.test(name) ? chatApproval?.newKey() : null;
+    const stepId = options.stepId || 'chat-tool:' + randomUUID();
+    const invoke = grant => {
+        options.signal?.throwIfAborted();
+        return defaultToolPolicyEngine.invokeDetailed({
             actor: user,
-            run,
+            run: grant ? { ...run, metadata: { approvalGrants: [grant] } } : run,
             tool: executableTool,
-            toolName: executableTool.fullName || executableTool.name,
+            toolName: name,
             input,
             source: options.source || 'chat',
             options: {
-                ...options,
+                ...executionOptions,
+                stepId, approvalKey: key, chatSessionId: chatApproval?.sessionId,
                 entrypoint: 'chat',
-        // 用户明确请求访问允许站点后，桌面端仍对打开/点击/截图执行本机确认；
-        // 这里仅免除普通会话没有交互容器的服务端审批死锁。
                 autonomous: false,
                 sandboxAvailable: options.sandboxAvailable !== false,
-                allowApproval: allowLocalBrowser
+                // 本机浏览器仍由桌面端确认。普通工具的批准仅供同一调用复核一次。
+                allowApproval: allowLocalBrowser || Boolean(grant),
+                approvalGranted: false, chatGrant: Boolean(grant),
+                maxAttempts: grant ? 1 : options.maxAttempts
             }
-        }, async evaluation => await executeMcpTool(executableTool.fullName || executableTool.name, evaluation.input, user, {
-            ...(options || {}),
+        }, async evaluation => await executeCatalogTool(name, evaluation.input, user, evaluation, {
+            ...executionOptions,
+            ...(evaluation.tool.managedDiagram && !options.networkPolicy ? { networkPolicy: {
+                enabled: true, mcp_endpoints: { [name]: OFFLINE_ENDPOINT }
+            } } : {}),
+            expectedChatPolicy: { risk: evaluation.tool.risk_level, approval: evaluation.tool.approval_required },
+            stepId,
             executionPlan: evaluation.executionPlan,
             traceContext: options.traceContext || {},
-            connectionAccountId: evaluation.connection?.id || null,
-            expectedReleaseId: evaluation.release?.id || null,
-            expectedDefinitionDigest: evaluation.toolItem?.definitionDigest || '',
-            toolTimeoutMs: Number(evaluation.tool.timeout?.default_seconds || 0) * 1000,
             source: options.source || 'chat'
         }));
+    };
+    let detailed;
+    try {
+        detailed = await invoke(null);
     } catch (error) {
-        if (error?.policy || error?.details) {
-            error.plan = error?.details?.executionPlan || error.plan || null;
+        if (!key || !error.chatApproval || error.code !== 'AGENT_APPROVAL_REQUIRED') throw error;
+        const grant = await chatApproval.request({ pending: error.chatApproval, key, run, input, stepId, trace: buildMcpTracePayload(tool) })
+            .catch(failure => {
+                if (options.signal?.aborted || approvalMessage(failure)) throw failure;
+                throw approvalFailure('CHAT_TOOL_UNAVAILABLE');
+            });
+        if (!grant || grant.key !== key) throw approvalFailure('AGENT_APPROVAL_STALE');
+        try {
+            detailed = await invoke(grant);
+        } catch (failure) {
+            if (['AGENT_APPROVAL_STALE', 'TOOL_REFERENCE_STALE', 'TOOL_NOT_AVAILABLE', 'MCP_TOOL_NOT_CACHED',
+                'CONNECTION_ACCOUNT_REAUTH_REQUIRED'].includes(failure.code)) {
+                throw approvalFailure('AGENT_APPROVAL_STALE');
+            }
+            throw failure;
         }
-        throw error;
     }
     return { result: detailed.output, plan: detailed.evaluation.executionPlan };
 }
@@ -313,13 +341,15 @@ function extractMcpResultText(result, writeSse) {
     return typeof result === 'string' ? result : JSON.stringify(result, null, 2);
 }
 
-async function maybeBuildChartAfterDataTool({ selected, result, intentTools, userPrompt, user, writeSse, executionScope = null }) {
+async function maybeBuildChartAfterDataTool({ selected, result, intentTools, userPrompt, user, writeSse, executionScope = null, chatApproval, signal }) {
     if (executionScope?.singleRead) return '';
     const intent = getMcpToolIntent(userPrompt);
     if (!intent.wantsChart || String(selected?.name || '').startsWith('viz.')) return null;
     const rows = extractRowsFromMcpResult(result);
     if (!rows.length) return null;
-    const chartTool = intentTools.find(tool => String(tool.name || '').startsWith('viz.build_chart'));
+    const candidates = intentTools.filter(tool => tool.name === 'viz.build_chart');
+    const builtin = candidates.filter(tool => tool.serverType === 'visualization');
+    const chartTool = builtin.length === 1 ? builtin[0] : candidates.length === 1 ? candidates[0] : null;
     if (!chartTool) return null;
     const chartInput = inferChartInputFromRows(rows, userPrompt);
     if (!chartInput) return null;
@@ -331,9 +361,18 @@ async function maybeBuildChartAfterDataTool({ selected, result, intentTools, use
         serverName: chartTrace.serverName || '图表生成',
         message: buildMcpTraceMessage(chartTrace.actionName, chartTrace.serverName || '图表生成')
     }));
-    const chartExecution = await executeChatMcpTool(chartTool, chartInput, user, { source: 'chat_auto_chart', executionScope });
-    const chartResult = chartExecution.result;
-    return compactText(extractMcpResultText(chartResult, writeSse), 12000);
+    try {
+        const chartExecution = await executeChatMcpTool(chartTool, chartInput, user, { source: 'chat_auto_chart', executionScope, chatApproval, signal });
+        const text = compactText(extractMcpResultText(chartExecution.result, writeSse), 12000);
+        writeSse(JSON.stringify({ type: 'mcp', status: 'done', ...chartTrace, message: '图表已生成。' }));
+        return text;
+    } catch (error) {
+        if (signal?.aborted) throw error;
+        // 查询已成功。第二个工具未获授权时仍保留原始查询结果和回执。
+        const reason = buildMcpFailureMessage(error, 'execution');
+        writeSse(JSON.stringify({ type: 'mcp', status: 'skipped', ...chartTrace, message: '附加图表未生成。' + reason }));
+        return '附加图表未生成。' + reason + ' 请仅基于已取得的数据回答。';
+    }
 }
 
 async function callChatMcpPlanner(modelCfg, messages, user = null, options = {}) {
@@ -436,9 +475,9 @@ function buildMcpFailureMessage(error, stage = 'planning') {
         if (statusCode === 401 || statusCode === 403) return '工具规划模型鉴权失败，已跳过本轮工具调用，请检查当前聊天模型配置。';
         return '工具规划暂时失败，已跳过本轮工具调用。';
     }
-    if (error.code === 'AGENT_APPROVAL_REQUIRED') return '当前工具需要审批，请在「自动化 → 工作流」中选用该工具并按提示审批。';
+    const approval = approvalMessage(error);
+    if (approval) return approval;
     if (error.code === 'TOOL_INPUT_INVALID') return '工具参数不符合要求，请核对输入内容后重试。';
-    if (error.code === 'TOOL_POLICY_DENIED') return '当前策略不允许这次调用，请核对工具权限和调用范围。';
     if (['TOOL_NOT_AVAILABLE', 'TOOL_REFERENCE_STALE', 'MCP_TOOL_NOT_CACHED'].includes(error.code)) {
         return '工具状态或权限已变化，请刷新工具目录并重新选择。';
     }
@@ -458,7 +497,7 @@ function buildMcpToolResultContext(lines = []) {
         'PIVOT_MCP_TOOL_RESULT_END'
     ].join('\n');
 }
-async function executeDeterministicMcpFallback({ fallback, intentTools, userPrompt, user, writeSse, log, logLabel = '回退工具调用失败', requireResult = false, executionScope = null, signal = null }) {
+async function executeDeterministicMcpFallback({ fallback, intentTools, userPrompt, user, writeSse, log, logLabel = '回退工具调用失败', requireResult = false, executionScope = null, signal = null, chatApproval }) {
     if (!fallback?.tool || signal?.aborted) return null;
     const selectedTool = fallback.tool;
     const fallbackInput = fallback.input || {};
@@ -470,19 +509,17 @@ async function executeDeterministicMcpFallback({ fallback, intentTools, userProm
         message: buildMcpTraceMessage(trace.actionName, trace.serverName, '工具服务', '已自动选择工具库工具')
     }));
     try {
-        const execution = await executeChatMcpTool(selectedTool, fallbackInput, user, { source: 'chat_fallback', executionScope, signal, allowLocalBrowser: isLocalBrowserMcpTool(selectedTool) && detectBrowserVisitIntent(userPrompt) });
+        const execution = await executeChatMcpTool(selectedTool, fallbackInput, user, { source: 'chat_fallback', executionScope, signal, chatApproval, allowLocalBrowser: isLocalBrowserMcpTool(selectedTool) && detectBrowserVisitIntent(userPrompt) });
         const result = execution.result;
         let resultText = compactText(extractMcpResultText(result, writeSse), 18000);
-        const chartText = await maybeBuildChartAfterDataTool({ selected: selectedTool, result, intentTools, userPrompt, user, writeSse, executionScope });
-        if (chartText) {
-            resultText = `${resultText}\n\n附加图表结果：\n${chartText}`;
-        }
         writeSse(JSON.stringify({
             type: 'mcp',
             status: 'done',
             ...trace,
             message: buildMcpTraceMessage(trace.actionName, trace.serverName, '工具服务', '工具库工具已完成')
         }));
+        const chartText = await maybeBuildChartAfterDataTool({ selected: selectedTool, result, intentTools, userPrompt, user, writeSse, executionScope, chatApproval, signal });
+        if (chartText) resultText += '\n\n附加图表结果：\n' + chartText;
         return buildMcpToolResultContext([
             '以下是本轮普通对话启用工具库后取得的工具结果。请基于结果回答用户；如果结果不足，请说明不足。',
             `工具: ${selectedTool.fullName}`,
@@ -514,7 +551,7 @@ function buildMcpFailureHint(error, stage = 'planning') {
     ].join('\n');
 }
 
-async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, user, writeSse, log, localMcpBridgeDebug = null, signal = null, taskState = null, selectedNames = [] }) {
+async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, user, writeSse, log, localMcpBridgeDebug = null, signal = null, taskState = null, selectedNames = [], chatApproval }) {
     const executionScope = taskState?.toolIntent?.automaticReadScope || null;
     const explicitToolIntent = selectedNames.length > 0 || taskState?.toolIntent?.requiresTool === true || detectExplicitMcpCapabilityIntent(userPrompt);
     if (!tools.length) {
@@ -573,6 +610,7 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
             mcpStage = 'execution';
             const context = await executeDeterministicMcpFallback({
                 fallback: earlyBrowserFallback,
+                chatApproval,
                 executionScope,
                 signal,
                 intentTools,
@@ -591,6 +629,7 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
             mcpStage = 'execution';
             const context = await executeDeterministicMcpFallback({
                 fallback: earlyReportFallback,
+                chatApproval,
                 executionScope,
                 signal,
                 intentTools,
@@ -617,6 +656,7 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
                     mcpStage = 'execution';
                     const context = await executeDeterministicMcpFallback({
                         fallback: dataFallback,
+                        chatApproval,
                         executionScope,
                         signal,
                         intentTools,
@@ -648,7 +688,7 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
         if (signal?.aborted) return '';
         const stepId = 'chat-tool:' + randomUUID();
         const execution = await executeChatMcpTool(selected, plan.input || {}, user, {
-            source: 'chat', stepId, executionScope, signal,
+            source: 'chat', stepId, executionScope, signal, chatApproval,
             allowLocalBrowser: isLocalBrowserMcpTool(selected) && detectBrowserVisitIntent(userPrompt)
         });
         signal?.throwIfAborted();
@@ -660,16 +700,14 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
             return { answer, completed: true };
         }
         let resultText = compactText(extractMcpResultText(result, writeSse), 18000);
-        const chartText = await maybeBuildChartAfterDataTool({ selected, result, intentTools, userPrompt, user, writeSse, executionScope });
-        if (chartText) {
-            resultText = `${resultText}\n\n附加图表结果：\n${chartText}`;
-        }
         writeSse(JSON.stringify({
             type: 'mcp',
             status: 'done',
             ...trace,
             message: buildMcpTraceMessage(trace.actionName, trace.serverName, '工具服务', '工具库工具已完成')
         }));
+        const chartText = await maybeBuildChartAfterDataTool({ selected, result, intentTools, userPrompt, user, writeSse, executionScope, chatApproval, signal });
+        if (chartText) resultText += '\n\n附加图表结果：\n' + chartText;
         return buildMcpToolResultContext([
             '以下是本轮普通对话启用工具库后取得的工具结果。请基于结果回答用户；如果结果不足，请说明不足。',
             '如果工具结果包含 ```pivot-echart 代码块，且用户需要图表，请在最终回答中原样保留该代码块，前端会自动渲染为可视化图表。',
@@ -682,12 +720,13 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
         if (signal?.aborted) throw e;
         log?.warn?.({ code: e.code, statusCode: getAxiosStatusCode(e), stage: mcpStage }, '普通对话工具库调用失败');
         const message = buildMcpFailureMessage(e, mcpStage);
+        if (approvalMessage(e)) return { answer: message, approvalStopped: true };
         writeSse(JSON.stringify({
             type: 'mcp',
             status: 'error',
             message
         }));
-        if (selectedNames.length || e.code === 'AGENT_APPROVAL_REQUIRED') return { answer: message };
+        if (selectedNames.length) return { answer: message };
         return buildMcpFailureHint(e, mcpStage);
     }
 }

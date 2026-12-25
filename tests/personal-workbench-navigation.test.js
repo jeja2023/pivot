@@ -83,13 +83,13 @@ test('应用中心及 PPT 工作台完整透传并响应 presentationId 唤起',
     assert.match(pptCode, /async function showPresentationsApp\(options = \{\}\)/);
     assert.match(pptCode, /openRequestedDocument\(options/);
     assert.match(libraryCode, /if \(options\?\.presentationId\) await openPresentation\(options\.presentationId\);/);
-    assert.match(libraryCode, /if \(options\?\.masterTaskId\) \{\s*await window\.Pivot\.moduleApi\('apps\.presentations\.master'\)\.openDraft\(options\.masterTaskId, null, 'editor', \{ preferEditor: true \}\);/);
+    assert.match(libraryCode, /if \(options\?\.masterTaskId\) \{\s*await window\.Pivot\.moduleApi\('apps\.presentations\.legacyViewer'\)\?\.openLegacyMaster\(options\.masterTaskId\);/);
 });
 
 test('继续工作点击 ppt_master 演示文稿直达 PPT 工作台，通用产物弹窗展示结构化交付概览而非原始 JSON', () => {
     const serverCode = read('server/services/personal-workbench.js');
     const clientCode = read('client/chat/personal-workbench.js');
-    const masterCode = read('client/chat/apps-workbench-presentation-master.js');
+    const legacyCode = read('client/chat/apps-workbench-presentation-legacy-viewer.js');
     const previewCode = read('client/chat/apps-workbench-presentation-document-preview.js');
     const artifactCode = read('client/chat/agent-artifacts.js');
     const artifactCss = read('client/chat/styles/workspaces/agent/agent-run-dag-artifacts.css');
@@ -99,8 +99,7 @@ test('继续工作点击 ppt_master 演示文稿直达 PPT 工作台，通用产
     assert.match(serverCode, /masterTaskId:\s*artifactType === 'ppt_master' \? masterTaskId \|\| undefined : undefined/);
     assert.match(clientCode, /if \(item\.masterTaskId\) row\.dataset\.personalRecentMasterTaskId = item\.masterTaskId;/);
     assert.match(clientCode, /if \(artifactType === 'ppt_master'\) \{[\s\S]*?openAppsWorkbench\?\.\(\{\s*app:\s*'presentations',\s*masterTaskId\s*\}\)/);
-    assert.match(masterCode, /async function openDraft\(id, trigger, view = 'editor', options = \{\}\)/);
-    assert.match(masterCode, /const fromLibrary = isLibraryTrigger\(trigger\) \|\| options\?\.preferEditor === true;/);
+    assert.match(legacyCode, /async function openLegacyMaster\(taskId\)/);
     assert.match(previewCode, /if \(action === 'details'\) trigger\?\.focus\?\.\(\);/);
 
     // 通用产物弹窗为 ppt_master / presentation 展示只读结构化交付概览并隐藏原始纯文本编辑表单
@@ -250,6 +249,7 @@ test('agent-artifacts 弹窗渲染 ppt_master 与普通文本产物的真实运�
         },
         window: {
             Pivot: {
+                loadScriptOnce: async () => {},
                 moduleApi: name => name === 'workspaces.navigation'
                     ? { openAppsWorkbench: opts => openedWorkbenches.push(opts) }
                     : {},
@@ -294,6 +294,7 @@ test('agent-artifacts 弹窗渲染 ppt_master 与普通文本产物的真实运�
     switchBtn.click();
     assert.equal(switchedToRenditions, true);
     openBtn.click();
+    await new Promise(resolve => setImmediate(resolve));
     assert.equal(modal.classList.contains('hidden'), true);
     assert.deepEqual(JSON.parse(JSON.stringify(openedWorkbenches)), [{ app: 'presentations', masterTaskId: 'tooltask_ICNJ-FDx33n6hkGw1pAUjiuM7a7B96_K' }]);
 
@@ -346,6 +347,7 @@ test('agent-artifacts 弹窗渲染 ppt_master 与普通文本产物的真实运�
     assert.equal(badgeEl.textContent, 'PPT 原稿交付');
     assert.equal(standardForm.hidden, true);
     openNativeBtn.click();
+    await new Promise(resolve => setImmediate(resolve));
     assert.deepEqual(JSON.parse(JSON.stringify(openedWorkbenches)), [{ app: 'presentations', nativeDocumentId: 'native_doc_9', title: '年度汇报原稿' }]);
 
     openedWorkbenches.length = 0;

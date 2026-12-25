@@ -45,7 +45,7 @@ function loadCreationModule({ outlineProduction } = {}) {
         ['presentation-create-submit-btn', '生成大纲'], ['presentation-create-stop-btn'], ['presentation-create-fields'],
         ['presentation-outline-free-layout'], ['presentation-free-layout-enabled'], ['presentation-free-layout-instruction'], ['presentation-free-layout-instruction-field'],
         ['presentation-outline-review'], ['presentation-outline-confirm-btn'], ['presentation-create-back-to-form-btn'],
-        ['presentation-outline-fallback-btn'], ['presentation-create-recent-plan'], ['presentation-create-recent-plan-field'],
+        ['presentation-create-recent-plan'], ['presentation-create-recent-plan-field'],
         ['presentation-outline-color-tone', 'template'], ['presentation-outline-minimum-body-font', ''],
         ['presentation-create-color-tone', 'template'], ['presentation-create-minimum-body-font', ''],
         ['presentation-create-title'], ['presentation-create-subtitle'], ['presentation-create-actions-tip-text'],
@@ -117,7 +117,7 @@ test('自由排版默认关闭，主动开启后沿用 Qwen 模型和排版要�
         generation: { generateSlides: async (_outline, options) => captured.push(options.freeLayout) }
     });
     const checkbox = nodes.get('presentation-free-layout-enabled');
-    creation.open();
+    creation.open({ guided: false });
     assert.equal(checkbox.checked, false);
     await creation.requestOutline();
     assert.equal(nodes.get('presentation-outline-free-layout').classList.contains('hidden'), false);
@@ -281,7 +281,7 @@ test('大纲确认支持切换制作模型并传递 modelId，逐页检查显式
     const templateSelect = makeNode('select');
     templateSelect.id = 'presentation-create-master-template';
     const document = { createElement: makeNode, getElementById: id => nodes.get(id) || null };
-    let outlineProdApi, usageApi;
+    let outlineProdApi;
     const window = {
         Pivot: {
             legacy: {
@@ -292,13 +292,11 @@ test('大纲确认支持切换制作模型并传递 modelId，逐页检查显式
             },
             exposeModule: (name, value) => {
                 if (name === 'apps.presentations.outlineProduction') outlineProdApi = value;
-                if (name === 'apps.presentations.masterUsage') usageApi = value;
             }
         }
     };
     const Option = function Option(text, value) { return { textContent: text, value: String(value) }; };
     vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentation-outline-production.js', 'utf8'), { window, document, Option, console });
-    vm.runInNewContext(fs.readFileSync('client/chat/apps-workbench-presentation-master-usage.js', 'utf8'), { window, document, console });
 
     const requests = [];
     const prod = outlineProdApi.create(async (url, opts) => {
@@ -311,86 +309,17 @@ test('大纲确认支持切换制作模型并传递 modelId，逐页检查显式
     // 用户切换为健康的 GLM5（21）后发起制作
     modelSelect.value = '21';
     assert.equal(prod.selectedModel(), '21');
-    await prod.start({ id: 'plan-1', revision: 1, digest: 'a'.repeat(64) }, { id: 'master-style-narrative-keynote', version: 'v1' }, null, prod.selectedModel());
+    await prod.start({ id: 'plan-1', revision: 1, digest: 'a'.repeat(64) }, { id: 'executive-clean', version: '1' }, null, prod.selectedModel());
     assert.equal(requests.length, 1);
-    assert.equal(requests[0].url, '/api/apps/presentations/master/outlines/plan-1/produce');
+    assert.equal(requests[0].url, '/api/apps/presentations/outlines/plan-1/produce');
     assert.equal(requests[0].body.modelId, '21');
-    assert.equal(requests[0].body.templateId, 'master-style-narrative-keynote');
-
-    // 验证逐页检查面板展示 AI 模板精排 / 保底版式徽标与降级原因
-    const panel = makeNode('div');
-    const oldFallbackReason = ' 页面包含已确认大纲之外的文字, 请请仅使用确认后的标题和要点！\n';
-    const flattenText = el => [el.textContent || '', ...(el.children || []).map(flattenText)].join(' ');
-    const findByClass = (el, cls) => [
-        ...(String(el.className || '').includes(cls) ? [el] : []),
-        ...(el.children || []).flatMap(child => findByClass(child, cls))
-    ];
-    usageApi.mountOutlineControls(panel, {
-        status: 'completed',
-        outlinePlanId: 'plan-1',
-        visualTheme: {
-            themeName: '深海暗夜科技系',
-            palette: { bg: '#0B1220', surface: '#131F36', surfaceAlt: '#1B2A47', text: '#F1F5F9', muted: '#94A3B8', primary: '#38BDF8', accent: '#F5A623', border: '#243B5E' }
-        },
-        outlinePages: [
-            { page: 1, title: '封面', status: 'passed', renderMode: 'ai', canRetry: false, failures: [
-                { message: '页面包含已确认大纲之外的文字，请请仅使用确认后的标题和要点。', unexpectedItems: ['机密 · 内部资料'] }
-            ] },
-            { page: 2, title: '架构', status: 'passed', renderMode: 'ai', canRetry: false },
-            { page: 3, title: '结论', status: 'passed', renderMode: 'fallback', fallbackReason: '模型服务暂不可用（HTTP 502）', canRetry: true },
-            { page: 4, title: '后续安排', status: 'passed', renderMode: 'fallback', fallbackReason: oldFallbackReason, failures: [
-                { message: oldFallbackReason, unexpectedItems: ['模板附加标签'] }
-            ] }
-        ]
-    }, {
-        openPages: new Set(),
-        openList: true,
-        node: (tag, cls, text) => Object.assign(makeNode(tag), { className: cls || '', textContent: text || '', style: {} }),
-        retry: () => {},
-        openOutline() {}
-    });
-    const text = flattenText(panel);
-    assert.match(text, /AI 精排 2 页 · 保底 2 页/u);
-    assert.match(text, /视觉系统：深海暗夜科技系/u);
-    assert.equal(findByClass(panel, 'presentation-master-visual-swatch').filter(el => el.className === 'presentation-master-visual-swatch').length, 8);
-    assert.match(text, /重新 AI 精排第 3 页/u);
-    assert.equal(findByClass(panel, 'is-ai').length, 2);
-    assert.equal(findByClass(panel, 'is-fallback').length, 2);
-    const [outageHistory] = findByClass(panel, 'presentation-master-outline-page-meta').filter(el => el.dataset?.outlineReviewHistory === '3');
-    assert.equal(outageHistory.open, false);
-    assert.match(flattenText(outageHistory), /查看保底原因.*模型服务暂不可用（HTTP 502）/u);
-    const [fallbackHistory] = findByClass(panel, 'presentation-master-outline-page-meta').filter(el => el.dataset?.outlineReviewHistory === '4');
-    assert.equal(fallbackHistory.open, false);
-    assert.equal(flattenText(fallbackHistory).match(/AI 候选稿包含未确认的文字/gu)?.length, 1);
-    assert.match(text, /本页已按确认大纲排版并通过检查/u);
-    assert.doesNotMatch(text, /降级原因：|请请/u);
-    const [records] = findByClass(panel, 'presentation-master-outline-page-meta').filter(el => el.dataset?.outlineReviewHistory === '1');
-    assert.equal(records.open, false);
-    assert.match(flattenText(records), /查看检查历史（1 条）.*未确认的候选文字.*机密 · 内部资料/u);
-    assert.doesNotMatch(flattenText(records), /请请/u);
-    assert.equal(findByClass(panel, 'presentation-master-outline-page-failure').length, 0);
-
-    const failed = makeNode('div');
-    usageApi.mountOutlineControls(failed, {
-        status: 'failed', outlinePlanId: 'plan-1', recoverable: true,
-        outlinePages: [{ page: 1, title: '封面', status: 'needs_attention', canRetry: true, failures: [
-            { message: '候选稿混入了未确认的文字。', unexpectedItems: ['机密 · 内部资料'] }
-        ] }]
-    }, {
-        openPages: new Set(['1']),
-        node: (tag, cls, text) => Object.assign(makeNode(tag), { className: cls || '', textContent: text || '' }),
-        retry() {},
-        openOutline() {}
-    });
-    assert.equal(findByClass(failed, 'presentation-master-outline-page-failure').length, 1);
-    assert.match(flattenText(failed), /需处理.*未确认的候选文字.*机密 · 内部资料.*重试第 1 页/u);
-    const masterCss = fs.readFileSync(require.resolve('../client/chat/styles/workspaces/apps/presentation-master.css'), 'utf8');
-    assert.match(masterCss, /\.presentation-master-outline-retry-btn\s*\{[^}]*align-self:\s*flex-end;/u);
+    assert.equal(requests[0].body.templateId, 'executive-clean');
 });
 
-test('重开已确认大纲后直接点击生成可编辑初稿不会误判为有新修改，修改标题后才要求重新确认', async () => {
-    const editableCalls = [];
-    const openedDrafts = [];
+test('重开已确认大纲后确认页直接切换配色明暗与最小字号会同步回表单并触发重新核对保护', async () => {
+    const confirmCalls = [];
+    const previewCalls = [];
+    const startedTasks = [];
     const toasts = [];
     const plan = {
         id: 'plan-reopen-1',
@@ -415,19 +344,27 @@ test('重开已确认大纲后直接点击生成可编辑初稿不会误判为�
             mount: async () => {},
             mountModels: async () => {},
             mountRecent: async () => {},
+            selected: async () => ({ id: 'master-style-narrative-keynote', version: 'v1' }),
             selectedModel: () => 'model-1',
             readChart: () => null,
             renderEvidence() {},
             read: async () => ({ plan }),
-            preview: async () => ({
-                title: plan.title,
-                pages: plan.pages.map(({ id, title, points }) => ({ id, title, points })),
-                issues: [],
-                evidenceDigest: plan.digest
-            }),
-            editableDraft: async approved => {
-                editableCalls.push(approved.id);
-                return { draftId: 'draft-reopened-1', warnings: [] };
+            preview: async body => {
+                previewCalls.push(body);
+                return {
+                    title: plan.title,
+                    pages: plan.pages.map(({ id, title, points }) => ({ id, title, points })),
+                    issues: [],
+                    evidenceDigest: plan.digest
+                };
+            },
+            confirm: async body => {
+                confirmCalls.push(body);
+                return plan;
+            },
+            start: async approved => {
+                startedTasks.push(approved.id);
+                return { id: 'task-1' };
             }
         })
     };
@@ -436,6 +373,7 @@ test('重开已确认大纲后直接点击生成可编辑初稿不会误判为�
         requestJson: async () => ({}),
         beginAiRequest: () => new AbortController(),
         endAiRequest() {},
+        abortAiRequest() {},
         aiJsonOptions: (body, controller) => ({ body, controller }),
         isAiAbort: () => false,
         toast: (msg, type) => toasts.push({ msg, type }),
@@ -445,42 +383,28 @@ test('重开已确认大纲后直接点击生成可编辑初稿不会误判为�
         getModelId: () => 'model-1',
         requireModel: () => 'model-1',
         refreshModels: async () => {},
+        openMasterTask: async () => {},
         generation: {
             generateSlides: async () => {},
-            openDraft: async id => { openedDrafts.push(id); }
+            openDraft: async () => {}
         }
     });
 
     creation.open({ guided: true });
     await nodes.get('presentation-create-recent-plan').dispatch('change', { target: { value: plan.id } });
-    // 等待异步 reopenConfirmed 完成并展示“生成可编辑初稿”按钮
     await new Promise(resolve => setImmediate(resolve));
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(nodes.get('presentation-outline-fallback-btn').classList.contains('hidden'), false);
+    assert.equal(previewCalls.length, 1);
 
-    // 未作任何修改直接点击“生成可编辑初稿”：应直接调用 editableDraft 并打开初稿
-    creation.handleClick({ target: { closest: () => ({ id: 'presentation-outline-fallback-btn' }) } });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(editableCalls, [plan.id]);
-    assert.deepEqual(openedDrafts, ['draft-reopened-1']);
-    assert.equal(toasts.some(item => item.msg.includes('大纲有新修改')), false);
-
-    // 修改任意页标题后再次点击：应拦截并提示重新确认
+    // 确认页直接切换配色明暗与最小字号后点击确认，应同步回表单并触发重新核对
     const titleInputs = all.filter(node => node.dataset.outlineField === 'title');
-    titleInputs[0].value = '修改后的封面页';
-    creation.handleClick({ target: { closest: () => ({ id: 'presentation-outline-fallback-btn' }) } });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.deepEqual(editableCalls, [plan.id]);
-    assert.ok(toasts.some(item => item.msg.includes('大纲有新修改')));
-
-    // 确认页直接切换配色明暗与最小字号应同步回表单并触发重新确认保护
     titleInputs[0].value = '封面页';
     nodes.get('presentation-outline-color-tone').value = 'dark';
     nodes.get('presentation-outline-minimum-body-font').value = '20';
-    toasts.length = 0;
-    creation.handleClick({ target: { closest: () => ({ id: 'presentation-outline-fallback-btn' }) } });
-    await new Promise(resolve => setImmediate(resolve));
+    await creation.confirmOutline();
     assert.equal(nodes.get('presentation-create-color-tone').value, 'dark');
     assert.equal(nodes.get('presentation-create-minimum-body-font').value, '20');
-    assert.ok(toasts.some(item => item.msg.includes('大纲有新修改')));
+    assert.equal(previewCalls.length, 2);
+    assert.equal(confirmCalls.length, 1);
+    assert.deepEqual(startedTasks, [plan.id]);
 });

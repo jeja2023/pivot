@@ -128,9 +128,9 @@ async function createQualityTask(user, input, context = {}) {
     const document = await accessible(user, input.presentationId, !['visual', 'production'].includes(mode));
     context.signal?.throwIfAborted();
     const payload = { presentationId: document.id, contentDigest: computePresentationDigest(document.content), mode, modelId: String(input.modelId || ''), runId: String(context.run?.id || '') };
-    const { tenantId } = await assertTenantContext(user);
+    const { tenantId, enterpriseAccess } = await assertTenantContext(user);
     const task = await repository.admit(user, payload, executor => taskStore.createToolTaskStore(executor)
-        .create({ user, tenantId, toolName: TOOL, inputRequest: payload, ttlMs: 15 * 60 * 1000 }));
+        .create({ user, tenantId, toolName: TOOL, inputRequest: payload, ttlMs: 15 * 60 * 1000 }), tenantId, enterpriseAccess);
     if (task.reused) return getQualityTask(user, document.id, task.id);
     scheduleQualityTask(task.id, user, payload, context.budget);
     return { ...task, mode, progress: { completed: 0, total: document.content.slides.length, phase: 'preparing' }, sourceDigest: payload.contentDigest };
@@ -138,11 +138,13 @@ async function createQualityTask(user, input, context = {}) {
 
 async function getQualityTask(user, presentationId, taskId) {
     const document = await accessible(user, presentationId);
-    const row = await repository.readTask(user, document.id, taskId);
+    const { tenantId, enterpriseAccess } = await assertTenantContext(user);
+    const row = await repository.readTask(user, document.id, taskId, tenantId, enterpriseAccess);
     if (!row || taskJson(row.input_request).presentationId !== document.id) return null;
     const task = await taskStore.getForUser(row.id, user), result = taskJson(row.result_json);
     if (!task) return null;
-    if (task.status === 'working' && Number(result._leaseUntil || 0) <= Date.now() / 1000 && !taskJson(row.input_request).runId) {
+    const leaseExpired = row.lease_expired !== undefined ? Boolean(row.lease_expired) : Number(result._leaseUntil || 0) <= Date.now() / 1000;
+    if (task.status === 'working' && leaseExpired && !taskJson(row.input_request).runId) {
         scheduleQualityTask(task.id, user, taskJson(row.input_request));
     }
     delete result._lease; delete result._leaseUntil; delete result._deadline;

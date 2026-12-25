@@ -28,22 +28,57 @@
         const legend = element.options?.showLegend === true && columns.length > 2;
         const pad = { left: Math.min(70, Math.max(42, width * 0.1)), right: 18, top: (element.title ? size + 14 : 8) + (element.options?.showLabels ? size + 4 : 0), bottom: size * (legend ? 4 : 2) + 12 };
         const plot = { x: pad.left, y: pad.top, width: Math.max(1, width - pad.left - pad.right), height: Math.max(1, height - pad.top - pad.bottom) };
+        const isHorizontal = element.chartType === 'bar' && element.options?.barOrientation === 'horizontal';
+        const isStacked = element.chartType === 'bar' && element.options?.stacked === true;
         const series = columns.slice(1).map((name, index) => ({ name: String(name), index, color: palette[index % palette.length], values: rows.map(row => n(row[index + 1])) }));
-        const values = series.flatMap(item => item.values);
-        let min = Math.min(0, ...values), max = Math.max(0, ...values);
+        let min = 0, max = 1;
+        if (isStacked) {
+            const totals = rows.map((_, rowIdx) => series.reduce((sum, item) => sum + Math.max(0, item.values[rowIdx] || 0), 0));
+            const negTotals = rows.map((_, rowIdx) => series.reduce((sum, item) => sum + Math.min(0, item.values[rowIdx] || 0), 0));
+            min = Math.min(0, ...negTotals);
+            max = Math.max(0, ...totals);
+        } else {
+            const values = series.flatMap(item => item.values);
+            min = Math.min(0, ...values);
+            max = Math.max(0, ...values);
+        }
         if (min === max) max = min + 1;
         const range = max - min;
         const y = value => plot.y + (max - value) / range * plot.height;
         const zero = y(0);
         const marks = [];
-        series.forEach(item => item.values.forEach((value, row) => {
-            const group = plot.width / Math.max(1, rows.length);
-            const barWidth = group * 0.72 / Math.max(1, series.length);
-            const x = element.chartType === 'bar' ? plot.x + group * row + group * 0.14 + item.index * barWidth
-                : plot.x + (rows.length <= 1 ? plot.width / 2 : row * plot.width / (rows.length - 1));
-            marks.push({ series: item.index, row, value, x, y: y(value), width: barWidth, height: Math.abs(zero - y(value)), zero, color: item.color });
-        }));
-        return { width, height, rows, series, plot, min, max, zero, size, legend, marks, palette };
+        if (isHorizontal) {
+            const xScale = value => plot.x + (value - min) / range * plot.width;
+            const zeroX = xScale(0);
+            const posAcc = rows.map(() => 0);
+            const negAcc = rows.map(() => 0);
+            series.forEach(item => item.values.forEach((value, row) => {
+                const group = plot.height / Math.max(1, rows.length);
+                const barH = isStacked ? group * 0.68 : group * 0.72 / Math.max(1, series.length);
+                const barY = isStacked ? plot.y + group * row + group * 0.16 : plot.y + group * row + group * 0.14 + item.index * barH;
+                const startVal = isStacked ? (value >= 0 ? posAcc[row] : negAcc[row]) : 0;
+                const endVal = startVal + value;
+                if (isStacked) { if (value >= 0) posAcc[row] = endVal; else negAcc[row] = endVal; }
+                const x1 = xScale(startVal), x2 = xScale(endVal);
+                marks.push({ series: item.index, row, value, x: Math.min(x1, x2), y: barY, width: Math.abs(x2 - x1), height: barH, zero: zeroX, horizontal: true, color: item.color });
+            }));
+        } else {
+            const posAcc = rows.map(() => 0);
+            const negAcc = rows.map(() => 0);
+            series.forEach(item => item.values.forEach((value, row) => {
+                const group = plot.width / Math.max(1, rows.length);
+                const barWidth = isStacked ? group * 0.68 : group * 0.72 / Math.max(1, series.length);
+                const x = element.chartType === 'bar'
+                    ? (isStacked ? plot.x + group * row + group * 0.16 : plot.x + group * row + group * 0.14 + item.index * barWidth)
+                    : plot.x + (rows.length <= 1 ? plot.width / 2 : row * plot.width / (rows.length - 1));
+                const startVal = isStacked && element.chartType === 'bar' ? (value >= 0 ? posAcc[row] : negAcc[row]) : 0;
+                const endVal = startVal + value;
+                if (isStacked && element.chartType === 'bar') { if (value >= 0) posAcc[row] = endVal; else negAcc[row] = endVal; }
+                const y1 = y(startVal), y2 = y(endVal);
+                marks.push({ series: item.index, row, value, x, y: y2, width: barWidth, height: Math.abs(y1 - y2), zero: y1, color: item.color });
+            }));
+        }
+        return { width, height, rows, series, plot, min, max, zero, size, legend, marks, palette, isHorizontal, isStacked };
     }
 
     function chartSvg(element, width, height) {
@@ -71,6 +106,55 @@
                 start = end;
             });
             if (element.chartType === 'doughnut') pieces.push(`<circle cx="${cx}" cy="${cy}" r="${radius * 0.55}" fill="${bg}"/>`);
+        } else if (element.chartType === 'radar') {
+            const count = Math.max(3, rows.length);
+            const cx = plot.x + plot.width / 2, cy = plot.y + plot.height / 2;
+            const radius = Math.min(plot.width, plot.height) * 0.36;
+            const maxVal = Math.max(1, scene.max);
+            for (let level = 1; level <= 4; level++) {
+                const lr = radius * level / 4;
+                const ring = Array.from({ length: count }, (_, i) => {
+                    const a = -Math.PI / 2 + (i * Math.PI * 2) / count;
+                    return `${rounded(cx + lr * Math.cos(a))},${rounded(cy + lr * Math.sin(a))}`;
+                }).join(' ');
+                pieces.push(`<polygon points="${ring}" fill="none" stroke="${gridStroke}"/>`);
+            }
+            for (let i = 0; i < count; i++) {
+                const a = -Math.PI / 2 + (i * Math.PI * 2) / count;
+                pieces.push(`<line x1="${cx}" y1="${cy}" x2="${rounded(cx + radius * Math.cos(a))}" y2="${rounded(cy + radius * Math.sin(a))}" stroke="${gridStroke}"/>`);
+                if (rows[i]) pieces.push(text(cx + (radius + size * 1.1) * Math.cos(a), cy + (radius + size * 1.1) * Math.sin(a) + size * 0.3, rows[i][0], size, textFill));
+            }
+            series.forEach(item => {
+                const pts = Array.from({ length: count }, (_, i) => {
+                    const v = Math.max(0, item.values[i] || 0);
+                    const r = radius * v / maxVal;
+                    const a = -Math.PI / 2 + (i * Math.PI * 2) / count;
+                    return `${rounded(cx + r * Math.cos(a))},${rounded(cy + r * Math.sin(a))}`;
+                }).join(' ');
+                pieces.push(`<polygon data-series="${item.index}" points="${pts}" fill="${color(item.color)}" fill-opacity="0.2" stroke="${color(item.color)}" stroke-width="2"/>`);
+            });
+        } else if (scene.isHorizontal) {
+            const xScale = value => plot.x + (value - scene.min) / Math.max(1e-9, scene.max - scene.min) * plot.width;
+            const zeroX = xScale(0);
+            for (let i = 0; i <= 4; i++) {
+                const value = scene.min + (scene.max - scene.min) * i / 4;
+                const x = plot.x + i * plot.width / 4;
+                pieces.push(`<line x1="${x}" y1="${plot.y}" x2="${x}" y2="${plot.y + plot.height}" stroke="${gridStroke}"/>`, text(x, plot.y + plot.height + size + 7, formatNumber(value), size, axisTextFill));
+            }
+            pieces.push(`<line x1="${zeroX}" y1="${plot.y}" x2="${zeroX}" y2="${plot.y + plot.height}" stroke="${axisStroke}"/>`);
+            series.forEach(item => {
+                const marks = scene.marks.filter(mark => mark.series === item.index);
+                marks.forEach(mark => pieces.push(`<rect data-series="${mark.series}" data-row="${mark.row}" x="${rounded(mark.x)}" y="${rounded(mark.y)}" width="${rounded(mark.width)}" height="${rounded(mark.height)}" fill="${color(mark.color)}"/>`));
+                if (element.options?.showLabels) marks.forEach(mark => pieces.push(text(mark.x + mark.width + 6, mark.y + mark.height / 2 + size * 0.35, formatNumber(mark.value), size, textFill, 'start')));
+            });
+            rows.forEach((row, index) => {
+                const cy = plot.y + (index + 0.5) * plot.height / Math.max(1, rows.length) + size * 0.35;
+                pieces.push(text(plot.x - 8, cy, row[0], size, textFill, 'end'));
+            });
+            if (scene.legend) series.forEach((item, index) => {
+                const x = plot.x + index * plot.width / Math.max(1, series.length), y = scene.height - size;
+                pieces.push(`<rect x="${x}" y="${y - size * 0.7}" width="${size * 0.7}" height="${size * 0.7}" fill="${color(item.color)}"/>`, text(x + size, y, item.name, size, textFill, 'start'));
+            });
         } else {
             for (let i = 0; i <= 4; i++) {
                 const value = scene.min + (scene.max - scene.min) * i / 4, y = plot.y + plot.height - i * plot.height / 4;
@@ -141,6 +225,33 @@
                 const row = nodes.filter(node => depth.get(node.id) === level);
                 row.forEach((node, index) => { node.x = (index + 0.5) * width / row.length - nodeWidth / 2; node.y = inset + level * (height - inset * 2 - nodeHeight) / Math.max(1, levels - 1); });
             }
+        } else if (kind === 'pyramid' || kind === 'funnel') {
+            const safeCount = Math.max(1, count);
+            const gap = 10;
+            const tierHeight = Math.max(24, (height - inset * 2 - gap * (safeCount - 1)) / safeCount);
+            const maxW = Math.max(80, width - inset * 2);
+            const minW = Math.max(64, maxW * 0.34);
+            nodes.forEach((node, index) => {
+                const ratio = safeCount === 1 ? 1 : (kind === 'pyramid' ? index / (safeCount - 1) : (safeCount - 1 - index) / (safeCount - 1));
+                const tierW = minW + (maxW - minW) * ratio;
+                node.width = tierW;
+                node.height = tierHeight;
+                node.x = (width - tierW) / 2;
+                node.y = inset + index * (tierHeight + gap);
+            });
+            nodeWidth = maxW;
+            nodeHeight = tierHeight;
+        } else if (kind === 'matrix') {
+            const cols = count <= 2 ? Math.max(1, count) : 2;
+            const rows = Math.max(1, Math.ceil(count / cols));
+            const gap = 16;
+            nodeWidth = Math.max(40, (width - inset * 2 - gap * (cols - 1)) / cols);
+            nodeHeight = Math.max(32, (height - inset * 2 - gap * (rows - 1)) / rows);
+            nodes.forEach((node, index) => {
+                const row = Math.floor(index / cols), col = index % cols;
+                node.x = inset + col * (nodeWidth + gap);
+                node.y = inset + row * (nodeHeight + gap);
+            });
         } else {
             const columns = Math.max(1, Math.min(count, Math.floor(width / Math.max(130, size * 6))));
             const rows = Math.ceil(count / columns);
@@ -151,7 +262,7 @@
                 node.x = inset + col * (nodeWidth + 24); node.y = rows === 1 ? (height - nodeHeight) / 2 : inset + row * (height - inset * 2 - nodeHeight) / Math.max(1, rows - 1);
             });
         }
-        nodes.forEach(node => { node.width = nodeWidth; node.height = nodeHeight; });
+        nodes.forEach(node => { if (!node.width) node.width = nodeWidth; if (!node.height) node.height = nodeHeight; });
         const byId = new Map(nodes.map(node => [node.id, node]));
         const boundary = (from, to) => {
             const dx = to.x + to.width / 2 - from.x - from.width / 2, dy = to.y + to.height / 2 - from.y - from.height / 2;

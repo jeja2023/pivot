@@ -109,6 +109,7 @@
             ragScope: replaceReplyId ? {} : snapshot.ragScope,
             mcpEnabled,
             mcpConfirmed,
+            inlineToolApproval: Boolean(mcpConfirmed && !staged && !ephemeralVoice && chatMode === 'normal'),
             mcpToolAllowlist: snapshot.mcpToolAllowlist,
             localMcpBridgeDebug
         };

@@ -51,6 +51,7 @@ async function createChatHarness(width = 1440, colorScheme = 'light') {
         'client/chat/voice-text.js',
         'client/chat/reply-read-aloud.js',
         'client/chat/engine-streaming.js',
+        'client/chat/engine-mcp-tools.js',
         'client/chat/engine-send-state.js',
         'client/chat/chat-auto-route.js',
         'client/chat/chat-ux-layout.js',
@@ -93,6 +94,80 @@ async function createChatHarness(width = 1440, colorScheme = 'light') {
     });
     return page;
 }
+
+test('对话生成 Mermaid 思维导图可在移除装饰性投影后通过 SVG 产物校验', async () => {
+    const page = await browser.newPage();
+    try {
+        const { sanitizeSvg } = require('../server/services/document-rendering/image-renderer');
+        await page.addScriptTag({ path: path.resolve(__dirname, '../client/common/vendor/mermaid/11.17.2/mermaid.min.js') });
+        const options = { diagram: true };
+        for (const htmlLabels of [false, true]) {
+            const svg = await page.evaluate(async htmlLabels => {
+                const mermaid = window.Pivot.vendor.mermaid;
+                mermaid.initialize({ securityLevel: 'strict', startOnLoad: false, htmlLabels, flowchart: { htmlLabels: false } });
+                return (await mermaid.render('diagram', 'mindmap\n  root((项目))\n    规划\n    交付')).svg;
+            }, htmlLabels);
+            const safe = sanitizeSvg(svg, options);
+            assert.doesNotMatch(safe, /<filter|<feDropShadow|<foreignObject|<div/i);
+            const labels = await page.evaluate(text => {
+                const doc = new window.DOMParser().parseFromString(text, 'image/svg+xml');
+                return Array.from(doc.querySelectorAll('text'), node => node.textContent);
+            }, sanitizeSvg(safe));
+            for (const label of ['项目', '规划', '交付']) assert.ok(labels.includes(label), label);
+        }
+        for (const element of ['<filter/>', '<script/>', '<image href="https://example.com/a"/>',
+            '<g class="label"><foreignObject width="20" height="30"><div><script/></div></foreignObject></g>',
+            '<defs><filter id="bad-drop-shadow"><feImage/></filter></defs>']) {
+            assert.throws(() => sanitizeSvg('<svg>' + element + '</svg>', options));
+        }
+    } finally { await page.close(); }
+});
+
+test('对话内单次审批在窄屏显示完整服务与参数，支持键盘决策、重试和关闭', async () => {
+    const page = await createChatHarness(375, 'dark');
+    try {
+        await page.evaluate(() => {
+            document.querySelector('.sidebar').classList.add('collapsed');
+            window.API_BASE = '/api';
+            window.requests = [];
+            window.apiFetch = async (url, options) => {
+                window.requests.push([url, JSON.parse(options.body)]);
+                if (window.requests.length === 1) throw new Error('连接中断');
+                return { ok: true };
+            };
+            const root = window.appendMessage('assistant', '', null);
+            window.current = true;
+            const request = window.Pivot.moduleApi('chat.sendState').createRequest({
+                requestSessionId: 'sess_ux_test', content: '绘图', snapshot: { requestId: 'chat-request' },
+                chatMode: 'normal', mcpEnabled: true, mcpConfirmed: true, options: {}
+            });
+            window.approval = window.Pivot.moduleApi('chat.mcpTools').createToolStream(root, request, {
+                signal: new window.AbortController().signal, isCurrent: () => window.current, ownsRequest: () => true, updateStatus() {}
+            });
+            window.approval.handle({
+                type: 'mcp_approval_required', requestId: 'chat-request', key: 'test-key', actionName: '绘图', toolFullName: 'mcp.42.render_diagram',
+                serverName: '项目绘图服务', reason: '管理员已要求每次调用前审批', riskLevel: 'high', network: true,
+                inputPreview: '<svg>文字</svg>' + '参数'.repeat(180), ttlMs: 120000
+            });
+        });
+        const card = page.locator('.chat-tool-approval');
+        assert.match(await card.innerText(), /高风险.*管理员/);
+        assert.equal(await card.locator('pre svg').count(), 0);
+        assert.ok(await card.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        await page.evaluate(() => { window.current = false; });
+        await card.getByText('允许本次执行').click();
+        assert.equal(await page.evaluate(() => window.requests.length), 0);
+        await page.evaluate(() => { window.current = true; });
+        await card.getByText('允许本次执行').press('Enter');
+        assert.match(await card.innerText(), /检查网络后重试/);
+        await card.getByText('拒绝', { exact: true }).press('Enter');
+        assert.ok(await card.getByText('允许本次执行').isDisabled());
+        assert.deepEqual(await page.evaluate(() => window.requests[1]), ['/api/chat/turns/chat-request/tool-approval',
+            { sessionId: 'sess_ux_test', key: 'test-key', approve: false }]);
+        await page.evaluate(() => window.approval.handle({ type: 'mcp_approval_resolved', key: 'test-key', decision: 'rejected' }));
+        assert.equal(await card.count(), 0);
+    } finally { await page.close(); }
+});
 
 test('P0 布局：空对话迎宾态、居中阅读轨道、宽屏切换、取消中文斜体与操作栏内收', async () => {
     const page = await createChatHarness(1440, 'light');

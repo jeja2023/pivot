@@ -193,10 +193,17 @@
         const { presentationId: id, presentationAction: action } = button.dataset;
         const master = button.closest('[data-presentation-master-document]');
         const nativeRow = button.closest('[data-presentation-native-document]');
-        const openMaster = (docId, trigger) => window.Pivot.moduleApi('apps.presentations.master').openDraft(docId, trigger);
+        const openMaster = (docId, trigger) => {
+            const viewer = window.Pivot.moduleApi?.('apps.presentations.legacyViewer');
+            if (viewer?.openLegacyMaster) return viewer.openLegacyMaster(docId);
+            return window.Pivot.moduleApi('apps.presentations.master').openDraft(docId, trigger);
+        };
         if (action === 'open-native') {
+            const viewer = window.Pivot.moduleApi?.('apps.presentations.legacyViewer');
+            const docId = nativeRow?.dataset.presentationNativeDocument || id;
+            if (viewer?.openLegacyNative) return viewer.openLegacyNative(docId);
             const title = nativeRow?.querySelector('.presentation-table-title-btn')?.textContent || '';
-            return window.Pivot.moduleApi('apps.presentations.native').open({ nativeDocumentId: nativeRow?.dataset.presentationNativeDocument || id, title }, { trigger: button });
+            return window.Pivot.moduleApi('apps.presentations.native').open({ nativeDocumentId: docId, title }, { trigger: button });
         }
         if (action === 'open-master') return openMaster(id, button);
         if (action === 'open') return openPresentation(id);
@@ -259,7 +266,7 @@
         else if (options?.localPptx && options.localPptx instanceof File && /\.pptx$/iu.test(options.localPptx.name)) {
             await nativeEditor().open({ localFile: options.localPptx, title: options.localPptx.name.slice(0, -5) });
         } else if (options?.masterTaskId) {
-            await window.Pivot.moduleApi('apps.presentations.master').openDraft(options.masterTaskId, null, 'editor', { preferEditor: true });
+            await window.Pivot.moduleApi('apps.presentations.legacyViewer')?.openLegacyMaster(options.masterTaskId);
         } else if (options?.nativeDocumentId) {
             await nativeEditor().open({ nativeDocumentId: options.nativeDocumentId, title: options.title || '' });
         } else if (options?.handoff) {

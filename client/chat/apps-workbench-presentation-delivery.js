@@ -37,7 +37,7 @@
         const { requestJson, jsonOptions, toast, editorTarget, activeSlide, flush } = helpers;
         const mode = byId('delivery-mode'), template = byId('delivery-template');
         const error = reason => { if (reason?.name !== 'AbortError') toast(reason.message, 'error'); };
-        let modal, sequence = 0, pending;
+        let modal, sequence = 0, pending, picker = null;
         const dialogs = new Set();
         const action = (label, fn, primary = false) => {
             const button = node('button', primary ? 'btn-primary' : 'btn-secondary', label);
@@ -85,16 +85,183 @@
             byId('outline-master-model').closest('label').classList.toggle('hidden', enabled);
             mode.closest('.presentation-outline-config-grid').classList.toggle('is-specialized', !enabled);
             const selected = [...formats.querySelectorAll('input:checked')].map(item => item.value);
-            byId('delivery-hint').textContent = !enabled ? '使用 PPT Master 按所选风格逐页制作，完成后可编辑原稿。'
+            byId('delivery-hint').textContent = !enabled ? '按所选风格逐页制作，完成后可编辑原稿。'
                 : !selected.length ? '仅保存可编辑初稿，稍后可从工作台导出。'
                     : selected.includes('html') ? '网页支持离线翻页、图表筛选和逐步展开。PPTX 与 PDF 保留完整静态视图。'
                         : '可同时选择多种格式。取消全部勾选后仅保存初稿，拆页前会请你确认。';
         }
+        function templateSwatches(item) {
+            const def = item?.definition || item || {};
+            const colors = def.theme?.colors || item?.theme?.colors || {};
+            const css = typeof getComputedStyle === 'function' ? getComputedStyle(document.documentElement) : null;
+            const token = name => css?.getPropertyValue(name)?.trim() || '';
+            return {
+                bg: colors.background || token('--surface-subtle'),
+                primary: colors.primary || token('--primary'),
+                secondary: colors.secondary || colors.primary || token('--primary'),
+                accent: colors.accent || token('--warning'),
+                text: colors.text || token('--text-main')
+            };
+        }
+        function makeSwatchBar(item, compact = false) {
+            const c = templateSwatches(item);
+            if (compact) {
+                const bar = node('span', 'presentation-tpl-swatch is-compact');
+                bar.setAttribute('aria-hidden', 'true');
+                const p = node('i'); p.style.background = c.primary;
+                const a = node('i'); a.style.background = c.accent;
+                const bg = node('i'); bg.style.background = c.bg;
+                bar.append(p, a, bg);
+                return bar;
+            }
+            const slide = node('span', 'presentation-tpl-preview');
+            slide.setAttribute('aria-hidden', 'true');
+            slide.style.background = c.bg;
+            const spine = node('span', 'presentation-tpl-preview-spine');
+            spine.style.background = c.primary;
+            const body = node('span', 'presentation-tpl-preview-body');
+            const accent = node('i', 'presentation-tpl-preview-accent');
+            accent.style.background = c.accent;
+            const line1 = node('i', 'presentation-tpl-preview-line is-title');
+            line1.style.background = c.text;
+            const line2 = node('i', 'presentation-tpl-preview-line is-sub');
+            line2.style.background = c.text;
+            body.append(accent, line1, line2);
+            slide.append(spine, body);
+            return slide;
+        }
+        function closePicker(restoreFocus = false) {
+            if (!picker || picker.menu.classList.contains('hidden')) return;
+            picker.menu.classList.add('hidden');
+            picker.menu.style.maxHeight = '';
+            picker.menu.style.overflowY = '';
+            picker.trigger.setAttribute('aria-expanded', 'false');
+            picker.root.classList.remove('is-open');
+            if (restoreFocus) picker.trigger.focus();
+        }
+        function renderPickerState() {
+            if (!picker) return;
+            const current = state.templates.find(item => item.id === template.value);
+            picker.triggerContent.replaceChildren();
+            if (current) picker.triggerContent.append(makeSwatchBar(current, true));
+            picker.triggerContent.append(node('span', 'presentation-tpl-trigger-name', current?.name || '选择模板'));
+            picker.menu.querySelectorAll('[role="option"]').forEach(opt => {
+                const active = opt.dataset.templateId === template.value;
+                opt.setAttribute('aria-selected', active ? 'true' : 'false');
+                opt.classList.toggle('is-selected', active);
+            });
+        }
+        function ensurePicker() {
+            if (picker) return picker;
+            const root = node('div', 'presentation-tpl-picker');
+            const trigger = node('button', 'form-input presentation-tpl-trigger');
+            trigger.type = 'button';
+            trigger.setAttribute('aria-haspopup', 'listbox');
+            trigger.setAttribute('aria-expanded', 'false');
+            trigger.setAttribute('aria-label', '选择文稿模板');
+            const triggerContent = node('span', 'presentation-tpl-trigger-content');
+            const caret = node('span', 'presentation-tpl-caret');
+            caret.setAttribute('aria-hidden', 'true');
+            trigger.append(triggerContent, caret);
+            const menu = node('div', 'presentation-tpl-menu hidden');
+            menu.setAttribute('role', 'listbox');
+            menu.setAttribute('aria-label', '文稿模板列表');
+            root.append(trigger, menu);
+            template.parentNode.insertBefore(root, template);
+            template.classList.add('hidden');
+            template.setAttribute('aria-hidden', 'true');
+            template.tabIndex = -1;
+            const openPicker = () => {
+                const rect = trigger.getBoundingClientRect();
+                const spaceBelow = window.innerHeight - rect.bottom;
+                const openAbove = spaceBelow < 240 && rect.top > spaceBelow;
+                menu.classList.toggle('is-above', openAbove);
+                menu.classList.toggle('is-align-left', rect.right < 620);
+                menu.style.maxHeight = '';
+                menu.style.overflowY = '';
+                menu.classList.remove('hidden');
+                const available = Math.max(180, (openAbove ? rect.top : spaceBelow) - 24);
+                if (menu.scrollHeight > available) {
+                    menu.style.maxHeight = Math.floor(available) + 'px';
+                    menu.style.overflowY = 'auto';
+                }
+                trigger.setAttribute('aria-expanded', 'true');
+                root.classList.add('is-open');
+                const active = menu.querySelector('.is-selected') || menu.querySelector('[role="option"]');
+                if (active) active.focus({ preventScroll: true });
+            };
+            trigger.addEventListener('click', () => {
+                if (menu.classList.contains('hidden')) openPicker();
+                else closePicker(false);
+            });
+            root.addEventListener('keydown', event => {
+                if (event.key === 'Escape' && !menu.classList.contains('hidden')) {
+                    event.preventDefault();
+                    event.stopPropagation();
+                    closePicker(true);
+                    return;
+                }
+                if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+                    const opts = [...menu.querySelectorAll('[role="option"]')];
+                    if (!opts.length) return;
+                    event.preventDefault();
+                    if (menu.classList.contains('hidden')) { openPicker(); return; }
+                    const idx = Math.max(0, opts.indexOf(document.activeElement));
+                    const next = event.key === 'ArrowDown' ? (idx + 1) % opts.length : (idx - 1 + opts.length) % opts.length;
+                    opts[next].focus();
+                }
+            });
+            document.addEventListener('click', event => {
+                if (picker && !picker.root.contains(event.target)) closePicker(false);
+            });
+            picker = { root, trigger, triggerContent, menu };
+            return picker;
+        }
+        function rebuildPickerOptions() {
+            const p = ensurePicker();
+            p.menu.replaceChildren();
+            const byTemplateId = new Map(state.templates.map(item => [item.id, item]));
+            const groups = [...template.querySelectorAll('optgroup')];
+            const renderGroup = (labelText, optionNodes) => {
+                if (!optionNodes.length) return;
+                if (labelText) p.menu.append(node('div', 'presentation-tpl-group-label', labelText));
+                const grid = node('div', 'presentation-tpl-grid');
+                for (const optNode of optionNodes) {
+                    const tpl = byTemplateId.get(optNode.value);
+                    const btn = node('button', 'presentation-tpl-option');
+                    btn.type = 'button';
+                    btn.setAttribute('role', 'option');
+                    btn.dataset.templateId = optNode.value;
+                    if (tpl) btn.append(makeSwatchBar(tpl, false));
+                    const meta = node('span', 'presentation-tpl-option-meta');
+                    meta.append(node('span', 'presentation-tpl-option-name', optNode.textContent || tpl?.name || optNode.value));
+                    const tag = Array.isArray(tpl?.tags) && tpl.tags[0] ? String(tpl.tags[0]) : '';
+                    if (tag) meta.append(node('span', 'presentation-tpl-option-tag', tag));
+                    btn.append(meta);
+                    btn.addEventListener('click', () => {
+                        template.value = optNode.value;
+                        template.dispatchEvent(new Event('change', { bubbles: true }));
+                        renderPickerState();
+                        closePicker(true);
+                    });
+                    grid.append(btn);
+                }
+                p.menu.append(grid);
+            };
+            if (groups.length) {
+                groups.forEach(group => renderGroup(group.label, [...group.querySelectorAll('option')]));
+            } else {
+                renderGroup('', [...template.querySelectorAll('option')]);
+            }
+            renderPickerState();
+        }
         function configure(request, native = true) {
             window.Pivot.moduleApi('apps.presentations.catalog').populate(template, request.templateId || 'executive-clean');
+            rebuildPickerOptions();
             mode.value = native ? 'native' : 'master';
             changeMode();
         }
+        template.addEventListener('change', renderPickerState);
         function choice() {
             if (mode.value !== 'native') return undefined;
             const selected = state.templates.find(item => item.id === template.value);
@@ -443,37 +610,10 @@
             const selection = {};
             const ticket = ++sequence;
             if (actionName === 'start') {
-                let { task } = await send('start');
-                selection.taskId = task.id;
-                const path = api + '/master/tasks/' + encodeURIComponent(task.id);
-                const { box, body, footer } = dialog('美化此页');
-                const message = node('p', '', '正在生成单页候选，原稿仍可用。');
-                message.setAttribute('role', 'status');
-                body.append(message);
-                footer.append(action('停止美化', async () => { await requestJson(path + '/cancel', jsonOptions({})); box.close(); }));
-                try {
-                    while (task.status === 'working') {
-                        await wait(1800);
-                        if (ticket !== sequence || !current() || !box.open) return;
-                        ({ task } = await requestJson(path, { cache: 'no-store' }));
-                        message.textContent = task.progress?.message || '正在核验页面…';
-                    }
-                    if (task.status !== 'completed') throw new Error(task.error?.message || '候选未完成，原稿已保留。');
-                } finally { box.close(); }
+                selection.variant = byId('page-variant')?.value || 'balanced';
             } else selection.variant = byId('page-variant').value;
             if (!current() || ticket !== sequence) return;
-            let preview;
-            try { preview = await send('preview', selection); }
-            catch (reason) {
-                if (!selection.taskId || !current() || ticket !== sequence) throw reason;
-                const { body, box, footer } = dialog('保留原页');
-                body.append(node('p', '', reason.message));
-                footer.append(action('单独查看候选', () => {
-                    box.close();
-                    return window.Pivot.moduleApi('apps.presentations.master').openDraft(selection.taskId, byId('page-beautify'), 'preview');
-                }));
-                return;
-            }
+            const preview = await send('preview', selection);
             if (!current() || ticket !== sequence) return;
             const { box, body, footer } = dialog('单页版式对比', null, true);
             const pair = node('div', 'presentation-free-layout-previews');
@@ -512,7 +652,7 @@
             const blocked = approved ? '本页已批准，请解除批准后再换版。' : data?.pending.length ? '请先补齐缺页。'
                 : data?.native?.issues ? '请补充材料并重新确认大纲。' : '';
             for (const id of ['page-compare', 'page-beautify', 'page-variant']) byId(id).disabled = Boolean(blocked);
-            byId('candidate-hint').textContent = blocked || '换版前可对比原页和候选。美化此页需要 PPT Master。';
+            byId('candidate-hint').textContent = blocked || '换版前可对比原页和候选，确认后再应用到当前页。';
             byId('page-undo').classList.toggle('hidden', !data?.native?.undoSlide || data.native.undoSlide !== activeSlide()?.id || approved);
             byId('export-html-btn').disabled = !canExport || Boolean(data?.pending.length);
             byId('delivery-history').disabled = !canExport;

@@ -20,8 +20,6 @@ const {
     createPresentationRemoteSession,
     setPresentationRemoteSlide,
     closePresentationRemoteSession,
-    getPresentationRemoteState,
-    getPresentationRemoteAsset,
     setPresentationFavorite,
     createPresentationComment,
     createPresentationExport,
@@ -42,6 +40,7 @@ const {
     getPresentationAsset,
     listPresentationAssets,
     publishPresentationAsset,
+    assertPresentationEditor,
     getPresentationAssetByRef,
     resolvePresentationAssets,
     getPresentationVersion,
@@ -266,20 +265,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         if (!isAdmin(req.user)) return res.status(403).json({ error: '只有管理员可以查看 PPT 运营指标。', code: 'PRESENTATION_METRICS_ADMIN_REQUIRED' });
         res.json({ metrics: getPresentationMetricsSnapshot(), production: await require('../../services/presentations/presentation-production-trials').summary(req.user) });
     }));
-    router.get('/apps/presentations/remote/:token/state', asyncHandler(async (req, res) => {
-        const remote = await getPresentationRemoteState(req.params.token);
-        if (!remote) return res.status(404).json({ error: '远程演示链接不存在、已关闭或已过期。', code: 'PRESENTATION_REMOTE_SESSION_NOT_FOUND' });
-        res.setHeader('Cache-Control', 'no-store');
-        res.json({ remote });
-    }));
-    router.get('/apps/presentations/remote/:token/assets', asyncHandler(async (req, res) => {
-        const asset = await getPresentationRemoteAsset(req.params.token, req.query.ref);
-        if (!asset) return res.status(404).json({ error: '远程演示素材不存在、无权访问或链接已过期。' });
-        res.setHeader('Content-Type', asset.mimeType);
-        res.setHeader('Content-Disposition', contentDisposition(asset.filename));
-        res.setHeader('Cache-Control', 'private, no-store');
-        res.send(asset.buffer);
-    }));
+    require('./presentation-remote').registerPresentationRemoteRoutes(router, { asyncHandler, contentDisposition });
     router.get('/apps/presentations/templates', authMiddleware, asyncHandler(async (req, res) => {
         res.json({ assetSizeLimits, templates: await listPresentationTemplates(req.user, { includeDrafts: req.query.includeDrafts === 'true' }) });
     }));
@@ -310,6 +296,9 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     router.post('/apps/presentations/templates/import', authMiddleware, uploadLimiter, presentationFile('file'), asyncHandler(async (req, res) => {
         try {
             if (!req.file?.path) return res.status(400).json({ error: '请选择模板包文件。' });
+            if (Number(req.file.size || 0) > 20 * 1024 * 1024) {
+                return res.status(413).json({ error: '模板包超过 20 MiB 大小上限。', code: 'PRESENTATION_TEMPLATE_PACKAGE_TOO_LARGE' });
+            }
             const task = await createPresentationTemplateImportJob(req.user, await fs.readFile(req.file.path), { filename: req.file.originalname, mimeType: req.file.mimetype, scope: req.body?.scope, departmentName: req.body?.departmentName || req.body?.department_name, importMode: req.body?.importMode || req.body?.import_mode, publish: req.body?.publish !== 'false' });
             setImmediate(() => { runPresentationTemplateImportJob(req.user, task.id).catch(() => {}); });
             writeLog(req, '提交PPT模板导入任务', `任务: ${task.id}，文件: ${task.filename}`);
@@ -332,6 +321,9 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     router.post('/apps/presentations/templates/import/preview', authMiddleware, uploadLimiter, presentationFile('file'), asyncHandler(async (req, res) => {
         try {
             if (!req.file?.path) return res.status(400).json({ error: '请选择模板包文件。', code: 'PRESENTATION_TEMPLATE_FILE_REQUIRED' });
+            if (Number(req.file.size || 0) > 20 * 1024 * 1024) {
+                return res.status(413).json({ error: '模板包超过 20 MiB 大小上限。', code: 'PRESENTATION_TEMPLATE_PACKAGE_TOO_LARGE' });
+            }
             const preview = await previewPresentationTemplateFile(req.user, await fs.readFile(req.file.path), { filename: req.file.originalname, mimeType: req.file.mimetype, importMode: req.body?.importMode || req.body?.import_mode });
             writeLog(req, '预检PPT模板', `文件: ${String(req.file.originalname || '').slice(0, 120)}`);
             return res.json({ success: true, preview });
@@ -412,6 +404,9 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     router.post('/apps/presentations/assets', authMiddleware, uploadLimiter, presentationFile('file'), asyncHandler(async (req, res) => {
         try {
             if (!req.file?.path) return res.status(400).json({ error: '请选择图片素材。' });
+            if (Number(req.file.size || 0) > 25 * 1024 * 1024) {
+                return res.status(413).json({ error: '素材文件超过 25 MiB 大小上限。', code: 'PRESENTATION_ASSET_TOO_LARGE' });
+            }
             const buffer = await fs.readFile(req.file.path);
             const asset = await uploadPresentationAsset(req.user, { ...req.file, buffer }, { assetType: req.body?.assetType || req.body?.asset_type, scope: req.body?.scope, departmentName: req.body?.departmentName || req.body?.department_name });
             writeLog(req, '上传PPT素材', `素材: ${asset.id}，文件: ${asset.filename}`);
@@ -495,14 +490,12 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         } finally { abort.cleanup(); }
     }
 
-    router.post('/apps/presentations/native/documents/:id/ai/page-revision', authMiddleware, asyncHandler(async (req, res) => {
-        const { pageRevision } = require('../../services/presentations/native/page-revision');
-        const revision = await pageRevision(req.user, req.params.id, req.body);
-        return runAiRequest(req, res, { ...req.body, documentId: req.params.id }, revision.messages, {
-            source: 'presentation_native_page_revision', auditAction: 'PPT 原稿单页文字修改', maxTokens: 4000,
-            parse: result => revision.parse(result.content)
+    router.post('/apps/presentations/native/documents/:id/ai/page-revision', authMiddleware, (_req, res) => {
+        return res.status(410).json({
+            error: '旧版原生原稿 AI 修订入口已停用，请使用新版纯 Node 演示文稿工作台编辑或重新生成。',
+            code: 'PRESENTATION_NATIVE_AI_DISABLED'
         });
-    }));
+    });
 
     router.post('/apps/presentations/ai/outline', authMiddleware, asyncHandler(async (req, res) => {
         const body = await outlineBody(req.user, req.body);
@@ -563,7 +556,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         const outcome = await generateRosterPages(roster, (pages, compact, feedback) => call(build(prepared.materials, pages, compact, feedback), {
             sourceSuffix: compact ? '_missing_pages' : ''
         }), { compilePage: (page, confirmed) => generationDrafts.compileGenerationPage(page, confirmed, request,
-            { productionProfile, signal, allowTextFallback: request.allowTextFallback === true }), onAccepted });
+            { productionProfile, signal, allowTextFallback: request.allowTextFallback === true }), onAccepted, signal });
         outcome.warnings = [...materialNotice(prepared.coverage), ...outcome.warnings];
         return { outcome, coverage: prepared.coverage, title };
     }
@@ -614,6 +607,8 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         let sources = input.materials;
         if (!input.slide || typeof input.slide !== 'object') return res.status(400).json({ error: '请提供要改写的页面。', code: 'PRESENTATION_SLIDE_REQUIRED' });
         if (input.presentationId) {
+            const row = await getPresentationRow(req.user, input.presentationId, { includeContent: false });
+            assertPresentationEditor(req.user, row);
             const current = await getPresentation(req.user, input.presentationId);
             const storedSlide = current?.content?.slides?.find(slide => slide.id === input.slide.id);
             if (!storedSlide) return res.status(404).json({ error: '待改写页面不存在或无权访问。', code: 'PRESENTATION_SLIDE_NOT_FOUND' });

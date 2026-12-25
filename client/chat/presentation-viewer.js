@@ -184,7 +184,7 @@
                 }
             }, { root: strip });
             data.slides.forEach((_slide, i) => {
-                const item = button('', () => go(i));
+                const item = button('', () => { if (box.getAttribute('aria-busy') !== 'true') void go(i); });
                 item.dataset.slide = String(i);
                 item.setAttribute('aria-label', label(i));
                 item.append(document.createElement('canvas'), node('span', '', String(i + 1)));
@@ -211,7 +211,7 @@
             next.disabled = index + 1 === deck.slides.length;
             play.disabled = deck.slides.length < 2;
         };
-        const api = { box, show, go, stop, actions, notice, signal, valid, close, sync, index: () => index };
+        const api = { box, header, show, go, stop, actions, notice, signal, valid, close, sync, index: () => index };
         return track(root, api);
     }
     function cleanup() {

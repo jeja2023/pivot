@@ -34,6 +34,10 @@ test('真实 FastMCP 服务拒绝匿名请求，协议握手、规则扫描和�
         const user = { id: 1, role: 'admin' };
         const catalog = await callMcpJsonRpc(server, 'tools/list', {}, user);
         assert.ok(catalog.tools.some(tool => tool.name === 'run_ast_audit'));
+        const [diagram] = require('../server/services/tool-catalog-releases').normalizeCatalogTools(
+            catalog.tools.filter(tool => tool.name === 'render_diagram'), { serverId: 12 });
+        const { OFFLINE_ENDPOINT, isManagedDiagram } = require('../server/services/mcp-tool-risk');
+        assert.ok(isManagedDiagram({ user_id: null, server_base_url: OFFLINE_ENDPOINT, name: 'render_diagram' }, { status: 'active' }, diagram));
         const result = await callMcpJsonRpc(server, 'tools/call', { name: 'run_ast_audit', arguments: { source_code: 'import os as o\no.system(value)' } }, user);
         assert.equal(result.isError, false);
         assert.equal(result.structuredContent.pivotArtifact.data.issues_count, 1);

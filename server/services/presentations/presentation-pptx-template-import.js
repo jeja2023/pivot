@@ -13,11 +13,12 @@ const unzipper = require('unzipper');
 const { DOMParser } = require('@xmldom/xmldom');
 const { STANDARD_LAYOUTS } = require('./presentation-templates');
 
-const MAX_PPTX_TEMPLATE_BYTES = 20 * 1024 * 1024;
+const MAX_PPTX_TEMPLATE_BYTES = 64 * 1024 * 1024;
 const MAX_PPTX_TEMPLATE_ENTRIES = 800;
-const MAX_PPTX_TEMPLATE_UNCOMPRESSED_BYTES = 12 * 1024 * 1024;
-const MAX_PPTX_TEMPLATE_COMPRESSION_RATIO = 120;
+const MAX_PPTX_TEMPLATE_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
+const MAX_PPTX_TEMPLATE_COMPRESSION_RATIO = 60;
 const MAX_PPTX_TEMPLATE_XML_BYTES = 2 * 1024 * 1024;
+const MAX_PPTX_TEMPLATE_TOTAL_XML_BYTES = 16 * 1024 * 1024;
 const IMAGE_MIME_TYPES = Object.freeze({
     '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.gif': 'image/gif', '.webp': 'image/webp'
 });
@@ -95,13 +96,24 @@ function colorFromNode(node, fallback, scheme = {}) {
     const system = firstDescendant(node, 'sysClr');
     if (system) return toHexColor(attribute(system, 'lastClr'), fallback);
     const schemeColor = firstDescendant(node, 'schemeClr');
-    if (schemeColor) return scheme[String(attribute(schemeColor, 'val')).toLowerCase()] || fallback;
+    if (schemeColor) {
+        const key = String(attribute(schemeColor, 'val')).toLowerCase();
+        return Object.hasOwn(scheme, key) ? scheme[key] : fallback;
+    }
     return fallback;
 }
 
 function colorFromFill(node, fallback, scheme = {}) {
-    const solid = firstDescendant(node, 'solidFill');
-    return solid ? colorFromNode(solid, fallback, scheme) : fallback;
+    if (!node) return fallback;
+    if (firstChild(node, 'noFill')) return '';
+    const solid = firstChild(node, 'solidFill') || firstDescendant(node, 'solidFill');
+    if (solid) return colorFromNode(solid, fallback, scheme);
+    const grad = firstChild(node, 'gradFill') || firstDescendant(node, 'gradFill');
+    if (grad) {
+        const firstStop = firstDescendant(grad, 'gs');
+        return firstStop ? colorFromNode(firstStop, fallback, scheme) : fallback;
+    }
+    return fallback;
 }
 
 function extractColorScheme(themeDocument) {
@@ -113,8 +125,14 @@ function extractColorScheme(themeDocument) {
         lt1: colorFromNode(firstChild(scheme, 'lt1'), defaults.background, {}),
         dk2: colorFromNode(firstChild(scheme, 'dk2'), defaults.text, {}),
         lt2: colorFromNode(firstChild(scheme, 'lt2'), defaults.background, {}),
-        accent1: find('accent1'), accent2: find('accent2'), accent3: find('accent3'), accent4: find('accent4'), accent5: find('accent5'), accent6: find('accent6')
+        accent1: find('accent1'), accent2: find('accent2'), accent3: find('accent3'), accent4: find('accent4'), accent5: find('accent5'), accent6: find('accent6'),
+        hlink: colorFromNode(firstChild(scheme, 'hlink'), defaults.secondary, {}),
+        folhlink: colorFromNode(firstChild(scheme, 'folHlink'), defaults.secondary, {})
     };
+    palette.tx1 = palette.dk1;
+    palette.tx2 = palette.dk2;
+    palette.bg1 = palette.lt1;
+    palette.bg2 = palette.lt2;
     return {
         colors: { primary: palette.accent1, secondary: palette.accent2, accent: palette.accent3, text: palette.dk1, background: palette.lt1 },
         palette
@@ -147,9 +165,11 @@ function relsPathFor(sourcePath) {
 
 function resolveRelationshipTarget(sourcePath, target) {
     const value = String(target || '').replace(/\\/g, '/').trim();
-    if (!value || value.startsWith('/') || /^[a-z][a-z0-9+.-]*:/i.test(value)) return '';
-    const resolved = path.normalize(path.join(path.dirname(sourcePath), value)).replace(/^\.\//, '');
-    return resolved.startsWith('../') || resolved === '..' ? '' : resolved;
+    if (!value || /^[a-z][a-z0-9+.-]*:/i.test(value)) return '';
+    // 允许 OOXML 包内绝对路径（以 / 开头），严格限制在包根目录内。
+    const base = value.startsWith('/') ? value.slice(1) : path.join(path.dirname(sourcePath), value);
+    const resolved = path.normalize(base).replace(/^\.\//, '').replace(/^\/+/, '');
+    return !resolved || resolved.startsWith('../') || resolved === '..' ? '' : resolved;
 }
 
 function relationshipMap(entriesByPath, sourcePath, report) {
@@ -248,7 +268,11 @@ function shapeTypeFor(shape) {
 function opacityFor(node) {
     const alpha = firstDescendant(node, 'alpha');
     if (!alpha) return 1;
-    return Math.max(0, Math.min(1, (Number(attribute(alpha, 'val')) || 100000) / 100000));
+    const raw = attribute(alpha, 'val');
+    if (raw === '' || raw === null || raw === undefined) return 1;
+    const numeric = Number(raw);
+    if (!Number.isFinite(numeric)) return 1;
+    return Math.max(0, Math.min(1, numeric / 100000));
 }
 
 function shapeDecoration(shape, canvas, theme, scheme) {
@@ -256,7 +280,11 @@ function shapeDecoration(shape, canvas, theme, scheme) {
     const text = descendants(shape, 't').map(item => textContent(item)).join('');
     const spPr = firstChild(shape, 'spPr') || firstDescendant(shape, 'spPr');
     if (text) return { id: '', type: 'text', ...bounds, zIndex: 1, locked: true, visible: true, sourceRefs: [], content: { text: text.slice(0, 16000) }, style: textStyleFor(shape, theme, scheme), animation: { type: 'none', durationMs: 0, delayMs: 0, direction: '' } };
-    return { id: '', type: 'shape', ...bounds, zIndex: 1, locked: true, visible: true, sourceRefs: [], shapeType: shapeTypeFor(shape), style: { fill: colorFromFill(spPr, '#FFFFFF', scheme), stroke: colorFromFill(firstDescendant(spPr, 'ln'), '#FFFFFF', scheme), strokeWidth: 1, opacity: opacityFor(spPr), radius: shapeTypeFor(shape) === 'roundRect' ? 12 : 0 }, animation: { type: 'none', durationMs: 0, delayMs: 0, direction: '' } };
+    const lnNode = firstDescendant(spPr, 'ln');
+    const resolvedFill = colorFromFill(spPr, '#FFFFFF', scheme);
+    const resolvedStroke = lnNode ? colorFromFill(lnNode, '#FFFFFF', scheme) : '';
+    const hasNoStroke = !lnNode || resolvedStroke === '';
+    return { id: '', type: 'shape', ...bounds, zIndex: 1, locked: true, visible: true, sourceRefs: [], shapeType: shapeTypeFor(shape), style: { fill: resolvedFill || '#FFFFFF', stroke: hasNoStroke ? '#FFFFFF' : resolvedStroke, strokeWidth: hasNoStroke ? 0 : 1, opacity: resolvedFill === '' ? 0 : opacityFor(spPr), radius: shapeTypeFor(shape) === 'roundRect' ? 12 : 0 }, animation: { type: 'none', durationMs: 0, delayMs: 0, direction: '' } };
 }
 
 function uniqueId(prefix, existing) {
@@ -439,19 +467,20 @@ function collectWarnings(entries) {
 }
 
 async function readArchiveEntries(buffer) {
-    if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_PPTX_TEMPLATE_BYTES) throw importError('PPTX 模板包为空或超过 20MB 限制。', 'PRESENTATION_PPTX_TEMPLATE_TOO_LARGE', 413);
+    if (!Buffer.isBuffer(buffer) || !buffer.length || buffer.length > MAX_PPTX_TEMPLATE_BYTES) throw importError('PPTX 模板包为空或超过 64MB 限制。', 'PRESENTATION_PPTX_TEMPLATE_TOO_LARGE', 413);
     if (buffer.subarray(0, 2).toString() !== 'PK') throw importError('导入文件不是有效的 PPTX/OOXML 包。');
     let directory; try { directory = await unzipper.Open.buffer(buffer); } catch (_) { throw importError('PPTX 模板包无法解压。'); }
     const files = directory.files.filter(file => file.type === 'File');
     if (!files.length || files.length > MAX_PPTX_TEMPLATE_ENTRIES) throw importError('PPTX 模板包文件数量异常。');
     const uncompressedBytes = files.reduce((sum, file) => sum + Math.max(0, Number(file.uncompressedSize ?? file.vars?.uncompressedSize ?? 0) || 0), 0);
     const compressedBytes = files.reduce((sum, file) => sum + Math.max(0, Number(file.compressedSize ?? file.vars?.compressedSize ?? 0) || 0), 0);
-    if (uncompressedBytes > MAX_PPTX_TEMPLATE_UNCOMPRESSED_BYTES) throw importError('PPTX 模板解压后超过 12MB 限制。', 'PRESENTATION_PPTX_TEMPLATE_UNCOMPRESSED_TOO_LARGE', 413);
+    if (uncompressedBytes > MAX_PPTX_TEMPLATE_UNCOMPRESSED_BYTES) throw importError('PPTX 模板解压后超过 64MB 限制。', 'PRESENTATION_PPTX_TEMPLATE_UNCOMPRESSED_TOO_LARGE', 413);
     if (compressedBytes && uncompressedBytes / compressedBytes > MAX_PPTX_TEMPLATE_COMPRESSION_RATIO) throw importError('PPTX 模板压缩比异常。', 'PRESENTATION_PPTX_TEMPLATE_COMPRESSION_RATIO', 413);
     const paths = files.map(file => file.path.replace(/\\/g, '/'));
     if (paths.some(filePath => /(^|\/)\.\.(\/|$)|^[\/\\]/.test(filePath)) || new Set(paths).size !== paths.length) throw importError('PPTX 模板包包含非法或重复路径。');
     const entries = [];
     let total = 0;
+    let totalXml = 0;
     for (const [index, file] of files.entries()) {
         const entryPath = paths[index], isXml = /\.(xml|rels)$/i.test(entryPath);
         const chunks = [];
@@ -459,13 +488,17 @@ async function readArchiveEntries(buffer) {
         for await (const bytes of file.stream()) {
             size += bytes.length;
             total += bytes.length;
+            if (isXml) totalXml += bytes.length;
             if (total > MAX_PPTX_TEMPLATE_UNCOMPRESSED_BYTES) throw importError('PPTX 模板实际解压大小超过限制。', 'PRESENTATION_PPTX_TEMPLATE_UNCOMPRESSED_TOO_LARGE', 413);
+            if (totalXml > MAX_PPTX_TEMPLATE_TOTAL_XML_BYTES) throw importError('PPTX 模板 XML 总量超过 16MB 限制。', 'PRESENTATION_PPTX_TEMPLATE_XML_TOO_LARGE', 413);
             if (total > buffer.length * MAX_PPTX_TEMPLATE_COMPRESSION_RATIO) throw importError('PPTX 模板实际压缩比异常。', 'PRESENTATION_PPTX_TEMPLATE_COMPRESSION_RATIO', 413);
             if (isXml && size > MAX_PPTX_TEMPLATE_XML_BYTES) throw importError(`PPTX XML 文件超过大小限制：${entryPath}`, 'PRESENTATION_PPTX_TEMPLATE_XML_TOO_LARGE', 413);
             chunks.push(bytes);
         }
         const contents = Buffer.concat(chunks, size);
-        entries.push({ path: entryPath, buffer: contents, text: isXml ? contents.toString('utf8') : '' });
+        chunks.length = 0;
+        // 避免同时常驻 Buffer 和 UTF-8 字符串双份内存副本，降低大 PPTX 解析峰值。
+        entries.push({ path: entryPath, buffer: isXml ? null : contents, text: isXml ? contents.toString('utf8') : '' });
     }
     return entries;
 }

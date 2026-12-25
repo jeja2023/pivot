@@ -49,6 +49,64 @@
 .chat-office-paper :first-child { margin-top: 0; }
 .chat-office-paper :last-child { margin-bottom: 0; }
 .chat-office-paper .chat-office-break { margin-block: 1.5em; border: 0; border-top: 1px dashed var(--border); }
+.chat-office-pdf-pages {
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    padding: 12px 0;
+}
+.chat-office-paper.is-pdf {
+    margin: 0 auto;
+    border-radius: 4px;
+    box-shadow: var(--shadow-md);
+}
+.chat-office-pdf-page-num {
+    margin-top: 18px;
+    padding-top: 10px;
+    border-top: 1px solid var(--border);
+    text-align: center;
+    font-size: 0.76rem;
+    color: var(--text-muted);
+    font-variant-numeric: tabular-nums;
+}
+.chat-office-pdf-rendered {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 10px;
+    padding: 12px;
+}
+.chat-office-pdf-toolbar {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 4px 8px;
+    border-radius: 999px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    font-variant-numeric: tabular-nums;
+}
+.chat-office-pdf-pager {
+    min-width: 4em;
+    text-align: center;
+    font-size: 0.8rem;
+    font-weight: 600;
+    color: var(--text-main);
+}
+.chat-office-pdf-canvas-wrap {
+    display: flex;
+    justify-content: center;
+    width: 100%;
+    overflow: auto;
+}
+.chat-office-pdf-canvas-wrap canvas {
+    max-width: 100%;
+    height: auto;
+    border: 1px solid var(--border);
+    border-radius: 4px;
+    background: var(--pwa-update-action-text);
+    box-shadow: var(--shadow-md);
+}
 .chat-office-table { max-width: 100%; overflow: auto; margin-block: 12px; }
 .chat-office-table .attachment-excel-table { font-family: inherit; }
 .chat-office-stage .attachment-excel-container {

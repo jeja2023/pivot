@@ -107,6 +107,7 @@ async function listToolInvocationEventsForUser(user, options = {}, deps = {}) {
     `, [user?.id || 0, limit, offset]);
     return rows.map(row => ({ ...row, policy_reason_codes: row.policy_reason_codes || [],
         chain: row.status === 'success' ? { stage: 'execution', status: 'succeeded', reasonCode: 'TOOL_EXECUTED' }
+            : row.status?.startsWith('approval_') ? { stage: 'approval', status: row.status.slice(9), reasonCode: row.policy_reason_codes?.[0] }
             : require('./tool-chain-status').failureStage({ code: row.error_code }) }));
 }
 

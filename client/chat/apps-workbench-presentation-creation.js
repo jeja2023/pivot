@@ -41,16 +41,12 @@
         const busy = new Map();
         const production = window.Pivot.moduleApi('apps.presentations.outlineProduction')?.create(helpers.requestJson);
         const nativeMode = () => byId('presentation-delivery-mode')?.value === 'native';
-        function updateFallback() {
-            toggleHidden(byId('presentation-outline-fallback-btn'), !reviewing() || !review?.approved || nativeMode());
-        }
         function prepareStyle(current) {
             const active = () => review === current;
             return current.styleReady ||= Promise.all([production.mount(current.styleId, active),
                 production.mountModels?.(current.request.model, active)]).catch(error => { current.styleReady = null; throw error; });
         }
         byId('presentation-delivery-mode')?.addEventListener('change', () => {
-            updateFallback();
             if (review && !nativeMode()) void prepareStyle(review).catch(error => helpers.toast(error.message, 'error'));
         });
         const freeLayoutEnabled = byId('presentation-free-layout-enabled');
@@ -77,7 +73,6 @@
             toggleHidden(byId('presentation-create-structured-template-field'), guided);
             toggleHidden(byId('presentation-create-master-template-field'), !guided || !reviewing);
             toggleHidden(byId('presentation-delivery-recent'), !guided || reviewing);
-            updateFallback();
             toggleHidden(byId('presentation-outline-fill-btn'), !reviewing || !review?.missingPages);
             outlineJobs.update();
             const recentField = byId('presentation-create-recent-plan-field');
@@ -134,6 +129,7 @@
                 purpose: byId('presentation-create-purpose')?.value || '',
                 duration: byId('presentation-create-duration')?.value ? byId('presentation-create-duration').value + ' 分钟' : '',
                 language: byId('presentation-create-language')?.value || 'zh-CN',
+                communicationMode: byId('presentation-create-communication-mode')?.value || 'briefing',
                 style: byId('presentation-create-style')?.value || '',
                 templateId,
                 templateVersion: helpers.templateById(templateId)?.version,
@@ -340,7 +336,7 @@
                     layouts.forEach(item => {
                         const option = createNode('option');
                         option.value = item.id;
-                        option.textContent = item.name || item.id;
+                        option.textContent = window.Pivot?.moduleApi?.('apps.presentations.templates')?.localizeLayoutDisplayName?.(item.name, item.legacyLayoutId || item.id) || item.name || item.id;
                         layout.appendChild(option);
                     });
                     const fallback = layouts.find(item => index === 1
@@ -396,7 +392,7 @@
                 if (review.intelligent && review.request.materials?.length) card.appendChild(production.chartEditor(row.slide.chart, review.request.materials));
 
                 if (!layouts.length && row.slide?.layoutHint) {
-                    card.appendChild(createNode('small', 'presentation-outline-review-layout', `建议版式：${row.slide.layoutHint}`));
+                    card.appendChild(createNode('small', 'presentation-outline-review-layout', `建议版式：${window.Pivot?.moduleApi?.('apps.presentations.templates')?.presentationLayoutLabel?.(row.slide.layoutHint) || row.slide.layoutHint}`));
                 }
                 cardsWrap.appendChild(card);
                 cards.push(card);
@@ -506,13 +502,11 @@
         function lockReview(current) {
             committing = current;
             const regions = ['presentation-outline-review', 'presentation-outline-free-layout'].map(byId).filter(Boolean);
-            const fallback = byId('presentation-outline-fallback-btn');
             const back = byId('presentation-create-back-to-form-btn');
             const disabled = regions.flatMap(region => 'inert' in region ? []
                 : [...(region.querySelectorAll?.('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled])') || [])]);
             disabled.forEach(input => { input.disabled = true; });
             regions.forEach(region => { region.inert = true; });
-            if (fallback) fallback.disabled = true;
             if (back) back.disabled = true;
             unlockCommit = () => {
                 if (committing !== current) return;
@@ -520,7 +514,6 @@
                 unlockCommit = null;
                 disabled.forEach(input => { input.disabled = false; });
                 regions.forEach(region => { region.inert = false; });
-                if (fallback) fallback.disabled = false;
                 if (back) back.disabled = false;
             };
             return unlockCommit;
@@ -731,7 +724,6 @@
                 current.approvedKey = null;
                 current.rewriteChanges = changes;
                 current.availableMaterials = true;
-                toggleHidden(byId('presentation-outline-fallback-btn'), true);
                 if (changes.length) {
                     current.outline = outline;
                     renderReview();
@@ -779,7 +771,6 @@
                 current.choiceKey = choiceKey;
             }
             if (signal.aborted || current !== review) return;
-            updateFallback();
             if (native) {
                 const { id, revision, digest } = current.approved;
                 return helpers.delivery.produce({ ...native, planId: id, revision, digest }, signal, close);
@@ -817,25 +808,6 @@
             }
         }
 
-        async function fallback() {
-            if (committing) return;
-            if (!review?.approved || !applyReviewEdits() || review.approvedKey !== evidenceKey(review) || byId('presentation-outline-supplement')?.value.trim()) {
-                helpers.toast('大纲有新修改，请先完成确认。', 'warning');
-                return;
-            }
-            const current = review, controller = helpers.beginAiRequest();
-            const restoreButton = setBusy(byId('presentation-outline-fallback-btn'), '正在准备初稿…');
-            try {
-                const result = await production.editableDraft(current.approved, controller.signal);
-                if (controller.signal.aborted || review !== current) return;
-                await helpers.generation.openDraft(result.draftId);
-                helpers.toast(result.warnings[0] || '演示初稿已生成并保存。', result.warnings.length ? 'warning' : 'success');
-            } finally {
-                helpers.endAiRequest(controller);
-                restoreButton();
-            }
-        }
-
         async function reopenConfirmed(planId, edits) {
             const controller = helpers.beginAiRequest();
             try {
@@ -866,7 +838,6 @@
                 if (!edits && output(current.evidence) === output(plan)) {
                     current.approved = plan;
                     current.approvedKey = current.evidenceKey;
-                    updateFallback();
                 } else helpers.toast('已按当前规则重新核对，请确认大纲后开始制作。', 'info');
             } finally { helpers.endAiRequest(controller); }
         }
@@ -878,7 +849,7 @@
             byId('presentation-create-topic')?.focus();
         }
 
-        function open({ templateId = helpers.defaultTemplateId(), note = '', guided = false } = {}) {
+        function open({ templateId = helpers.defaultTemplateId(), note = '', guided = true } = {}) {
             dialog.reset();
             outlineJobs.reset();
             unlockCommit?.();
@@ -941,7 +912,6 @@
                     byId('presentation-outline-title')?.focus();
                 },
                 'presentation-outline-confirm-btn': confirmOutline,
-                'presentation-outline-fallback-btn': fallback,
                 'presentation-outline-fill-btn': fillMissingOutline
             };
             if (!button || !Object.prototype.hasOwnProperty.call(actions, button.id)) return false;

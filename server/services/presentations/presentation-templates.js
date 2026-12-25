@@ -195,7 +195,7 @@ function applyForestGreenLayoutStyles(layouts, colors) {
 
                     pill('cover_kicker_badge', { x: 420, y: 88, width: 172, height: 30 }, '#EBF5EF', '#C5DFCC', 15, 2),
                     leafShape('cover_kicker_dot', { x: 434, y: 98, width: 10, height: 10 }, accent, 1, 0, 3),
-                    tagText('cover_kicker_text', { x: 450, y: 90, width: 132, height: 26 }, '专题简报 · BRIEFING', '#1B4A33', 12, 'left', 3),
+                    tagText('cover_kicker_text', { x: 450, y: 90, width: 132, height: 26 }, '专题简报', '#1B4A33', 12, 'left', 3),
 
                     pill('cover_nav_panel', { x: 420, y: 318, width: 780, height: 58 }, '#F6FAF7', cardBorder, 14, 1),
                     ...nav,
@@ -223,7 +223,7 @@ function applyForestGreenLayoutStyles(layouts, colors) {
                     leafShape('section_leaf_sun', { x: 1060, y: 440, width: 180, height: 120 }, accent, 0.25, 24, 1),
                     pill('section_badge', { x: 120, y: 180, width: 180, height: 32 }, '#FFFFFF', '#FFFFFF', 16, 2, 0.16),
                     leafShape('section_badge_dot', { x: 134, y: 191, width: 10, height: 10 }, accent, 1, 0, 3),
-                    tagText('section_kicker', { x: 150, y: 182, width: 140, height: 28 }, 'CHAPTER 专题章节', '#D5EFE0', 12, 'left', 3)
+                    tagText('section_kicker', { x: 150, y: 182, width: 140, height: 28 }, '专题章节', '#D5EFE0', 12, 'left', 3)
                 ],
                 placeholders: [
                     { ...byId(layout, 'slot_section'), x: 120, y: 236, width: 950, height: 40, style: { ...byId(layout, 'slot_section').style, fontSize: 17, color: '#9CD7B7', fontWeight: 600 } },

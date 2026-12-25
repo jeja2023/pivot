@@ -17,7 +17,7 @@ function localTestEnvironment(env = process.env) {
     const sanitized = { ...env };
     delete sanitized.ELECTRON_RUN_AS_NODE;
     return { ...sanitized, DATA_ANALYSIS_MODEL_RUNTIME: env.PIVOT_TEST_ANALYSIS_RUNTIME || 'development_process',
-        PIVOT_PPT_MASTER_SERVICE_URL: '', PIVOT_PPT_MASTER_SERVICE_TOKEN: '', PIVOT_ALERT_WEBHOOK_URL: '' };
+        PIVOT_ALERT_WEBHOOK_URL: '' };
 }
 
 function isolatedStorageEnvironment(root, schema) {

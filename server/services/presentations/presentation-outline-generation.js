@@ -1,6 +1,6 @@
 'use strict';
 
-const { outlinePageCount, buildOutlineMessages, filterOutlineSourceRefs, parsePresentationProposal } = require('./presentation-ai');
+const { outlinePageCount, buildOutlineMessages, applyBlueprintRhythmToOutline, filterOutlineSourceRefs, parsePresentationProposal } = require('./presentation-ai');
 const { prepareGenerationMaterials, materialNotice, confirmedRoster, requireCompleteModelReply } = require('./presentation-generation-coverage');
 
 function outlineOutputTokens(body) {
@@ -42,6 +42,7 @@ async function generateOutline(body, model, call, checkpoint = {}) {
         outline = parseModelOutline();
     }
     confirmedRoster(outline);
+    applyBlueprintRhythmToOutline(outline, body);
     outline.warnings = [...materialNotice(prepared.coverage), ...(Array.isArray(outline.warnings) ? outline.warnings : [])];
     return { outline, materialCoverage: prepared.coverage };
 }

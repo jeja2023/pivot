@@ -120,6 +120,7 @@ function pruneChatToolCandidates(tools = [], taskState = {}, max = MAX_CHAT_TOOL
 
 async function assembleChatContext({
     req,
+    chatApproval = null,
     state,
     modelCfg,
     retrieveContext,
@@ -564,6 +565,7 @@ async function assembleChatContext({
         if (singleRead && taskState.toolIntent.automaticReadScope) taskState.toolIntent.automaticReadScope.singleRead = true;
         if (taskState.toolIntent.automaticReadScope) taskState.toolIntent.automaticReadScope.toolNames = mcpTools.map(tool => tool.fullName || tool.name);
         mcpContext = await maybeBuildMcpChatContext({
+            chatApproval,
             modelCfg,
             history,
             userPrompt: requestPrompt || taskState.currentQuestion || retrievalQuery,
@@ -577,6 +579,7 @@ async function assembleChatContext({
             signal
         });
         if (mcpContext?.answer) {
+            if (mcpContext.approvalStopped && !shouldRetrieveRag) return { toolAnswer: mcpContext.answer, routePlan, historyKnowledgeEvidence };
             if (shouldRetrieveRag && !mcpContext.completed) toolNotice = mcpContext.answer;
             // 单项结果可直接交付，组合问题仍由回答模型处理其余要求和引用。
             if (!shouldRetrieveRag && !/同时|另外|顺便|并且|然后|并(?:说明|解释|分析|回答|总结|给出)/u.test(currentRequestText(requestPrompt))) {

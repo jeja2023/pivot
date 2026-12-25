@@ -16,6 +16,7 @@
 
 | 组件 | 用途 | 许可 |
 | --- | --- | --- |
+| Tabler Icons 3.59.0（`server/assets/presentation-icons/icons.json`） | 新一代专业 PPT 矢量图标库 | MIT |
 | sharp | 图片处理 Node.js 绑定 | Apache-2.0 |
 | Ponytail 5.3.3 指引适配 | 中文代码审查、仓库审计与复用原则参考 | MIT |
 | libvips（由 sharp 预编译二进制携带） | 图片编解码与变换 | LGPL-3.0-or-later |

@@ -2,6 +2,7 @@ const MAX_DISPLAY_TITLE_LENGTH = 80;
 const MAX_DISPLAY_DESCRIPTION_LENGTH = 360;
 
 const MCP_TOOL_PRESENTATIONS = Object.freeze({
+    'render_diagram': { title: '绘图', description: '将图形源码渲染为图像，可用于流程图和思维导图。' },
     'db.list_tables': { title: '列出数据表', description: '列出当前数据库中可查询的数据表和视图。' },
     'db.count_tables': { title: '统计数据表数量', description: '统计当前数据库中可查询的数据表和视图数量。' },
     'db.describe_table': { title: '查看表结构', description: '查看表字段、类型和可空性。' },

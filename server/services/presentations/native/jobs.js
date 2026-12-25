@@ -5,8 +5,17 @@ const taskStore = require('../../tool-tasks');
 const repository = require('../../../repositories/presentation-native');
 const contract = require('./contract');
 const storage = require('./storage');
-const runtime = require('../master/runtime');
-const deployment = require('../master/deployment');
+const { pptError } = require('../presentation-errors');
+const runtime = {
+    error: pptError,
+    availability: async () => ({ enabled: false, mode: 'pure_node', message: '旧版原生原稿容器任务已停用，保留历史只读下载与归档删除。' }),
+    requireReady: () => { throw pptError('旧版原生原稿容器任务已停用，请使用新版纯 Node 演示文稿工作台。', 'PRESENTATION_NATIVE_DISABLED', 410); },
+    execute: async () => { throw pptError('旧版原生原稿容器任务已停用。', 'PRESENTATION_NATIVE_DISABLED', 410); },
+    inputFile: async () => { throw pptError('旧版原生原稿容器任务已停用。', 'PRESENTATION_NATIVE_DISABLED', 410); },
+    readOutput: async () => { throw pptError('旧版原生原稿容器任务已停用。', 'PRESENTATION_NATIVE_DISABLED', 410); },
+    cleanupWorkspace: async () => {}
+};
+const deployment = { accepting: () => false };
 const active = new Set();
 
 async function get(user, id) {

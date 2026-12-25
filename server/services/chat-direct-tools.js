@@ -6,7 +6,8 @@ const { toolAllowedByRequestScope } = require('./chat-request-scope');
 const { hasRagScopeFilter } = require('./chat-helpers');
 const { directToolRequest } = require('./chat-direct-tool-input');
 
-const OFFLINE_ENDPOINT = 'http://offline-tools:8501/mcp';
+const { OFFLINE_ENDPOINT } = require('./mcp-tool-risk');
+const { approvalMessage } = require('./chat-tool-approval');
 
 function matchesTool(fullName, name) {
     const match = /^mcp\.([1-9]\d*)\.(.+)$/u.exec(fullName || '');
@@ -41,7 +42,7 @@ async function findDirectTools({ state, user, overrides, request }, deps) {
     return managed.filter(Boolean);
 }
 
-async function resolveDirectToolTurn({ state, user, userMessageId, mcpAuthorized, signal, writeSse, log }, deps = {}) {
+async function resolveDirectToolTurn({ state, user, userMessageId, mcpAuthorized, signal, writeSse, log, chatApproval }, deps = {}) {
     const overrides = normalizeRouteOverrides(state.routeOverrides);
     const explicit = overrides.tools.length > 0;
     if (state.chatMode !== 'normal' || state.ephemeralVoice || state.continuationKind === 'task_fallback_direct'
@@ -79,7 +80,7 @@ async function resolveDirectToolTurn({ state, user, userMessageId, mcpAuthorized
         const emit = (status, message) => writeSse(JSON.stringify({ type: 'mcp', status, ...trace, message }));
         emit('rendering', `正在使用工具库处理${request.label}。`);
         const { result } = await executeChatMcpTool(tool, input, user, {
-            signal, stepId, maxAttempts: 1,
+            signal, stepId, maxAttempts: 1, chatApproval,
             ...(request.serverType ? { expectedServerType: request.serverType } : {
                 managedEndpoint: OFFLINE_ENDPOINT, networkPolicy: { enabled: true, mcp_endpoints: { [tool.fullName]: OFFLINE_ENDPOINT } }
             })
@@ -92,10 +93,9 @@ async function resolveDirectToolTurn({ state, user, userMessageId, mcpAuthorized
     } catch (error) {
         if (signal?.aborted) throw error;
         log?.warn({ code: error.code, tool: trace.toolFullName }, '对话工具调用未完成');
-        const needsApproval = error.code === 'AGENT_APPROVAL_REQUIRED';
-        const answer = needsApproval ? '当前工具需要审批。请在「自动化 → 工作流」中选用该工具并按提示审批。'
-            : `${request.label}未完成。请核对输入或在工具库中运行对应工具的单步测试。`;
-        writeSse(JSON.stringify({ type: 'mcp', status: 'error', ...trace, message: needsApproval ? '当前工具需要审批。' : `${request.label}未完成。` }));
+        const approval = approvalMessage(error);
+        const answer = approval || `${request.label}未完成。请核对输入或在工具库中运行对应工具的单步测试。`;
+        if (!approval) writeSse(JSON.stringify({ type: 'mcp', status: 'error', ...trace, message: `${request.label}未完成。` }));
         return { answer };
     }
 }
