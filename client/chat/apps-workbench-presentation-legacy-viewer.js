@@ -45,7 +45,7 @@
     }
 
     const fetchApi = (url, options) => {
-        const apiFetch = window.Pivot?.legacy?.apiFetch || (typeof window.apiFetch === 'function' ? window.apiFetch : fetch);
+        const apiFetch = window.Pivot?.legacy?.apiFetch || fetch;
         return apiFetch(url, options);
     };
 
