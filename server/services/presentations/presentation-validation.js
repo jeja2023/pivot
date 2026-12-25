@@ -276,9 +276,7 @@ function runPresentationValidation(input, options = {}) {
 }
 
 module.exports = {
-    NON_DISMISSABLE_ISSUE_CODES,
     makeIssueKey,
-    isIssueDismissable,
     issueTargetDigest,
     applyIssueAcknowledgements,
     runPresentationValidation

@@ -29,4 +29,4 @@ const registry = require('./presentation-template-readability').registry(
     { resolveTemplateId: resolveBuiltInTemplateId, legacyIds: Object.keys(LEGACY_TEMPLATE_ID_MAP) }
 );
 
-module.exports = { STANDARD_LAYOUTS, DEFAULT_TEMPLATE_ID, LEGACY_TEMPLATE_ID_MAP, resolveBuiltInTemplateId, ...registry };
+module.exports = { STANDARD_LAYOUTS, DEFAULT_TEMPLATE_ID, ...registry };
