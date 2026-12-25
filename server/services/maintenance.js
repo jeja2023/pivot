@@ -640,8 +640,6 @@ function startMaintenanceTasks() {
     }, error => logger.warn({ code: error.code }, '工作项投影对账失败'), { immediate: true });
     tasks.every(60 * 60 * 1000, () => require('../repositories/presentation-outline-jobs').cleanup(),
         error => logger.warn({ code: error.code }, '过期 PPT 大纲任务清理失败'), { immediate: true });
-    tasks.every(60 * 1000, () => require('../repositories/modeling-3d-renders').maintain(),
-        error => logger.warn({ code: error.code }, '三维渲染租约与过期结果清理失败'), { immediate: true });
     tasks.every(5 * 60 * 1000, () => require('./data-analysis/bi/integrity').reconcileAnalysisObjects(),
         err => logger.warn({ err: err.message }, '数据建模完整性巡检失败'), { immediate: true });
     tasks.every(1000, () => require('./data-analysis/bi/runner').dispatchModelJobs(), undefined, { immediate: true });

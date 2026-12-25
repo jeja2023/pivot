@@ -118,10 +118,7 @@ async function tryRunAgentStreaming({ run, user, modelCfg, toolList, plannerTool
         const recordToolCallCapability = deps.recordNativeToolCallCapability || recordNativeToolCallCapability;
         const taskBudget = deps.taskBudget || null;
         const tools = buildAgentToolSchemas(plannerToolList);
-        const workspaceGuidance = require('./local-workspace-connector-tools').workspacePlanningGuidance(toolList);
-        const project = require('./agent-runtime/metadata').getRunMetadata(run);
-        const systemPrompt = project.workspaceTurn ? require('./workspace-turn-policy').guidance(project) +
-            '\n需要时使用 tool_calls 直接调用工具，其他情况直接答复。' : `你是 Pivot Agent。目标：${run.goal || ''}
+        const systemPrompt = `你是 Pivot Agent。目标：${run.goal || ''}
 
 需要时使用 tool_calls 调用工具；否则提供最终答案。返回结构化的工具输入 JSON。
 
@@ -132,7 +129,7 @@ async function tryRunAgentStreaming({ run, user, modelCfg, toolList, plannerTool
 本轮若已提供知识库检索结果，先判断现有证据是否足够；足够时直接回答，仅在缺少依据时补充检索。资料未覆盖的部分明确说明缺少依据，不得反复规划或重复检索同一问题来填补缺口。
 
 【重要语言规则】你的思考、推理和所有输出必须使用中文。禁止使用英文提纲或英文推理过程。
-${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有用户明确点击保存并收到交付结果后，才能说明文件已保存。生成代码时请输出代码，并提示用户使用代码块中的“保存到本机”。'}`;
+不得声称已经把文件写入用户电脑；只有用户明确点击保存并收到交付结果后，才能说明文件已保存。生成代码时请输出代码，并提示用户使用代码块中的“保存到本机”。`;
 
         const history = Array.isArray(chatContext.chatHistory)
             ? chatContext.chatHistory
@@ -169,13 +166,12 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
                 ...(currentMediaParts.length ? currentMediaParts : currentMessageParts)
             ]
             : run.goal || '';
-        const workspaceOutputs = new Map(), workspaceInstructions = new Map();
         const conversation = [
             { role: 'system', content: effectiveSystemPrompt },
             ...history,
             ...contextMessages,
             // 流式续跑也必须看到检查点中的既有结果和控制要求，避免恢复后重新从头检索。
-            ...observationMessages(observations, project.workspaceTurn),
+            ...observationMessages(observations),
             { role: 'user', content: currentContent }
         ];
         // step_index also belongs to tool/control records; use the explicit
@@ -190,8 +186,6 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
         let planningKnowledgeRevision = 0;
         for (let step = lastStep + 1; step <= sliceEndStep; step += 1) {
             const currentMetadata = require('./agent-validators').parseJsonObject(run.metadata) || {};
-            if (currentMetadata.workspaceTarget) await require('./workspace-project-bindings').requireTarget(user, currentMetadata.workspaceTarget);
-            if (currentMetadata.workspaceTurn) await deps.updateRun(runId, { status: 'planning', updated_at: getBeijingTimestamp() });
             await require('./agent-runtime/execution-budget').beginPlanningRound(taskBudget);
             roundsUsed = step;
             assertRunWithinBudget();
@@ -232,14 +226,6 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
                         const latest = require('./agent-runtime/metadata').getRunMetadata(run);
                         chatContext.executionGuidance = require('./agent-verification-policy').executionGuidance(latest);
                         effectiveSystemPrompt = systemWithGuidance(chatContext.executionGuidance);
-                    }
-                    if (currentMetadata.workspaceTurn) {
-                        const metadata = require('./agent-runtime/metadata').getRunMetadata(run);
-                        const policy = require('./workspace-turn-policy');
-                        effectiveSystemPrompt = policy.guidance(metadata) + '\n需要时使用 tool_calls 直接调用工具，其他情况直接答复。';
-                        for (let index = tools.length - 1; index >= 0; index--) {
-                            if (!policy.permitted(metadata, tools[index].name, {}, true)) tools.splice(index, 1);
-                        }
                     }
                     deps.publishUserEvent(user.id, 'agent.streaming', {
                         runId,
@@ -356,12 +342,6 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
             let result;
             const streamingUsageRef = {};
             let usageResult = null;
-            if (currentMetadata.workspaceTurn && conversation.length > 36) {
-                conversation.splice(1, conversation.length - 1, ...observationMessages(observations, currentMetadata.workspaceTurn),
-                    { role: 'user', content: currentContent }, ...[budgetHint].filter(Boolean));
-                workspaceOutputs.clear();
-                workspaceInstructions.clear();
-            }
             let conversationForModel = fitMessagesToContextBudget(conversation, modelCfg);
             if (conversationForModel.metadata?.unbounded) {
                 const fallbackContextWindow = Math.max(Number.parseInt(process.env.AGENT_CONTEXT_WINDOW_TOKENS || process.env.AGENT_STREAM_CONTEXT_WINDOW_TOKENS || '32768', 10) || 32768, 8192);
@@ -545,7 +525,7 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
             roundsUsed = step;
             await deps.insertStep(runId, step, {
                 type: 'plan',
-                title: result?.hasToolCalls ? `流式工具计划：${result.toolCalls.map(c => c.name).filter(Boolean).join(', ') || '工具'}` : (currentMetadata.workspaceTurn || currentMetadata.verificationPolicy) && !result?.content?.trim() ? '未收到有效答复，切换兼容规划' : '流式最终答案',
+                title: result?.hasToolCalls ? `流式工具计划：${result.toolCalls.map(c => c.name).filter(Boolean).join(', ') || '工具'}` : currentMetadata.verificationPolicy && !result?.content?.trim() ? '未收到有效答复，切换兼容规划' : '流式最终答案',
                 input: { goal: run.goal },
                 output: {
                     content: currentMetadata.verificationPolicy || require('./knowledge-output-guard').holdKnowledgeOutput(run, observations) ? '' : sanitizeUserVisibleText(result?.content || ''),
@@ -558,7 +538,6 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
 
             await require('./agent-knowledge-boundary').assertAgentKnowledgeCurrent({ run, user, observations }, deps);
             if (require('./chat-knowledge-revision').knowledgeScopeRevision(run) !== plannedKnowledgeRevision) continue;
-            if (currentMetadata.workspaceTurn && !usageResult?.budgetExceeded && await require('./workspace-turn-policy').pendingInput(run, user)) continue;
             if (usageResult?.budgetExceeded && currentMetadata.verificationPolicy) {
                 finalizingAnswer = true;
                 await finishLimitedDelivery({ run, user, observations,
@@ -572,10 +551,9 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
             }
             if (!result?.hasToolCalls) {
                 // 原生端点偶尔只返回结束帧。不能用缺少源码的通用总结替代尚未完成的项目调查。
-                if ((currentMetadata.workspaceTurn || currentMetadata.verificationPolicy) && !sanitizeUserVisibleText(result?.content || '').trim()) {
+                if (currentMetadata.verificationPolicy && !sanitizeUserVisibleText(result?.content || '').trim()) {
                     // 审批后会重建执行器。本轮继续兼容规划，下一轮再按端点能力选择协议。
-                    await deps.setRunMetadata?.(runId, currentMetadata.workspaceTurn
-                        ? { workspaceProtocolFallback: 'empty_native' } : { agentProtocolFallback: 'empty_native' });
+                    await deps.setRunMetadata?.(runId, { agentProtocolFallback: 'empty_native' });
                     return { completed: false, roundsUsed, stepLimitReached: roundsUsed >= sliceEndStep };
                 }
                 finalizingAnswer = true;
@@ -625,10 +603,6 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
 
             // First validate/approve every call in model order. Only then can adjacent
             // read-only calls run together without letting a side effect race ahead.
-            if (currentMetadata.workspaceTurn && result.toolCalls.length !== 1) {
-                // 同一回合的多个调用无法依据前一项的回执调整，转到兼容规划并保留已执行观察。
-                return { completed: false, roundsUsed, stepLimitReached: roundsUsed >= sliceEndStep };
-            }
             const preparedCalls = [];
             for (const call of result.toolCalls) {
                 assertRunWithinBudget();
@@ -666,7 +640,6 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
                 preparedCalls.push({ ...progressive, call, tool: progressive.approvalTool, input: args, approvalKey });
             }
 
-            if (currentMetadata.workspaceTurn) await deps.updateRun(runId, { status: 'executing', updated_at: getBeijingTimestamp() });
             const executedCalls = await executeToolCallsInOrder(preparedCalls, async prepared => {
                 if (prepared.unavailable) {
                     if (taskBudget) taskBudget.consumeTool({ name: prepared.call?.name || '' });
@@ -768,9 +741,7 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
                         durationMs: executed.durationMs, contextHash: stepContext?.contextHash || ''
                         ,stepContext, entrypoint: 'agent'
                     });
-                    const modelOutput = currentMetadata.workspaceTurn
-                        ? require('./agent-verification-context').workspaceEvidence(compactOutput, Math.max(0, observations.length - 1), workspaceOutputs, workspaceInstructions) : compactOutput;
-                    conversation.push(buildToolResultMessage(call.id, modelOutput));
+                    conversation.push(buildToolResultMessage(call.id, compactOutput));
                     conversation.push(...require('./agent-tool-vision').toolVisionMessages(compactOutput));
                     await deps.finishAgentTraceSpan?.(executed.toolSpanId, {
                         output: compactOutput, durationMs: executed.durationMs, contextHash: stepContext?.contextHash || ''
@@ -809,9 +780,6 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
                 });
                 if (currentMetadata.verificationPolicy) taskBudget?.recordOperationFailure?.(call.name, args, toolErr);
                 if (taskBudget && !inputFeedback) taskBudget.recordError();
-                if (currentMetadata.workspaceTarget && require('./workspace-project-bindings').workspaceInterrupted(toolErr)) {
-                    throw toolErr;
-                }
                 if (toolErr.code === 'TOOL_DISCOVERY_NO_PROGRESS') {
                     throw toolErr;
                 }
@@ -831,7 +799,6 @@ ${workspaceGuidance || '不得声称已经把文件写入用户电脑；只有�
         if (['CHAT_SOURCE_REVOKED','CHAT_VISION_UNSUPPORTED','WORKSPACE_CONTEXT_LIMIT','WORKSPACE_ATTACHMENT_TYPE','WORKSPACE_IMAGE_LIMIT'].includes(streamErr.code)) throw streamErr;
         if (finalizingAnswer || streamErr.code === 'MODEL_ADMIN_STOPPED') throw streamErr;
         if (streamErr.code === 'INSUFFICIENT_QUOTA' || require('./agent-execution-control').isExecutionControlError(streamErr)) throw streamErr;
-        if (require('./workspace-project-bindings').workspaceInterrupted(streamErr)) throw streamErr;
         if (['SKILL_RESOURCE_UNAVAILABLE', 'AGENT_GOAL_CONTEXT_LIMIT', 'CONTEXT_LENGTH_EXCEEDED', 'KNOWLEDGE_SOURCE_UNAVAILABLE', 'KNOWLEDGE_SCOPE_DENIED', 'AGENT_APPROVAL_REQUIRED', 'AGENT_RUN_CANCELLED', 'AGENT_RUN_PAUSED', 'AGENT_RUN_LEASE_LOST', 'AGENT_TIMEOUT', 'AGENT_BUDGET_EXCEEDED', 'AGENT_FINALIZATION_REQUIRED', 'AGENT_NO_PROGRESS', 'TOOL_DISCOVERY_NO_PROGRESS', 'AGENT_BUDGET_PERSIST_FAILED', 'AGENT_MODEL_FIRST_RESPONSE_TIMEOUT', 'AGENT_MODEL_STREAM_IDLE'].includes(streamErr.code)) throw streamErr;
         const fallback = classifyNativeToolCallError(streamErr);
         try {

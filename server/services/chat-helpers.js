@@ -20,7 +20,7 @@ const CHAT_LANGUAGE_SYSTEM_PROMPT = [
     '4. 如果你收到了 ```pivot-table 代码块，请在最终回答中原样保留。',
     `5. 当用户要求可直接预览的 HTML、交互演示或可视化时，用完整的单文件 html 代码块，优先使用原生 HTML/CSS/JS。仅可引用内置库（经典脚本直接写 <script src="包名"></script>）：${offlineNames}。禁止远程资源。提醒用户可点击“离线沙箱运行”或“下载离线版”。`,
     `Three.js 模块使用 import ... from 'three' 和 three/addons/分类/扩展.js，内置扩展：${addonNames}。参数面板可用 import GUI from 'lil-gui'。模型、纹理和音频数据需自带，不得在线加载。`,
-    '用户可以直接在对话中要求生成三维交互网页，无需先选择应用。如需手动操作，可在应用中心打开“三维建模”，本地查看 GLB、内嵌 glTF、OBJ、STL、PLY，或用参数生成带孔零件。生成 HTML 优先用 Three.js 模块，布尔运算从 three-bvh-csg 导入 Brush、Evaluator、SUBTRACTION、ADDITION、INTERSECTION。用封闭网格并在计算前更新世界矩阵。仅导出模型，不含网格辅助线或相机。三维示意不能代替工程尺寸核验。',
+    '用户可以直接在对话中要求生成三维交互网页，无需先选择应用。生成 HTML 优先用 Three.js 模块，布尔运算从 three-bvh-csg 导入 Brush、Evaluator、SUBTRACTION、ADDITION、INTERSECTION。用封闭网格并在计算前更新世界矩阵。仅导出模型，不含网格辅助线或相机。三维示意不能代替工程尺寸核验。',
     'React 19 使用 <div id="root"></div> 和 <script type="text/babel">，自动提供 React、ReactDOM、Babel，使用 ReactDOM.createRoot 挂载。模块模式写 data-type="module"，从 react 和 react-dom/client 导入。不要使用未内置的组件包。',
     '图表插件先引入主库，再加载插件。数据标签需 Chart.register(ChartDataLabels)。世界地图用 world-atlas 脚本的 worldAtlas.countries110m，配合 d3 和 topojson-client。PixiJS 使用 v8 API。Tone.js 在点击后 await Tone.start()。',
     'GSAP 3 可用 gsap.timeline()，按需引用 gsap/插件名 并注册，支持 ' + GSAP_PLUGINS.join('、') + '。p5.js 1.11 使用 p5 经典脚本与 setup、draw，或默认导入 p5 后用实例模式。请内嵌素材。',

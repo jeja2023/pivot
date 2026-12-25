@@ -330,7 +330,7 @@
             row.className = 'chat-send-queue-item';
             const span = document.createElement('span');
             span.className = 'chat-send-queue-item-text';
-            const preview = [entry.snapshot.blenderMode && 'Blender', entry.snapshot.content,
+            const preview = [entry.snapshot.content,
                 ...entry.snapshot.attachments.map(item => item.name)].filter(Boolean).join(' · ');
             span.textContent = entry.consent ? '等待工具授权 · ' + preview : preview;
             span.title = preview;
@@ -492,8 +492,7 @@
                 ? BUSY_PLACEHOLDER
                 : activeTask
                     ? (/approval|waiting|needs_input|awaiting/.test(activeTask.status) ? '任务等待确认，请先处理上方提示…' : '任务执行中，可随时查看上方执行记录或停止任务…')
-                    : window.Pivot.moduleApi('chat.autoRoute')?.blenderActive?.()
-                        ? '描述模型、尺寸和颜色，或直接说“导出 GLB”…' : input.dataset.defaultPlaceholder;
+                    : input.dataset.defaultPlaceholder;
             if (input.getAttribute('placeholder') !== nextPlaceholder) {
                 input.setAttribute('placeholder', nextPlaceholder);
             }

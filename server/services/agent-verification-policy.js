@@ -5,8 +5,6 @@ const { canonicalJson } = require('./canonical-json');
 
 const TRANSIENT = new Set(['verifier_timeout', 'verifier_invalid_response', 'verifier_unavailable']);
 const messages = {
-    workspace_materials: '项目附件已失效或超出模型限制，请重新选择本轮全部附件后继续。',
-    workspace_review_unavailable: '独立审查未完成，变更和测试已保留。请重试审查。',
     verifier_timeout: '核验超时，已有结果已保留。',
     verifier_invalid_response: '核验服务未返回有效结论，已有结果已保留。',
     verifier_unavailable: '核验服务暂不可用，已有结果已保留。',
@@ -43,10 +41,10 @@ function operationLevel(tool = {}, input = {}, fallback = 'L2') {
     return fallback;
 }
 
-const SCENES = new Set(['agent','chat','workspace_read_only','workspace','application','automation']);
+const SCENES = new Set(['agent','chat','application','automation']);
+const RETIRED_SCENES = new Set(['workspace_read_only','workspace']);
 
 function executionScene(metadata, scheduleId) {
-    if (metadata.workspaceTarget) return metadata.workspaceReadOnly ? 'workspace_read_only' : 'workspace';
     if (scheduleId || metadata.goalKind || metadata.goalId || metadata.source === 'goal' || metadata.source === 'schedule') return 'automation';
     if (metadata.chatBridge?.application) return 'application';
     return metadata.chatBridge ? 'chat' : 'agent';
@@ -54,14 +52,10 @@ function executionScene(metadata, scheduleId) {
 
 function verificationPolicy(metadata, scene = metadata.verificationPolicy?.scene || executionScene(metadata), active = metadata.verificationPolicy?.routing === 'active') {
     const { acceptance = {}, revision, deliverables = [], constraints = [] } = metadata.taskContract;
-    if (metadata.workspaceTurn?.version === 1) {
-        delete acceptance.requireSemanticVerification;
-        return { version: 1, revision, semantic: false, scene, recommendedLevel: 'L2' };
-    }
     const app = metadata.chatBridge?.application;
     const apps = require('./chat-application-intent').APPLICATIONS;
     const domain = scene === 'application' && Object.hasOwn(apps, app) && apps[app];
-    if (active && !domain?.fileJob && !metadata.workspaceTarget) {
+    if (active && !domain?.fileJob) {
         const formats = new Set(acceptance.requiredFormats || []);
         const requested = domain?.format ? [domain.format]
             : require('./task-display-title').requestedDeliveryFormats(metadata.taskContract.goal, { fileAliases: true });
@@ -71,7 +65,7 @@ function verificationPolicy(metadata, scene = metadata.verificationPolicy?.scene
         if (formats.size) acceptance.requiredFormats = [...formats];
     }
     const files = Boolean(acceptance.artifactRequired || acceptance.requiredArtifacts?.length || acceptance.requiredFormats?.length);
-    const semantic = Boolean((active && (scene === 'application' || scene === 'chat' || scene === 'workspace_read_only')) || acceptance.requireSemanticVerification || acceptance.requireCompleteSource ||
+    const semantic = Boolean((active && (scene === 'application' || scene === 'chat')) || acceptance.requireSemanticVerification || acceptance.requireCompleteSource ||
         metadata.skillInstructions || files || deliverables.length || constraints.length ||
         !(acceptance.requireJson || Object.keys(acceptance.outputSchema || {}).length || acceptance.requiredPhrases?.length ||
             acceptance.forbiddenPhrases?.length || acceptance.minLength || acceptance.requireEvidence));
@@ -89,7 +83,7 @@ function executionGuidance(metadata) {
     const instruction = policy.path === 'delivery'
         ? '逐项核对交付清单与真实文件版本，缺项只补缺项。' + (formats.length ? '所需文件格式为 ' + formats.join('、') + '。' : '')
         : '按当前委托范围逐步取得证据，仅调用解决本次任务需要的工具。';
-    return instruction + (metadata.workspaceReadOnly ? '仅可读取已授权项目。' : '') +
+    return instruction +
         '需要专业应用时必须核对该应用的执行回执。等待审批、暂存或排队的外部操作不得当作已发送或已提交。';
 }
 
@@ -99,17 +93,14 @@ function selected(userId, selection) {
 }
 
 function includesScene(scene, scenes) {
-    const scope = String(scenes ?? 'agent,chat,workspace_read_only').split(',').map(value => value.trim());
-    return scope.every(item => SCENES.has(item)) && scope.includes(scene);
+    const scope = String(scenes ?? 'agent,chat').split(',').map(value => value.trim());
+    if (!scope.every(item => SCENES.has(item) || RETIRED_SCENES.has(item))) return false;
+    return SCENES.has(scene) && scope.includes(scene);
 }
 
 function admitVerificationPolicy(metadata, mode, user, selection = process.env.AGENT_VERIFICATION_RECOVERY_USERS,
     { scheduleId, scenes = process.env.AGENT_VERIFICATION_RECOVERY_SCENES, routing = process.env.AGENT_EXECUTION_ROUTING_MODE } = {}) {
     if (mode === 'dag') return;
-    if (metadata.workspaceTurn?.version === 1) {
-        metadata.verificationPolicy = verificationPolicy(metadata);
-        return;
-    }
     const scene = executionScene(metadata, scheduleId);
     if (!selected(user.id, selection) || !includesScene(scene, scenes)) return;
     metadata.verificationPolicy = verificationPolicy(metadata, scene, routing === 'active');
@@ -168,7 +159,6 @@ function checkExecutionEvidence(report, metadata, observations, runId) {
         if (item.tool && !item.tool.startsWith('tools.')) receipts.add(item.tool);
     }
     if (expected && !receipts.has(expected)) missing.push('缺少对应专业应用的执行回执');
-    if (metadata.workspaceReadOnly && ![...receipts].some(name => name.startsWith('mcp.0.workspace.'))) missing.push('尚未取得本项目的只读回执');
     if (Array.isArray(required) && required.length && !required.some(name => receipts.has(name))) missing.push('没有所选工具的成功执行记录');
     if (!missing.length) return;
     report.rules.push({ key: 'operation_receipt', hard: true, passed: false, actual: missing.join('；') });
@@ -179,17 +169,13 @@ function checkExecutionEvidence(report, metadata, observations, runId) {
 
 function recoveryDecision(report, candidate, effects = []) {
     const reason = report.semanticVerification?.reason || report.hardFailures?.[0] || '';
-    const held = effects.some(effect => !['cancelled', 'compensated'].includes(effect.status)
-        && !require('./agent-task-transactions').isConfirmedWorkspacePreview(effect));
+    const held = effects.some(effect => !['cancelled', 'compensated'].includes(effect.status));
     const result = (action, waiting, code = reason) => ({ action, waiting, reason: code, message: messages[code] || '' });
     if (reason === 'receipt_unknown' || effects.some(effect => effect.errorInfo?.outcomeUncertain || ['executing', 'failed'].includes(effect.status))) return result('review_receipt', 'receipt', 'receipt_unknown');
-    if (reason === 'workspace_materials' && !held) return result('replace_materials', 'authorization');
     if (reason === 'execution_paused' && !held) return result('resume', 'paused');
     if (reason === 'requirement_changed' && !held) return result('resume', 'environment');
     if (report.outcomeStatus === 'verified') return result('none', '');
     if (held && !report.repair?.allowed) return result('review_receipt', 'receipt', 'external_review');
-    if (candidate && TRANSIENT.has(report.workspaceReviewReason)) return result('reverify', 'service', 'workspace_review_unavailable');
-    if (report.workspaceReviewReason === 'candidate_changed') return result('none', 'environment', 'candidate_changed');
     if (reason === 'source_revoked' || reason === 'authorization_required') return result('reauthorize', 'authorization');
     if (reason === 'capability_unavailable') return result('none', 'content');
     if (reason === 'budget_exceeded' || report.outcomeStatus === 'partial') return result('none', 'budget', 'budget_exceeded');

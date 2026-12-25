@@ -22,9 +22,6 @@ async function resolveProgressiveExecution({ toolName, input = {}, user, toolLis
     const normalizedInput = modelCfg ? normalize(name, input, { ...run, model_id: run?.model_id ?? modelCfg.id,
         chosen_model_id: run?.chosen_model_id ?? modelCfg.id }) : input;
     const resolved = await resolveToolReference(name, normalizedInput, user, toolList, state, run);
-    if (resolved.approvalToolName === 'mcp.0.workspace.patch' && require('./agent-runtime/metadata').getRunMetadata(run).workspaceTurn) {
-        require('./workspace-turn-policy').preflightPatch(resolved.approvalInput);
-    }
     return { ...resolved, normalizedInput };
 }
 

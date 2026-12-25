@@ -148,47 +148,6 @@ async function approveWorkflowSourceReview(userId, memoryId, sourceRef, deps = {
     }, deps);
 }
 
-async function resolveAuthorizedWorkspaceSource(user, input = {}, deps = {}) {
-    const connector = deps.connector || require('../agent-local-connector');
-    const lifecycle = deps.workspaceLifecycle || require('../workspace-memory-source-lifecycle');
-    const worktreeName = String(input.worktreeName || input.worktree_name || '').trim();
-    const deviceId = await (deps.resolveConnectorDeviceForTool || connector.resolveConnectorDeviceForTool)(
-        user, 'workspace.inspect', { deviceId: input.deviceId || input.device_id }, 'local_workspace'
-    );
-    const result = await (deps.executeConnectorTool || connector.executeConnectorTool)('workspace.inspect', { deviceId, worktreeName }, user, { revisionOnly: true });
-    const requestedProjectId = String(input.projectId || input.project_id || '').trim();
-    if (requestedProjectId && requestedProjectId !== String(result.workspaceProjectId || '')) {
-        throw sourceReviewError('代码工作区项目已切换，请重新核对来源。', 'MEMORY_WORKSPACE_SOURCE_MISMATCH', 403);
-    }
-    const revision = lifecycle.workspaceResultRevision(result);
-    if (!revision) throw sourceReviewError('受控工作区快照缺少版本摘要，不能作为记忆来源。', 'MEMORY_WORKSPACE_REVISION_REQUIRED', 422);
-    const sourceRef = lifecycle.workspaceMemorySourceReference(deviceId, worktreeName, result.workspaceProjectId);
-    if (!sourceRef) throw sourceReviewError('受控工作区来源引用无效。', 'MEMORY_WORKSPACE_SOURCE_REF_INVALID', 400);
-    return { sourceRef, revision, worktreeName: worktreeName || 'primary' };
-}
-
-async function attachWorkspaceSource(user, memoryId, input = {}, deps = {}) {
-    const source = await resolveAuthorizedWorkspaceSource(user, input, deps);
-    return await attachMemorySourceEvidence(user.id, memoryId, {
-        sourceKind: 'workspace', sourceRef: source.sourceRef,
-        sourceContent: source.revision, sourceVersion: source.revision,
-        assertedBy: 'user', evidenceExcerpt: '已授权代码工作区快照'
-    }, deps);
-}
-
-async function approveWorkspaceSourceReview(user, memoryId, sourceRef, deps = {}) {
-    const match = String(sourceRef || '').trim().match(/^workspace:([A-Za-z0-9._-]{1,64}):([A-Za-z0-9._-]{1,64})(?::([a-f0-9]{32}))?$/);
-    if (!match) throw sourceReviewError('代码工作区来源引用无效。', 'MEMORY_WORKSPACE_SOURCE_REF_INVALID', 400);
-    const source = await resolveAuthorizedWorkspaceSource(user, {
-        deviceId: match[1], worktreeName: match[2] === 'primary' ? '' : match[2], projectId: match[3] || ''
-    }, deps);
-    if (source.sourceRef !== sourceRef) throw sourceReviewError('代码工作区来源与当前授权范围不一致。', 'MEMORY_WORKSPACE_SOURCE_MISMATCH', 403);
-    return await approveMemorySourceReview(user.id, memoryId, {
-        sourceKind: 'workspace', sourceRef: source.sourceRef,
-        sourceContent: source.revision, sourceVersion: source.revision
-    }, deps);
-}
-
 async function markMemoriesForChangedSource(userId, { sourceKind = '', sourceRef = '', sourceFingerprint: currentFingerprint = '', reason = 'source_changed' } = {}, deps = {}) {
     const kind = String(sourceKind || '').trim().slice(0, 24);
     const ref = normalizeSourceRef(sourceRef);
@@ -368,13 +327,11 @@ async function refreshMessageSourceFingerprints(userId, messageIds = [], deps = 
 }
 
 module.exports = {
-    approveWorkspaceSourceReview,
     approveWorkflowSourceReview,
     approveKnowledgeDocumentSourceReview,
     attachKnowledgeDocumentSource,
     attachMemorySourceEvidence,
     attachWorkflowSource,
-    attachWorkspaceSource,
     approveMemorySourceReview,
     markMemoriesForChangedSource,
     markMemoriesForSourceReview,

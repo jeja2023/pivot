@@ -294,26 +294,9 @@ async function main() {
     const credits = new Map();
     // 4. 收集完整许可与构建摘要
     const packages = [];
-    // 解码器只使用锁定的 Three.js 源文件，内嵌二进制以保持隔离页禁止网络请求。
-    const library = path.join(root, 'node_modules/three/examples/jsm/libs');
-    const sources = ['draco/gltf/draco_decoder.wasm', 'draco/gltf/draco_wasm_wrapper.js', 'meshopt_decoder.module.js'];
-    const decoderSources = Object.fromEntries(sources.map(file => [file, digestFile(path.join(library, file))]));
-    const wasm = fs.readFileSync(path.join(library, sources[0])).toString('base64');
-    const wrapper = fs.readFileSync(path.join(library, sources[1]), 'utf8').split('"object"===typeof exports&&"object"===typeof module?module.exports=DracoDecoderModule')[0];
-    if ((wrapper.match(/2147483648/g) || []).length !== 2) throw new Error('请复核 Draco 内存边界后重新构建。');
-    const decoderRoot = path.join(outRoot, 'model-codecs');
-    fs.mkdirSync(decoderRoot, { recursive: true });
-    // wasmBinary 始终来自上面的内嵌字节，移除上游的本机文件与 XHR 分支。
-    const browserWrapper = wrapper.replace(/if\(Ua\)\{var Va=require[\s\S]+?d\.send\(null\)\};a\.print\|\|/, 'var ma,na;a.print||');
-    if (browserWrapper.includes('require(')) throw new Error('请复核 Draco 浏览器构建中的本机依赖。');
-    fs.writeFileSync(path.join(decoderRoot, 'draco.mjs'), browserWrapper.replace(/2147483648/g, '536870912')
-        + '\nexport function createDecoder() { return DracoDecoderModule({ wasmBinary: Uint8Array.from(atob("'
-        + wasm + '"), c => c.charCodeAt(0)), printErr() {}, print() {} }); }\n');
-    await buildEsbuild({ entryPoints: [path.join(library, sources[2])], target: 'chrome94', format: 'esm',
-        outfile: path.join(decoderRoot, 'meshopt.mjs') });
     const bvh = path.join(outRoot, 'three-mesh-bvh/index.mjs');
     fs.writeFileSync(bvh, fs.readFileSync(bvh, 'utf8').replaceAll('Object.hasOwn(', 'Object.prototype.hasOwnProperty.call('));
-    const licenses = [notices.Draco, notices.Meshopt];
+    const licenses = [];
     for (const entry of PACKAGES) {
         const info = readPackageLicense(entry.name);
         if (info.name === 'vis-timeline' && info.license === '(Apache-2.0 OR MIT)') {
@@ -349,8 +332,6 @@ async function main() {
             prependNotice(file, credits.get(lib.id) || notices[lib.id]);
         }
     }
-    prependNotice('model-codecs/draco.mjs', notices.Draco);
-    prependNotice('model-codecs/meshopt.mjs', notices.Meshopt);
     prependNotice('three/addons/loaders/EXRLoader.mjs', notices.EXRLoader);
     prependNotice('three/addons/exporters/USDZExporter.mjs', notices.USDZExporter);
     fs.writeFileSync(
@@ -359,20 +340,6 @@ async function main() {
         'utf8'
     );
 
-    const modelRoot = path.join(root, 'client/common');
-    const workerSources = Object.fromEntries(['policy.js', 'budget.mjs', 'formats.mjs', 'gltf.mjs', 'codecs.mjs', 'worker.mjs', 'solids.mjs']
-        .map(name => ['sandbox-model-' + name, digestFile(path.join(modelRoot, 'sandbox-model-' + name))]));
-    // 不透明来源的隔离页无法可靠解析模块工作线程的相对依赖，生成可直接放进 Blob 的完整脚本。
-    const worker = await esbuild.build({ entryPoints: [path.join(modelRoot, 'sandbox-model-worker.mjs')],
-        bundle: true, format: 'iife', write: false, minify: true, legalComments: 'none', target: 'chrome94' });
-    fs.writeFileSync(path.join(decoderRoot, 'worker.mjs'), 'export default ' + JSON.stringify(worker.outputFiles[0].text) + ';\n');
-    prependNotice('model-codecs/worker.mjs', notices.Draco + '\n' + notices.Meshopt);
-    const solids = await esbuild.build({ entryPoints: [path.join(modelRoot, 'sandbox-model-solids.mjs')],
-        bundle: true, format: 'iife', globalName: 'solids', write: false, minify: true, legalComments: 'none', target: 'chrome94' });
-    const body = solids.outputFiles[0].text.replaceAll('Object.hasOwn(', 'Object.prototype.hasOwnProperty.call(');
-    fs.writeFileSync(path.join(decoderRoot, 'solids.mjs'),
-        'export default function generate(items, report, buffers) {\n' + body + '\nreturn solids.generate(items, report, buffers);\n}\n');
-    prependNotice('model-codecs/solids.mjs', ['three', 'three-mesh-bvh', 'three-bvh-csg'].map(name => credits.get(name)).join('\n'));
     const builtFiles = walkRelativeFiles(outRoot).filter(file => file !== 'provenance.json');
     const files = Object.fromEntries(
         builtFiles.map(rel => [rel, digestFile(path.join(outRoot, rel))])
@@ -386,7 +353,6 @@ async function main() {
         noticesSha256: digest(JSON.stringify(notices)),
         policySha256: digestFile(require.resolve('./sandbox-library-licenses')),
         ...(highcharts ? { highcharts: highcharts.metadata } : {}),
-        workerSources, decoderSources,
         packages,
         files
     };

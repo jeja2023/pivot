@@ -1,3 +1,88 @@
+## [v0.10.11] - 2026-12-25
+
+### 恢复对话离线沙箱六种静态三维模型导出与 Chrome 94 兼容门禁
+
+在保持「三维建模」独立应用与 `model-codecs/`（Draco/Meshopt）彻底下线的前提下，补齐普通对话离线 HTML 沙箱的六种未压缩静态三维模型导出能力，同步恢复系统提示词指引与 Chrome 94 语法/API 兼容门禁。
+
+#### 静态三维模型导出与提示词恢复
+
+- **新增轻量级模型校验模块**（[sandbox-model-validation.mjs](client/common/sandbox-model-validation.mjs)）：零 `modeling-3d` / `model-codecs/` 依赖，按需懒加载校验 `GLB`、`glTF`、`OBJ`、`STL`（ASCII/二进制）、`PLY`（ASCII/大小端二进制）、`USDZ`（复用 `sandbox-office.js` ZIP 目录边界检查）。限制单文件不超过 16 MiB、静态未压缩三角网格、顶点/三角面不超过 300,000、贴图边长不超过 8192；拒绝外部引用、压缩扩展、骨骼/动画、危险对象键、节点环路、越界索引、非有限坐标及超限预算，支持 `AbortSignal` 分片中断。
+- **恢复沙箱导出链路**（[sandbox-delivery.js](client/common/sandbox-delivery.js)）：恢复 6 种 `model/*` MIME/扩展名、`string` / `ArrayBuffer` / MIME 归一化、超长文件名保留扩展名与 `AbortController` 中断校验，仍强制经宿主确认弹窗后下载。
+- **同步对话系统提示词**（[chat-helpers.js](server/services/chat-helpers.js)）：恢复“仅导出模型，不含网格辅助线或相机”以及 `GLTFExporter` + `PivotExport.save` 6 种格式导出指引，不再引导已下线的“三维建模”应用。
+
+#### Chrome 94 兼容门禁与验证结果
+
+- **恢复精简版兼容扫描**（[check_sandbox_browser.js](scripts/check_sandbox_browser.js)、[package.json](package.json)）：扫描全部保留的 `client/common/sandbox-*.{js,mjs}`、`three/three.module.min.mjs`、`three-mesh-bvh/index.mjs`、`three-bvh-csg/index.mjs` 及核心 Three.js 插件的 Chrome 94 语法与禁用 API，并挂回 `npm run check:sandbox-vendor`。
+- **测试补齐与实测**：
+  - `npm run check:sandbox-vendor`：通过（56 个库、185 个文件摘要与许可；Chrome 94 兼容扫描 22 个文件通过）；
+  - `eslint`（本次新增/修改 6 个 JS/MJS 文件）：0 错误、0 警告；
+  - `tests/sandbox-offline-runtime.test.js`：**16 / 16** 通过（恢复 6 种格式校验/拒伪单测与提示词断言）；
+  - `tests/code-preview-browser.test.js`：**28 / 28** 通过（新增真实 Chromium 内 Three.js `0.187.0` 导出 `GLB`/`glTF`/`OBJ`/`STL`/`PLY`/`USDZ` 及伪造 `.obj` 拦截用例，适配 `PLYExporter.parse` 回调接口）；
+  - `npm run check:dead-exports`（448 / 558）、`node scripts/check_syntax.js`（3,140 个 JS 文件）、`npm run check:text`、`node scripts/check_chat_assets.js`（35 个模板片段，99 个样式导入）全部通过。
+- **剩余限制与未检查范围**：经典全局版 `client/common/vendor/sandbox/three-mesh-bvh/index.js:9536` 仍含既有的 `Object.hasOwn`（未改动 vendor 目录，ESM 版为 0 处）；仅支持未压缩静态三角网格导出（≤ 16 MiB），不支持已移除 `model-codecs/` 的 Draco/Meshopt 压缩模型。
+
+## [v0.10.10] - 2026-12-25
+
+### 安全下线「代码开发」应用、保留共享基础设施并收口旧桌面端心跳签名
+
+在保证历史数据、审计记录、普通对话与通用智能体功能不受影响的前提下，完成「代码开发」（`code-workspace`）应用的安全下线与清理，同步修复旧环境变量兼容隐患并移除过渡期心跳签名兼容。
+
+#### 数据库归档迁移与历史兼容
+
+- **新增退役迁移**（[code-workspace-retirement.js](server/db/migrations/code-workspace-retirement.js)、[migrations/index.js](server/db/migrations/index.js)）：新增幂等迁移 `202612250002_code_workspace_retirement`，在 `SET LOCAL lock_timeout = '5s'` 下将 `workspace_authorization_policy`、`workspace_authorizations`、`workspace_memory_source_events` 归档重命名为 `archived_*`（含双表共存冲突保护与 `downPg` 还原），删除 `app_settings` 中 `app_enabled:code-workspace`，取消 `pending`/`claimed` 状态的 `local_workspace` 任务并清理对应授权记录。
+- **保留历史迁移与审计列**：保留 4 个历史工作区迁移文件及 `sessions.workspace_project_binding`、`agent_runs.workspace_project_binding` 可空列；更新 `workspace-authorizations.js` 与 `common-recovery-workspace-authorizations.js` 的 `checkPg` 以兼容归档表与触发器。
+
+#### 服务端、桌面端、容器与前端下线
+
+- **移除专属模块与模板**：删除 `workspace-turns`、`local-workspace-connector-tools`、`workspace-*`、`agent-code-review-templates`、`server/skills/code-{audit,review}/`、桌面端 `desktop/local-workspace-automation.js`、`desktop/workspace-*.js`、`desktop/vscode/`、`docker/capability-workers/workspace-runner/` 以及专属前端模块与样式。`/api/agents/skills/import/tools` 返回 `templates: []`，`/api/agents/skills/import/templates/:id` 返回 HTTP `410`（`SKILL_TEMPLATE_RETIRED`）。
+- **解耦共享链路与移除依赖**：解耦路由、智能体运行时、任务草案、长期记忆、本机连接器、打包与预检脚本；移除 `package.json` 与 `package-lock.json` 中的 `pyright`；清理新增死导出（`attachments.getOwnedActiveAttachmentById`、`agent-task-transactions.isConfirmedWorkspacePreview`、`agent-verification-context.workspaceEvidence`）并同步 `scripts/raw_sql_review.json`。
+- **保留共享基础设施**：完整保留 `local_database`、`local_report_dir`、`local_browser`、`local_desktop_control`、通用代码预览/交付、终端与沙箱运行时、`web-local-helper`、桌面 `helper` 与 `#chat-workspace-view` 主聊天容器。
+
+#### 对话与通用智能体兼容性修复及心跳收口
+
+- **兼容已退役场景配置**（[agent-verification-policy.js](server/services/agent-verification-policy.js)）：`includesScene()` 新增 `RETIRED_SCENES`（`workspace_read_only`、`workspace`），避免旧环境配置残留历史场景名时静默禁用所有新对话与通用智能体的分级执行和核验恢复；纯退役值、空值及未知项仍保持 fail-closed。
+- **历史代码开发任务只读保护**（[agent-runs.js](server/services/agent-runs.js)、[agent-run-detail.js](client/chat/agent-run-detail.js)）：为历史 `metadata.workspaceTurn` 任务标记 `legacyWorkspaceRetired: true`，详情页隐藏「并行委派」「重新运行」「从断点/检查点继续」及非回执核对类恢复按钮，保留 `review_receipt`（「核对外部回执」）用于审计核对。
+- **移除 CSS BOM**：移除 `client/chat/styles/base/chat-task-execution.css` 文件头 UTF-8 BOM 并重建聊天样式包。
+- **收口旧桌面端心跳验签兼容**（[agent-local-connector.js](server/services/agent-local-connector.js)）：确认全量同步升级桌面端后，`connectorHeartbeatPayload` 移除 `grants?.local_workspace?.automaticAuthorization` 验签拼接（`local_blender.renderCaps` 同步保持彻底清理），仅保留 `connector:${nonce}:${deviceId}`；`claimNextTask` 中 `AND grant_type <> 'local_workspace'` 防御过滤继续保留。
+
+#### 升级说明与验证结果
+
+- **升级提示**：升级部署需同步更新服务端与桌面客户端（旧桌面端若仍携带 `automaticAuthorization` 或 `renderCaps` 会导致心跳验签失败）。升级前请备份 PostgreSQL；用户电脑上的旧 `.pivot-worktrees/` 目录、VS Code 扩展 `pivot-local.pivot-worktree`、`~/.pivot/editor/*.json` 及本地 `local-authorizations.json` 旧条目需按需手动清理。
+- **文档更新**：同步更新 `package.json`、`package-lock.json`、`README.md` 版本徽标、[DESIGN.md](docs/design/DESIGN.md)、[THIRD_PARTY_NOTICES.md](docs/licenses/THIRD_PARTY_NOTICES.md) 与 [使用帮助.md](使用帮助.md)。
+- **验证结果**：
+  - 全量 `npm run check`（25/25 门禁，含 `check:dead-exports` 448/558、`check_syntax` 3,138 JS、`check_chat_assets` 35 模板 / 99 样式）、`npm run typecheck`（0 错误）、`npm run lint`（0 错误，1 条既有无关警告）通过；
+  - PostgreSQL 退役迁移在回滚事务内验证幂等归档、行数保留（`policy: 1, auth: 0, mem: 1`）、双表冲突保护、`checkPg` 兼容与 `downPg` 还原通过；
+  - 定向单元/浏览器/PG 测试通过：`app-availability`（7/7）、`agent-provider-sse-harness`（21/21）、`agent-delivery-control-plane`（23/23）、`chat-task-and-apps-hardening`（3/3）、`chat-task-feed`（12/12）、`local-interactive-hardening`（9/9）、`local-interactive-chain`（1/1）、`long-term-memory-source-fingerprints`（4/4）、`personal-workbench`（16/16）、`chat-ux-enhancements`（13/13）、`tool-chain-quality-browser`（1/1）、`agent-task-drafts`（5/5）、`agent-task-transaction-ui`（6/6）、`desktop-local-mcp-connector` + `agent-local-connector-execution-grant`（10/10）、`agent-verification-recovery` 策略/兼容纯逻辑用例（5/5）、`code-workspace-retirement` 心跳收口用例（1/1）及 `code-workspace` / `modeling-3d` 路由 `404` 校验。
+- **未检查范围**：未重跑全量仓库单元测试、Playwright E2E 全套规格、桌面端打包构建及真实上游模型联调。
+
+## [v0.10.9] - 2026-12-25
+
+### 彻底下线「三维建模」独立应用与本机 Blender 联动
+
+鉴于三维建模独立应用在拓扑编辑、大场景资产管线及本机 Blender 联调链路上的维护成本与实际产品定位不匹配，本版本在保证数据安全与通用能力不受损的前提下，彻底下线「三维建模」独立应用、本机 Blender 联动与服务端 GPU 建模任务链路，同步精简仓库与离线包体积。
+
+#### 服务端、桌面端与前端全面下线
+
+- **移除三维建模应用与服务端链路**：删除 `modeling-3d` 路由、服务、仓储、资产/预览/导出/巡游接口、GPU Worker 与发布脚本，清理 `server/assets/film-v1/`（约 90 MB 内置影视模型素材）及本地忽略目录 `server/data/film-v1/`，移除 `MODELING_*` 相关环境变量与注册表项。
+- **移除本机 Blender 联动**：删除桌面端 `desktop/local-blender.js`、`desktop/blender-runner.py`、`desktop/blender-still.js` 及连接器内的 Blender 命令分发，移除对话 `@blender` 工具入口与本机授权界面中的 Blender 选项。
+- **精简前端工作台与离线沙箱编解码器**：删除 `client/chat/*modeling-3d*`、`client/common/sandbox-model-*`、`client/common/modeling-tour-mp4.mjs` 及离线沙箱 `model-codecs/`（`draco.mjs`、`meshopt.mjs`、`worker.mjs`、`solids.mjs`），并重编离线沙箱依赖包（`npm run build:sandbox-vendor`，56 个库 / 185 个文件 / 53.28 MiB）与聊天样式包（`npm run build:chat-css`）。
+- **保留通用 3D 沙箱与静态模型导出能力**：普通对话与离线 HTML 代码预览沙箱继续保留通用 `Three.js`、`THREE_ADDONS`、`three-mesh-bvh` 与 `three-bvh-csg` 渲染能力；新增无建模应用依赖的轻量级校验模块 [sandbox-model-validation.mjs](client/common/sandbox-model-validation.mjs) 并接回 [sandbox-delivery.js](client/common/sandbox-delivery.js) 与 [chat-helpers.js](server/services/chat-helpers.js)，保留 `GLB`、`glTF`、`OBJ`、`STL`、`PLY`、`USDZ` 六种未压缩单文件静态三角网格导出（16 MiB 上限，经宿主确认下载，拒绝外部引用、压缩网格、越界索引与非有限坐标）；新增精简版 Chrome 94 兼容门禁 [check_sandbox_browser.js](scripts/check_sandbox_browser.js) 并挂回 `check:sandbox-vendor`。
+
+#### 数据库退役迁移与升级说明
+
+- **新增前向退役迁移**（[modeling-3d-retirement.js](server/db/migrations/modeling-3d-retirement.js)、[migrations/index.js](server/db/migrations/index.js)）：新增幂等迁移 `202612250001_modeling_3d_retirement`，直接执行 `DROP TABLE IF EXISTS ... CASCADE` 清理全部 8 张 `modeling_3d_*` 业务表，并同步清理关联的功能开关与本机连接器残留记录；旧历史迁移 [modeling-3d-scenes.js](server/db/migrations/modeling-3d-scenes.js) 与 [modeling-3d-resources.js](server/db/migrations/modeling-3d-resources.js) 保留无外部依赖的历史兼容形态以保障空库与旧库顺序迁移通过。
+- **升级提示**：本次数据库迁移将不可逆删除历史 `modeling_3d_*` 表数据；如生产环境仍需归档旧三维建模记录，请在执行升级迁移前先完成对应表的数据库备份。
+
+#### 文档同步与验证结果
+
+- **文档与配置同步**：同步更新 `package.json`、`package-lock.json`、`README.md` 版本徽标，经 `npm run generate:config-docs` 重新生成 [.env.example](.env.example) 与 [docs/configuration-registry.md](docs/configuration-registry.md)，并在 [使用帮助.md](使用帮助.md) 移除三维建模与 Blender 章节。
+- **验证结果**：
+  - `npm run check`（全部 24 项门禁，含 `check:dead-exports`、`check:sandbox-vendor`、`check_syntax.js` 3,202 个文件、`check_chat_assets.js`、`check:pg-migrations` 272 个迁移）、`npm run lint`（0 错误，1 条既有无关警告）、`npm run typecheck`、`npm run check:test-locations`、`npm run check:katex-vendor` 全部通过；
+  - PostgreSQL 隔离集成测试（含新增 [tests/modeling-3d-retirement.test.js](tests/modeling-3d-retirement.test.js) 等 15 个测试文件）：**138 / 138** 通过；
+  - 浏览器与本机交互回归（`code-preview-browser.test.js`、`sandbox-offline-runtime.test.js` 含离线 HTML `Three.js` + `three-bvh-csg` 及六种静态三维模型导出校验与宿主确认下载实测；此前下线阶段已通过 `client-downloads-browser.test.js`、`chat-ux-enhancements.test.js`、`local-interactive-chain.test.js`）：`sandbox-offline-runtime.test.js` **16 / 16**、`code-preview-browser.test.js` **28 / 28** 通过；
+  - `npm run check:sandbox-vendor`（56 个库 / 185 个文件摘要与许可 + Chrome 94 兼容扫描 22 个文件）通过。
+- **未检查范围**：未重跑全量仓库单元测试及 Playwright 全套 E2E 规格，也未在真实桌面打包客户端中做人工界面点检。
+
 ## [v0.10.8] - 2026-12-25
 
 ### PPT 创建入口精简与可视化模板选择器、对话直出 PPT 深度优化及对话独立 PDF 直出

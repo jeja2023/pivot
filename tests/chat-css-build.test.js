@@ -45,7 +45,6 @@ test('所有生成样式包保留完整 CSS 变量标识符', () => {
 });
 
 test('混色仅在能力检测通过时生效，构建保留原始混色声明和关键帧', () => {
-    const viewer = fs.readFileSync(path.resolve(__dirname, '../client/common/sandbox-model-viewer.css'), 'utf8');
     function mixedDeclarations(sheet) {
         const values = [];
         sheet.walkDecls(decl => {
@@ -53,7 +52,7 @@ test('混色仅在能力检测通过时生效，构建保留原始混色声明�
         });
         return values;
     }
-    for (const [name, css] of Object.entries({ theme, viewer, ...bundles })) {
+    for (const [name, css] of Object.entries({ theme, ...bundles })) {
         const root = postcss.parse(css);
         if (bundles[name]) {
             const source = minifyCss(collectCss(resolveBundle(name).entryPath));

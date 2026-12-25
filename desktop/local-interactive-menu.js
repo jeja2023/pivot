@@ -51,7 +51,7 @@ function createInteractiveMenu({ Menu, dialog, shell, getWindow, manager }) {
                 ]
             });
         }
-        items.push({ type: 'separator' }, { label: '本次登录保存的网页和 Blender 文件', enabled: false });
+        items.push({ type: 'separator' }, { label: '本次登录保存的网页文件', enabled: false });
         if (!files.length) items.push({ label: '暂无文件', enabled: false });
         for (const file of files) items.push({
             label: '定位 ' + file.name.replaceAll('&', '&&') + ' · ' + file.bytes.toLocaleString('zh-CN') + ' 字节',

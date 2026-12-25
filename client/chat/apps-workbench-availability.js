@@ -65,16 +65,9 @@
         }
     }
 
-    function isDesktopRuntime() {
-        return Boolean(document.body?.classList?.contains('pivot-desktop-runtime') || window.pivotDesktop || window.electronAPI);
-    }
-
     function visibleApps(apps) {
         syncOwner();
-        return apps.filter(app => {
-            if (app.id === 'code-workspace' && !isDesktopRuntime()) return false;
-            return catalog?.apps.some(item => item.id === app.id);
-        });
+        return apps.filter(app => catalog?.apps.some(item => item.id === app.id));
     }
 
     function matchesQuery(text, query) {
@@ -335,15 +328,12 @@
                 if (!response.ok || !Array.isArray(data.apps)) throw new Error('应用列表加载失败，请重试。');
                 if (identity() !== requestOwner || sequence !== requestSequence) return false;
                 catalog = data;
-                if (!isEnabled('code-workspace')) window.Pivot.moduleApi?.('chat.workspaceStatus')?.reset?.(true);
                 checkedAt = Date.now();
                 errorMessage = '';
                 syncRelatedEntrances();
                 const modelingVisible = !document.getElementById('data-analysis-view')?.classList.contains('hidden')
                     && document.querySelector('.data-analysis-panel')?.classList.contains('is-modeling-immersive');
-                const modelView = document.getElementById('modeling-3d-view');
-                const active = modelView && !modelView.classList.contains('hidden') ? 'modeling-3d'
-                    : modelingVisible ? 'data-modeling' : getStoredAppsActiveApp();
+                const active = modelingVisible ? 'data-modeling' : getStoredAppsActiveApp();
                 if (active && !isEnabled(active)) {
                     showAppsHome({ force: true });
                     showToast('该应用已关闭，已返回应用中心。', 'warning');

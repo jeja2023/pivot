@@ -170,24 +170,6 @@ const mcpSourceActionCards = [
         action: 'local-auth'
     },
     {
-        type: 'local_workspace',
-        title: '授权本机代码工作区',
-        badge: '待授权',
-        description: '在当前设备的已授权 Git 工作区中读取、修改、测试并受控交付。',
-        statusText: '测试仅在认证隔离 Worker 中运行',
-        actionLabel: '授权',
-        action: 'local-auth'
-    },
-    {
-        type: 'local_blender',
-        title: '授权 Blender',
-        badge: '待授权',
-        description: '检查本机场景副本、按参数建模、渲染或导出新文件。',
-        statusText: '逐次确认，禁止外部脚本',
-        actionLabel: '授权',
-        action: 'local-auth'
-    },
-    {
         type: 'local_desktop_control',
         title: '授权原生桌面应用控制',
         badge: '待授权',
@@ -206,8 +188,6 @@ const MCP_CARD_METADATA = {
     local_database: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '中风险', workflowAvailability: '仅当前设备在线' },
     local_report_dir: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '中风险', workflowAvailability: '仅当前设备在线' },
     local_browser: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '高风险', workflowAvailability: '仅当前设备在线且需本机确认' },
-    local_workspace: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '高风险', workflowAvailability: '仅当前设备在线且需本机确认' },
-    local_blender: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '高风险', workflowAvailability: '仅当前设备在线且需本机确认' },
     local_desktop_control: { executionLocation: '我的电脑', ownerScope: '个人', riskLevel: '高风险', workflowAvailability: '仅当前设备在线且需本机确认' },
     external: { executionLocation: '外部服务', ownerScope: '个人/全局', riskLevel: '按工具评估', workflowAvailability: '按服务策略' },
     im: { executionLocation: '外部服务', ownerScope: '个人/全局', riskLevel: '中风险', workflowAvailability: '可用于工作流' },
@@ -488,11 +468,6 @@ Object.assign(mcpToolDisplayMap, {
     'browser.takeover': { title: '接管浏览器登录', description: '由本人在本机完成登录或验证码。' },
     'browser.close': { title: '结束浏览器会话', description: '关闭本次会话并清理临时配置。' },
     'browser.download': { title: '下载网页文件到本机', description: '把受控网页下载保存到用户选择的本机目录。', prompt: '请在确认后下载网页文件到本机。' },
-    'blender.inspect': { title: '检查 Blender 场景', description: '读取用户选择的 Blender 场景摘要。', prompt: '请检查我选择的 Blender 场景。' },
-    'blender.revise': { title: '修改 Blender 场景副本', description: '按检查摘要修改一个静态网格，另存副本。', prompt: '请核对场景摘要后修改指定网格并另存。' },
-    'blender.create': { title: '生成 Blender 模型', description: '使用有限参数生成独立 Blender 模型文件。', prompt: '请按参数生成独立 Blender 模型。' },
-    'blender.render': { title: '渲染 Blender 预览', description: '渲染参数模型的 PNG 预览。', prompt: '请渲染参数模型的 PNG 预览。' },
-    'blender.export': { title: '导出 Blender 模型', description: '按固定格式导出 GLB、OBJ 或 STL 模型。', prompt: '请按固定格式导出 Blender 模型。' },
     'reports.list_files': {
         title: '\u62a5\u8868\u6587\u4ef6',
         description: '扫描配置目录内的报表、表格和数据文件。',
@@ -693,13 +668,6 @@ function mcpLocalAuthorizedFallbackTools(status = null) {
             tools.push('browser.start', 'browser.click', 'browser.fill', 'browser.select', 'browser.press', 'browser.wait', 'browser.tabs',
                 'browser.switch_tab', 'browser.close_tab', 'browser.takeover', 'browser.download', 'browser.close');
         }
-    }
-    if (grants.local_blender?.authorized) {
-        if (grants.local_blender.adapterVersion === 2) tools.push('blender.revise');
-        tools.push('blender.inspect', 'blender.create', 'blender.render', 'blender.export');
-    }
-    if (grants.local_workspace?.authorized) {
-        tools.push('workspace.inspect', 'workspace.read', 'workspace.search', 'workspace.patch', 'workspace.install', 'workspace.test', 'workspace.git_status', 'workspace.git_diff', 'workspace.git_worktree', 'workspace.git_worktree_remove', 'workspace.git_merge', 'workspace.git_abort_merge', 'workspace.git_commit', 'workspace.git_push', 'workspace.git_pr');
     }
     if (grants.local_desktop_control?.authorized) {
         tools.push('desktop.inspect', 'desktop.screenshot', 'desktop.click', 'desktop.type', 'desktop.wait');

@@ -30,7 +30,7 @@ function metadataOf(run) {
 function findApprovalGrant(run, toolName, key, input) {
     const metadata = metadataOf(run);
     const grants = metadata.approvalGrants || [];
-    const singleUse = /^mcp\.0\.(?:browser|blender)\./.test(toolName);
+    const singleUse = /^mcp\.0\.browser\./.test(toolName);
     return Array.isArray(grants) ? grants.find(grant => grant && !grant.consumedAt && grant.tool === toolName
         && (!singleUse || grant.rememberForRun !== true && !!grant.binding)
         && (!grant.singleUse || (grant.rememberForRun !== true && grant.binding && grant.revision === metadata.taskContract?.revision))

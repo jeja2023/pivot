@@ -51,23 +51,22 @@ test('新旧浏览器契约、单站点限制、任务策略和一次性授权',
     assert.equal(plan.sandbox.required, true);
     assert.equal(plan.network.required, false);
     const { toolExecutionTimeoutMs } = require('../server/services/agent-dag-utils');
-    for (const name of ['mcp.0.blender.render', 'mcp.0.browser.takeover']) {
+    for (const name of ['mcp.0.browser.takeover']) {
         assert.equal(toolExecutionTimeoutMs(name, {}, 120000), 360000);
         assert.equal(toolExecutionTimeoutMs(name, { tool_timeout_ms: 45000 }, 120000), 45000);
         assert.equal(toolExecutionTimeoutMs(name, { tool_timeout_ms: 120000, metadata: { explicitToolTimeout: true } }, 120000), 120000);
     }
-    assert.ok(requiresInteractiveGrant(tool.name) && requiresInteractiveGrant('blender.export'));
+    assert.ok(requiresInteractiveGrant(tool.name));
     assert.ok(!requiresInteractiveGrant('browser.tabs'));
 });
 
-test('浏览器和 Blender 草案分开限定，普通文字不提升权限', () => {
+test('浏览器草案独立限定，普通文字不提升权限', () => {
     const plan = goal => buildTaskDraftPlan({ goal }).budget;
-    assert.equal(plan('用 Blender 打开网页').toolPolicy, 'builtin_only');
+    assert.equal(plan('用浏览器打开网页').toolPolicy, 'builtin_only');
     assert.throws(() => plan('@browser 只写一个站点名称'));
     const tools = plan('@browser https://oa.example.internal 处理本次任务').toolAllowlist;
     assert.ok(tools.includes('mcp.0.browser.start') && tools.includes('mcp.0.browser.download'));
     assert.ok(tools.every(name => name.startsWith('mcp.0.browser.')));
-    assert.ok(plan('@blender 制作参数模型').toolAllowlist.every(name => name.startsWith('mcp.0.blender.')));
 });
 
 test('真实隔离会话连续填写、选择、按键、标签、接管、失败重检与受控下载', {

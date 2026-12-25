@@ -48,17 +48,10 @@ const {
     summaryCoreSection
 } = require('../agent-prompt-registry');
 
-function observationMessages(observations = [], workspaceTurn = false) {
-    if (workspaceTurn) observations = require('../workspace-context').windowForPlanning(observations);
-    const seen = new Map(), instructions = new Map();
-    function serialize(item, index) {
-        if (!workspaceTurn) return JSON.stringify(item, null, 2);
-        const output = require('../agent-verification-context').workspaceEvidence(item.output, index, seen, instructions);
-        return JSON.stringify({ ...item, output });
-    }
+function observationMessages(observations = []) {
     return observations.flatMap((observation, index) => [{
         role: 'assistant',
-        content: `PIVOT_MCP_TOOL_RESULT_BEGIN\n执行观察 ${index + 1}：\n${serialize(observation, index)}\nPIVOT_MCP_TOOL_RESULT_END`
+        content: `PIVOT_MCP_TOOL_RESULT_BEGIN\n执行观察 ${index + 1}：\n${JSON.stringify(observation, null, 2)}\nPIVOT_MCP_TOOL_RESULT_END`
     }, ...require('../agent-tool-vision').toolVisionMessages(observation.output)]);
 }
 
@@ -130,13 +123,11 @@ function buildCurrentGoalContent(goal, observations, contextConfig = {}) {
 function buildPlannerMessages(goal, toolList, observations, runMode = 'standard', contextConfig = {}, modelCfg = null, worldState = null, worldStateInjection = null, coreSection = null) {
     const context = normalizeContextConfig(contextConfig);
     const contextLines = [];
-    const workspaceGuidance = !contextConfig.workspacePrompt && require('../local-workspace-connector-tools').workspacePlanningGuidance(toolList, contextConfig?.workspaceAvailable === true);
-    if (workspaceGuidance) contextLines.push(workspaceGuidance);
     if (context.mode === 'recent') contextLines.push('使用最近的对话上下文。');
     if (context.mode === 'knowledge') contextLines.push('使用知识库上下文。');
     if (context.mode === 'none') contextLines.push('不包含额外的会话上下文。');
     if (context.notes) contextLines.push(`附加说明：${context.notes}`);
-    if (!contextConfig.workspacePrompt && contextConfig?.chatAgent && typeof contextConfig.chatAgent === 'object') {
+    if (contextConfig?.chatAgent && typeof contextConfig.chatAgent === 'object') {
         const chatAgent = contextConfig.chatAgent;
         if (String(chatAgent.systemPrompt || '').trim()) {
             contextLines.push(`当前会话系统提示词：${String(chatAgent.systemPrompt).trim()}`);
@@ -168,11 +159,7 @@ function buildPlannerMessages(goal, toolList, observations, runMode = 'standard'
     }
     const runModeLabel = { standard: '标准模式—稳扎稳打', deep: '深度模式—允许额外检索', audit: '审计模式—必须强调证据、限制和风险', dag: 'DAG 模式—按工作流图执行' }[normalizeRunMode(runMode)] || normalizeRunMode(runMode);
     const sections = [
-        contextConfig.workspacePrompt ? createPromptSection({
-            key: 'workspace_turn', version: 'workspace-turn-v1', owner: 'platform.runtime', stability: 'dynamic',
-            content: contextConfig.workspacePrompt + '\n只返回 JSON，调用工具用 {"action":"tool","tool":"工具全名","input":{}}，最终答复用 {"action":"final","answer":"中文答复"}。',
-            changeReason: '项目对话受控工具目录'
-        }) : coreSection || plannerCoreSection(),
+        coreSection || plannerCoreSection(),
         createPromptSection({
             key: 'agent_planner_runtime', version: 'runtime-context-v1', owner: 'platform.runtime', stability: 'dynamic',
             content: [`运行模式：${runModeLabel}。`, contextLines.length ? `上下文指导：${contextLines.join(' ')}` : '无额外上下文指导。'].join('\n'),
@@ -185,10 +172,7 @@ function buildPlannerMessages(goal, toolList, observations, runMode = 'standard'
         }),
         createPromptSection({
             key: 'agent_planner_tools', version: 'tool-catalog-v1', owner: 'platform.runtime', stability: 'dynamic',
-            content: `可用工具：\n${contextConfig.workspacePrompt
-                ? JSON.stringify(require('../agent-tool-catalog').buildAgentToolSchemas(toolList.filter(tool =>
-                    !contextConfig.workspaceTurn || require('../workspace-turn-policy').allowedTools(contextConfig.workspaceTurn).includes(tool.name))))
-                : JSON.stringify(toolList, null, 2)}`,
+            content: `可用工具：\n${JSON.stringify(toolList, null, 2)}`,
             changeReason: 'release/ACL scoped tool catalog'
         })
     ];
@@ -205,7 +189,7 @@ function buildPlannerMessages(goal, toolList, observations, runMode = 'standard'
         ...chatAgentContextMessages(contextConfig),
         ...require('../agent-goal-context').goalContextMessages(contextConfig.goalContext),
         ...[contextConfig.skillInputMessage].filter(Boolean),
-        ...observationMessages(observations, contextConfig.workspaceTurn),
+        ...observationMessages(observations),
         {
             role: 'user',
             content: buildCurrentGoalContent(goal, observations, contextConfig)

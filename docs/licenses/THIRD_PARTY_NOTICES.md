@@ -72,7 +72,7 @@ CPU 语音 Python 包的许可证、作者和版本元数据随虚拟环境中�
 
 ## Ponytail 指引
 
-Ponytail 指引固定参考 [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail/tree/96608e078b2d5ea607c5c3b8b5a54d1c1fba6846) 的 5.3.3 版本，提交 `96608e078b2d5ea607c5c3b8b5a54d1c1fba6846`。中文适配保存在 `server/skills/code-review/SKILL.md` 和 `server/skills/code-audit/SKILL.md`，采用 Pivot 的只读工具、显式调用与验收边界，不包含原插件的生命周期脚本、模式持久化或统计面板。完整原始 MIT 许可与版权声明见同目录 `PONYTAIL-MIT.txt`，随服务端和桌面发行保留。
+Ponytail 指引固定参考 [DietrichGebert/ponytail](https://github.com/DietrichGebert/ponytail/tree/96608e078b2d5ea607c5c3b8b5a54d1c1fba6846) 的 5.3.3 版本，提交 `96608e078b2d5ea607c5c3b8b5a54d1c1fba6846`。原 `server/skills/code-review/SKILL.md` 和 `server/skills/code-audit/SKILL.md` 已随代码开发应用下线移除；仓库开发指引 [AGENTS.md](../../AGENTS.md) 仍保留其原则适配，完整原始 MIT 许可与版权声明见同目录 `PONYTAIL-MIT.txt`，随服务端和桌面发行保留。
 
 ## DrawingML 预设形状
 

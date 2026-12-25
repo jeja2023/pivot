@@ -155,11 +155,6 @@ const agentToolDisplayMap = {
     'browser.takeover': { title: '接管浏览器登录', description: '由本人完成登录、验证码或身份验证。' },
     'browser.download': { title: '下载网页文件到本机', description: '把受控网页下载保存到用户选择的本机目录。' },
     'browser.close': { title: '结束浏览器会话', description: '关闭当前单站点会话并清理临时配置。' },
-    'blender.inspect': { title: '检查 Blender 场景', description: '读取用户选择的 Blender 场景摘要。' },
-    'blender.revise': { title: '修改 Blender 场景副本', description: '按检查摘要修改一个静态网格，另存副本。' },
-    'blender.create': { title: '生成 Blender 模型', description: '使用有限参数生成独立 Blender 模型文件。' },
-    'blender.render': { title: '渲染 Blender 预览', description: '渲染参数模型的 PNG 预览。' },
-    'blender.export': { title: '导出 Blender 模型', description: '按固定格式导出 GLB、OBJ 或 STL 模型。' },
     'filesystem.read_workspace': { title: '读取工作区文件', description: '读取任务受控工作区内的文件内容。' },
     'filesystem.write_workspace': { title: '写入工作区文件', description: '在任务受控工作区内安全保存生成的文件。' }
 };

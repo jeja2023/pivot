@@ -47,8 +47,6 @@ function buildChatRequestState(req) {
         // 点击“重新生成”。保留明确来源，避免审计日志误导用户和管理员。
         continuationKind: normalizeChatContinuationKind(body.continuationKind || body.continuation_kind),
         chatMode: requestedMode === 'agent' ? 'agent' : 'normal',
-        blenderMode: body.blenderMode === true,
-        modelingScene: body.blenderMode === true ? body.modelingScene : undefined,
         ephemeralVoice: body.ephemeralVoice === true,
         voiceSessionId: String(body.voiceSessionId || body.voice_session_id || '').trim().slice(0, 128),
         voiceHistory: body.ephemeralVoice === true ? require('./chat-voice-context').normalizeVoiceHistory(body.voiceHistory) : [],

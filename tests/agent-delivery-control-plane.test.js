@@ -11,7 +11,6 @@ const { createStandaloneArtifact } = require('../server/services/agent-artifacts
 const { deleteSkillReleasePermission, listSkillReleasePermissions, upsertSkillReleasePermission } = require('../server/services/agent-skill-access');
 const { recordSigningEnvelope } = require('../server/services/agent-skill-signing');
 const { claimConnectorTask, completeConnectorTask, createConnectorTask, heartbeatConnector, listConnectorDevices, reclaimConnectorTasks, waitForConnectorTask } = require('../server/services/agent-local-connector');
-const { handleWorkspaceMemorySourceEvent } = require('../server/services/workspace-memory-source-lifecycle');
 const { listCachedMcpTools } = require('../server/services/mcp-client');
 const { issueExecutionGrant } = require('../server/services/agent-execution-grant');
 const { registerExecutionGrant } = require('../server/services/agent-execution-grant-ledger');
@@ -698,13 +697,13 @@ test('交互适配器绑定设备、任务、实时授权与领取租约，失�
     process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET = crypto.randomBytes(32).toString('hex');
     const browser = { authorized: true, sessionVersion: 2, activationId: '1'.repeat(32),
         browsers: [{ id: 'edge', label: '测试浏览器', engine: 'chromium' }], allowedOrigins: ['https://oa.example.internal'] };
-    const grants = { local_browser: browser, local_blender: { authorized: true, adapterVersion: 1, activationId: '2'.repeat(32) } };
+    const grants = { local_browser: browser };
     try {
         await registerTestDevice(user, deviceId);
         await pool().query("INSERT INTO agent_runs (id, user_id, goal, status, created_at, updated_at) VALUES ($1, $2, '交互测试', 'executing', NOW(), NOW())", [runId, user.id]);
         await heartbeatConnector(user, { deviceId, grants });
         const tools = await listCachedMcpTools(0, user);
-        for (const name of ['browser.start', 'browser.fill', 'blender.inspect', 'blender.export']) {
+        for (const name of ['browser.start', 'browser.fill']) {
             const tool = tools.find(item => item.fullName === 'mcp.0.' + name);
             assert.ok(tool?.requiresApproval, name);
             assert.deepEqual(tool.input_schema.properties.deviceId.enum, [deviceId]);
@@ -726,8 +725,7 @@ test('交互适配器绑定设备、任务、实时授权与领取租约，失�
         }
         for (const [name, params] of [
             ['mcp.0.browser.fill', { deviceId, browserId: 'edge', url: browser.allowedOrigins[0], sessionId: '3'.repeat(32),
-                target: { selector: '#field' }, value: '非敏感字段' }],
-            ['mcp.0.blender.export', { deviceId, shape: 'sphere', dimensions: [1, 2, 3], format: 'glb' }]
+                target: { selector: '#field' }, value: '非敏感字段' }]
         ]) {
             const tool = catalog.find(entry => entry.name === name);
             const binding = await captureToolApprovalBinding(run, tool, params, user);
@@ -777,12 +775,8 @@ test('交互适配器绑定设备、任务、实时授权与领取租约，失�
         await reclaimConnectorTasks();
         assert.equal((await claimConnectorTask(user, { deviceId })).status, 'idle');
         await assert.rejects(waitForConnectorTask(task.id, user, 1000), { code: 'LOCAL_CONNECTOR_EXECUTION_UNCERTAIN' });
-        const read = await createConnectorTask('blender.inspect', { deviceId }, user, options);
-        const second = await claimConnectorTask(user, { deviceId });
-        await checkConnectorTask(user, read.id, { deviceId, claimToken: second.claimToken });
         await pool().query("UPDATE agent_runs SET status='cancelled' WHERE id=$1", [runId]);
         assert.deepEqual((await claimConnectorTask(user, signed)).liveBrowserRuns, []);
-        await assert.rejects(checkConnectorTask(user, read.id, { deviceId, claimToken: second.claimToken }), { code: 'LOCAL_CONNECTOR_RUN_STOPPED' });
     } finally {
         if (previous === undefined) delete process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET;
         else process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET = previous;
@@ -897,52 +891,37 @@ test('原生桌面操作租约失效后不自动重放，普通只读任务仍�
     }
 });
 
-test('本机代码工作区与原生桌面控制通过签名连接器发现、领取和回执', skipWithoutDatabase, async () => {
+test('原生桌面控制通过签名连接器发现、领取和回执', skipWithoutDatabase, async () => {
     const tenantId = await ensureTenant(`pivot-tenant-w18-${suffix}`);
     const user = { ...(await ensureUser(`pivot_w18_${suffix}`)), tenant_id: tenantId };
     const deviceId = `device-${suffix}-w18`;
     const taskIds = [];
     const grantIds = [];
-    const grantRunIds = [`connector-${suffix}-workspace`, `connector-${suffix}-desktop`];
+    const grantRunIds = [`connector-${suffix}-desktop`];
     const previousGrantSecret = process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET;
     const executionGrantSecret = 'pivot-delivery-control-execution-grant-secret-0123456789';
     process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET = executionGrantSecret;
     try {
         await registerTestDevice(user, deviceId);
         await pool().query(
-            "INSERT INTO agent_runs (id, user_id, title, goal, status, metadata, created_at, updated_at) VALUES ($1, $2, '连接器授权测试', '验证一次性连接器授权', 'queued', '{}', NOW(), NOW()), ($3, $2, '桌面授权测试', '验证一次性连接器授权', 'queued', '{}', NOW(), NOW())",
-            [grantRunIds[0], user.id, grantRunIds[1]]
+            "INSERT INTO agent_runs (id, user_id, title, goal, status, metadata, created_at, updated_at) VALUES ($1, $2, '桌面授权测试', '验证一次性连接器授权', 'queued', '{}', NOW(), NOW())",
+            [grantRunIds[0], user.id]
         );
         await heartbeatConnector(user, {
             deviceId,
             grants: {
-                local_workspace: { authorized: true, label: '项目仓库', pathHint: 'workspace/project', gitProvider: 'github_cli', projectVersion: 3 },
                 local_desktop_control: { authorized: true, label: 'ERP', windowTitle: 'ERP 工作台', processName: 'erp-client.exe' }
             }
         });
         const tools = await listCachedMcpTools(0, user);
-        const workspaceTool = tools.find(tool => tool.fullName === 'mcp.0.workspace.git_pr');
+        assert.equal(tools.some(tool => /^mcp\.0\.workspace\./.test(tool.fullName)), false);
         const desktopTool = tools.find(tool => tool.fullName === 'mcp.0.desktop.click');
-        assert.ok(workspaceTool);
         assert.ok(desktopTool);
-        assert.equal(workspaceTool.localWorkspaceConnector, true);
         assert.equal(desktopTool.localDesktopControl, true);
-        assert.equal(workspaceTool.requiresApproval, true);
         assert.equal(desktopTool.requiresApproval, true);
-        assert.equal(workspaceTool.input_schema.properties.deviceId.default, deviceId);
-        const workspaceInput = { deviceId, title: '受控 PR', base: 'main' };
-        const workspaceGrant = issueExecutionGrant({
-            runId: `connector-${suffix}-workspace`, userId: user.id, tenantId, tool: 'mcp.0.workspace.git_pr',
-            capability: 'workspace.execute', input: workspaceInput,
-            policy: { decision: 'allow', approvalGranted: true },
-            workspace: { scopeId: `connector:${deviceId}:workspace`, mode: 'rw', target: '/workspace' },
-            network: { mode: 'deny', allowOrigins: [] }, resources: { timeoutMs: 30000 }
-        }, { secret: executionGrantSecret });
-        await registerExecutionGrant({ token: workspaceGrant.token, payload: workspaceGrant.payload });
-        grantIds.push(workspaceGrant.payload.grantId);
         const desktopInput = { deviceId };
         const desktopGrant = issueExecutionGrant({
-            runId: `connector-${suffix}-desktop`, userId: user.id, tenantId, tool: 'desktop.inspect',
+            runId: grantRunIds[0], userId: user.id, tenantId, tool: 'desktop.inspect',
             capability: 'desktop.control', input: desktopInput,
             policy: { decision: 'allow', approvalGranted: true },
             workspace: { scopeId: `connector:${deviceId}:desktop`, mode: 'rw', target: '/workspace' },
@@ -950,37 +929,16 @@ test('本机代码工作区与原生桌面控制通过签名连接器发现、�
         }, { secret: executionGrantSecret });
         await registerExecutionGrant({ token: desktopGrant.token, payload: desktopGrant.payload });
         grantIds.push(desktopGrant.payload.grantId);
-        const workspaceTask = await createConnectorTask('workspace.git_pr', workspaceInput, user, {
-            executionGrant: workspaceGrant.token,
-            executionGrantExpected: { runId: workspaceGrant.payload.runId, tool: 'mcp.0.workspace.git_pr', workspaceScopeId: workspaceGrant.payload.workspace.scopeId }
-        });
         const desktopTask = await createConnectorTask('desktop.inspect', desktopInput, user, {
             executionGrant: desktopGrant.token,
             executionGrantExpected: { runId: desktopGrant.payload.runId, tool: 'desktop.inspect', workspaceScopeId: desktopGrant.payload.workspace.scopeId }
         });
-        taskIds.push(workspaceTask.id, desktopTask.id);
-        const claimedNames = new Set();
-        for (let index = 0; index < 2; index += 1) {
-            const claimed = await claimConnectorTask(user, { deviceId });
-            claimedNames.add(claimed.task.toolName);
-            assert.equal(claimed.task.input.deviceId, undefined);
-            if (claimed.task.toolName === 'workspace.git_pr') {
-                assert.equal(claimed.task.input.action, 'workspace.git_pr');
-                await completeConnectorTask(user, claimed.task.id, { deviceId, claimToken: claimed.claimToken, success: true, result: { url: 'https://example.invalid/pr/1', workspace: { revision: 'a'.repeat(64) } } });
-                const sourceEvent = await pool().query(`
-                    SELECT source_ref, event_type, source_revision
-                    FROM workspace_memory_source_events WHERE device_id = $1
-                `, [deviceId]);
-                assert.deepEqual(sourceEvent.rows.map(row => ({
-                    sourceRef: row.source_ref, eventType: row.event_type, sourceRevision: row.source_revision
-                })), [{ sourceRef: `workspace:${deviceId}:primary`, eventType: 'source_changed', sourceRevision: 'a'.repeat(64) }]);
-            } else {
-                assert.equal(claimed.task.toolName, 'desktop.inspect');
-                assert.equal(claimed.task.input.grant.processName, 'erp-client.exe');
-                await completeConnectorTask(user, claimed.task.id, { deviceId, claimToken: claimed.claimToken, success: true, result: { controls: [] } });
-            }
-        }
-        assert.deepEqual(claimedNames, new Set(['workspace.git_pr', 'desktop.inspect']));
+        taskIds.push(desktopTask.id);
+        const claimed = await claimConnectorTask(user, { deviceId });
+        assert.equal(claimed.task.toolName, 'desktop.inspect');
+        assert.equal(claimed.task.input.deviceId, undefined);
+        assert.equal(claimed.task.input.grant.processName, 'erp-client.exe');
+        await completeConnectorTask(user, claimed.task.id, { deviceId, claimToken: claimed.claimToken, success: true, result: { controls: [] } });
     } finally {
         if (taskIds.length) await pool().query('DELETE FROM agent_local_connector_tasks WHERE id = ANY($1)', [taskIds]);
         if (grantIds.length) await pool().query('DELETE FROM agent_execution_grants WHERE grant_id = ANY($1)', [grantIds]);
@@ -991,36 +949,6 @@ test('本机代码工作区与原生桌面控制通过签名连接器发现、�
         if (previousGrantSecret === undefined) delete process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET;
         else process.env.PIVOT_AGENT_EXECUTION_GRANT_SECRET = previousGrantSecret;
     }
-});
-
-test('工作区来源 outbox 仅将版本摘要交给记忆失效器，不暴露本机路径', async () => {
-    const calls = [];
-    const result = await handleWorkspaceMemorySourceEvent({
-        user_id: 7, source_ref: 'workspace:device-7:primary', event_type: 'source_changed', source_revision: 'b'.repeat(64)
-    }, {
-        memory: {
-            sourceFingerprint: input => { calls.push(['fingerprint', input]); return 'c'.repeat(64); },
-            markMemoriesForChangedSource: async (...args) => { calls.push(['changed', args]); return { reviewed: 2 }; }
-        }
-    });
-    assert.equal(result.reviewed, 2);
-    assert.deepEqual(calls[0], ['fingerprint', {
-        sourceKind: 'workspace', sourceRef: 'workspace:device-7:primary', content: 'b'.repeat(64), version: 'b'.repeat(64)
-    }]);
-    assert.equal(calls[1][1][1].sourceFingerprint, 'c'.repeat(64));
-});
-
-test('移除受控工作树会撤销该工作树关联的记忆来源', async () => {
-    const calls = [];
-    const result = await handleWorkspaceMemorySourceEvent({
-        user_id: 7, source_ref: 'workspace:device-7:review-tree', event_type: 'source_removed', source_revision: ''
-    }, {
-        memory: {
-            revokeMemoriesForSourceReference: async (...args) => { calls.push(args); return { revoked: 1, evidenceRemoved: 1 }; }
-        }
-    });
-    assert.equal(result.revoked, 1);
-    assert.deepEqual(calls[0], [7, 'workspace', 'workspace:device-7:review-tree', { reason: 'workspace_worktree_removed' }]);
 });
 
 test('本机交付四条件缺一即拒，领取回执与摘要不一致处置符合状态机', skipWithoutDatabase, async t => {

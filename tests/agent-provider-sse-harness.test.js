@@ -288,26 +288,6 @@ function closeServer(server) {
     return new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
 }
 
-test('项目原生响应为空时保留已有观察并交回兼容规划，不调用通用总结', async t => {
-    const run = { id: 'workspace-empty', user_id: 7, goal: '查看源码并解释', max_steps: 5,
-        metadata: { workspaceTurn: { version: 1, mode: 'ask' }, workspaceTarget: { deviceId: 'fixture' } } };
-    t.mock.method(require('../server/services/workspace-project-bindings'), 'requireTarget', async () => run.metadata.workspaceTarget);
-    t.mock.method(require('../server/services/workspace-turn-policy'), 'pendingInput', async () => false);
-    const observations = [{ tool: 'mcp.0.workspace.inspect', output: { label: '测试项目' } }];
-    const steps = [];
-    const deps = streamingDeps({ run, steps, events: [] });
-    const changes = [];
-    deps.setRunMetadata = async (id, patch) => changes.push({ id, patch });
-    deps.callModelStreamingWithTools = async () => ({ content: '', toolCalls: [], hasToolCalls: false });
-    const result = await tryRunAgentStreaming({ run, user: { id: 7 }, modelCfg: { id: 3 }, runId: run.id, toolList: [],
-        observations, deadline: Date.now() + 30000, assertRunWithinBudget() {}, assertRunNotCancelled: async () => {} }, deps);
-    assert.equal(result.completed, false);
-    assert.equal(result.roundsUsed, 1);
-    assert.equal(observations.length, 1);
-    assert.equal(steps[0].title, '未收到有效答复，切换兼容规划');
-    assert.deepEqual(changes, [{ id: run.id, patch: { workspaceProtocolFallback: 'empty_native' } }]);
-});
-
 function streamingDeps({ run, _modelCfg, _toolList, steps, events, executeToolByName, maybePauseForApproval }) {
     return {
         agentToolTimeoutMs: 30_000,

@@ -14,10 +14,7 @@
         const explicitEffort = ['off', 'low', 'high', 'xhigh'].includes(String(overrideThinkingEffort || '').trim().toLowerCase())
             ? String(overrideThinkingEffort).trim().toLowerCase()
             : '';
-        const routing = window.Pivot.moduleApi('chat.autoRoute');
-        const blenderMode = includeComposer && !quote && !/^[/@]/.test(text) && routing?.blenderActive?.() === true;
         const settings = JSON.parse(JSON.stringify({
-            blenderMode, modelingScene: blenderMode ? routing?.sceneDraft?.() : undefined,
             thinkingEffort: explicitEffort || window.Pivot.moduleApi?.('chat.thinkingEffort')?.getSelected?.() || undefined,
             autoRouteEnabled: inputMenu?.isAutoRouteAvailable?.() !== false && inputMenu?.getAutoRouteEnabled?.() !== false,
             ragPreference: inputMenu?.getRagPreference?.() || 'auto',
@@ -63,8 +60,8 @@
     function sameDraft(snapshot, draft) {
         if (!draft || draft.sessionId !== snapshot.sessionId || draft.ownerId !== snapshot.ownerId) return false;
         const fingerprint = item => JSON.stringify([item.content, item.modelId, item.thinkingEffort, item.autoRouteEnabled,
-            item.ragPreference, item.routeOverrides, item.ragScope, item.mcpEnabled, item.mcpToolAllowlist, item.blenderMode === true,
-            item.modelingScene, item.attachments.map(file => file.attachmentId || file.id)]);
+            item.ragPreference, item.routeOverrides, item.ragScope, item.mcpEnabled, item.mcpToolAllowlist,
+            item.attachments.map(file => file.attachmentId || file.id)]);
         return fingerprint(snapshot) === fingerprint(draft);
     }
 
@@ -90,8 +87,6 @@
             modelId,
             thinkingEffort: snapshot.thinkingEffort,
             chatMode,
-            ...(snapshot.blenderMode && !ephemeralVoice && !shouldRegenerate && !staged && chatMode === 'normal'
-                ? { blenderMode: true, modelingScene: snapshot.modelingScene } : {}),
             resumeOnDisconnect: !shouldRegenerate && !staged && !ephemeralVoice && chatMode === 'normal' && !mcpEnabled,
             ephemeralVoice,
             voiceSessionId: ephemeralVoice ? voiceSessionId : undefined,

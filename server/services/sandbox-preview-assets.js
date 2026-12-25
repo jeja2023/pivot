@@ -7,22 +7,6 @@ const CLIENT_ROOT = path.resolve(__dirname, '../../client');
 const SANDBOX_VENDOR_ROOT = path.join(CLIENT_ROOT, 'common', 'vendor', 'sandbox');
 const PROVENANCE_PATH = path.join(SANDBOX_VENDOR_ROOT, 'provenance.json');
 
-const MODEL_ASSETS = Object.freeze({
-    'model/theme.css': 'common/styles/theme.css',
-    'model/viewer.css': 'common/sandbox-model-viewer.css',
-    'model/viewer.mjs': 'common/sandbox-model-viewer.mjs',
-    'model/studio.mjs': 'common/sandbox-model-studio.mjs',
-    'model/geometry.mjs': 'common/sandbox-model-geometry.mjs',
-    ...Object.fromEntries(['policy.js', 'formats.mjs', 'budget.mjs', 'codecs.mjs', 'gltf.mjs', 'worker.mjs',
-        'import.mjs', 'export.mjs', 'mount.mjs', 'interaction.mjs', 'quality.mjs', 'still.mjs',
-        'scene.js', 'solids.mjs', 'construction.mjs', 'scene-editor.mjs', 'terrain.mjs', 'resources.mjs', 'library.mjs',
-        'assistant.mjs', 'scene-tree.mjs', 'changes.mjs',
-        'surfaces.mjs', 'cinema.mjs', 'camera.mjs', 'rig.mjs', 'dialogue.mjs', 'environment.mjs',
-        'inspection.mjs', 'delivery.mjs',
-        'tour.mjs', 'tour-render.mjs', 'film.mjs', 'lens.mjs', 'performance.mjs'].map(file =>
-        ['model/sandbox-model-' + file, 'common/sandbox-model-' + file]))
-});
-
 const LEGACY_VENDOR_FILES = Object.freeze({
     'echarts/echarts.min.js': 'common/vendor/echarts.min.js',
     'mermaid/mermaid.min.js': 'common/vendor/mermaid/11.17.2/mermaid.min.js',
@@ -53,14 +37,13 @@ function buildAllowedAssetMap() {
             if (rel === 'LICENSES.txt' || rel === 'provenance.json') continue;
             const fullPath = path.join(SANDBOX_VENDOR_ROOT, rel);
             allowed.set(rel, fullPath);
-            if (rel.startsWith('model-codecs/')) allowed.set('model/vendor/sandbox/' + rel, fullPath);
             // Three.js 扩展以 .mjs 落盘以通过模块语法门禁，同时兼容标准 importmap 的 .js 请求路径。
             if (rel.startsWith('three/addons/') && rel.endsWith('.mjs')) {
                 allowed.set(rel.replace(/\.mjs$/i, '.js'), fullPath);
             }
         }
     }
-    for (const [assetPath, clientRel] of Object.entries({ ...LEGACY_VENDOR_FILES, ...MODEL_ASSETS })) {
+    for (const [assetPath, clientRel] of Object.entries(LEGACY_VENDOR_FILES)) {
         const full = path.join(CLIENT_ROOT, clientRel);
         if (fs.existsSync(full)) allowed.set(assetPath, full);
     }

@@ -30,7 +30,7 @@ function isManagedDiagram(row, release, item) {
 function mcpExecutionPolicy(tool) {
     const governance = tool.governance || {};
     const local = Number(tool.serverId) === 0;
-    const interactive = tool.localWorkspaceConnector || tool.localDesktopControl
+    const interactive = tool.localDesktopControl
         || (tool.localBrowserConnector && !require('./local-interactive-tools').sessionObservation(tool));
     const floor = tool.serverType === 'external' && !tool.risk ? 4 : 1;
     const risk = Math.max(floor, normalizeRisk(tool.risk, 1), normalizeRisk(governance.riskLevel,

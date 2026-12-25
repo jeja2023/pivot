@@ -380,24 +380,6 @@
         const tasks = window.Pivot.moduleApi('chat.tasks');
         tasks.renderEntry?.(entry);
         try {
-            if (action.startsWith('workspace-') && entry.state.run.workspaceMode) {
-                await window.Pivot.moduleApi('chat.workspaceTurns').taskAction(entry.state.run, action, button?.dataset.fileIndex);
-                if (['workspace-receipt','workspace-replace'].includes(action) && !entry.disposed) await tasks.refresh(entry);
-                return;
-            }
-            if (action.startsWith('model-') && entry.state.run.modelingScene === true) {
-                const options = { app: 'modeling-3d', runId: entry.runId, sessionId: entry.state.sessionId };
-                if (action !== 'model-preview') {
-                    options.output = { 'model-render': 'png', 'model-glb': 'glb' }[action];
-                    return await window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench(options);
-                }
-                const owner = window.Pivot.legacy.currentUser?.id;
-                await window.Pivot.loadScriptOnce('/chat/apps-workbench-modeling-3d.js');
-                if (!entry.disposed && entry.element?.isConnected && owner === window.Pivot.legacy.currentUser?.id) {
-                    await window.Pivot.moduleApi('apps.modeling3d').preview(entry.element.querySelector('.chat-task-artifacts'), options);
-                }
-                return;
-            }
             if (action === 'details') {
                 if (typeof window.Pivot.legacy.openChatAgentRunDetail !== 'function') throw new Error('任务详情模块尚未就绪，请刷新页面后重试。');
                 return await window.Pivot.legacy.openChatAgentRunDetail(entry.runId);

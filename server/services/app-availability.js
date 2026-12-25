@@ -6,14 +6,12 @@ const APPS = Object.freeze({
     mindmaps: { name: '思维导图', hint: '梳理大纲、方案与结构化脑图', pinnable: true },
     presentations: { name: 'PPT 制作', hint: '制作与编辑演示文稿', pinnable: true, defaultPin: 1 },
     'official-writing': { name: '公文写作', hint: '起草、润色与规范排版', pinnable: true, defaultPin: 2 },
-    'modeling-3d': { name: '三维建模', hint: '在本机创建、查看和导出三维模型', pinnable: true },
     'data-analysis': { name: '数据分析', hint: '导入数据、透视和图表', pinnable: true, defaultPin: 3 },
     'data-modeling': { name: '数据建模', hint: '整理数据并定义维度与指标', pinnable: true },
     regulations: { name: '法规查询', hint: '检索法规条文和制度', pinnable: true },
     ocr: { name: '文字识别', hint: '提取图片与扫描件文字', pinnable: true, defaultPin: 4 },
     'pdf-tools': { name: 'PDF 工具', hint: '拆合、重排与提取', pinnable: true, defaultPin: 5 },
-    transcription: { name: '音视频转写', hint: '转写录音和视频中的语音', pinnable: true },
-    'code-workspace': { name: '代码开发', hint: '登记 Git 项目、管理隔离工作树和编程任务', pinnable: true }
+    transcription: { name: '音视频转写', hint: '转写录音和视频中的语音', pinnable: true }
 });
 const settingKey = id => `app_enabled:${id}`;
 const defaultAppPins = Object.entries(APPS).filter(([, app]) => app.defaultPin).sort((a, b) => a[1].defaultPin - b[1].defaultPin).map(([id]) => id);

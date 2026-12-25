@@ -14,7 +14,6 @@ const { createKnowledgeWikiCompileWorker } = require('./services/knowledge-wiki'
 const { createKnowledgeGraphMaintenanceRunner } = require('./services/knowledge-graph');
 const { createKnowledgeSourceLifecycleWorker } = require('./services/knowledge-source-lifecycle');
 const { createFullKnowledgeReindexWorker } = require('./services/knowledge-full-reindex');
-const { createWorkspaceMemorySourceLifecycleWorker } = require('./services/workspace-memory-source-lifecycle');
 const { startGpuMonitor } = require('./services/gpu-monitor');
 const { startModelEndpointMonitor } = require('./services/model-runtime');
 const {
@@ -144,7 +143,6 @@ function startBackgroundServices({
         startKnowledgeWikiCompileWorker: () => startManagedRunner(() => createKnowledgeWikiCompileWorker({ logger })),
         startKnowledgeSourceLifecycleWorker: () => startManagedRunner(() => createKnowledgeSourceLifecycleWorker({ logger })),
         startFullKnowledgeReindexWorker: () => startManagedRunner(() => createFullKnowledgeReindexWorker({ logger })),
-        startWorkspaceMemorySourceLifecycleWorker: () => startManagedRunner(() => createWorkspaceMemorySourceLifecycleWorker({ logger })),
         startKnowledgeGraphMaintenanceRunner: () => startManagedRunner(() => createKnowledgeGraphMaintenanceRunner({
             logger,
             initialDelayMs: DEFAULT_STARTUP_STAGGER_MS.graphMaintenanceMs
@@ -243,9 +241,6 @@ function startBackgroundServices({
         }
         if (typeof dependencies.startFullKnowledgeReindexWorker === 'function') {
             startManaged(dependencies.startFullKnowledgeReindexWorker, '知识库全库重建调度器启动失败');
-        }
-        if (typeof dependencies.startWorkspaceMemorySourceLifecycleWorker === 'function') {
-            startManaged(dependencies.startWorkspaceMemorySourceLifecycleWorker, '代码工作区记忆来源 Worker 启动失败');
         }
         if (typeof dependencies.startKnowledgeGraphMaintenanceRunner === 'function') {
             startManaged(dependencies.startKnowledgeGraphMaintenanceRunner, '知识图谱自动维护任务启动失败');

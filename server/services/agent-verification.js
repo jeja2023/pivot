@@ -5,7 +5,7 @@ const { queryOne, transaction } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { buildChatAttachmentEvidenceObservation, buildChatRagEvidenceObservation } = require('./chat-rag-context');
 const { normalizeBusinessScope } = require('./chat-task-contract-update');
-const { canAttemptVerificationRepair, workspaceRepairKey, MAX_WORKSPACE_REPAIRS } = require('./agent-verification-repair');
+const { canAttemptVerificationRepair } = require('./agent-verification-repair');
 
 const MAX_CONTRACT_ITEMS = 32;
 
@@ -54,10 +54,7 @@ function normalizeTaskContract(value = {}, goal = '', { verifyByDefault = false 
         ...(Object.keys(normalizeBusinessScope(source.businessScope)).length ? { businessScope: normalizeBusinessScope(source.businessScope) } : {}),
         deliverables: Array.isArray(source.deliverables) ? source.deliverables.slice(0, 16) : [],
         acceptance,
-        repairAttempts: Math.max(0, Math.min(Number.parseInt(source.repairAttempts || source.repair_attempts, 10) || 0, MAX_WORKSPACE_REPAIRS)),
-        ...(source.repairAttempts && Array.isArray(source.workspaceRepairHistory) ? {
-            workspaceRepairHistory: source.workspaceRepairHistory.filter(key => typeof key === 'string' && /^[a-f0-9]{64}$/.test(key)).slice(-MAX_WORKSPACE_REPAIRS)
-        } : {}),
+        repairAttempts: Math.max(0, Math.min(Number.parseInt(source.repairAttempts || source.repair_attempts, 10) || 0, 2)),
         source: text(source.source || 'server_generated', 40) || 'server_generated',
         ...(source.authorizationRef ? { authorizationRef: text(source.authorizationRef, 160) } : {}),
         ...(source.budgetRef ? { budgetRef: text(source.budgetRef, 160) } : {})
@@ -96,7 +93,7 @@ function hasEvidence(observations = []) {
     });
 }
 
-function verifyTaskOutcome({ runId, taskContract, workspaceTurn, workspaceTarget, goal = '', answer = '', observations = [], evidence = [], partial = false, reason = '', semanticVerification = null } = {}) {
+function verifyTaskOutcome({ taskContract, goal = '', answer = '', observations = [], evidence = [], partial = false, reason = '', semanticVerification = null } = {}) {
     const contract = normalizeTaskContract(taskContract, goal);
     const output = text(answer, 2_000_000);
     const acceptance = contract.acceptance;
@@ -118,26 +115,7 @@ function verifyTaskOutcome({ runId, taskContract, workspaceTurn, workspaceTarget
     if (acceptance.artifactRequired) add('artifact_required', hasArtifact, hasArtifact ? (artifactNames.join('、') || '已生成受控文件') : '尚未生成要求的文件');
     if (acceptance.requireSemanticVerification) add('deliverables_verified', semanticVerification?.passed === true, semanticVerification?.reason || (semanticVerification?.missing || []).join('；'));
     acceptance.requiredArtifacts.forEach(required => add('required_artifact', artifactNames.includes(required), required));
-    const workspaceChecks = require('./workspace-verification').verifyWorkspaceChecks(observations, runId, workspaceTurn && workspaceTarget);
-    if (workspaceTurn?.check) {
-        const trees = workspaceChecks.filter(tree => !workspaceTurn.worktreeName || tree.worktreeName === workspaceTurn.worktreeName);
-        if (workspaceTurn.write && !workspaceTurn.confirmedSource && !observations.some(item => {
-            const value = item.output?.structuredContent || item.output;
-            return item.sourceRunId === runId && item.tool === 'mcp.0.workspace.patch' && !item.error && value?.changed?.length &&
-                value.workspaceDeviceId === workspaceTarget.deviceId && value.workspaceProjectId === workspaceTarget.projectId &&
-                value.workspaceActivationId === workspaceTarget.activationId && trees.some(tree => tree.worktreeName === value.worktreeName);
-        })) add('workspace_checks', false, '本轮没有可确认的修改回执，请核对是否需要修改或补充范围');
-        for (const command of workspaceTurn.previousChecks || []) {
-            const hash = require('./agent-verification-policy').digest;
-            if (!trees.some(tree => tree.checks.some(check => hash(check.request) === hash(command)))) {
-                add('workspace_checks', false, '请原样复测 ' + JSON.stringify(command));
-            }
-        }
-        if (!trees.some(tree => tree.checks.length && tree.diff)) add('workspace_checks', false, '尚缺同一工作树的本轮检查和完整差异');
-    }
-    for (const tree of workspaceChecks) add('workspace_checks', tree.passed, tree.worktreeName + '，' + (tree.gaps.join('；') || '检查通过'));
-    const evidenceFound = semanticVerification?.reason !== 'source_revoked' && (workspaceChecks.some(tree => tree.passed && tree.checks.length)
-        || hasEvidence(observations) || semanticVerification?.verifiedSourceImages?.length > 0 || (Array.isArray(evidence) && evidence.length > 0));
+    const evidenceFound = semanticVerification?.reason !== 'source_revoked' && (hasEvidence(observations) || semanticVerification?.verifiedSourceImages?.length > 0 || (Array.isArray(evidence) && evidence.length > 0));
     if (!acceptance.requireSemanticVerification && ['verification_evidence_incomplete', 'verification_context_limit'].includes(semanticVerification?.reason)) {
         add('verification_evidence', false, '完整核验证据不可用，请恢复后重新验收');
     }
@@ -151,7 +129,6 @@ function verifyTaskOutcome({ runId, taskContract, workspaceTurn, workspaceTarget
         taskContract: contract,
         outcomeStatus,
         hardFailures: hardFailures.map(rule => rule.key),
-        ...(workspaceChecks.length ? { workspaceChecks } : {}),
         rules,
         artifactNames,
         observationCount: Array.isArray(observations) ? observations.length : 0,
@@ -215,7 +192,7 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
             evidence = [];
         }
     }
-    const contract = normalizeTaskContract(taskContract || metadata?.taskContract || metadata?.task_contract || run?.taskContract, run?.goal || '', { verifyByDefault: run?.run_mode !== 'dag' && !metadata?.workspaceTurn });
+    const contract = normalizeTaskContract(taskContract || metadata?.taskContract || metadata?.task_contract || run?.taskContract, run?.goal || '', { verifyByDefault: run?.run_mode !== 'dag' });
     const input = { run, user: user || { id: run?.user_id }, contract, answer, observations, signal, budget, beforeAttempt: managed ? beforeFinalize : null };
     if (managed && !partial && !evidenceFailure) await beforeFinalize?.();
     const candidate = managed && !partial && !evidenceFailure
@@ -231,8 +208,7 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
     }
     signal?.throwIfAborted();
     const report = verifyTaskOutcome({
-        runId,
-        taskContract: contract, workspaceTurn: metadata?.workspaceTurn, workspaceTarget: metadata?.workspaceTarget,
+        taskContract: contract,
         goal: run?.goal || '',
         answer,
         observations,
@@ -245,21 +221,10 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
     if (managed && !partial && metadata.verificationPolicy.routing === 'active') {
         require('./agent-verification-policy').checkExecutionEvidence(report, metadata, observations, runId);
     }
-    if ((!metadata?.workspaceTurn || metadata.workspaceTurn.check && !report.hardFailures.length)
-        && runId && run?.user_id && !partial && !evidenceFailure && semanticVerification?.reason !== 'source_revoked'
-        && (!managed || !semanticVerification || semanticVerification.passed)
-        && (report.workspaceChecks?.length || observations.some(item => item.tool === 'mcp.0.workspace.git_merge'))) {
-        await require('./workspace-review').reviewWorkspaceChanges(report, {
-            run, user: user || { id: run.user_id }, observations, signal, budget,
-            ...(metadata.workspaceTurn && candidate ? { candidate, beforeAttempt: beforeFinalize } : {})
-        }, deps.workspaceReview);
-    }
     if (/^[a-f0-9]{64}$/.test(String(run?.executionModelIdentity || ''))) report.executionModelIdentity = run.executionModelIdentity;
-    if ((!metadata?.workspaceTurn || metadata.workspaceTurn.write) && canAttemptVerificationRepair(report, { ...repairOptions, budget })) {
-        const key = workspaceRepairKey(report);
-        if (key) report.taskContract.workspaceRepairHistory = [...(report.taskContract.workspaceRepairHistory || []), key].slice(-MAX_WORKSPACE_REPAIRS);
+    if (canAttemptVerificationRepair(report, { ...repairOptions, budget })) {
         report.taskContract.repairAttempts += 1;
-        report.repair = { allowed: true, attempt: report.taskContract.repairAttempts, maxAttempts: key ? MAX_WORKSPACE_REPAIRS : 2 };
+        report.repair = { allowed: true, attempt: report.taskContract.repairAttempts, maxAttempts: 2 };
     }
     // 核验报告、任务事务和终态共享行锁，外部调用在加锁之前完成。
     const persist = async executor => {
@@ -391,7 +356,6 @@ async function verifyAndRecordTaskOutcome({ runId, run, user = null, taskContrac
         }
         return null;
     };
-    if (metadata?.workspaceTurn) await require('./workspace-project-bindings').requireTarget(user, metadata.workspaceTarget);
     if (beforeFinalize) await beforeFinalize();
     if (candidate && report.outcomeStatus === 'verified') {
         const current = await require('./agent-verification-evidence').loadVerificationEvidence(runId, user, evidenceWindow, deps);

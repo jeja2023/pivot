@@ -674,9 +674,6 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
                     return;
                 }
                 if (data.type === 'agent_handoff') {
-                    if (data.executionReason === 'explicit_blender' && isViewingRequestSession()) {
-                        window.Pivot.moduleApi('chat.autoRoute')?.consumeScene?.(snapshot.modelingScene);
-                    }
                     sendState.acknowledge(generation);
                     agentRunId = String(data.runId || '').trim();
                     myController.pivotAgentRunId = agentRunId;

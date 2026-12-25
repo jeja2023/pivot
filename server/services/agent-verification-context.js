@@ -1,40 +1,5 @@
 'use strict';
 const { projectMcpOutput, truncateJsonStrings } = require('./agent-tool-output-context');
-const { isDeepStrictEqual } = require('node:util');
-const { canonicalJson } = require('./canonical-json');
-
-// 本机连接器同时返回 JSON 文本与结构化结果。只有两者完全相同才省去文本副本。
-// 保留每次调用的时间、状态、参数和错误，重复的完整输出指向首次出现的记录。
-function workspaceEvidence(output, index, seen, instructions) {
-    const value = output?.structuredContent;
-    if (!value?.workspaceDeviceId || !/^workspace\./.test(value.action) || output.isError || output.error) return output;
-    if (output.content?.length === 1 && output.content[0]?.type === 'text' && Object.keys(output.content[0]).length === 2) {
-        try {
-            if (isDeepStrictEqual(JSON.parse(output.content[0].text), value)) {
-                const { content: _copy, ...rest } = output;
-                output = rest;
-            }
-        } catch (_) { /* 非 JSON 或不同内容仍须交给核验模型。 */ }
-    }
-    const key = canonicalJson(output);
-    if (seen.has(key)) return { action: value.action, worktreeName: value.worktreeName,
-        identicalOutputAt: seen.get(key), message: '完整输出与指定序号的观察相同，序号从 1 开始。' };
-    seen.set(key, index + 1);
-    if (Array.isArray(value.instructions)) {
-        const refs = value.instructions.map(item => {
-            if (!item?.content || !item.digest || !item.path) return item;
-            const instruction = canonicalJson(item);
-            if (!instructions.has(instruction)) {
-                instructions.set(instruction, index + 1);
-                return item;
-            }
-            const { content: _text, ...metadata } = item;
-            return { ...metadata, identicalInstructionAt: instructions.get(instruction) };
-        });
-        return { ...output, structuredContent: { ...value, instructions: refs } };
-    }
-    return output;
-}
 
 function inputPreview(value) {
     const preview = truncateJsonStrings(require('./agent-traces').redactTraceValue(value), 500);
@@ -43,8 +8,7 @@ function inputPreview(value) {
 }
 
 function verificationObservations(observations, { fullOutput = false } = {}) {
-    const seen = new Map(), instructions = new Map();
-    return observations.map((item, index) => {
+    return observations.map(item => {
         const tool = item.tool || item.toolName || item.name;
         let output = Object.hasOwn(item, 'output') ? item.output : tool
             ? { executed: false, message: '没有工具输出，不能据此判定执行完成。' } : item;
@@ -53,7 +17,6 @@ function verificationObservations(observations, { fullOutput = false } = {}) {
         else if (output?.type === 'tools_batch_read' && Array.isArray(output.results)) output = { ...output,
             results: output.results.map(result => ({ toolName: result.toolName, output: projectMcpOutput(result.output) })) };
         else output = projectMcpOutput(output);
-        if (fullOutput && (tool === 'tools.execute' || /^mcp\.0\.workspace\./.test(tool))) output = workspaceEvidence(output, index, seen, instructions);
         if (['agent_wait', 'agent_join'].includes(output?.type)) {
             output = { ...output };
             for (const key of ['children', 'results', 'failures']) if (Array.isArray(output[key])) {
@@ -106,4 +69,4 @@ function referenceRepeatedOutputs(items) {
     });
 }
 
-module.exports = { workspaceEvidence, referenceRepeatedOutputs, verificationObservations, resolveVerificationObservations };
+module.exports = { referenceRepeatedOutputs, verificationObservations, resolveVerificationObservations };

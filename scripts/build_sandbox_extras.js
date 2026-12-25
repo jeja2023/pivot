@@ -226,9 +226,6 @@ function collectNotices(root) {
             + 'Upstream source and build scripts: https://github.com/processing/p5.js/tree/d38a1e3b0f91bae070a0ad26258315198960ca0d\n'
             + 'Pivot modified p5.js on 2026-12-18 to bundle translations, disable remote translation loading and add ES exports to the module entry. The readable library can be replaced independently.',
         'three-bvh-csg': read('docs/licenses/three-bvh-csg-cdt2d-MIT.txt'),
-        Draco: 'Draco glTF (Google, Apache-2.0) — https://github.com/google/draco\n'
-            + 'Pivot 将 WebAssembly 内嵌于 ES 模块，限制内存增长。\n' + read('docs/licenses/APACHE-2.0.txt'),
-        Meshopt: 'meshoptimizer 1.1 — https://github.com/zeux/meshoptimizer\n' + read('docs/licenses/meshoptimizer-MIT.txt'),
         'USDZExporter': read('docs/licenses/fflate-MIT.txt'),
         'lil-gui': read('docs/licenses/lil-gui-MIT.txt'),
         'EXRLoader': credits[0] + '\n\nfflate 0.8.3\n' + read('docs/licenses/fflate-MIT.txt'),

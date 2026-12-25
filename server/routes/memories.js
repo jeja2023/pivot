@@ -7,8 +7,6 @@ const {
     approveKnowledgeDocumentSourceReview,
     attachWorkflowSource,
     approveWorkflowSourceReview,
-    attachWorkspaceSource,
-    approveWorkspaceSourceReview,
     archiveExpiredMemories,
     approveMemorySourceReview,
     cleanupMemoryExtractionJobs,
@@ -414,26 +412,6 @@ function createMemoriesRouter({ authMiddleware, logAction }) {
                 sourceContent: source.content, sourceVersion: String(source.versionId)
             });
             if (typeof logAction === 'function') logAction(req, '确认长期记忆技能来源复核', `记忆: ${result.memoryId}，复核证据: ${result.reviewed}，仍待复核: ${result.reviewRemaining}`);
-            res.json({ success: true, ...result, summary: await getMemorySummary(req.user.id) });
-        } catch (error) {
-            return sendServiceError(res, error);
-        }
-    }));
-
-    router.post('/memories/:id/sources/workspace', authMiddleware, asyncHandler(async (req, res) => {
-        try {
-            const result = await attachWorkspaceSource(req.user, req.params.id, req.body || {});
-            if (typeof logAction === 'function') logAction(req, '关联长期记忆代码工作区来源', `记忆: ${result.memoryId}，来源: ${result.sourceRef}`);
-            res.status(201).json({ success: true, ...result });
-        } catch (error) {
-            return sendServiceError(res, error);
-        }
-    }));
-
-    router.post('/memories/:id/sources/workspace/review', authMiddleware, asyncHandler(async (req, res) => {
-        try {
-            const result = await approveWorkspaceSourceReview(req.user, req.params.id, req.body?.sourceRef || req.body?.source_ref);
-            if (typeof logAction === 'function') logAction(req, '确认长期记忆代码工作区来源复核', `记忆: ${result.memoryId}，复核证据: ${result.reviewed}，仍待复核: ${result.reviewRemaining}`);
             res.json({ success: true, ...result, summary: await getMemorySummary(req.user.id) });
         } catch (error) {
             return sendServiceError(res, error);

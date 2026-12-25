@@ -311,17 +311,26 @@ test('双格式报告保留 HTML，补导从原 IR 生成 Markdown，限制原�
     assert.equal((await readyRunArtifacts(run.id, user.id)).find(row => row.format === 'html').content_digest, first.contentDigest);
 });
 
-test('只读代码委托的授权目录和实际调用均拒绝工作树修改及命令执行', () => {
-    const { buildTaskDraftPlan } = require('../server/services/agent-task-drafts');
-    const plan = buildTaskDraftPlan({ goal: '@workspace 只读检查当前项目并说明调用关系' });
-    const names = plan.budget.toolAllowlist;
-    assert.ok(names.includes('mcp.0.workspace.read'));
-    const { evaluateToolPolicy } = require('../server/services/agent-policy');
-    for (const name of ['mcp.0.workspace.patch','mcp.0.workspace.test','mcp.0.workspace.git_worktree','agent.http']) {
-        assert.equal(names.includes(name), false);
-        const decision = evaluateToolPolicy({ run: { metadata: { workspaceReadOnly: true } }, tool: { name }, allowApproval: true });
-        assert.ok(decision.reasonCodes.includes('workspace_read_only'));
+test('已退役场景配置不会误关通用智能体与对话的分级恢复，非法配置仍拒绝', () => {
+    const { routeChatExecution } = require('../server/services/agent-verification-policy');
+    const meta = { taskContract: normalizeTaskContract({}, '分析报告') };
+    admitVerificationPolicy(meta, 'standard', { id: 7 }, '7', { scenes: 'agent,chat,workspace_read_only', routing: 'active' });
+    assert.equal(meta.verificationPolicy?.scene, 'agent');
+    assert.equal(meta.verificationPolicy?.routing, 'active');
+    const routed = routeChatExecution(
+        { action: 'direct_answer', routing: { source: 'semantic_intent', tools: 'none', knowledge: 'none' } },
+        { userId: 7, agentExecutionAllowed: true, autoExecutionEnabled: true },
+        { AGENT_VERIFICATION_RECOVERY_USERS: '7', AGENT_VERIFICATION_RECOVERY_SCENES: 'agent,chat,workspace_read_only,workspace', AGENT_EXECUTION_ROUTING_MODE: 'active' }
+    );
+    assert.equal(routed.executionPath, 'direct');
+    for (const scenes of ['workspace_read_only', 'workspace', '', 'agent,unknown', 'agent,workspace_read_only,']) {
+        const denied = { taskContract: normalizeTaskContract({}, '分析报告') };
+        admitVerificationPolicy(denied, 'standard', { id: 7 }, '7', { scenes, routing: 'active' });
+        assert.equal(denied.verificationPolicy, undefined, scenes);
     }
+    const retiredScene = { taskContract: normalizeTaskContract({}, '分析报告') };
+    admitVerificationPolicy(retiredScene, 'standard', { id: 7 }, '7', { scenes: 'workspace_read_only,agent' });
+    assert.equal(retiredScene.verificationPolicy?.scene, 'agent');
 });
 
 test('月份补充更新同一任务契约，迟到的旧动作和旧缺口不得沿用', async t => {
@@ -449,7 +458,7 @@ test('受控渠道按外部回执收尾，领取后断线和进程退出都不�
 test('按场景启用与回退不得改变已接纳版本，旧工作流和普通对话保持原入口', () => {
     const { observeChatDecision, operationLevel } = require('../server/services/agent-verification-policy');
     for (const [scene, fields] of [['application', { chatBridge: { application: 'ocr' } }], ['automation', { goalKind: 'goal' }],
-        ['workspace', { workspaceTarget: { projectId: 'demo' } }], ['chat', { chatBridge: {} }], ['agent', {}]]) {
+        ['chat', { chatBridge: {} }], ['agent', {}]]) {
         const metadata = { ...fields, taskContract: normalizeTaskContract({}, '核对合成材料') };
         admitVerificationPolicy(metadata, 'standard', { id: 1 }, '*', { scenes: 'unknown' });
         assert.equal(metadata.verificationPolicy, undefined);
@@ -534,13 +543,12 @@ test('分级执行只在账号、场景与原开关同时允许时收窄当前�
     assert.equal(fresh.verificationPolicy, undefined);
 });
 
-test('专业应用和只读项目均须使用本次持久回执，语义判断无法覆盖执行缺口', () => {
+test('专业应用均须使用本次持久回执，语义判断无法覆盖执行缺口', () => {
     const { verificationPolicy, checkExecutionEvidence } = require('../server/services/agent-verification-policy');
     for (const [metadata, tool, format] of [
         [{ chatBridge: { application: 'mindmaps' } }, 'viz.mindmap','svg'],
         [{ chatBridge: { application: 'official-writing' } }, 'official_writing.create','docx'],
-        [{ chatBridge: { application: 'pdf-tools' } }, 'chat_document.pdf'],
-        [{ workspaceReadOnly: true, workspaceTarget: { projectId: 'project' } }, 'mcp.0.workspace.read']
+        [{ chatBridge: { application: 'pdf-tools' } }, 'chat_document.pdf']
     ]) {
         metadata.taskContract = normalizeTaskContract({}, '核对材料');
         metadata.verificationPolicy = verificationPolicy(metadata, undefined, true);

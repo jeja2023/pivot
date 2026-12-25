@@ -21,15 +21,6 @@ function createApprovalDecision({ getRunForUser, getRunMetadata, getBeijingTimes
         if (approve && pending.singleUse && (!pending.binding || pending.revision !== metadata.taskContract?.revision)) {
             throw Object.assign(new Error('本次任务要求已改变，请重新确认操作。'), { status: 409, code: 'AGENT_APPROVAL_STALE' });
         }
-        if (approve && /^mcp\.0\.workspace\./.test(pending.tool)) {
-            const projects = require('../workspace-project-bindings');
-            if (metadata.workspaceTarget) {
-                const active = await projects.requireTarget(user, metadata.workspaceTarget);
-                if (metadata.workspaceTarget.activationId && metadata.workspaceTarget.activationId !== active.activationId) {
-                    throw Object.assign(new Error('审批期间项目授权已变化，请拒绝原操作后重新发起。'), { code: 'AGENT_APPROVAL_STALE', status: 409 });
-                }
-            } else await projects.assertEnabled();
-        }
         const now = getBeijingTimestamp();
         if (!approve) {
             const changed = await updateRunCas(runId, ['approval_required'], {
@@ -67,7 +58,7 @@ function createApprovalDecision({ getRunForUser, getRunMetadata, getBeijingTimes
         const approvedApprovalKeys = new Set(Array.isArray(metadata.approvedApprovalKeys) ? metadata.approvedApprovalKeys : []);
         if (pending.key) approvedApprovalKeys.add(pending.key);
         else if (pending.tool) approvedTools.add(pending.tool);
-        const rememberForRun = Boolean(expected?.rememberForRun) && !pending.singleUse && !/^mcp\.0\.(?:browser|blender)\./.test(pending.tool);
+        const rememberForRun = Boolean(expected?.rememberForRun) && !pending.singleUse && !/^mcp\.0\.browser\./.test(pending.tool);
         const approvalGrant = {
             tool: pending.tool || '',
             key: pending.key || '',
@@ -85,13 +76,7 @@ function createApprovalDecision({ getRunForUser, getRunMetadata, getBeijingTimes
             : [];
         approvalGrants.push(approvalGrant);
         const resumeContext = await buildAgentResumeContext(runId);
-        const allowReads = Boolean(expected?.allowProjectReads === true && metadata.workspaceTurn?.version === 1
-            && pending.projectRead && pending.singleUse
-            && require('../workspace-turn-policy').permitted(metadata, pending.tool, pending.input)
-            && !require('../local-workspace-connector-tools').requiresWorkspaceGrant(pending.tool));
         const approvalPatch = {
-            ...(allowReads ? { workspaceReadConsent: { runId, actorId: Number(user.id), revision: pending.revision,
-                activationId: metadata.workspaceTarget.activationId, expiresAt: pending.expiresAt } } : {}),
             pendingApproval: null,
             approvalGrants,
             approvedTools: [...approvedTools],
@@ -100,7 +85,7 @@ function createApprovalDecision({ getRunForUser, getRunMetadata, getBeijingTimes
                 ...resumeContext,
                 previousStatus: run.status,
                 approvedTool: pending.tool || '',
-                ...((metadata.workspaceTurn || metadata.taskDraft?.source === 'chat_task_draft') && pending.binding && /^mcp\.0\.(?:workspace|browser|blender)\./.test(pending.tool)
+                ...(metadata.taskDraft?.source === 'chat_task_draft' && pending.binding && /^mcp\.0\.browser\./.test(pending.tool)
                     ? { approvedWorkspaceInput: pending.input } : {}),
                 approvedInputHash: approvalGrant.inputHash,
                 approvedApprovalKey: approvalGrant.key,
@@ -130,7 +115,7 @@ function createApprovalDecision({ getRunForUser, getRunMetadata, getBeijingTimes
                 runId,
                 userId: user.id,
                 type: 'approval.granted',
-                payload: { tool: pending.tool || '', key: pending.key || '', inputHash: approvalGrant.inputHash, ...(allowReads ? { allowProjectReads: true } : {}) },
+                payload: { tool: pending.tool || '', key: pending.key || '', inputHash: approvalGrant.inputHash },
                 eventKey: `approval:${pending.key || pending.tool || 'unknown'}:granted:${approvalGrant.inputHash}`
             });
         } catch (_) {}

@@ -8,7 +8,6 @@ const { getBeijingTimestamp } = require('../time');
 const { buildFtsQuery } = require('../search');
 const { contextForSessionRequest, registerChatSessionContextRoutes } = require('./chat-session-context');
 const { referencedAttachmentPaths, rewriteChatAttachmentLinks } = require('../services/chat-attachment-links');
-const { sessionBinding } = require('../services/workspace-project-bindings');
 const sessionsRepository = require('../repositories/sessions');
 const { visibleConversationMessages, visibleMessageContent } = require('../services/chat-visible-messages');
 const {
@@ -127,14 +126,6 @@ function createSessionsRouter({
             WHERE s.user_id = ? AND ${SESSION_ARCHIVED_EXPR} = ? AND s.deleted_at IS NULL
         `;
         let params = [req.user.id, archived];
-        const binding = await sessionBinding(req.user, req.query.workspaceProjectId);
-        const excludeWorkspace = !binding && req.query.excludeWorkspace === 'true';
-        if (binding) {
-            queryStr += ' AND s.workspace_project_binding = ?';
-            params.push(binding);
-        } else if (excludeWorkspace) {
-            queryStr += " AND (s.workspace_project_binding IS NULL OR s.workspace_project_binding = '')";
-        }
 
         if (keyword) {
             queryStr += ` AND s.title ILIKE ? `;
@@ -181,12 +172,6 @@ function createSessionsRouter({
         if (includeTotal) {
             let countQuery = `SELECT COUNT(*) as count FROM sessions s WHERE s.user_id = ? AND ${SESSION_ARCHIVED_EXPR} = ? AND s.deleted_at IS NULL`;
             const countParams = [req.user.id, archived];
-            if (binding) {
-                countQuery += ' AND s.workspace_project_binding = ?';
-                countParams.push(binding);
-            } else if (excludeWorkspace) {
-                countQuery += " AND (s.workspace_project_binding IS NULL OR s.workspace_project_binding = '')";
-            }
             if (keyword) {
                 countQuery += ` AND s.title ILIKE ?`;
                 countParams.push(`%${keyword}%`);
@@ -213,7 +198,6 @@ function createSessionsRouter({
         const id = uuidv4();
         const title = req.body.title || '新对话';
         await sessionsRepository.createSession({
-            workspaceBinding: await sessionBinding(req.user, req.body.workspaceProjectId),
             id,
             userId: req.user.id,
             title,
@@ -456,8 +440,8 @@ function createSessionsRouter({
             await trx.execute(`
                 INSERT INTO sessions (
                     id, user_id, title, tags, system_prompt, parent_session_id, forked_from_message_id,
-                    fork_root_session_id, fork_note, created_at, updated_at, fork_source_round, workspace_project_binding
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                    fork_root_session_id, fork_note, created_at, updated_at, fork_source_round
+                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
             `, [
                 newSessionId,
                 req.user.id,
@@ -470,8 +454,7 @@ function createSessionsRouter({
                 forkNote,
                 now,
                 now,
-                history.filter(row => row.role === 'user').length,
-                source.workspace_project_binding || null
+                history.filter(row => row.role === 'user').length
             ]);
 
             const refs = await sessionsRepository.cloneSessionAttachmentsForFork(trx, {

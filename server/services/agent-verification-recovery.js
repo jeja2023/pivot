@@ -52,7 +52,6 @@ async function assertExecutionCurrent(run, user, expected) {
         String(fresh.realtime_lease_epoch) !== String(run.realtimeLeaseEpoch))) {
         throw Object.assign(new Error('任务执行权已失效。'), { code: 'AGENT_RUN_LEASE_LOST' });
     }
-    if (actual.workspaceTarget) await require('./workspace-project-bindings').requireTarget(user, actual.workspaceTarget);
     for (const field of ['tool_policy', 'tool_allowlist', 'network_policy']) run[field] = fresh[field];
     run.metadata = actual;
 }
@@ -189,7 +188,6 @@ async function assertDeliveryCurrent(run, user, executor = null) {
     }
     await require('./knowledge-run-access').assertRunKnowledgeAccess(run.id, user, { fresh: true });
     await require('./agent-knowledge-boundary').assertAgentKnowledgeCurrent({ run, user });
-    if (metadata.workspaceTarget) await require('./workspace-project-bindings').requireTarget(user, metadata.workspaceTarget);
     if (metadata.taskContract.acceptance.artifactRequired) await require('./chat-task-verification').assertArtifactsCurrent(run.id, user);
     await checkInputs(run, metadata.recovery);
 }
@@ -245,30 +243,15 @@ async function requestVerification(run, user, token, verifierModelId) {
     });
 }
 
-async function resumeExecutionAfterInput(run, user, metadata, context, target, recordWorkspaceResume, replacement) {
+async function resumeExecutionAfterInput(run, user, metadata, context) {
     return store.transaction(async trx => {
-        if (metadata.workspaceTurn) {
-            const workspace = require('../repositories/workspace-turns');
-            const binding = await workspace.session(user.id, run.session_id, trx);
-            if (binding !== require('./workspace-project-bindings').targetKey(target)) throw invalid('authorization_required');
-            const { view } = await require('./workspace-actions').state(user.id, run.session_id, binding, target.activationId, run.id, trx);
-            if (!(replacement ? view.action === 'replace_materials' : ['resume','repair'].includes(view.action)) || await workspace.active(trx, { userId: user.id, sessionId: run.session_id })) throw invalid();
-        }
         const row = await store.lockRun(trx, run.id, user.id);
         if (!row || row.deleted_at || row.status !== 'needs_input') return false;
         const current = getRunMetadata(row);
         assertVersion(current);
-        if (scopeDigest(current) !== scopeDigest(metadata) || (current.recovery && !(replacement ? current.recovery.action === 'replace_materials' : ['resume', 'repair'].includes(current.recovery.action)))) throw invalid();
+        if (scopeDigest(current) !== scopeDigest(metadata) || (current.recovery && !['resume', 'repair'].includes(current.recovery.action))) throw invalid();
         if (await store.unresolvedOperation(run.id, trx)) throw invalid('receipt_unknown');
-        const patch = { resumeContext: context, ...(target ? { workspaceTarget: target, approvalGrants: [], approvedTools: [], approvedApprovalKeys: [] } : {}) };
-        if (replacement) {
-            if (!current.workspaceTurn || current.recovery?.action !== 'replace_materials' || !replacement.length) throw invalid();
-            patch.taskContract = { ...current.taskContract, revision: current.taskContract.revision + 1 };
-            patch.verificationPolicy = { ...current.verificationPolicy, revision: patch.taskContract.revision };
-            patch.workspaceTurn = { ...current.workspaceTurn, modelId: run.model_id, attachments: replacement };
-            patch.workspaceReadConsent = null;
-            await store.discardCandidate(trx, run.id);
-        }
+        const patch = { resumeContext: context };
         if (current.recovery?.action === 'repair') patch.recovery = current.recovery;
         if (current.taskTransactionId) {
             const task = await require('./agent-task-transactions').resumeTaskTransactionAfterInput(current.taskTransactionId, user, patch.taskContract || current.taskContract, trx);
@@ -276,9 +259,7 @@ async function resumeExecutionAfterInput(run, user, metadata, context, target, r
             patch.taskTransactionStatus = task.status;
         }
         assertAgentRunStatusTransition(row.status, 'queued');
-        const changed = await store.resumeExecution(trx, run.id, user.id, patch, Number(context.latestStepIndex || 0));
-        if (changed && metadata.workspaceTurn) await recordWorkspaceResume?.(trx);
-        return changed;
+        return store.resumeExecution(trx, run.id, user.id, patch, Number(context.latestStepIndex || 0));
     });
 }
 
@@ -333,7 +314,7 @@ async function suspendRecovery(run, reason, { staleBefore, pause = false, lost =
             // 未知记录只读保留。旧工作线程不能将它重写成自己可执行的版本。
             return Boolean(await store.holdUnsupported(trx, run.id, messages.unsupported_policy));
         }
-        if (!candidate && !reason && (pause || metadata.workspaceTurn && (staleBefore || lost))) reason = 'execution_paused';
+        if (!candidate && !reason && pause) reason = 'execution_paused';
         if (!reason && !candidate && row.status !== 'verifying') return false;
         reason ||= 'verification_interrupted';
         const report = { outcomeStatus: 'needs_input', reason, semanticVerification: { passed: false, reason } };

@@ -6,16 +6,10 @@ const { approvalInputHash, approvalExpiryMs, findApprovalGrant } = require('../a
 async function approvedWorkspacePlan({ run, user, resume, toolList, state, signal, budget }, deps = {}) {
     const { approvedTool: name, approvedWorkspaceInput: input, approvedApprovalKey: key } = resume || {};
     if (!input || !key || resume.sourceRunId !== run.id || resume.previousStatus !== 'approval_required'
-        || !/^mcp\.0\.(?:workspace|browser|blender)\./.test(name) || !toolList.some(tool => tool.name === name &&
-            (tool.localWorkspaceConnector || tool.localBrowserConnector || /^mcp\.0\.blender\./.test(name)))) return null;
+        || !/^mcp\.0\.browser\./.test(name) || !toolList.some(tool => tool.name === name && tool.localBrowserConnector)) return null;
     const grant = findApprovalGrant(run, name, key, input);
     if (!grant?.binding || grant.key !== key || grant.inputHash !== approvalInputHash(input)
         || grant.binding.runId !== run.id || grant.binding.actorId !== Number(user.id)) return null;
-    const metadata = require('./metadata').getRunMetadata(run);
-    if (metadata.workspaceTurn) {
-        if (!require('../workspace-turn-policy').permitted(metadata, name, input)) return null;
-        return { action: 'tool', tool: name, input, thought: '按已批准的本机操作参数继续执行' };
-    }
     // 规划目录对审批字段有展示归一化。绑定必须由 resolveProgressiveExecution 后的
     // maybePauseForApproval 与工具入口用同一份实时业务契约校验，变化时重新审批。
     budget?.consumeTool?.({ name: 'tools.describe', risk_level: 1 });
@@ -35,7 +29,7 @@ async function approvedWorkspacePlan({ run, user, resume, toolList, state, signa
         for (const item of Array.isArray(items) ? items : []) {
             const ref = item?.toolRef;
             if (!ref?.definitionDigest || ref.toolName === name || !String(ref.toolName || '').startsWith(family)) continue;
-            const tool = toolList.find(candidate => candidate.name === ref.toolName && (candidate.localWorkspaceConnector || candidate.localBrowserConnector || candidate.serverType === 'blender'));
+            const tool = toolList.find(candidate => candidate.name === ref.toolName && candidate.localBrowserConnector);
             if (!tool || approvalInputHash(toolRef(tool)) !== approvalInputHash(ref)) continue;
             rememberSearch(state, { candidates: [{ toolRef: ref }] });
             state.searchExpiry.set(referenceKey(ref), expires);

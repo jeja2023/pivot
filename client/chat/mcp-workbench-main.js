@@ -226,7 +226,7 @@ async function loadMcpServers() {
     const imService = mcpPersonalBuiltinServices.find(item => item.type === 'im');
 
     // 将数据库与目录本地授权操作合并为统一的 UI 入口
-    const isAnyAuthorized = ['local_database', 'local_report_dir', 'local_browser', 'local_blender', 'local_workspace', 'local_desktop_control']
+    const isAnyAuthorized = ['local_database', 'local_report_dir', 'local_browser', 'local_desktop_control']
         .some(type => localAuthorizationStatus?.grants?.[type]?.authorized);
     const localFallbackTools = mcpLocalAuthorizedFallbackTools(localAuthorizationStatus);
     const localTools = mcpToolsForServer(0, localFallbackTools);
@@ -237,7 +237,7 @@ async function loadMcpServers() {
         title: '管理本机资源授权',
         description: localToolCount
             ? `已接入 ${localToolCount} 个本机只读工具，可查看 mcp.0.* 工具。`
-            : '通过桌面客户端接入本机 SQLite、文件目录、受控浏览器、代码工作区或原生桌面应用。',
+            : '通过桌面客户端接入本机 SQLite、文件目录、受控浏览器或原生桌面应用。',
         badge: isAnyAuthorized ? '已授权' : '待授权',
         actionLabel: isAnyAuthorized ? '管理授权' : '授权',
         statusText: localToolCount

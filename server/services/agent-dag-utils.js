@@ -307,7 +307,7 @@ function getDagNodeRouteState(node, dagSpec, states) {
 function toolExecutionTimeoutMs(toolName, run, defaultToolTimeoutMs) {
     const toolMs = normalizePositiveInt(run.tool_timeout_ms, defaultToolTimeoutMs, 30000, 600000);
     // 桌面端需预留人工接管和选择文件的时间，用户明确配置的更短时限仍然生效。
-    if (/^mcp\.0\.(?:workspace\.(?:test|install|analyze)|browser\.[a-z_]+|blender\.[a-z_]+)$/.test(toolName)) {
+    if (/^mcp\.0\.(?:workspace\.(?:test|install|analyze)|browser\.[a-z_]+)$/.test(toolName)) {
         const metadata = typeof run.metadata === 'string' ? require('./agent-validators').parseJsonObject(run.metadata) : run.metadata;
         return metadata?.explicitToolTimeout || toolMs !== defaultToolTimeoutMs ? toolMs : Math.max(toolMs, 360000);
     }

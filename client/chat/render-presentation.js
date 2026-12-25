@@ -668,7 +668,7 @@
     }
     // 仅将紧接唯一文稿的明确单页请求带入改写框。保留普通问答、附件、其他来源与任务的发送流程。
     function pageRevision(snapshot) {
-        if (!snapshot.sessionId || snapshot.quote || snapshot.attachments.length || snapshot.blenderMode || snapshot.content.length > 2000
+        if (!snapshot.sessionId || snapshot.quote || snapshot.attachments.length || snapshot.content.length > 2000
             || snapshot.ragPreference === 'enabled' || snapshot.mcpEnabled
             || Object.values(snapshot.ragScope || {}).some(value => Array.isArray(value) ? value.length : value)
             || Object.values(snapshot.routeOverrides || {}).some(value => Array.isArray(value) ? value.length : value)) return null;

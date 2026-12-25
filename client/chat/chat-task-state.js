@@ -52,7 +52,6 @@
         const oldSnapshot = highWater < state.highWater
             || (highWater === state.highWater && timestamp(feed.run.updated_at) < timestamp(state.run.updated_at));
         if (oldSnapshot && !history) return false;
-        if (!history && feed.run.workspaceMode && state.after !== undefined && Number(feed.nextAfter) < state.after) return false;
         [...(feed.legacySteps || []), ...(feed.events || [])].forEach(record => mergeRecord(state, record));
         if (!oldSnapshot && !history) {
             const prevStatus = state.run?.status;

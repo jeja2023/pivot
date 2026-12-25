@@ -75,7 +75,7 @@ function mergeLocalMcpTools(directTools = [], connectorTools = []) {
     const persistent = Array.isArray(connectorTools) ? connectorTools : [];
     if (!direct.length) return persistent;
     const directNames = new Set(direct.map(tool => String(tool.name || '')));
-    return [...direct, ...persistent.filter(tool => ['browser', 'blender', 'workspace', 'desktop_control'].includes(tool.serverType) || !directNames.has(String(tool.name || '')))];
+    return [...direct, ...persistent.filter(tool => ['browser', 'workspace', 'desktop_control'].includes(tool.serverType) || !directNames.has(String(tool.name || '')))];
 }
 
 function isUnitSharedMcpServer(server) {
@@ -104,7 +104,7 @@ function previewValue(value, limit = PREVIEW_LIMIT) {
 function recordMcpCallLog({ user, serverId, toolName, source = 'manual', status = 'success', durationMs = 0, input, output, error }) {
     try {
         // 代码与图形源码属于业务原文，审计仅保留体积及结果摘要，避免在日志中复制敏感资料。
-        const localInteraction = isLocalDeviceMcpServerId(serverId) && /^(?:browser|blender)\./.test(toolName);
+        const localInteraction = isLocalDeviceMcpServerId(serverId) && /^browser\./.test(toolName);
         const contentTool = ['run_ast_audit', 'render_diagram'].includes(String(toolName));
         const auditInput = localInteraction ? { deviceId: input?.deviceId, browserId: input?.browserId, chars: input?.value?.length }
             : contentTool ? { contentBytes: Buffer.byteLength(String(input?.source_code || input?.source || '')) } : input;

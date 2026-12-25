@@ -1,7 +1,6 @@
 'use strict';
 /* global document, window, apiFetch */
 const { expect, test } = require('@playwright/test');
-const crypto = require('node:crypto');
 const { parseSkillSourceMarkdown } = require('../../server/services/agent-skill-source');
 
 async function requestInPage(page, url, body, method = 'POST') {
@@ -11,25 +10,20 @@ async function requestInPage(page, url, body, method = 'POST') {
     }, { url, body, method });
 }
 
-test('代码审查模板明确只读边界，缺少连接器时提示授权并拒绝写工具', async ({ page }) => {
+test('已下线的代码审查模板返回 410 且下拉框不再列出内置模板', async ({ page }) => {
     test.setTimeout(90000);
     expect((await page.request.get('/api/agents/skills/import/templates/code-review')).status()).toBe(401);
     const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' } });
     expect(login.ok()).toBeTruthy();
-    const unknown = await page.request.get('/api/agents/skills/import/templates/unknown');
-    expect(unknown.status()).toBe(422);
+    const retired = await page.request.get('/api/agents/skills/import/templates/code-review');
+    expect(retired.status()).toBe(410);
+    expect((await retired.json()).code).toBe('SKILL_TEMPLATE_RETIRED');
     await page.goto('/chat', { waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench());
     await page.locator('#agent-workbench-modal [data-automation-jump="skills"]').click();
     const templates = page.locator('#agent-skill-import-template');
-    await expect(templates.locator('option')).toHaveCount(3, { timeout: 15000 });
-    await templates.selectOption('code-review');
-    await expect(page.locator('#agent-skill-import-title')).toHaveValue('代码变更审查');
-    await expect(page.locator('#agent-skill-import-status')).toContainText('暂无可用的工作区只读工具');
-    const refused = await requestInPage(page, '/api/agents/skills/import/preview', { templateId: 'code-review', tools: ['rag.search'], markdown: '替换正文' });
-    expect(refused.status).toBe(422);
-    await expect(page.locator('#agent-skill-import-submit')).toBeDisabled();
+    await expect(templates.locator('option')).toHaveCount(1, { timeout: 15000 });
     for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 844 });
         await expect(templates).toBeVisible();
@@ -37,37 +31,6 @@ test('代码审查模板明确只读边界，缺少连接器时提示授权并�
             const rect = select.getBoundingClientRect();
             return rect.width > 0 && rect.right <= window.innerWidth + 1 && rect.left >= 0;
         })).toBe(true);
-    }
-    await page.setViewportSize({ width: 1280, height: 844 });
-    const deviceId = `review-e2e-${Date.now()}`;
-    const keys = crypto.generateKeyPairSync('ed25519');
-    const sign = text => crypto.sign(null, Buffer.from(text), keys.privateKey).toString('base64');
-    const challenge = await requestInPage(page, '/api/agents/local-devices/challenge', { deviceId, purpose: 'register' });
-    expect(challenge.status).toBe(201);
-    const registered = await requestInPage(page, '/api/agents/local-devices', { deviceId, deviceName: '审查测试设备', publicKeyPem: keys.publicKey.export({ type: 'spki', format: 'pem' }), nonce: challenge.data.nonce, signature: sign(`register:${challenge.data.nonce}:${deviceId}`) });
-    expect(registered.status).toBe(201);
-    try {
-        const heartbeat = await requestInPage(page, '/api/agents/local-devices/challenge', { deviceId, purpose: 'connector' });
-        const connected = await requestInPage(page, '/api/mcp/local-device/connector/heartbeat', { deviceId, nonce: heartbeat.data.nonce, signature: sign(`connector:${heartbeat.data.nonce}:${deviceId}`), grants: { local_workspace: { authorized: true, label: '审查测试工作区' } } });
-        expect(connected.status).toBe(200);
-        await templates.selectOption('');
-        await templates.selectOption('code-review');
-        await expect(page.locator('#agent-skill-import-tools option')).toHaveCount(10);
-        await page.locator('#agent-skill-import-preview').click();
-        await expect(page.locator('#agent-skill-import-review')).toContainText('仅供显式选择');
-        await expect(page.locator('#agent-skill-import-review')).toContainText('filesystem.read_workspace');
-        const createdRequest = page.waitForResponse(response => response.url().endsWith('/api/agents/skills/source') && response.request().method() === 'POST');
-        await page.locator('#agent-skill-import-submit').click();
-        await expect(page.locator('#agent-skill-import-status')).toContainText('个人技能已添加并发布', { timeout: 45000 });
-        const version = (await (await createdRequest).json()).version;
-        const exported = await page.request.get(`/api/agents/skills/versions/${version.id}/source`);
-        const parsed = parseSkillSourceMarkdown((await exported.json()).markdown).manifest;
-        expect(parsed.tools).toHaveLength(10);
-        expect(parsed.tools.every(name => /^mcp\.\d+\.workspace\.(inspect|read|search|symbols|definition|references|analyze|git_conflicts|git_status|git_diff)$/.test(name))).toBe(true);
-        expect(parsed.capabilities).toEqual(['filesystem.read_workspace']);
-        expect(parsed.importSource.originalFields.metadata.activation).toBe('explicit');
-    } finally {
-        await requestInPage(page, `/api/agents/local-devices/${deviceId}`, null, 'DELETE');
     }
 });
 

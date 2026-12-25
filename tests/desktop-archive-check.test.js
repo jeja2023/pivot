@@ -18,7 +18,7 @@ test('桌面归档在签名前逐文件校验，拒绝等长改写和多余字�
     fs.writeFileSync(path.join(app, 'b.js'), Buffer.alloc(1024 * 1024 + 1, 97));
     await createPackage(app, archive);
     assert.equal(verifyDesktopArchive(archive), 2);
-    assert.throws(() => verifyDesktopArchive(archive, ['desktop/workspace-templates/App.csproj.txt']), /缺少必要文件.*App\.csproj/);
+    assert.throws(() => verifyDesktopArchive(archive, ['desktop/load-workspace.js']), /缺少必要文件.*load-workspace/);
     const all = fs.readFileSync(archive);
     fs.appendFileSync(archive, 'x');
     assert.throws(() => verifyDesktopArchive(archive), /归档与清单不符/);
@@ -52,19 +52,13 @@ test('Windows 正式构建先验归档，签名后才启动主程序检查 SQLit
     fs.mkdirSync(binary, { recursive: true });
     fs.writeFileSync(path.join(binary, 'better_sqlite3.node'), 'fixture');
     fs.mkdirSync(app);
-    for (const name of ['desktop/blender-runner.py', 'desktop/local-blender.js', 'desktop/local-browser-sessions.js',
+    for (const name of ['desktop/local-browser-sessions.js',
             'desktop/browser-session-actions.js', 'desktop/local-output.js', 'desktop/local-interactive-storage.js',
-            'desktop/local-interactive-menu.js', 'desktop/application-menu.js', 'desktop/workspace-editor.js',
-            'desktop/vscode/bridge.js', 'client/chat/desktop-menu.js', 'client/chat/personal-workbench-header.js',
-            'server/services/file-magic.js', 'server/services/local-blender-tools.js', 'client/common/sandbox-model-policy.js',
-            'desktop/blender-still.js', 'server/services/blender-still.js', 'server/services/agent-approval-grants.js',
+            'desktop/local-interactive-menu.js', 'desktop/application-menu.js',
+            'client/chat/desktop-menu.js', 'client/chat/personal-workbench-header.js',
+            'server/services/file-magic.js', 'server/services/agent-approval-grants.js',
             'server/services/local-interactive-tools.js', 'server/services/local-connector-catalog.js',
-        'desktop/workspace-templates/App.csproj.txt', 'desktop/workspace-starters.js', 'client/chat/mcp-workbench-projects.js',
-            'desktop/load-workspace.js', 'desktop/workspace-project-dashboard.js', 'desktop/workspace-review-notes.js', 'desktop/workspace-remote.js',
-            'desktop/workspace-turn-history.js', 'desktop/workspace-operation-receipts.js',
-            'server/services/workspace-auto-authorization.js', 'server/services/workspace-turn-policy.js',
-            'client/chat/workspace-review-panel.js', 'client/chat/apps-workbench-code-workspace.js', 'client/chat/chat-workspace-status.js',
-            'client/chat/chat-workspace-timeline.js', 'client/chat/chat-workspace-grants.js', 'client/chat/chat-workspace-turns.js']) {
+            'desktop/load-workspace.js']) {
         const target = path.join(app, name);
         fs.mkdirSync(path.dirname(target), { recursive: true });
         fs.copyFileSync(path.resolve(__dirname, '..', name), target);

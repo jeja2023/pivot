@@ -177,7 +177,9 @@ test('模型可用清单与经典脚本、模块映射均来自实际资源', ()
     const { applyChatLanguageInstruction } = require('../server/services/chat-helpers');
     const prompt = applyChatLanguageInstruction([])[0].content;
     assert.match(prompt, /直接在对话中要求生成三维交互网页/);
-    assert.match(prompt, /应用中心打开“三维建模”/);
+    assert.match(prompt, /GLTFExporter/);
+    assert.match(prompt, /GLB、glTF、OBJ、STL、PLY、USDZ/);
+    assert.doesNotMatch(prompt, /应用中心打开“三维建模”/);
     assert.doesNotMatch(prompt, /对话＋菜单打开“三维模型”/);
     const preview = buildOfflineSandboxDocument('<script type="module">import React from "react"</script>');
     const imports = JSON.parse(preview.html.match(/<script type="importmap">(.+?)<\/script>/)[1]).imports;
@@ -374,8 +376,12 @@ test('三维离线打包递归补齐空间索引和 Three.js，普通页面不�
 });
 
 test('三维文件校验允许小型静态网格，拒绝假扩展、越界索引、非有限坐标和外部资源', async () => {
-    const { validFile } = require('../client/common/sandbox-delivery');
+    const { validFile, buildExportScript } = require('../client/common/sandbox-delivery');
     const file = (type, data) => validFile(new Blob([data], { type: 'model/' + type }));
+    const exportScript = buildExportScript('tok');
+    for (const type of ['model/gltf-binary', 'model/gltf+json', 'model/obj', 'model/stl', 'model/ply', 'model/vnd.usdz+zip']) {
+        assert.ok(exportScript.includes(type), type);
+    }
     const vertices = 'v 0 0 0\nv 1 0 0\nv 0 1 0\n';
     assert.ok(await file('obj', vertices + 'f -3 -2 -1'));
     assert.equal(await file('obj', vertices + 'f 1 2 4'), false);
@@ -392,13 +398,13 @@ test('三维文件校验允许小型静态网格，拒绝假扩展、越界索�
     assert.equal(await file('stl', bin), false);
     const ply = 'ply\nformat ascii 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n1 0 0\n0 1 0\n3 0 1 2\n';
     assert.ok(await file('ply', ply));
-    assert.equal(await file('ply', ply.replace('3 0 1 2','3 0 1 100')), false);
+    assert.equal(await file('ply', ply.replace('3 0 1 2', '3 0 1 100')), false);
     assert.equal(await file('vnd.usdz+zip', Buffer.alloc(128)), false);
     assert.equal(await file('gltf-binary', 'glTF 1234567890'), false);
     const payload = Buffer.alloc(39);
     payload.writeFloatLE(1, 12);
     payload.writeFloatLE(1, 28);
-    payload.set([0,1,2],36);
+    payload.set([0, 1, 2], 36);
     const model = {
         asset: { version: '2.0' }, scenes: [{ nodes: [0] }], nodes: [{ mesh: 0 }],
         meshes: [{ primitives: [{ attributes: { POSITION: 0 }, indices: 1 }] }],

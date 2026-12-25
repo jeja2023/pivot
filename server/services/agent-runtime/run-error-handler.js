@@ -50,20 +50,7 @@ function createAgentRunErrorHandler(deps = {}) {
         }
         // 暂停、审批、提交和终态已经接管控制权，旧执行器的迟到异常不能重新排队。
         if (TERMINAL_STATUSES.has(currentStatus) || ['needs_input', 'approval_required', 'awaiting_approval', 'waiting_approval', 'awaiting_commit'].includes(currentStatus)) return;
-        const modelTimeout = metadata?.workspaceTurn && !signal?.aborted && currentStatus === 'planning' &&
-            (['AGENT_MODEL_FIRST_RESPONSE_TIMEOUT','AGENT_MODEL_STREAM_IDLE','ETIMEDOUT','ECONNABORTED','ERR_CANCELED'].includes(e.code) ||
-                e.code === 'AGENT_TIMEOUT' && /规划/.test(e.message));
-        if (modelTimeout && taskBudget && observations.some(o => o.tool === 'mcp.0.workspace.patch' && !o.error)) {
-            if (await continueRunFromCheckpoint({ run: runForSummary, runId, user, taskBudget, error: e, reason: 'timeout' })) return;
-            if (taskBudget.snapshot?.().tripped == null) {
-                await require('../agent-verification-recovery').suspendRecovery(runForSummary, 'execution_paused');
-                await deps.publishAgentRunEvent?.(runId, 'updated');
-                return;
-            }
-        }
-        const invalidMaterials = metadata?.workspaceTurn?.attachments?.length &&
-            ['CHAT_SOURCE_REVOKED','CHAT_VISION_UNSUPPORTED','WORKSPACE_CONTEXT_LIMIT','WORKSPACE_ATTACHMENT_TYPE','WORKSPACE_IMAGE_LIMIT'].includes(e.code);
-        const stoppedFor = managed && (invalidMaterials ? 'workspace_materials' : e.code === 'AGENT_NO_PROGRESS' || e.details?.key === 'max_consecutive_errors'
+        const stoppedFor = managed && (e.code === 'AGENT_NO_PROGRESS' || e.details?.key === 'max_consecutive_errors'
             ? 'no_progress' : ['AGENT_BUDGET_EXCEEDED', 'AGENT_BUDGET_PERSIST_FAILED', 'AGENT_TIMEOUT'].includes(e.code)
                 ? 'budget_exceeded' : ['KNOWLEDGE_SOURCE_UNAVAILABLE', 'SKILL_RESOURCE_UNAVAILABLE', 'KNOWLEDGE_SCOPE_DENIED', 'CHAT_SOURCE_REVOKED'].includes(e.code)
                     ? 'source_revoked' : ['AGENT_APPROVAL_STALE', 'AGENT_APPROVAL_EXPIRED', 'AGENT_DISCOVERY_SCOPE_REVOKED'].includes(e.code)
@@ -75,18 +62,6 @@ function createAgentRunErrorHandler(deps = {}) {
             if (await require('../agent-verification-recovery').suspendRecovery(runForSummary, reason)) {
                 await deps.publishAgentRunEvent?.(runId, 'updated');
             }
-            return;
-        }
-        if (runForSummary && require('../chat-blender').isBlenderChat(getRunMetadata(runForSummary).chatBridge)) {
-            const message = e.blenderMessage || 'Blender 操作未完成。请检查本机结果和授权后重新发送要求。';
-            await updateRun(runId, { status: 'error', error_message: message, final_answer: message,
-                completed_at: getBeijingTimestamp(), updated_at: getBeijingTimestamp() });
-            return;
-        }
-        if (runForSummary && require('../workspace-project-bindings').workspaceInterrupted(e) && getRunMetadata(runForSummary)?.workspaceTarget) {
-            await updateRun(runId, { status: 'needs_input', error_message: e.message, updated_at: getBeijingTimestamp() });
-            await insertStep(runId, (await listSteps(runId)).length + 1, { type: 'control', title: '等待设备或人工核对工作树',
-                status: 'error', output: { reasonCode: e.code } });
             return;
         }
         if (e.code === 'MODEL_ADMIN_STOPPED') {

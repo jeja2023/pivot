@@ -210,7 +210,7 @@ async function rerunAgentRun(runId, user, { requestKey = '', expectedNextRunGoal
         await require('../../repositories/agent-verification-candidates').unresolvedOperation(run.id))) {
         throw require('../agent-verification-recovery').invalid('receipt_unknown');
     }
-    if (metadata.workspaceTurn) throw Object.assign(new Error('请在原项目对话发送新要求，选择继续使用或新建工作树。'), { status: 409 });
+    if (metadata.workspaceTurn) throw Object.assign(new Error('历史代码开发任务已下线，不支持重新运行。'), { status: 409 });
     const formats = metadata.taskContract?.acceptance?.requiredFormats;
     const presentationTask = isChatAgentRun(run) && Array.isArray(formats) && formats.includes('pptx');
     if (presentationTask) {
@@ -376,16 +376,7 @@ async function resumeAgentRun(runId, user, workspaceInstruction, verificationTok
     if (!run) return null;
     const initialMetadata = getRunMetadata(run);
     if (initialMetadata.verificationPolicy || initialMetadata.recovery) require('../agent-verification-recovery').assertVersion(initialMetadata);
-    const boundTarget = initialMetadata.workspaceTarget;
-    const activeTarget = boundTarget && await require('../workspace-project-bindings').requireTarget(user, boundTarget);
-    if (getRunMetadata(run).workspaceTurn && run.status === 'needs_input') {
-        const { view } = await require('../workspace-actions').state(user.id, run.session_id, run.workspace_project_binding, boundTarget.activationId, run.id);
-        const valid = verificationToken !== undefined ? ['reverify','reauthorize','select_verifier'].includes(view.action) && view.token === verificationToken
-            : ['resume','repair','supplement'].includes(view.action);
-        if (!valid) throw require('../agent-verification-recovery').invalid(view.action === 'review_receipt' ? 'receipt_unknown' : 'candidate_changed');
-        await assertRunKnowledgeAccess(run.id, user, { fresh: true });
-        await require('../workspace-attachments').assertCurrent(run, user);
-    }
+    if (initialMetadata.workspaceTurn) throw Object.assign(new Error('历史代码开发任务已下线，仅支持只读查看。'), { status: 409 });
     if (verificationToken !== undefined) {
         await require('../agent-verification-recovery').requestVerification(run, user, verificationToken, verifierModelId);
         deps.enqueueAgentRun(runId, user);
@@ -406,11 +397,7 @@ async function resumeAgentRun(runId, user, workspaceInstruction, verificationTok
         return getRunForUser(run.id, user);
     }
     if (workspaceInstruction !== undefined) {
-        if (!boundTarget || typeof workspaceInstruction !== 'string' || !workspaceInstruction.trim() || workspaceInstruction.length > 1600
-            || !['completed', 'partial', 'needs_input'].includes(run.status)) {
-            throw Object.assign(new Error('请在原项目任务中填写有效的修复要求。'), { status: 409 });
-        }
-        await assertRunKnowledgeAccess(run.id, user, { fresh: true });
+        throw Object.assign(new Error('代码开发应用已下线，不支持补充项目修复指令。'), { status: 409 });
     }
     if (isChatAgentRun(run) && run.run_mode !== 'dag') {
         // 兼容旧版本创建的续跑链：旧卡片跳到最新运行，不重复分配父任务余额。
@@ -422,19 +409,12 @@ async function resumeAgentRun(runId, user, workspaceInstruction, verificationTok
             seen.add(child.id);
             run = child;
         }
-        if (seen.size > 1 && workspaceInstruction) throw Object.assign(new Error('已有续跑任务，请刷新后打开最新任务。'), { status: 409 });
         if (run.status === 'needs_input') {
-            const target = getRunMetadata(run).workspaceTarget;
-            if (target) await require('../workspace-project-bindings').requireTarget(user, target);
-            if (workspaceInstruction) await require('../agent-control').sendAgentControlMessage({
-                user, toRunId: run.id, type: 'steer', payload: { instruction: workspaceInstruction }
-            });
             await (deps.resumeWaitingConversationTask || require('../chat-task-continuation').resumeWaitingConversationTask)(run, user);
             return await getRunForUser(run.id, user);
         }
         if (seen.size > 1 || ['queued', 'planning', 'running', 'executing', 'observing', 'diagnosing', 'replanning', 'verifying', 'resuming'].includes(run.status)) return run;
     }
-    if (getRunMetadata(run).workspaceTurn) throw Object.assign(new Error('请在原项目对话发送新要求，并核对本次工作树。'), { status: 409 });
     if ((ACTIVE_STATUSES.has(run.status) && run.status !== 'needs_input') || run.status === 'approval_required') {
         const err = new Error('当前任务仍在执行中，无需断点续跑。');
         err.status = 400;
@@ -481,7 +461,6 @@ async function resumeAgentRun(runId, user, workspaceInstruction, verificationTok
         metadata: {
             ...previousMetadata,
             pendingApproval: null,
-            ...(activeTarget ? { workspaceTarget: activeTarget } : {}),
             resumedFromRunId: run.id,
             failedSteps: failed.map(step => step.id),
             resumeContext: {

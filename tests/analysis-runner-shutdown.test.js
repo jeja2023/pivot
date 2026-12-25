@@ -7,7 +7,6 @@ const { startAnalysisRefreshRunner } = require('../server/services/data-analysis
 const { createKnowledgeSourceSyncScheduler } = require('../server/services/knowledge-sources');
 const { createKnowledgeEmbeddingRecoveryRunner } = require('../server/services/knowledge-embedding-recovery');
 const { createKnowledgeSourceLifecycleWorker } = require('../server/services/knowledge-source-lifecycle');
-const { createWorkspaceMemorySourceLifecycleWorker } = require('../server/services/workspace-memory-source-lifecycle');
 const { createKnowledgeGraphMaintenanceRunner } = require('../server/services/knowledge-graph');
 const { createKnowledgeWikiCompileWorker } = require('../server/services/knowledge-wiki');
 const { createSkillReleaseBreakerRunner } = require('../server/services/agent-skill-breaker');
@@ -47,7 +46,6 @@ for (const [name, createRunner] of [['异步查询', startAsyncQueryRunner], ['�
 
 for (const [name, makeRunner] of [
     ['知识来源生命周期', block => createKnowledgeSourceLifecycleWorker({ deps: { transaction: block }, logger: { warn() {} } })],
-    ['工作区记忆来源', block => createWorkspaceMemorySourceLifecycleWorker({ deps: { transaction: block }, logger: { warn() {} } })],
     ['知识图谱维护', block => createKnowledgeGraphMaintenanceRunner({ deps: { execute: block } })],
     ['知识 Wiki 编译', block => createKnowledgeWikiCompileWorker({ deps: {
         getKnowledgeWikiConfig: () => ({ enabled: true, workerEnabled: true }), transaction: block

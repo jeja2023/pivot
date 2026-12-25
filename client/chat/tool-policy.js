@@ -43,11 +43,6 @@ const TOOL_POLICY_KNOWN_TITLES = {
     'browser.takeover': '接管浏览器登录',
     'browser.download': '下载网页文件到本机',
     'browser.close': '结束浏览器会话',
-    'blender.inspect': '检查 Blender 场景',
-    'blender.revise': '修改 Blender 场景副本',
-    'blender.create': '生成 Blender 模型',
-    'blender.render': '渲染 Blender 预览',
-    'blender.export': '导出 Blender 模型',
     // 可视化与报告编排
     'viz.build_chart': '生成图表',
     'viz.build_table': '表格展示',
@@ -141,11 +136,6 @@ const TOOL_POLICY_KNOWN_DESCRIPTIONS = {
     'browser.takeover': '由本人完成登录、验证码或身份验证。',
     'browser.download': '将受控网页文件保存到用户选择的本机目录。',
     'browser.close': '关闭当前单站点浏览器会话并清理临时配置。',
-    'blender.inspect': '读取用户选择的 Blender 场景摘要。',
-    'blender.revise': '按检查摘要修改一个静态网格，另存副本。',
-    'blender.create': '使用有限参数生成独立 Blender 模型文件。',
-    'blender.render': '渲染参数模型的 PNG 预览。',
-    'blender.export': '按固定格式导出 GLB、OBJ 或 STL 模型。',
     // 可视化与报告编排
     'viz.build_chart': '基于传入的表格行生成可直接渲染的统计图表配置。',
     'viz.build_table': '基于输入表格行生成可直接显示的 Markdown 表格。',

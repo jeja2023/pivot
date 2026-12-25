@@ -109,7 +109,6 @@ function normalizeToolContract(definition = {}) {
             : Boolean(definition.network || /(?:http|web|browser|network)/i.test(String(definition.name || '')) || source === 'mcp'),
         approval_required: approvalRequired,
         localBrowserConnector: definition.localBrowserConnector === true,
-        localWorkspaceConnector: definition.localWorkspaceConnector === true,
         localDesktopControl: definition.localDesktopControl === true,
         timeout: {
             default_seconds: Math.max(Number(timeout.default_seconds ?? timeout.defaultSeconds ?? definition.timeoutSeconds ?? 30) || 30, 1),

@@ -569,7 +569,7 @@
             const removeBtn = document.createElement('button');
             removeBtn.type = 'button';
             removeBtn.className = 'btn-secondary chat-mention-chip-remove';
-            removeBtn.title = item.kind === 'mode' ? '退出 Blender 建模' : `移除 ${display}`;
+            removeBtn.title = `移除 ${display}`;
             removeBtn.setAttribute('aria-label', removeBtn.title);
             removeBtn.textContent = '×';
             removeBtn.addEventListener('click', () => {

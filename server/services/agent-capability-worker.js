@@ -68,9 +68,6 @@ function verifyWorkerSignature(definition, options = {}) {
     if (!publicKey) throw workerError('已启用 Worker 签名校验，但未配置签名公钥。', 'CAPABILITY_WORKER_SIGNING_KEY_REQUIRED', 503);
     const { manifest, resolved } = readSignedWorkerManifest(env);
     const trust = verifySignedDefinition(definition, manifest, publicKey, resolved);
-    if (trust.development && definition.command[0] === 'pivot-workspace-runner' && env.NODE_ENV === 'production') {
-        throw workerError('生产工作区需要正式发布签名，请更新发布清单与可信公钥。', 'CAPABILITY_WORKER_DEVELOPMENT_ONLY', 403);
-    }
     return trust;
 }
 

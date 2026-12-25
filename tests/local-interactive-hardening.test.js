@@ -9,7 +9,6 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 const { EventEmitter } = require('node:events');
 
-const { sanitizeBlenderError, executable: blenderExecutable } = require('../desktop/local-blender');
 const { pageAction, readDownload, requireOrdinaryPage } = require('../desktop/browser-session-actions');
 const { chooseLocalBrowserAuthorization } = require('../desktop/local-browser-authorization');
 const { createBrowserSessions } = require('../desktop/local-browser-sessions');
@@ -20,31 +19,6 @@ const { startBrowserNetworkProxy } = require('../server/services/agent-browser-n
 const { normalizeDesktopControlGrant } = require('../server/services/local-desktop-control-tools');
 const { localConnectorInputSchema } = require('../server/services/local-connector-catalog');
 const { localBrowserToolDefinitions } = require('../server/services/local-browser-connector-tools');
-
-test('Blender 错误脱敏、版本化可执行名与 revise 材质节点修复', t => {
-    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'pivot-blender-hardening-'));
-    t.after(() => fs.rmSync(tmpDir, { recursive: true, force: true }));
-    const versioned = path.join(tmpDir, process.platform === 'win32' ? 'blender-4.5.exe' : 'blender-4.5');
-    fs.writeFileSync(versioned, 'stub');
-    assert.ok(blenderExecutable(versioned));
-    const other = path.join(tmpDir, process.platform === 'win32' ? 'not-blender.exe' : 'not-blender');
-    fs.writeFileSync(other, 'stub');
-    assert.throws(() => blenderExecutable(other));
-
-    const cleaned = sanitizeBlenderError(`Error reading ${tmpDir}/scene.blend from C:\\Users\\Alice\\model.blend`, tmpDir);
-    assert.ok(!cleaned.includes(tmpDir));
-    assert.ok(!cleaned.includes('Alice'));
-    assert.match(cleaned, /<tmp>|<path>/);
-
-    const runnerSource = fs.readFileSync(path.join(__dirname, '..', 'desktop', 'blender-runner.py'), 'utf8');
-    assert.match(runnerSource, /def object_rotation_degrees\(item\):/);
-    assert.match(runnerSource, /def make_material\(spec\):/);
-    assert.match(runnerSource, /material\.use_nodes\s*=\s*True/);
-    assert.match(runnerSource, /n\.type\s*==\s*"BSDF_PRINCIPLED"/);
-    const reviseSection = runnerSource.slice(runnerSource.indexOf('def revise_copy():'), runnerSource.indexOf('def render_preview('));
-    assert.match(reviseSection, /make_material\(request\)/);
-    assert.match(reviseSection, /model\.data\.transform\(Matrix\.Diagonal/);
-});
 
 test('敏感控件正则不再误封 acc-code / bcc-email / succ-msg，同时继续拦截 cc-number 等凭证', async () => {
     const makePage = (matched) => ({
@@ -295,10 +269,4 @@ test('desktop_control 参数校验、activationId、localActivations 与并发�
     await assert.rejects(manager.executeLocalMcpTool({ toolName: 'desktop.click', input: {} }), { code: 'LOCAL_DESKTOP_CONTROL_BUSY' });
     release();
     await first;
-});
-
-test('VS Code 扩展提示文案同步为「文件 → 外部编辑器」', () => {
-    const extensionSource = fs.readFileSync(path.join(__dirname, '..', 'desktop', 'vscode', 'extension.js'), 'utf8');
-    assert.ok(extensionSource.includes('「文件 → 外部编辑器」'));
-    assert.ok(!extensionSource.includes('「客户端 → 外部编辑器」'));
 });

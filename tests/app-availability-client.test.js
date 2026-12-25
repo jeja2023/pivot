@@ -48,12 +48,10 @@ test('应用目录的迟到响应不能恢复上一账号的卡片和管理权�
     assert.equal(requests.length, count);
 });
 
-test('代码工作区关闭时同步清理状态，其他应用保持可见', async () => {
-    const harness = createHarness(async () => response([{ id: 'code-workspace', enabled: false }, { id: 'ocr', enabled: true }]));
-    let resets = 0;
-    harness.window.Pivot.moduleApi = name => name === 'chat.workspaceStatus' ? { reset() { resets++; } } : null;
+test('代码工作区已下线，目录仅保留有效应用', async () => {
+    const harness = createHarness(async () => response([{ id: 'ocr', enabled: true }]));
     assert.equal(await harness.api.refresh(), true);
-    assert.equal(resets, 1);
+    assert.equal(harness.api.isEnabled('code-workspace'), false);
     assert.equal(harness.api.isEnabled('ocr'), true);
 });
 

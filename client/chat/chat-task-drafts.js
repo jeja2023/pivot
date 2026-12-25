@@ -98,9 +98,7 @@
         if (policy.toolPolicy) {
             const tools = policy.toolAllowlist || [];
             const value = !tools.length ? '仅内置能力'
-                : tools.every(name => name.startsWith('mcp.0.browser.')) ? '仅本机单站点浏览器'
-                    : tools.every(name => name.startsWith('mcp.0.blender.')) ? '仅本机 Blender'
-                        : tools.every(name => name.startsWith('mcp.0.workspace.')) ? '仅本机代码工作区' : '仅指定工具';
+                : tools.every(name => name.startsWith('mcp.0.browser.')) ? '仅本机单站点浏览器' : '仅指定工具';
             items.push({ label: '工具策略', value });
         }
         if (!items.length) items.push({ label: '运行模式', value: '受控执行' });
@@ -260,8 +258,6 @@
             const existing = await request(`/agents/task-drafts?sessionId=${encodeURIComponent(payload.sessionId || '')}`);
             const reusable = (Array.isArray(existing) ? existing : []).find(item => (
                 item.goal === payload.goal && ['needs_clarification', 'ready_for_review', 'approved'].includes(item.status)
-                && (!payload.workspaceProjectId || item.plan?.workspaceTarget?.projectId === payload.workspaceProjectId
-                    && item.plan.workspaceTarget.activationId === options.workspaceActivationId)
             ));
             if (reusable) {
                 open(reusable, options);
@@ -366,7 +362,7 @@
         // 挂载实时任务消息前先退出虚拟列表窗口，避免后续重排把新追加的消息节点直接移除。
         window.Pivot.moduleApi('chat.messageVirtualizer')?.prepareForLiveAppend?.();
         const modelName = draft.modelId || draft.plan?.budget?.modelId || document.getElementById('selected-model-name')?.innerText || '';
-        const userText = String(draft.goal || draft.title || '').replace(/^@workspace\s+/i, '').trim();
+        const userText = String(draft.goal || draft.title || '').trim();
         if (typeof appendMessage === 'function' && userText) {
             appendMessage('user', userText, null, { createdAt: new Date().toISOString() });
         }
@@ -409,11 +405,8 @@
         const rawGoal = String(options.goal ?? document.getElementById('user-input')?.value ?? '').trim();
         const goal = rawGoal.replace(/^\/task\s+/i, '').trim();
         const inputMenu = window.Pivot.moduleApi('chat.inputMenu');
-        const isWorkspaceDraft = /^@workspace\s+\S/.test(goal);
         const canGeneric = inputMenu?.isChatGenericAgentEnabled?.() === true;
-        const canWorkspace = isWorkspaceDraft && inputMenu?.isAgentExecutionEnabled?.() !== false
-            && inputMenu?.isStandaloneApplicationEnabled?.('code-workspace') !== false;
-        if (!canGeneric && !canWorkspace) {
+        if (!canGeneric) {
             showToast('聊天内通用任务入口已收口，请直接发送普通问答，或通过「＋ → 打开应用」与「自动化」工作台处理。', 'info');
             return false;
         }
@@ -428,23 +421,16 @@
         }
         try {
             const sessionId = String(currentSessionId);
-            const desktop = window.pivotDesktop;
-            const local = /^@workspace\s+\S/i.test(goal) && desktop?.getLocalAuthorizationStatus ? await desktop.getLocalAuthorizationStatus() : null;
-            if (local && !local.grants?.local_workspace?.projectId) throw new Error('请在代码工作区选择当前项目并同步。');
-            if (String(currentSessionId) !== sessionId) return false;
-            const created = await createAndOpen({
-                sessionId, ...(local ? { workspaceProjectId: local.grants.local_workspace.projectId } : {}),
+            await createAndOpen({
+                sessionId,
                 goal,
                 modelId: document.getElementById('model-selector')?.value || ''
             }, {
-                workspaceActivationId: local?.grants.local_workspace.activationId,
                 opener: options.opener || document.activeElement,
                 onRunCreated: (draft) => {
                     mountInitialTaskMessage(draft, { clearInput: options.clearInput, sessionId });
-                    window.Pivot.moduleApi('chat.workspaceStatus')?.bound?.(sessionId, draft?.plan?.workspaceTarget);
                 }
             });
-            if (local) window.Pivot.moduleApi('chat.workspaceStatus')?.bound?.(sessionId, created?.plan?.workspaceTarget);
             return true;
         } catch (error) {
             showToast(error.message || '创建任务草案失败。', 'error');

@@ -14,12 +14,6 @@ const {
 const { dispatchPostLifecycleHook } = require('./agent-lifecycle-dispatcher');
 const { queryOne } = require('../db/client');
 
-function workspaceToolName(value = '') {
-    const name = String(value || '').trim();
-    const match = name.match(/^(?:mcp\.\d+\.)?(workspace\.[a-z_]+)$/);
-    return match ? match[1] : '';
-}
-
 function effectIdempotencyKey(input = {}, operationKey = '') {
     const source = input && typeof input === 'object' ? input : {};
     const businessKey = String(source.idempotencyKey || source.idempotency_key || source.requestId || source.request_id || '').trim();
@@ -54,39 +48,7 @@ function deferredEffectForTool({ tool = {}, input = {}, operationKey = '' } = {}
             compensation: { mode: 'none', instructions: '远端 HTTP 写操作可能不可逆；提交前请复核目标、方法和请求体。' }
         };
     }
-    const workspaceTool = workspaceToolName(name);
-    if (!workspaceTool) return null;
-    const worktreeName = String(input.worktreeName || input.worktree_name || '').trim();
-    const previewTools = new Set(['workspace.patch', 'workspace.git_commit', 'workspace.git_worktree', 'workspace.git_sync', 'workspace.git_resolve']);
-    const commitTools = new Set(['workspace.git_merge', 'workspace.git_push', 'workspace.git_pr']);
-    if (!previewTools.has(workspaceTool) && !commitTools.has(workspaceTool)) return null;
-    if (previewTools.has(workspaceTool) && !worktreeName && workspaceTool !== 'workspace.git_worktree') {
-        const error = new Error('事务化代码修改和提交必须指定 Pivot 创建的影子工作树，不能直接写入主工作区。');
-        error.code = 'AGENT_WORKSPACE_SHADOW_REQUIRED';
-        error.status = 409;
-        throw error;
-    }
-    const effectiveWorktreeName = workspaceTool === 'workspace.git_worktree'
-        ? String(input.name || input.branch?.replace(/[^A-Za-z0-9._-]/g, '-') || '').trim() : worktreeName;
-    const resources = effectiveWorktreeName
-        ? [`workspace-worktree:${effectiveWorktreeName}`]
-        : ['workspace-primary'];
-    if (workspaceTool === 'workspace.patch') {
-        (Array.isArray(input.changes) ? input.changes : []).forEach(change => {
-            const file = String(change?.path || '').trim();
-            if (file) resources.push(`workspace-file:${effectiveWorktreeName}:${file}`);
-            if (change?.to) resources.push(`workspace-file:${effectiveWorktreeName}:${change.to}`);
-        });
-    }
-    return {
-        effectType: `mcp.${workspaceTool}`,
-        resourceKeys: [...new Set(resources)].slice(0, 32),
-        idempotencyKey,
-        commitMode: previewTools.has(workspaceTool) ? 'preview' : 'after_verify',
-        compensation: previewTools.has(workspaceTool)
-            ? { mode: 'manual', action: 'preserve_shadow_worktree', instructions: '保留影子工作树及未提交内容；请先检查、保存或归档，再由用户决定如何处理。' }
-            : { mode: 'none', instructions: '主工作区合并、推送或 Pull Request 属于交付动作，提交前必须由用户确认。' }
-    };
+    return null;
 }
 
 async function stageDeferredToolEffect({ transactionId, user, run = {}, tool = {}, input = {}, operationKey = '', context = {} } = {}) {
@@ -191,40 +153,6 @@ async function executeEffect(effect, user, transaction, run) {
         return await executeAgentHttp(request.input || {}, user, {
             run: { id: transaction.runId, network_policy: run.network_policy || request.networkPolicy || {} },
             autonomous: true
-        });
-    }
-    if (effect.effectType.startsWith('mcp.workspace.')) {
-        const request = effect.request || {};
-        const name = request.toolName;
-        if (!/^mcp\.0\.workspace\.git_(merge|push|pr)$/.test(name) || effect.effectType !== name.replace('mcp.0.', 'mcp.')) {
-            throw Object.assign(new Error('工作区交付操作与已审核任务不匹配。'), { code: 'AGENT_WORKSPACE_DELIVERY_INVALID', status: 403 });
-        }
-        // 提交可能晚于原审批数小时，按当前账号、设备和工具策略重新核验并签发短期授权。
-        const merge = name.endsWith('.git_merge');
-        const treeName = request.input?.worktreeName || request.input?.worktree_name;
-        const tree = !merge && transaction.verification?.workspaceChecks?.find(item => item.worktreeName === treeName);
-        const workspaceDelivery = require('./workspace-verification').reviewedMerge(transaction.verification, merge ? request.input : {
-            branch: tree?.diff?.branch, deviceId: request.input?.deviceId || request.input?.device_id
-        });
-        if (!merge && (!treeName || treeName !== workspaceDelivery.worktreeName)) {
-            throw Object.assign(new Error('远程交付必须指定已审查的隔离工作树。'), { status: 409, code: 'AGENT_WORKSPACE_DELIVERY_INVALID' });
-        }
-        const context = { source: 'task_transaction_commit', approvalGranted: true, operationKey: effect.id, workspaceDelivery,
-            traceContext: { runId: transaction.runId, transactionId: transaction.id } };
-        return require('./tool-policy-engine').invoke({
-            actor: user, run, toolName: name, input: request.input || {}, options: context,
-            source: context.source, traceContext: context.traceContext
-        }, async ({ tool, input, executionPlan }) => {
-            const grant = require('./agent-execution-grant').issueToolExecutionGrant({ run, user, tool, input, executionPlan, context });
-            await require('./agent-execution-grant-ledger').registerExecutionGrant(grant);
-            const result = await require('./mcp-client').executeMcpTool(name, input, user, {
-                ...context, executionGrant: grant.token,
-                executionGrantExpected: { runId: transaction.runId, tool: name, workspaceScopeId: 'run:' + transaction.runId }
-            });
-            if (result?.structuredContent?.requiresResolution) {
-                throw Object.assign(new Error('合并存在冲突，请在本机处理或中止合并后再核对。'), { code: 'AGENT_WORKSPACE_MERGE_CONFLICT', status: 409 });
-            }
-            return result;
         });
     }
     const error = new Error(`没有登记副作用执行器：${effect.effectType}`);

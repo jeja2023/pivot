@@ -9,7 +9,7 @@ const { recoveryView } = require('../agent-verification-policy');
 const { knowledgeScopeRevision } = require('../chat-knowledge-revision');
 const { getBeijingTimestamp } = require('../../time');
 
-function deliveryFields(report, { answer, observations, warning, model, metadata }) {
+function deliveryFields(report, { answer, warning, model, metadata }) {
     const status = report.taskTransaction?.status === 'awaiting_commit' ? 'awaiting_commit'
         : report.outcomeStatus === 'verified' ? 'completed' : report.outcomeStatus === 'partial' ? 'partial' : 'needs_input';
     const waiting = status === 'needs_input' || status === 'awaiting_commit';
@@ -19,18 +19,8 @@ function deliveryFields(report, { answer, observations, warning, model, metadata
         : recovery?.waiting === 'business' ? (missing.join('；') || '请补充缺少的业务信息。')
             : recovery?.message || taskVerificationFailureMessage(report);
     const held = recovery && ['service', 'environment', 'receipt', 'authorization', 'business'].includes(recovery.waiting);
-    const showProgress = metadata.workspaceTurn && report.workspaceChecks?.length && recovery?.reason === 'workspace_review_unavailable';
     const safe = safeFinalAnswer(answer, report);
-    let output = held && !showProgress ? '' : metadata.workspaceTurn ? safe : require('../workspace-verification').workspaceDelivery(safe, report, observations);
-    if (metadata.workspaceTurn?.check && report.workspaceChecks?.length && output) {
-        const details = report.workspaceChecks.map(tree => {
-            const checks = (tree.checks || []).map(c => c.request.command + ' 退出码 ' + (c.exitCode ?? '未知')).join('、');
-            const review = tree.review?.passed ? '独立审查通过' : '独立审查未通过或未完成';
-            return [tree.worktreeName, checks || '尚无测试回执', review, ...(tree.gaps || [])].join(' · ');
-        });
-        output = [report.outcomeStatus === 'verified' ? safeFinalAnswer(answer, report) : '已保留工作树，请核对以下限制。',
-            ...details, '提交、推送和合并需在项目管理中另行确认。'].join('\n\n');
-    }
+    let output = held ? '' : safe;
     if (warning && output) output = `注意：${warning}\n\n${output}`;
     if (output && metadata.learnedSkillAuto && metadata.skillTitle && !output.startsWith('已使用个人经验：')) {
         output = `已使用个人经验：${String(metadata.skillTitle).trim().slice(0, 120)}\n\n${output}`;
@@ -52,7 +42,6 @@ async function finalizeDelivery({ run, user, answer, observations, taskContract,
         signal?.throwIfAborted();
         await deps.assertRunNotCancelled?.(runId);
         await deps.assertRunUserActive?.(user);
-        if (metadata.workspaceTurn?.attachments?.length) await require('../workspace-attachments').assertCurrent(run, user);
         await assertAgentKnowledgeCurrent({ run, user, observations }, deps);
         return plannedKnowledgeRevision === undefined || knowledgeScopeRevision(run) === plannedKnowledgeRevision;
     };

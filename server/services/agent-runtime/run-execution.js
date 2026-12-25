@@ -127,8 +127,6 @@ const {
         if (!run) throw new Error('任务不存在。');
         if (run.deleted_at || TERMINAL_STATUSES.has(run.status)) return;
         await startClaimedRun(run, user, execution);
-        const workspaceTarget = getRunMetadata(run).workspaceTarget;
-        if (workspaceTarget) await require('../workspace-project-bindings').requireTarget(user, workspaceTarget);
         await assertRunNotCancelled(runId);
         await require('../agent-knowledge-boundary').prepareAgentKnowledgeBoundary(run, user, deps);
         if (getRunMetadata(run).recovery?.phase !== 'queued' && await require('../agent-child-wait').waitBeforePlanning({ run, user }, deps)) return;
@@ -154,7 +152,6 @@ const {
         let runtimeMetadata = getRunMetadata(run);
         if (!dagRun && (runtimeMetadata.verificationPolicy || runtimeMetadata.recovery) &&
             await resumeVerification({ run, user, runtimeMetadata, taskBudget, runController }, deps)) return;
-        const blenderChat = !dagRun && require('../chat-blender').isBlenderChat(runtimeMetadata.chatBridge);
         let { plannerChatHistory, plannerCurrentMessage } = await preparation.prepareChatMessages(run, user, runtimeMetadata);
         const initialModelCfg = await getRunnableModelForUserAsync(run.model_id, user);
         const planningGate = !dagRun && modelGateEnabled('planning');
@@ -232,11 +229,6 @@ const {
             run.executionModelIdentity = require('../agent-model-quality').modelQualityIdentity(modelCfg);
         }
         modelCfgForSummary = modelCfg;
-        if (blenderChat) {
-            return await require('../blender-engine').runBlenderTurn({
-                run, user, modelCfg, taskBudget, signal: runController.signal, remainingModelRequestMs, assertRunWithinBudget, deadline
-            }, deps);
-        }
         if (runtimeMetadata.chatBridge?.executionProfile === 'knowledge_qa') {
             modelCfg = { ...modelCfg, max_input_tokens: Math.min(Number(modelCfg.max_input_tokens) > 0 ? Number(modelCfg.max_input_tokens) : Infinity, 24576) };
             modelCfgForSummary = modelCfg;
@@ -244,7 +236,7 @@ const {
         const {
             longTermMemoryContext,
             recordPlannerMemoryUsage,
-            refreshMemoryMessages: refreshMemory
+            refreshMemoryMessages
         } = await resolveRunLongTermMemory({
             run,
             user,
@@ -252,7 +244,6 @@ const {
             contextConfig: parseJsonObject(run.context_config) || {},
             logger
         });
-        const refreshMemoryMessages = require('../workspace-attachments').providerRefresh(run, user, refreshMemory, () => observations);
         runtimeMetadata = getRunMetadata(run);
         const resumeContext = await require('./resume-observations').resolveResumeObservations(run, runtimeMetadata, buildAgentResumeContext);
         observations = [
@@ -323,10 +314,8 @@ const {
             0
         );
         let stopReason = '';
-        const resumeWorkspace = (runtimeMetadata.workspaceTurn || runtimeMetadata.taskDraft?.source === 'chat_task_draft') && runtimeMetadata.resumeContext?.approvedWorkspaceInput;
-        const recoveryPlan = runtimeMetadata.workspaceTurn && require('../workspace-context').nextStep(runtimeMetadata, observations);
+        const resumeWorkspace = runtimeMetadata.taskDraft?.source === 'chat_task_draft' && runtimeMetadata.resumeContext?.approvedWorkspaceInput;
         const nativeEnabled = !(runtimeMetadata.verificationPolicy && runtimeMetadata.agentProtocolFallback === 'empty_native')
-            && !(runtimeMetadata.workspaceTurn && runtimeMetadata.workspaceProtocolFallback === 'empty_native')
             && isStreamingToolsEnabled(modelCfg) && (!planningGate || !missingModelCapabilities(modelCfg, ['tool_arguments']).length);
         const runNative = async () => {
             const streamingDeps = getAgentRuntimeDeps(runController.signal, taskBudget);
@@ -368,7 +357,7 @@ const {
             // 流式调用已产生部分工作但未完成，继续走 JSON 规划器路径。
             return false;
         };
-        if (!resumeWorkspace && !recoveryPlan && nativeEnabled && await runNative()) return;
+        if (!resumeWorkspace && nativeEnabled && await runNative()) return;
         const approvalStep = resumeWorkspace ? roundsUsed + 1 : 0;
 
         let previousWorldState = null;
@@ -380,7 +369,6 @@ const {
             lastExecutedStep = step;
             // 已在暂停前记过规划轮。续行只执行一次已批准的调用，执行预算和工具调用次数仍照常核算。
             const continuingApproval = step === approvalStep;
-            if (runtimeMetadata.workspaceTarget) await require('../workspace-project-bindings').requireTarget(user, runtimeMetadata.workspaceTarget);
             if (!continuingApproval) await beginPlanningRound(taskBudget);
             await updateRun(runId, { status: 'planning', updated_at: getBeijingTimestamp() });
             assertRunWithinBudget();
@@ -464,21 +452,18 @@ const {
             const plannerStartedAt = Date.now();
             let plannedTextUsageRef = null;
             let plannedUsageResult = null;
-            let plan = step === roundsUsed + 1 && !continuingApproval && !controlMessages.length && recoveryPlan || null;
+            let plan = null;
             if (continuingApproval) {
                 plan = await require('./workspace-approval').consumeApprovedPlan(runId, setRunMetadata, runtimeMetadata.resumeContext,
                     claimedControlMessages.length || controlMessages.length,
                     { run, user, resume: resumeContext, toolList, state: toolDiscoveryState, signal: runController.signal, budget: taskBudget });
-                if (plan && !runtimeMetadata.workspaceTurn) observations = observations.filter(item => item.tool !== 'task.workspace_resume');
+                if (plan) observations = observations.filter(item => item.tool !== 'task.workspace_resume');
                 if (!plan) await beginPlanningRound(taskBudget);
             }
             if (!plan) {
                 const plannerContextConfig = {
                     ...(parseJsonObject(run.context_config) || {}),
                     ...plannerChatContext,
-                    workspaceTurn: getRunMetadata(run).workspaceTurn,
-                    workspacePrompt: runtimeMetadata.workspaceTurn && require('../workspace-turn-policy').guidance(getRunMetadata(run)),
-                    workspaceAvailable: toolList.some(tool => tool.localWorkspaceConnector === true),
                     agentProfileContext: getRunMetadata(run).agentProfileContext || '',
                     feedbackSignals: getRunMetadata(run).feedbackSignals || null,
                     projectContextPack: runtimeMetadata.projectContextPack,
@@ -549,11 +534,7 @@ const {
                     logger.warn({ runId, step, err: promptAuditError.message }, 'Agent Prompt Section 审计写入失败');
                 }
                 const hint = taskBudget.planningHint();
-                if (runtimeMetadata.workspaceTurn) {
-                    const permitted = require('../workspace-turn-policy').allowedTools(getRunMetadata(run).workspaceTurn);
-                    const names = plannerToolList.map(tool => tool.name).filter(name => permitted.includes(name));
-                    plannerMessages.splice(-1, 0, { role: 'system', content: hint + '\n仅能原样使用下列工具名：' + names.join('、') + '。只输出一个 JSON 对象。下一步直接调用工具用 {"action":"tool","tool":"完整工具名","input":{}}。已获得足够证据再用 {"action":"final","answer":"中文结论"}。' });
-                } else plannerMessages.push({ role: 'system', content: hint });
+                plannerMessages.push({ role: 'system', content: hint });
                 const plannerSpanId = await startAgentTraceSpan(runId, {
                     type: 'model',
                     name: `规划模型调用 #${step}`,
@@ -573,8 +554,6 @@ const {
                         user,
                         signal,
                         usageRef, taskId: runId, source: 'agent_planner',
-                        ...((runtimeMetadata.workspaceTurn || runtimeMetadata.taskDraft?.source === 'chat_task_draft'
-                            && plannerContextConfig.workspaceAvailable && modelCfg.tool_call_mode === 'disabled') ? { responseFormat: { type: 'json_object' } } : {}),
                         onProviderMessages: recordPlannerMemoryUsage,
                         refreshMemoryMessages,
                         minMaxTokens: AGENT_ANSWER_MIN_MAX_TOKENS,
@@ -604,7 +583,7 @@ const {
                         durationMs: Date.now() - plannerStartedAt,
                         contextHash: stepContext.contextHash
                     });
-                    if (runtimeMetadata.workspaceTurn?.attachments?.length || plannerError.code === 'MODEL_ADMIN_STOPPED') throw plannerError;
+                    if (plannerError.code === 'MODEL_ADMIN_STOPPED') throw plannerError;
                     // 固定模型与非可恢复错误不能降级；可恢复的供应方故障最多只切换一次。
                     const failover = await executeAutomaticModelFailover({
                         routerStrategy,
@@ -662,9 +641,8 @@ const {
                 await assertRunNotCancelled(runId);
                 await require('../agent-knowledge-boundary').assertAgentKnowledgeCurrent({ run, user, observations }, deps);
                 if (knowledgeScopeRevision(run) !== plannedKnowledgeRevision) continue;
-                if (runtimeMetadata.workspaceTurn && await require('../workspace-turn-policy').pendingInput(run, user)) continue;
                 plan = parseJsonObject(plannedText) || {};
-                if ((runtimeMetadata.workspaceTurn || runtimeMetadata.verificationPolicy) && !plannedUsageResult?.budgetExceeded) {
+                if (runtimeMetadata.verificationPolicy && !plannedUsageResult?.budgetExceeded) {
                     // 不把空响应或非契约文本当作完成信号。重试只消耗规划轮次，不重放工具。
                     if (plannedTextUsageRef?.truncated || !require('../agent-validators').validTurnPlan(plan)) {
                         const message = '未收到完整的规划 JSON，本轮未执行工具。请按契约只返回一个下一步调用或最终答复。';
@@ -817,7 +795,6 @@ const {
             } catch (toolErr) {
                 if (toolErr.code === 'CHAT_KNOWLEDGE_SCOPE_CHANGED') continue;
                 if (require('../agent-execution-control').isExecutionControlError(toolErr) || isRunCancelled(runId)) throw toolErr;
-                if (runtimeMetadata.workspaceTarget && require('../workspace-project-bindings').workspaceInterrupted(toolErr)) throw toolErr;
                 if (toolErr.code === 'AGENT_RECOVERY_REQUIRES_APPROVAL') {
                     const now = getBeijingTimestamp();
                     await setRunMetadata(runId, {
@@ -886,15 +863,6 @@ const {
                     throw toolErr;
                 }
                 if (step < sliceEndStep) await updateRun(runId, { status: 'replanning', updated_at: getBeijingTimestamp() });
-            }
-            if ((continuingApproval || plan === recoveryPlan) && nativeEnabled && runtimeMetadata.workspaceTurn) {
-                // 精确续行只消费已批准的操作。后续规划仍优先使用通过能力检查的原生协议。
-                run.resume_from_step = step;
-                roundsUsed = step;
-                if (await runNative()) return;
-                step = lastExecutedStep = roundsUsed;
-                taskContract = getRunMetadata(run).taskContract;
-                if (stopReason) break;
             }
         }
 

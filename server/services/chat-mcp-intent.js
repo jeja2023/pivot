@@ -417,7 +417,6 @@ function createMcpIntentHelpers(deps = {}) {
             const name = String(tool.name || tool.fullName || '');
             if (selected.size && !selected.has(tool.fullName)) return false;
             if (identifier && identifier !== tool.fullName && identifier !== name) return false;
-            if (/^mcp\.0\.blender\./.test(tool.fullName || name) || tool.serverType === 'blender') return false;
             if (isLocalBrowserMcpTool(tool)) return browserIntent && /(?:^|\.)browser\.(?:open|inspect|screenshot)$/.test(name);
             if (selected.size || identifier) return true;
             if (name.startsWith('viz.')) return intent.wantsChart || intent.wantsReport;

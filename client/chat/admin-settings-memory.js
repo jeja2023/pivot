@@ -190,26 +190,6 @@ async function approveSkillSourceReview(memoryId, sourceRef) {
     return data;
 }
 
-async function attachWorkspaceSource(memoryId, deviceId, worktreeName) {
-    const res = await apiFetch(`${API_BASE}/memories/${memoryId}/sources/workspace`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ deviceId, worktreeName })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '关联代码工作区来源失败');
-    document.dispatchEvent(new globalThis.CustomEvent('pivot:memory-changed'));
-    return data;
-}
-
-async function approveWorkspaceSourceReview(memoryId, sourceRef) {
-    const res = await apiFetch(`${API_BASE}/memories/${memoryId}/sources/workspace/review`, {
-        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ sourceRef })
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || '代码工作区来源复核失败');
-    document.dispatchEvent(new globalThis.CustomEvent('pivot:memory-changed'));
-    return data;
-}
-
 async function fetchMemoryUsage(memoryId) {
     const res = await apiFetch(`${API_BASE}/memories/${memoryId}/usage`);
     const data = await res.json();
@@ -310,7 +290,6 @@ function renderMemorySource(data = {}, options = {}) {
             <form class="memory-source-link-form" data-memory-knowledge-source-form><label><span>已发布知识文档</span><input class="form-input" inputmode="numeric" name="documentId" placeholder="输入知识文档 ID" aria-label="知识文档 ID"></label><button class="btn-secondary" type="submit">关联</button></form>
             <form class="memory-source-link-form" data-memory-workflow-source-form><label><span>已发布工作流</span><input class="form-input" inputmode="numeric" name="workflowId" placeholder="输入工作流 ID" aria-label="工作流 ID"></label><button class="btn-secondary" type="submit">关联</button></form>
             <form class="memory-source-link-form" data-memory-skill-source-form><label><span>已发布技能</span><input class="form-input" name="skillId" placeholder="输入技能 ID" aria-label="技能 ID"></label><button class="btn-secondary" type="submit">关联</button></form>
-            <form class="memory-source-link-form memory-source-link-form--wide" data-memory-workspace-source-form><label><span>已授权代码工作区</span><input class="form-input" name="deviceId" placeholder="设备 ID（单设备可留空）" aria-label="代码工作区设备 ID"></label><label><span>受控工作树（可选）</span><input class="form-input" name="worktreeName" placeholder="主工作区可留空" aria-label="代码工作区工作树名称"></label><button class="btn-secondary" type="submit">关联</button></form>
         </div></section>
     `);
 }
@@ -339,8 +318,6 @@ window.Pivot.legacy.openMemorySourceModal = async function(memoryId, options = {
                             ? await approveWorkflowSourceReview(memoryId, button.dataset.sourceRef)
                             : button.dataset.sourceKind === 'agent_skill'
                                 ? await approveSkillSourceReview(memoryId, button.dataset.sourceRef)
-                                : button.dataset.sourceKind === 'workspace'
-                                    ? await approveWorkspaceSourceReview(memoryId, button.dataset.sourceRef)
                                 : await approveMemorySourceReview(memoryId, button.dataset.sourceKind, button.dataset.sourceRef);
                     showToast(result.activated ? '来源复核完成，记忆已恢复活跃' : !result.reviewRemaining ? '来源已复核，保留原启停或待确认状态' : `该来源已复核，仍有 ${Number(result.reviewRemaining || 0)} 个来源待确认`);
                     await window.Pivot.legacy.openMemorySourceModal(memoryId, options);
@@ -392,27 +369,6 @@ window.Pivot.legacy.openMemorySourceModal = async function(memoryId, options = {
         };
         linkPublishedSource('[data-memory-workflow-source-form]', 'workflowId', '工作流', attachWorkflowSource, value => /^\d+$/.test(value) && Number(value) > 0);
         linkPublishedSource('[data-memory-skill-source-form]', 'skillId', '技能', attachSkillSource, value => /^[A-Za-z0-9._-]{1,64}$/.test(value));
-        body?.querySelector('[data-memory-workspace-source-form]')?.addEventListener('submit', async event => {
-            event.preventDefault();
-            const form = event.currentTarget;
-            const fields = new FormData(form);
-            const deviceId = String(fields.get('deviceId') || '').trim();
-            const worktreeName = String(fields.get('worktreeName') || '').trim();
-            if (deviceId && !/^[A-Za-z0-9._-]{1,64}$/.test(deviceId)) return showToast('设备 ID 格式无效', 'warning');
-            if (worktreeName && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(worktreeName)) return showToast('受控工作树名称格式无效', 'warning');
-            const button = form.querySelector('button[type="submit"]');
-            if (button) button.disabled = true;
-            try {
-                await attachWorkspaceSource(memoryId, deviceId, worktreeName);
-                showToast('代码工作区来源已关联；受控变更会通过可重试事件自动隔离该记忆', 'success');
-                await window.Pivot.legacy.openMemorySourceModal(memoryId, options);
-                await window.Pivot?.getModule?.('settings.memory')?.loadMemories?.();
-            } catch (error) {
-                showToast(error.message || '关联代码工作区来源失败', 'error');
-            } finally {
-                if (button) button.disabled = false;
-            }
-        });
     } catch (e) {
         if (body) PivotSafeHtml.setHtml(body, `<p class="muted">${escapeHtml(e.message || '记忆来源加载失败')}</p>`);
         showToast(e.message || '记忆来源加载失败', 'error');

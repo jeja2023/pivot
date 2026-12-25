@@ -61,11 +61,7 @@ const localAuthManager = createLocalAuthorizationManager({
     dialog,
     getMainWindow: () => mainWindow,
     getRuntimeConfig: () => runtimeConfig,
-    onLocalOutput: output => interactiveMenu.remember(output),
-    signWorkspaceReceipt: payload => require('./delivery/device-identity').signPayload(payload),
-    syncWorkspace: () => getLocalMcpConnector().sync(),
-    workspaceRequest: options => getDeliveryController().request(options),
-    deviceId: () => require('./delivery/device-identity').getDeviceId()
+    onLocalOutput: output => interactiveMenu.remember(output)
 });
 const interactiveMenu = require('./local-interactive-menu').createInteractiveMenu({
     Menu, dialog, shell, getWindow: () => mainWindow, manager: localAuthManager
@@ -75,7 +71,6 @@ const getLocalMcpConnector = createLazyLocalMcpController({
     canPoll: () => getDeliveryController().canPoll(),
     ensureRegistered: deviceId => getDeliveryController().ensureRegistered(deviceId),
     getLocalAuthorizationStatus: () => localAuthManager.buildLocalAuthorizationStatus({ includeProjects: false }),
-    rejectTimed: id => localAuthManager.rejectTimed(id),
     closeSessions: () => {
         interactiveMenu.reset();
         return localAuthManager.closeSessions();
@@ -87,14 +82,6 @@ const getLocalMcpConnector = createLazyLocalMcpController({
     logger: console
 });
 const workerApprovals = createWorkerApprovalStore();
-let workspaceEditor;
-
-function openWorkspaceEditor(key, mode, worktreeName = '', check) {
-    workspaceEditor ||= require('./workspace-editor').desktopEditorActions({
-        localAuthManager, getWindow: () => mainWindow, dialog, isTrustedMainRendererUrl
-    });
-    return workspaceEditor.open(key, mode, worktreeName, check || assertWorkspaceEnabled);
-}
 
 function randomSecret() {
     return crypto.randomBytes(48).toString('hex');
@@ -721,7 +708,6 @@ async function shutdownServer() {
 
 ipcMain.handle('pivot-local-auth:disconnect', async event => {
     assertTrustedIpcSender(event);
-    workspaceEditor?.dispose();
     getLocalMcpConnector().stop();
     await localAuthManager.closeSessions();
 });
@@ -731,35 +717,13 @@ ipcMain.handle('pivot-local-auth:status', async (event, options = {}) => {
     return localAuthManager.buildLocalAuthorizationStatus({ includeProjects: options?.includeProjects !== false });
 });
 
-async function assertWorkspaceEnabled() {
-    const response = await getDeliveryController().request({ path: '/api/apps/catalog' });
-    if (response.status !== 200 || !response.data?.apps?.some(item => item.id === 'code-workspace' && item.enabled)) {
-        throw new Error('代码工作区已停用或当前登录已过期，请刷新后核对。');
-    }
-}
-
-ipcMain.handle('pivot-workspace-project:action', async (event, input) => {
-    assertTrustedIpcSender(event);
-    try {
-        return { value: await localAuthManager.workspacePanel(input, openWorkspaceEditor) };
-    } catch (error) {
-        const message = !error.code && /^[\u4e00-\u9fff]/.test(error.message) || error.code?.startsWith('LOCAL_WORKSPACE_') && error.code !== 'LOCAL_WORKSPACE_GIT_FAILED'
-            ? error.message : '本机操作未能确认，请核对授权、工作树和交付记录后刷新。';
-        return { error: message };
-    }
-});
-
 ipcMain.handle('pivot-local-auth:grant', async (event, type, options = {}) => {
     assertTrustedIpcSender(event);
-    if (type === 'local_workspace' && options?.action !== 'forget') await assertWorkspaceEnabled();
-    const result = await localAuthManager.grantLocalAuthorization(String(type || ''), options || {});
-    if (!result.canceled && type === 'local_workspace') workspaceEditor?.dispose();
-    return result;
+    return localAuthManager.grantLocalAuthorization(String(type || ''), options || {});
 });
 
 ipcMain.handle('pivot-local-auth:revoke', async (event, type) => {
     assertTrustedIpcSender(event);
-    if (type === 'local_workspace') workspaceEditor?.dispose();
     return localAuthManager.revokeLocalAuthorization(String(type || ''));
 });
 
@@ -939,7 +903,6 @@ if (!gotLock) {
             showServerConfigDialog,
             configureDeliveryDirectory: () => getDeliveryController().configureDirectoryFromMenu(),
             showDeliveryStatus: () => getDeliveryController().showStatusFromMenu(),
-            openWorkspaceEditor,
             showInteractiveMenu: interactiveMenu.show,
             checkForUpdates: () => updaterController?.checkForUpdates?.(true),
             showAboutDialog,
@@ -975,7 +938,6 @@ if (!gotLock) {
         event.preventDefault();
         if (shuttingDown) return;
         shuttingDown = true;
-        workspaceEditor?.dispose();
         desktopVoice.stop();
         try { require('../server/services/agent-capability-worker').shutdownCapabilityWorkers?.(); } catch (_) {}
         try { updaterController?.destroy?.(); deliveryController?.stop?.(); } catch (_) {}

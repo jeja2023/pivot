@@ -6,7 +6,6 @@ const { inspectSkillImport } = require('./agent-skill-format-adapters');
 const { isRegisteredToolName, resolveRegisteredToolCapabilities } = require('./agent-tool-capabilities');
 const { normalizeCapabilityList } = require('./agent-capability-registry');
 const { previewSkillSource } = require('./agent-skill-authoring');
-const { getCodeReviewTemplate, codeReviewToolCatalog } = require('./agent-code-review-templates');
 
 function invalid(message) { return Object.assign(new Error(message), { code: 'SKILL_IMPORT_INVALID', status: 422, expose: true }); }
 function importTools(catalog) {
@@ -21,9 +20,7 @@ function importTools(catalog) {
 }
 function prepareSkillImport(input, catalog) {
     if (input.templateId) {
-        const template = getCodeReviewTemplate(input.templateId);
-        input = { ...input, markdown: template.markdown, fileName: `${template.id}.md`, title: input.title || template.title, description: input.description || template.description };
-        catalog = codeReviewToolCatalog(catalog);
+        throw invalid('代码审查模板已随代码开发应用下线，请上传自定义技能文件。');
     }
     const inspected = inspectSkillImport(input);
     const { body, identity, provenance, report } = inspected;

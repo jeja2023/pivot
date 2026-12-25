@@ -6,9 +6,7 @@ const { LOCAL_MCP_SERVER_ID } = require('./local-device-mcp');
 const { listConnectorDevices } = require('./agent-local-connector');
 const { presentMcpTool } = require('./mcp-tool-presentation');
 const { browserActions, browserContract } = require('./local-interactive-tools');
-const { blenderDefinitions } = require('./local-blender-tools');
 const { localBrowserToolDefinitions } = require('./local-browser-connector-tools');
-const { localWorkspaceToolDefinitions, requiresWorkspaceGrant } = require('./local-workspace-connector-tools');
 const { localDesktopControlToolDefinitions } = require('./local-desktop-control-tools');
 
 function localConnectorInputSchema(tool, device = null, options = {}) {
@@ -47,7 +45,7 @@ function localConnectorInputSchema(tool, device = null, options = {}) {
             ...(browserIds.length && isBrowser ? { browserId: { ...properties.browserId, type: 'string', enum: browserIds, ...(browserIds.length === 1 ? { default: browserIds[0] } : {}), description: '在授权设备中选择浏览器，多步会话必须使用同一标识。' } } : {})
         },
         localBrowserDevices: browserCatalog,
-        ...(/^(browser|blender|desktop)\./.test(tool.name) ? { localActivations: devices.map(item => [
+        ...(/^(browser|desktop)\./.test(tool.name) ? { localActivations: devices.map(item => [
             item.deviceId, item.grants[tool.name.startsWith('desktop.') ? 'local_desktop_control' : 'local_' + tool.name.split('.')[0]]?.activationId || ''
         ]).sort() } : {})
     };
@@ -60,9 +58,6 @@ async function listPersistentLocalConnectorTools(user) {
     const byDeviceId = (left, right) => left.deviceId.localeCompare(right.deviceId);
     const browserDevices = devices.filter(device => device.grants.local_browser?.authorized === true).sort(byDeviceId);
     const sessionDevices = browserDevices.filter(device => device.grants.local_browser.sessionVersion === 2);
-    const blenderDevices = devices.filter(device => [1, 2].includes(device.grants.local_blender?.adapterVersion)).sort(byDeviceId);
-    const registered = devices.filter(device => device.grants.local_workspace?.authorized === true);
-    const workspaceDevices = registered.length && await require('./workspace-project-bindings').workspaceEnabled() ? registered : [];
     const desktopControlDevices = devices.filter(device => device.grants.local_desktop_control?.authorized === true);
     devices.forEach(device => {
         const owner = { id: user?.id || null, username: user?.username || '', nickname: user?.nickname || '', unit: user?.unit || '', role: user?.role || '', displayName: user?.nickname || user?.username || '' };
@@ -100,50 +95,6 @@ async function listPersistentLocalConnectorTools(user) {
             network: false,
             localBrowserConnector: true,
             localDevice: { online: true, devices: eligible.map(device => ({ deviceId: device.deviceId, deviceName: device.deviceName, grants: { local_browser: device.grants.local_browser } })) }
-        }));
-    });
-    const advanced = blenderDevices.filter(device => device.grants.local_blender.adapterVersion === 2);
-    const booleanDevices = advanced.filter(device => device.grants.local_blender.booleanVersion === 1).map(device => device.deviceId);
-    const renderDevices = require('./modeling-3d').stillEnabled() ? require('./blender-still').stillDevices(advanced) : [];
-    for (const tool of blenderDevices.length ? blenderDefinitions(advanced.length ? 2 : 1, booleanDevices.length > 0, renderDevices.length > 0) : []) {
-        const eligible = tool.name === 'blender.revise' ? advanced : blenderDevices;
-        const write = tool.name !== 'blender.inspect';
-        tools.push(presentMcpTool({
-            serverId: LOCAL_MCP_SERVER_ID, serverName: '我的电脑：Blender', serverType: 'blender', databaseType: '',
-            owner: { id: user.id, displayName: user.nickname || user.username || '' },
-            name: tool.name, title: tool.title, fullName: 'mcp.0.' + tool.name, description: tool.description +
-                (advanced.length ? ' 多物体、材质参数与预览选项需要第二版适配器。' : ''),
-            input_schema: { ...localConnectorInputSchema(tool, null, { devices: eligible }),
-                sceneDevices: advanced.map(device => device.deviceId), booleanDevices,
-                ...(tool.inputSchema.properties.still ? { renderDevices } : {}) },
-            risk: 'high', requiresApproval: true, side_effect: write, idempotent: false, network: false,
-            concurrency: 'exclusive', timeout: { default_seconds: 360, max_seconds: 600 },
-            localDevice: { online: true, devices: eligible.map(({ deviceId, deviceName }) => ({ deviceId, deviceName })) }
-        }));
-    }
-    localWorkspaceToolDefinitions().forEach(tool => {
-        if (!workspaceDevices.length) return;
-        const mutating = requiresWorkspaceGrant(tool.name);
-        const catalog = workspaceDevices.map(device => `${device.deviceName} [${device.deviceId}]：${device.grants.local_workspace?.label || 'Git 工作区'}`).join('；');
-        tools.push(presentMcpTool({
-            serverId: LOCAL_MCP_SERVER_ID,
-            serverName: '我的电脑：代码工作区',
-            serverType: 'workspace',
-            databaseType: '',
-            owner: { id: user?.id || null, username: user?.username || '', nickname: user?.nickname || '', unit: user?.unit || '', role: user?.role || '', displayName: user?.nickname || user?.username || '' },
-            name: tool.name,
-            fullName: `mcp.${LOCAL_MCP_SERVER_ID}.${tool.name}`,
-            title: tool.title || '',
-            description: `${tool.description || ''} 可用设备与工作区：${catalog}`.slice(0, 3000),
-            input_schema: localConnectorInputSchema(tool, null, { devices: workspaceDevices }),
-            risk: mutating ? 'high' : 'medium',
-            requiresApproval: mutating,
-            side_effect: mutating,
-            idempotent: !mutating,
-            concurrency: mutating ? 'exclusive' : 'read',
-            localWorkspaceConnector: true,
-            ...(['workspace.git_worktree', 'workspace.analyze', 'workspace.test', 'workspace.install'].includes(tool.name) ? { timeout: { default_seconds: 360, max_seconds: 600 } } : {}),
-            localDevice: { online: true, devices: workspaceDevices.map(device => ({ deviceId: device.deviceId, deviceName: device.deviceName, grants: { local_workspace: device.grants.local_workspace } })) }
         }));
     });
     localDesktopControlToolDefinitions().forEach(tool => {

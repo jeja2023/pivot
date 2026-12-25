@@ -4,7 +4,6 @@
     let sendBusy = false;
     let planningBusy = false;
     let activeCard = null;
-    const BLENDER_COMMAND = /^(?:\/task\s+)?@blender(?:\s|$)/i;
 
     const ACTION_PATTERN = /(查询|检索|读取|收集|汇总|整理|分析|核对|比对|生成|导出|更新|同步|跟进|监控|修复|部署|发布|发送|通知|执行|查找|统计|审查|对账|query|search|read|collect|summari[sz]e|analy[sz]e|verify|compare|generate|export|update|sync|monitor|fix|deploy|publish|send)/gi;
     const DELIVERY_PATTERN = /(报告|表格|清单|方案|文档|摘要|结论|看板|邮件|通知|交付物|文件|report|table|checklist|document|summary|dashboard)/i;
@@ -20,7 +19,7 @@
     // 模型、知识库检索、长期记忆、工具目录或外部能力。
     function classifyTaskSuggestion(value) {
         const text = String(value || '').trim();
-        if (text.length < 12 || text.startsWith('@') || BLENDER_COMMAND.test(text) || CREATIVE_OR_QA_PATTERN.test(text)) return null;
+        if (text.length < 12 || text.startsWith('@') || CREATIVE_OR_QA_PATTERN.test(text)) return null;
         const actionCount = countActions(text);
         const explicitTask = TASK_INTENT_PATTERN.test(text);
         const deliverable = DELIVERY_PATTERN.test(text);
@@ -109,7 +108,6 @@
 
     function showForResponse({ messageContent, goal, sessionId = '' } = {}) {
         removeActiveCard();
-        if (window.Pivot.moduleApi('chat.autoRoute')?.blenderActive?.() || window.Pivot.moduleApi('chat.workspaceStatus')?.hasBinding?.()) return null;
         const candidate = classifyTaskSuggestion(goal);
         const key = `${String(sessionId || '')}:${candidate?.category || ''}`;
         if (!candidate || !messageContent?.isConnected || sendBusy || planningBusy || !isAgentExecutionAvailable() || dismissed.has(key)) return null;
@@ -118,20 +116,13 @@
         return activeCard;
     }
 
-    function isWorkspaceExecutionAvailable() {
-        const inputMenu = window.Pivot.moduleApi('chat.inputMenu');
-        return inputMenu?.isAgentExecutionEnabled?.() !== false
-            && inputMenu?.isStandaloneApplicationEnabled?.('code-workspace') !== false;
-    }
-
     async function promoteFromInput() {
         const input = document.getElementById('user-input');
         const value = String(input?.value || '').trim();
-        if (BLENDER_COMMAND.test(value) || !/^\/task\s+.+/i.test(value)) return false;
-        const isWorkspace = /^\/task\s+@workspace\s+\S/i.test(value);
-        if (!isAgentExecutionAvailable() && !(isWorkspace && isWorkspaceExecutionAvailable())) return false;
+        if (!/^\/task\s+.+/i.test(value)) return false;
+        if (!isAgentExecutionAvailable()) return false;
         return await window.Pivot.moduleApi('chat.execution').createTaskDraft({
-            goal: isWorkspace ? value.replace(/^\/task\s+@workspace\s+/i, '/task @workspace ') : value,
+            goal: value,
             opener: input,
             clearInput: true
         });
@@ -140,30 +131,13 @@
     function tryPromoteFromComposer() {
         const input = document.getElementById('user-input');
         const raw = String(input?.value || '').trim();
-        // 两种 Blender 入口均交给对话服务，避免被通用草案或已绑定的代码项目接管。
-        if (!raw && !(window.Pivot.legacy.pendingAttachments?.length && window.Pivot.moduleApi('chat.workspaceStatus')?.hasBinding?.())) return false;
-        const routing = window.Pivot.moduleApi('chat.autoRoute');
-        if (BLENDER_COMMAND.test(raw)) {
-            // 对话侧不再主动开启持久 blenderMode；建模与 Blender 执行已归口到「三维建模」应用。
-            return false;
-        }
-        if (!raw.startsWith('/') && routing?.blenderActive?.()) return false;
+        if (!raw) return false;
         if (/^\/task\s+.+/i.test(raw)) {
-            const isWorkspace = /^\/task\s+@workspace\s+\S/i.test(raw);
-            if (isAgentExecutionAvailable() || (isWorkspace && isWorkspaceExecutionAvailable())) {
+            if (isAgentExecutionAvailable()) {
                 void promoteFromInput();
                 return true;
             }
             return false;
-        }
-        if (!raw.startsWith('/')) {
-            const workspace = window.Pivot.moduleApi?.('chat.workspaceStatus');
-            if (workspace?.loading?.() || workspace?.hasBinding?.()) {
-                if (!isWorkspaceExecutionAvailable()) showToast('代码开发已停用，输入内容已保留。', 'warning');
-                else if (!workspace.ready?.()) showToast('请等待项目同步，或从项目管理核对设备和授权。输入已保留。', 'warning');
-                else void window.Pivot.moduleApi('chat.workspaceTurns').send();
-                return true;
-            }
         }
         return false;
     }

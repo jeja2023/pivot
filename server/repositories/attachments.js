@@ -29,14 +29,6 @@ async function getActiveAttachmentById(id) {
     return await queryOne('SELECT * FROM attachments WHERE id = ? AND deleted_at IS NULL', [safeId]);
 }
 
-async function getOwnedActiveAttachmentById(id, userId, sessionId) {
-    const safeId = Number(id);
-    if (!Number.isSafeInteger(safeId) || safeId <= 0) return null;
-    return queryOne(`SELECT * FROM attachments
-        WHERE id = ? AND user_id = ? AND session_id = ? AND deleted_at IS NULL
-          AND (expires_at IS NULL OR expires_at > NOW())`, [safeId, userId, sessionId]);
-}
-
 async function getActiveAttachmentByFilePath(filePath) {
     const safePath = String(filePath || '').trim();
     const match = /^uploads\/(\d+)\/([^/]+)\/[^/]+$/.exec(safePath);
@@ -66,7 +58,6 @@ module.exports = {
     attachmentFileTarget,
     lookupAttachmentPath,
     getActiveAttachmentById,
-    getOwnedActiveAttachmentById,
     getActiveAttachmentByFilePath,
     getOwnedAttachmentByFilePath,
     listCurrentOwnedAttachments

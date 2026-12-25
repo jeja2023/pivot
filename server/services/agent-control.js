@@ -285,23 +285,6 @@ async function applyAgentControlMessages(runId, user, messages = []) {
             }
             if (metadata.verificationPolicy.version !== 1 || metadata.recovery?.action === 'review_receipt' ||
                 (metadata.recovery && metadata.recovery.version !== 1)) throw Object.assign(new Error('请先核对任务版本与外部回执。'), { status: 409 });
-            if (metadata.workspaceTurn) {
-                for (const message of effectiveMessages.filter(item => !item.from_run_id)) {
-                    const refs = metadata.workspaceMaterials?.[message.message_id];
-                    if (Array.isArray(refs) && refs.length) {
-                        metadata.workspaceTurn.attachments = [...(metadata.workspaceTurn.attachments || []), ...refs];
-                        metadata.workspaceTurn.modelId = run.model_id;
-                        delete metadata.workspaceMaterials[message.message_id];
-                        if (currentContract.revision === taskContract.revision) taskContract.revision++;
-                    }
-                    metadata.workspaceTurn = require('./workspace-turn-policy').narrowScope(metadata.workspaceTurn,
-                        message.payload?.instruction || message.payload?.message || message.payload?.text || '');
-                }
-                metadata.workspaceReadOnly = !metadata.workspaceTurn.check;
-                metadata.approvalGrants = [];
-                delete metadata.pendingApproval;
-                delete taskContract.acceptance.requireSemanticVerification;
-            }
             const previous = currentContract.acceptance || {};
             for (const key of ['artifactRequired', 'requireEvidence', 'requireJson', 'requireCompleteSource', 'requireSemanticVerification']) {
                 if (previous[key]) taskContract.acceptance[key] = true;

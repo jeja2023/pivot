@@ -537,7 +537,6 @@ async function openAppsWorkbench(options = {}) {
     bindAppsWorkbenchEvents();
     const availability = window.Pivot.moduleApi('apps.availability');
     const targetApp = options?.app || getStoredAppsActiveApp();
-    if (!options?.home && targetApp !== 'modeling-3d') window.Pivot.moduleApi('apps.modeling3d')?.suspend?.();
     if (options?.home) {
         showAppsHome();
         await availability.refresh();
@@ -556,22 +555,7 @@ async function openAppsWorkbench(options = {}) {
     if (targetApp !== 'official-writing') void window.Pivot.moduleApi('apps.officialWriting')?.suspend?.();
     window.Pivot.moduleApi('apps.mindmaps')?.suspend?.();
     ['mindmaps-view', 'presentations-view', 'official-writing-view', 'ocr-view', 'pdf-tools-view'].forEach(id => document.getElementById(id)?.classList.add('hidden'));
-    window.Pivot.moduleApi('apps.codeWorkspace')?.suspend?.();
-    if (targetApp === 'code-workspace') {
-        const active = () => navigationSequence === appsWorkbenchNavigationSequence && document.body.dataset.activeWorkspace === 'apps';
-        try { await window.Pivot.moduleApi('workspaces.apps').showCodeWorkspaceAppFromRegistry(options, active); }
-        catch (error) { if (active()) { showAppsHome(); showToast(error.message, 'error'); } }
-    } else if (targetApp === 'modeling-3d') {
-        const isCurrent = () => navigationSequence === appsWorkbenchNavigationSequence;
-        try {
-            await window.Pivot.moduleApi('workspaces.apps').showModeling3dAppFromRegistry(isCurrent, options);
-        } catch (error) {
-            if (isCurrent()) {
-                showAppsHome();
-                showToast(error.message || '三维建模未能打开，请重试。', 'error');
-            }
-        }
-    } else if (targetApp === 'mindmaps') {
+    if (targetApp === 'mindmaps') {
         window.Pivot.moduleApi('workspaces.apps').showMindmapsAppFromRegistry(options).catch(error => { showToast(error.message, 'error'); showAppsHome(); });
     } else if (targetApp === 'presentations') {
         try {

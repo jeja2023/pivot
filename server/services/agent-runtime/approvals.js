@@ -45,31 +45,20 @@ function createApprovalHelpers({
         const user = { id: run.user_id };
         const binding = await require('../tool-approval-binding').captureToolApprovalBinding(run, tool, input, user);
         const singleUse = getRunMetadata(run).verificationPolicy?.version === 1 &&
-            (Boolean(getRunMetadata(run).workspaceTurn) || require('../agent-verification-policy').operationLevel(tool, input) === 'L4');
-        const metadata = getRunMetadata(run);
-        const read = metadata.workspaceTurn && require('../workspace-turn-policy').mayApproveReads(metadata, tool, input);
-        const consent = metadata.workspaceReadConsent;
-        const scopedRead = read && !stale && consent?.runId === run.id && consent.actorId === Number(run.user_id)
-            && consent.activationId === metadata.workspaceTarget.activationId && consent.revision === metadata.taskContract.revision
-            && approvalExpiryMs(consent.expiresAt) > Date.now();
-        const automatic = !stale && singleUse && metadata.workspaceTurn && !tool.governance?.approvalRequired &&
-            run.approval_policy === 'safe_mcp_auto' && await require('../workspace-approval-scope').approvedScope(run, metadata, tool.name, input);
-        const review = automatic ? { allowed: true, reviewer: 'workspace_timed' } : scopedRead ? { allowed: true, reviewer: 'workspace_read_consent' } : singleUse ? { allowed: false } : await require('../chat-action-review').reviewChatAction({ run, tool, input, user });
+            require('../agent-verification-policy').operationLevel(tool, input) === 'L4';
+        const review = singleUse ? { allowed: false } : await require('../chat-action-review').reviewChatAction({ run, tool, input, user });
         if (review.allowed) {
             const { updateAgentRunMetadataWithRetry } = require('../agent-run-metadata-patch');
             const grant = { tool: tool.name, key: scopedKey, inputHash: approvalInputHash(input), hashVersion: 2, binding,
-                ...(automatic ? { singleUse: true, revision: metadata.taskContract.revision, expiresAt: new Date(automatic.expires).toISOString(),
-                    source: 'workspace_timed', authorizationId: automatic.id } : scopedRead ? { singleUse: true, revision: consent.revision, expiresAt: consent.expiresAt, source: 'workspace_read_consent' }
-                    : { expiresAt: getTimestamp(new Date(Date.now() + 2 * 60 * 1000)), source: 'independent_readonly_review' }), reviewer: review.reviewer };
+                expiresAt: getTimestamp(new Date(Date.now() + 2 * 60 * 1000)), source: 'independent_readonly_review', reviewer: review.reviewer };
             const nextMetadata = await updateAgentRunMetadataWithRetry(run.id, current => ({ ...current, approvalGrants: [...(current.approvalGrants || []), grant].slice(-100) }), { userId: run.user_id });
             run.metadata = nextMetadata;
-            await recordAgentEvent?.({ runId: run.id, userId: run.user_id, type: 'approval.auto_reviewed', payload: { tool: tool.name, key: scopedKey, inputHash: grant.inputHash, reviewer: review.reviewer, authorizationId: grant.authorizationId }, eventKey: `auto-review:${scopedKey}:${grant.inputHash}` });
+            await recordAgentEvent?.({ runId: run.id, userId: run.user_id, type: 'approval.auto_reviewed', payload: { tool: tool.name, key: scopedKey, inputHash: grant.inputHash, reviewer: review.reviewer }, eventKey: `auto-review:${scopedKey}:${grant.inputHash}` });
             return false;
         }
         const now = getTimestamp();
         await setRunMetadata(run.id, {
             pendingApproval: {
-                ...(read ? { projectRead: true } : {}),
                 ...(singleUse ? { singleUse, revision: getRunMetadata(run).taskContract?.revision } : {}),
                 tool: tool.name,
                 key: scopedKey,

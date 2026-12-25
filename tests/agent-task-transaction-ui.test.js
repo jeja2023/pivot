@@ -102,5 +102,14 @@ test('核验操作只按当前服务端动作展示，核验中与未知动作�
     assert.match(render('review_receipt'), /data-agent-checkpoint-review/);
     assert.match(render('supplement'), /补充信息/);
     assert.doesNotMatch(render('unknown'), /data-agent-resume|data-select-verifier/);
+    const legacyHtml = (action, status = 'completed', extra = {}) => context.agentRunActionMarkup(
+        { id: 'legacy', status, legacyWorkspaceRetired: true, recovery: action ? { action, token: 'bound', checkpointId: 'cp-1' } : undefined },
+        { canCancel: status === 'running', canRerun: true, isActive: status === 'running', ...extra }
+    );
+    assert.doesNotMatch(legacyHtml(null, 'completed'), /data-agent-rerun|data-agent-resume/);
+    assert.doesNotMatch(legacyHtml('reverify', 'needs_input'), /data-agent-resume|data-verify-token/);
+    assert.doesNotMatch(legacyHtml('supplement', 'needs_input'), /data-agent-steer/);
+    assert.doesNotMatch(legacyHtml(null, 'running'), /data-agent-delegate-batch/);
+    assert.match(legacyHtml('review_receipt', 'needs_input'), /data-agent-checkpoint-review="cp-1"/);
     assert.doesNotMatch(context.renderAgentPendingApproval({ singleUse: true }), /agent-approval-remember-check/);
 });

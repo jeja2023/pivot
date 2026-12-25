@@ -10,7 +10,7 @@ function createRunPreparation(deps = {}) {
         const history = Array.isArray(metadata.chatHistory) ? metadata.chatHistory : [];
         const current = metadata.chatBridge?.currentMessage || null;
         const messages = { plannerChatHistory: history, plannerCurrentMessage: current };
-        if (metadata.workspaceTurn || !metadata.chatBridge || ['ocr', 'pdf-tools', 'blender'].includes(metadata.chatBridge.application)
+        if (!metadata.chatBridge || ['ocr', 'pdf-tools'].includes(metadata.chatBridge.application)
             || !run.session_id || !user?.id) return messages;
         try {
             const source = current ? [...history, current] : [...history];
@@ -25,15 +25,6 @@ function createRunPreparation(deps = {}) {
     async function prepareTools({ runId, user, run, runtimeMetadata, chatBridge }) {
         let toolList = await formatToolList(user, { toolPolicy: run.tool_policy, toolAllowlist: run.tool_allowlist, preserveDiscoveryTools: true });
         toolList = filterRunToolCatalog(toolList, { ...run, metadata: { ...runtimeMetadata, ...(chatBridge ? { chatBridge } : {}) } }, user);
-        if (runtimeMetadata.workspaceTurn) {
-            const target = runtimeMetadata.workspaceTarget;
-            await require('../workspace-project-bindings').requireTarget(user, target);
-            const direct = toolList.filter(tool => tool.localWorkspaceConnector &&
-                require('../workspace-turn-policy').permitted(runtimeMetadata, tool.name, {}, true));
-            if (!direct.length) throw require('../workspace-project-bindings').changed();
-            return { toolList: direct, plannerToolList: direct, toolDiscoveryState: null,
-                progressivePlannerToolNames: new Set(direct.map(tool => tool.name)) };
-        }
         try {
             const reliability = await listToolReliability(user, { days: 30, persist: false });
             toolList = selectToolOrder(toolList, reliability.signals);
@@ -42,7 +33,6 @@ function createRunPreparation(deps = {}) {
             logger.warn({ runId, err: reliabilityError.message }, '工具可靠性信号加载失败，继续固定排序');
         }
         const { plannerToolList, toolDiscoveryState, plannerToolNames: progressivePlannerToolNames } = prepareProgressiveToolDiscovery(toolList, {
-            directWorkspaceTools: Boolean(runtimeMetadata?.workspaceTarget),
             user,
             toolPolicy: run.tool_policy,
             toolAllowlist: run.tool_allowlist

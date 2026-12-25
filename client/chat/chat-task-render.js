@@ -239,16 +239,8 @@
     }
 
     function recoveryButton(run, terminal, control) {
-        if (run.workspaceMode) {
-            const view = run.workspaceAction;
-            if (view?.action === 'replace_materials') return control('workspace-replace', '替换附件并继续', '选择本轮全部资料后继续原任务', 'btn-primary');
-            if (view?.action === 'confirm_paths') return control('workspace-paths', view.label, '指定允许修改的文件并按原目标继续', 'btn-primary');
-            if (view?.action === 'continue_tree') return control('workspace-continue', view.label, view.label, 'btn-primary');
-            if (view?.action === 'review_receipt') return control('workspace-receipt', '核对本机结果', '核对原始操作回执', 'btn-primary');
-            if (terminal || !view || view.action === 'none') return control('details', '查看详情', '核对项目范围和剩余限制');
-        }
         if (run.status === 'needs_input' && run.recovery) {
-            if (run.recovery.action === 'reverify' && run.recovery.token) return control('reverify', run.recovery.reason === 'workspace_review_unavailable' ? '重试审查' : '重新核验', '重新核验原结果，保留已有文件', 'btn-primary');
+            if (run.recovery.action === 'reverify' && run.recovery.token) return control('reverify', '重新核验', '重新核验原结果，保留已有文件', 'btn-primary');
             if (run.recovery.action === 'select_verifier') return control('details', '选择核验模型', '在任务详情选择容量更大的模型核验原结果', 'btn-primary');
             if (run.recovery.action === 'reauthorize' && run.recovery.token) return control('reverify', '复查授权', '恢复授权后重新核验原结果', 'btn-primary');
             if (run.recovery.action === 'review_receipt') return control('details', '核对回执', '查看原操作记录和事务状态', 'btn-primary');
@@ -264,7 +256,7 @@
         const terminal = model().isTerminal(status);
         const waiting = model().isWaiting(status);
         const resumable = ['partial', 'needs_input', 'error', 'failed'].includes(status);
-        const canRetryDirect = !state.run.workspaceMode && Boolean(state.sessionId)
+        const canRetryDirect = Boolean(state.sessionId)
             && ['error', 'failed', 'completed_with_errors', 'partial'].includes(status);
         const control = (action, label, title, className = 'btn-secondary') => button(action,
             entry.busyAction === action ? ({ cancel: '正在停止…', pause: '正在暂停…', resume: '正在继续…', reverify: '正在重新核验…', 'retry-direct': '正在转普通问答…' })[action] || '处理中…' : label,
@@ -278,7 +270,7 @@
             const safeMarkup = safeButtons.filter(Boolean).join('');
             return safeMarkup ? `<div class="chat-task-actions${quick ? ' chat-task-quick-actions' : ''}">${safeMarkup}</div>` : '';
         }
-        const reusable = !state.run.workspaceMode && terminal && (status === 'completed' || state.run.final_answer);
+        const reusable = terminal && (status === 'completed' || state.run.final_answer);
         const controlDockPresent = Boolean(document.getElementById('chat-task-control-dock'))
             && window.Pivot.moduleApi('chat.tasks')?.activeControlTarget?.() === entry;
         const buttons = quick ? [
@@ -310,18 +302,12 @@
         let output = element.querySelector('.chat-task-artifacts');
         const jobs = state.applicationJobs || [];
         const canRerun = state.run.application === 'presentations' && model().isTerminal(state.run.status) && state.run.status !== 'deleted';
-        const canModel = state.run.modelingScene === true && state.run.status === 'completed';
-        if (!state.artifacts.length && !jobs.length && !canRerun && !canModel) {
+        if (!state.artifacts.length && !jobs.length && !canRerun) {
             output?.remove();
             entry.renderedArtifactsHtml = '';
             return;
         }
-        const scene = canModel ? `<div class="chat-task-artifact-actions chat-task-result-actions">
-            ${button('model-preview', '交互预览', '预览本次建模参数')}
-            ${button('model-open', '在三维建模中打开', '在三维建模中打开', 'btn-primary')}
-            ${button('model-render', 'Blender 渲染', '用本次参数渲染 PNG')}
-            ${button('model-glb', '导出 GLB', '用本次参数导出 GLB')}</div>` : '';
-        const files = scene + (state.artifacts.length ? `<strong>结果文件<span>${state.artifacts.length} 份</span></strong><ul>${state.artifacts.map(artifactMarkup).join('')}</ul>` : '');
+        const files = state.artifacts.length ? `<strong>结果文件<span>${state.artifacts.length} 份</span></strong><ul>${state.artifacts.map(artifactMarkup).join('')}</ul>` : '';
         const jobSection = jobs.length ? `<strong>文档处理任务</strong><ul>${jobs.map(applicationJobMarkup).join('')}</ul>` : '';
         const html = `${files}${jobSection}${canRerun ? `<div class="chat-task-artifact-actions chat-task-result-actions">${button('rerun', entry.busyAction === 'rerun' ? '正在重新制作…' : '重新制作 PPT', '重新制作 PPT，保留本次结果', 'btn-secondary', '', entry.actionInFlight)}</div>` : ''}`;
         if (!output) {
@@ -355,7 +341,7 @@
             || Boolean(state.run.error_message && ['partial', 'error', 'failed', 'cancelled'].includes(state.run.status));
         const waitingAction = ['needs_input', 'approval_required', 'waiting_approval', 'awaiting_approval', 'awaiting_commit'].includes(state.run.status)
             || Boolean(state.approval);
-        const completedCleanly = state.run.status === 'completed' && !hasError && !waitingAction && !state.run.workspaceIncomplete;
+        const completedCleanly = state.run.status === 'completed' && !hasError && !waitingAction;
         const previousProcess = panel.querySelector('.chat-task-process');
         if (previousProcess && previousProcess.open !== entry.renderedExpanded) state.expanded = previousProcess.open;
         const expanded = state.expanded === true;
@@ -365,12 +351,12 @@
         const unavailable = state.connection === 'forbidden';
         const summary = connectionProblem || unavailable ? model().summary(state) : '';
         const tone = connectionProblem ? 'warning' : ['error', 'failed'].includes(state.run.status) ? 'error'
-            : completedCleanly ? 'complete' : state.run.workspaceIncomplete || ['partial', 'completed_with_errors', 'needs_input'].includes(state.run.status) ? 'warning'
+            : completedCleanly ? 'complete' : ['partial', 'completed_with_errors', 'needs_input'].includes(state.run.status) ? 'warning'
                 : state.run.status === 'cancelled' ? 'cancelled' : 'active';
         panel.dataset.tone = tone;
         panel.dataset.taskCompleted = completedCleanly ? 'true' : 'false';
         const verification = state.verification;
-        const showVerification = !unavailable && verification && (!state.run.workspaceIncomplete || verification.missing?.length)
+        const showVerification = !unavailable && verification
             && ((terminal && state.run.status !== 'cancelled')
             || ['awaiting_commit', 'needs_input'].includes(state.run.status));
         const verificationMissingMarkup = showVerification && verification.missing?.length
@@ -379,16 +365,14 @@
             ? `<div role="status" class="chat-task-verification${verificationMissingMarkup ? ' has-missing' : ''}" data-verification-status="${attr(verification.status)}">${escape(verification.label || '暂无独立核验记录')}${verificationMissingMarkup}</div>` : '';
         const verificationMarkup = verificationBadgeMarkup;
         const showVerificationInline = showVerification && !completedCleanly && verification.status !== 'unknown';
-        const waitingForDevice = state.run.workspaceMode && !terminal && !waitingAction && state.run.status === 'executing' &&
-            state.activeOperations?.find(row => row.location?.startsWith('我的电脑'));
-        const statusLabel = waitingForDevice && !connectionProblem ? '等待本机返回' + waitingForDevice.title : connectionProblem ? '连接异常' : state.run.statusText || model().labels[state.run.status] || '正在确认';
+        const statusLabel = connectionProblem ? '连接异常' : state.run.statusText || model().labels[state.run.status] || '正在确认';
         const emptyText = connectionProblem ? '执行记录暂时无法读取。可以重新连接，或直接停止此任务。'
             : terminal ? '当前任务暂无执行记录。' : state.run.status === 'queued' ? '任务正在排队，开始后将显示操作记录。' : '正在等待第一条执行记录…';
         const countText = tools ? `${tools} 项操作` : rows.length ? `${rows.length} 条记录` : '';
-        const start = model().timestamp(state.run.started_at || (!state.run.workspaceMode && state.run.created_at));
-        const end = model().timestamp(state.run.completed_at || (!state.run.workspaceMode && state.run.updated_at));
+        const start = model().timestamp(state.run.started_at || state.run.created_at);
+        const end = model().timestamp(state.run.completed_at || state.run.updated_at);
         const elapsed = terminal && start && end > start ? model().duration(end - start) : '';
-        const processMeta = [elapsed ? `用时 ${elapsed}` : state.run.workspaceMode && terminal ? '用时未知' : '', countText && state.older?.hasMore ? `已加载 ${countText}` : countText].filter(Boolean).join(' · ');
+        const processMeta = [elapsed ? `用时 ${elapsed}` : '', countText && state.older?.hasMore ? `已加载 ${countText}` : countText].filter(Boolean).join(' · ');
         const hasRounds = Boolean(state.progress?.totalRoundLimit && state.run.run_mode !== 'dag');
         const segmentRoundCount = Number(state.progress?.segmentRoundCount || 0);
         const segmentRoundLimit = Number(state.progress?.segmentRoundLimit || 0);
@@ -400,7 +384,7 @@
                 : `本段 ${segmentRoundCount}/${segmentRoundLimit} · 累计 ${totalRoundCount}/${totalRoundLimit} 轮`)
             : '';
         const cleanTitle = displayTitle(state.run.title);
-        const recent = !state.run.workspaceMode && !expanded && !terminal && !waitingAction && !connectionProblem && state.run.status !== 'verifying'
+        const recent = !expanded && !terminal && !waitingAction && !connectionProblem && state.run.status !== 'verifying'
             ? model().recentOperations(rows, state.activeOperations) : [];
         const lastIssue = hasError && !state.run.error_message ? rows.findLast(row => ['failed', 'denied', 'rejected', 'uncertain'].includes(row.status)) : null;
         const terminalNote = state.run.error_message && (hasError || ['partial', 'cancelled'].includes(state.run.status))
@@ -413,11 +397,9 @@
         const footerVerification = showVerificationInline || verificationMissingMarkup ? '' : verificationBadgeMarkup;
         const footerMarkup = footerControls || footerVerification
             ? `<div class="chat-task-footer">${footerControls}${footerVerification}</div>` : '';
-        const workspace = !unavailable && state.run.workspaceMode && window.Pivot.moduleApi('chat.workspaceTimeline');
-        const stages = workspace ? workspace.timeline(rows, state, expanded) : '';
         const detailMarkup = expanded ? `<div class="chat-task-detail">
                 ${olderButton ? `<div class="chat-task-older-bar">${olderButton}</div>` : ''}
-                ${stages || (rows.length ? `<ol class="chat-task-records">${rows.map(row => recordMarkup(row, state)).join('')}</ol>` : `<p class="chat-task-empty">${escape(emptyText)}</p>`)}
+                ${rows.length ? `<ol class="chat-task-records">${rows.map(row => recordMarkup(row, state)).join('')}</ol>` : `<p class="chat-task-empty">${escape(emptyText)}</p>`}
                 ${showVerificationInline || !verificationMissingMarkup ? '' : verificationMarkup}
                 ${footerMarkup}</div>` : '';
         const dockActive = syncApprovalDock(entry);
@@ -428,11 +410,8 @@
             ? `<div class="chat-task-approval-hint is-docked">等待确认：${escape(state.approval.title)} · 请在输入框上方处理</div>`
             : approvalMarkup(state);
         const html = `<div class="chat-task-header"><details class="chat-task-process"${expanded ? ' open' : ''}>
-                <summary title="${processTitle}"><span class="chat-task-process-label">执行记录</span><span class="chat-task-status-summary" role="status">${escape(statusLabel)}</span>${processMeta ? `<span class="chat-task-process-meta">${escape(processMeta)}</span>` : ''}${roundsText && (!workspace || expanded) ? `<span class="chat-task-process-rounds" title="执行轮次">${escape(roundsText)}</span>` : ''}</summary>
+                <summary title="${processTitle}"><span class="chat-task-process-label">执行记录</span><span class="chat-task-status-summary" role="status">${escape(statusLabel)}</span>${processMeta ? `<span class="chat-task-process-meta">${escape(processMeta)}</span>` : ''}${roundsText ? `<span class="chat-task-process-rounds" title="执行轮次">${escape(roundsText)}</span>` : ''}</summary>
             </details>${controlsMarkup(entry, true)}</div>${detailMarkup}
-            ${!expanded ? stages : ''}
-            ${workspace ? workspace.changes(state.run, state, button) : ''}
-            ${!stages && !unavailable && !terminal && state.run.workspaceProgress?.length ? `<div class="chat-task-current-action" role="status">${state.run.workspaceProgress.slice(0, expanded ? 6 : 1).map(escape).join('<br>')}</div>` : ''}
             ${recent.length ? `<ol class="chat-task-recent" aria-label="最近操作">${recent.map(row => recordMarkup(row, state, true)).join('')}</ol>` : ''}
             ${summary ? `<p class="chat-task-current-action" role="status">${connectionProblem && cleanTitle ? escape(cleanTitle) + ' · ' : ''}${escape(summary)}${connectionProblem && state.highWater >= 0 ? ` · 上次状态 ${escape(state.run.statusText || model().labels[state.run.status] || '')}` : ''}</p>` : ''}
             ${state.actionFeedback ? `<p class="chat-task-feedback" role="status">${escape(state.actionFeedback)}</p>` : ''}
@@ -442,22 +421,6 @@
             ${terminalNote ? `<p class="chat-task-result-note chat-task-error-note">${escape(terminalNote)}</p>` : ''}
             ${!unavailable && state.warnings?.length ? `<p class="chat-task-result-note">${state.warnings.map(item => escape(item.message)).join('；')}</p>` : ''}`;
         if (entry.renderedHtml === html) return;
-        const selection = workspace && window.getSelection?.();
-        if (selection && !selection.isCollapsed && (panel.contains(selection.anchorNode) || panel.contains(selection.focusNode))) {
-            // 终态后可能不再有下一次刷新，松开选区时按最新状态补绘。
-            if (!entry.pendingSelectionRender) {
-                entry.pendingSelectionRender = () => {
-                    entry.pendingSelectionRender = null;
-                    if (panel.isConnected && entry.element === element) render(entry);
-                };
-                document.addEventListener('selectionchange', entry.pendingSelectionRender, { once: true });
-            }
-            return;
-        }
-        if (entry.pendingSelectionRender) {
-            document.removeEventListener('selectionchange', entry.pendingSelectionRender);
-            entry.pendingSelectionRender = null;
-        }
         const focused = panel.contains(document.activeElement) ? document.activeElement : null;
         const disclosureKey = focused?.closest('[data-task-disclosure]')?.dataset.taskDisclosure;
         const keepProcessFocus = focused?.parentElement?.classList.contains('chat-task-process') && focused.matches('summary');
@@ -486,9 +449,6 @@
             details.addEventListener('click', event => {
                 if (event.target.closest('summary')?.parentElement !== details) return;
                 state.disclosures ||= new Set();
-                state.workspaceClosed ||= new Set();
-                if (details.open) state.workspaceClosed.add(details.dataset.taskDisclosure);
-                else state.workspaceClosed.delete(details.dataset.taskDisclosure);
                 if (details.open) state.disclosures.delete(details.dataset.taskDisclosure);
                 else state.disclosures.add(details.dataset.taskDisclosure);
             });

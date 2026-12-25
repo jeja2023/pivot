@@ -6,43 +6,6 @@
   "verification": "npm run test:all",
   "entries": [
     {
-      "file": "server/repositories/modeling-3d-assets.js",
-      "count": 8,
-      "rationale": "只允许离线发布和版本授权，按用户、版本和摘要查询代理与区块，写前锁定有效授权。",
-      "verification": "tests/modeling-3d-resources.test.js 覆盖发布、版本不可覆盖、撤权、受控读取和历史隔离。"
-    },
-    {
-      "file": "server/repositories/modeling-3d-renders.js",
-      "count": 24,
-      "rationale": "事务锁限制用户与全局并发，领取、续租、完成和交付分别校验工作进程、租约、归属或有效期，状态与审计原子提交。",
-      "verification": "tests/modeling-3d-resources.test.js 覆盖并发、过期、取消、重试、撤权和结果回收。"
-    },
-    {
-      "file": "server/repositories/blender-still.js",
-      "count": 6,
-      "rationale": "静帧复用连接器任务，按账号互斥入队，同一运行的同一输出不可重放。仅有效设备领取凭据可以续租，进度读取限制用户、租户和运行。",
-      "verification": "tests/blender-still.test.js 与 tests/local-interactive-chain.test.js 校验并发、租约、用户隔离、逐次审批和回执。"
-    },
-    {
-      "file": "server/repositories/workspace-receipts.js",
-      "count": 3,
-      "rationale": "设备回执与原任务、操作键和未决检查点共同绑定。按账号锁定后只恢复该操作的结果和历史，不重建队列。",
-      "verification": "tests/workspace-turns.test.js 与 tests/workspace-autonomy.test.js 校验签名、归属、操作键以及同运行恢复。"
-    },
-    {
-      "file": "server/repositories/workspace-authorizations.js",
-      "count": 9,
-      "rationale": "按登录账号和设备绑定授权，单条撤销按所有者过滤。站点开关仅管理员可写，事务锁定批次并作废历史授权，查询只返回当前用户九十天内的记录。",
-      "verification": "tests/workspace-turns.test.js 在隔离 PostgreSQL 中验证授权登记、命令批准、撤销、停用及旧心跳拒绝。"
-    },
-    {
-      "file": "server/repositories/modeling-3d-projects.js",
-      "count": 9,
-      "rationale": "按账号和项目隔离快照及补丁回执，修订号条件更新与回执登记同一事务，查询回执时复查所有者。仅保存白名单参数。",
-      "verification": "tests/modeling-3d.test.js 和 tests/modeling-3d-scene.test.js 覆盖鉴权、迁移、版本轮换、并发冲突、跨账号隔离、重试与删除。",
-      "reviewedAt": "2026-12-23"
-    },
-    {
       "file": "server/repositories/agent-delivery-receipts.js",
       "count": 3,
       "rationale": "只读检查当前账号的渠道版本，按运行、主事务、操作与渠道幂等键关联真实回执。核对已投递、死信和租约过期且缺失回执的操作。按所属账号读取待发请求核对目标与正文，事务内锁定运行和操作，不重放发送。",
@@ -62,20 +25,6 @@
       "rationale": "候选正文按账号、运行、修订和候选标识隔离。恢复与交付先锁定归属行，再以参数化查询比对原始来源、文件摘要、未决操作和一次性动作。写入及清理复用同一事务。",
       "verification": "tests/agent-verification-recovery.test.js 覆盖核验重试、双端认领和权限边界。",
       "reviewedAt": "2026-12-21"
-    },
-    {
-      "file": "server/services/workspace-project-dashboard.js",
-      "count": 1,
-      "rationale": "项目总览按当前账号和当前设备项目绑定读取任务、测试退出码和独立审查摘要。查询使用参数化条件和固定字段，不返回源码、绝对路径或凭据。",
-      "verification": "tests/workspace-project-dashboard.test.js 与代码工作区应用回归。",
-      "reviewedAt": "2026-12-20"
-    },
-    {
-      "file": "server/services/workspace-project-bindings.js",
-      "count": 2,
-      "rationale": "按账号和主键对编程会话、原始任务执行参数化条件更新。仅允许首次绑定或重复同一设备与项目，避免并发改绑。",
-      "verification": "tests/workspace-development.test.js、tests/agent-task-drafts.test.js 与 tests/workspace-multiple-projects.test.js。",
-      "reviewedAt": "2026-12-19"
     },
     {
       "file": "server/repositories/document-mutations.js",
@@ -209,15 +158,9 @@
       "verification": "tests/web-local-helper.test.js 使用隔离 PostgreSQL 和真实 HTTP 验证配对、签名领取、回执、跨浏览器拒绝及撤销。"
     },
     {
-      "file": "server/repositories/workspace-turns.js",
-      "count": 17,
-      "rationale": "已完成轮次按账号、运行、设备、项目与激活批次参数化核对所有回执。相同操作只按最后一次结果判断缺口，不向展示层传递请求正文、源码或原始错误。按运行和账号在事件行锁内确认相邻阶段。复测序号在同一运行锁内按当前账号、运行和命令摘要统计不同回执，排除当前回执，使用绑定参数，不读取其他运行。已校验的补充附件引用只在会话和运行加锁期间按账号落库。接续引用按账号、会话、项目与激活批次核对原始目标和后续轮次，项目消息和运行共用会话锁及同一事务。补充要求只清除同账号待确认运行的旧审批并重新规划。按当前账号、会话和请求摘要去重，限定设备、项目、激活批次，从本机创建回执核对归属。历史只返回当前会话的项目轮次和受限记录，复测从同设备、同一激活批次、同创建回执的工作树提取上次检查命令。审查只在前序检查和审查摘要一致且已通过时附上其目标和文件。",
-      "verification": "tests/workspace-turns.test.js 覆盖隔离库并发、重试、身份、补充消息、授权变更、历史失败跨页保留与同范围重试恢复。tests/chat-task-feed.test.js 核对相同命令单独启用数据库、复测与跨页编号。"
-    },
-    {
       "file": "server/services/agent-local-connector.js",
-      "count": 20,
-      "rationale": "领取前按当前会话授权和目标修订拒绝过期工作区请求，仅更新待领取的对应任务。已验签设备只批量核对当前账号最多四个活动浏览器任务，按用户和任务编号参数查询，排除已删除和终态。编程应用停用时按主键拒绝未领取的工作区操作，已领取工作区操作过期按结果未知处理。本机操作前以任务、租户、用户、设备、领取凭据和有效期查询，取消时按租户、用户和任务仅过期等待或执行中的记录。租约回收对已领取且超时的桌面、浏览器和 Blender 任务执行参数化状态更新，标记结果不明并清除领取凭据，避免点击或输入自动重放；迟到回执继续校验设备、租户、用户、领取凭据与租约期限。未拼接外部输入或扩大任务范围。",
+      "count": 18,
+      "rationale": "已验签设备只批量核对当前账号最多四个活动浏览器任务，按用户和任务编号参数查询，排除已删除和终态。领取任务显式排除已下线的 local_workspace 记录。本机操作前以任务、租户、用户、设备、领取凭据和有效期查询，取消时按租户、用户和任务仅过期等待或执行中的记录。租约回收对已领取且超时的桌面和浏览器任务执行参数化状态更新，标记结果不明并清除领取凭据，避免点击或输入自动重放；迟到回执继续校验设备、租户、用户、领取凭据与租约期限。未拼接外部输入或扩大任务范围。",
       "verification": "tests/agent-delivery-control-plane.test.js 在隔离 PostgreSQL 验证桌面操作不重放、迟到回执拒绝，以及只读任务仍可恢复。"
     },
     {
@@ -440,10 +383,10 @@
     },
     {
       "file": "server/repositories/attachments.js",
-      "count": 5,
-      "rationale": "项目资料按账号、会话、附件主键、删除及过期状态共同校验。按主键和项目相对路径查询未删除附件供在线预览使用。聊天上下文批量核对候选附件所属用户、会话、删除及过期状态，再读取缓存。",
+      "count": 4,
+      "rationale": "按主键和项目相对路径查询未删除附件供在线预览使用。聊天上下文批量核对候选附件所属用户、会话、删除及过期状态，再读取缓存。",
       "verification": "tests/chat-pipeline-optimization.test.js、tests/onlyoffice-preview.test.js 和 tests/e2e/chat-video.spec.js 覆盖附件权限隔离。",
-      "reviewedAt": "2026-12-08"
+      "reviewedAt": "2026-12-25"
     },
     {
       "file": "server/repositories/capability-governance.js",
@@ -696,11 +639,6 @@
       "count": 8,
       "rationale": "模型配置和租户可见性查询使用参数化条件，受模型路由和配置注册门禁覆盖。 日额度改由持久日账本查询，移除历史消息扫描。",
       "reviewedAt": "2026-11-17"
-    },
-    {
-      "file": "server/services/workspace-memory-source-lifecycle.js",
-      "count": 4,
-      "rationale": "代码工作区来源生命周期状态需和授权快照在事务中一致更新。"
     },
     {
       "file": "server/services/agent-runtime/run-creation.js",

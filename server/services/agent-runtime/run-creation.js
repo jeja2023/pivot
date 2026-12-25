@@ -125,7 +125,6 @@ function createAgentRunFactory(deps = {}) {
         commitScheduledOccurrence = null,
         commitTriggerOccurrence = null,
         commitGoalOccurrence = null,
-        workspaceAdmission = null,
         skillId = null,
         skillName = null,
         skillReference: selectedSkillReference = null,
@@ -181,10 +180,6 @@ function createAgentRunFactory(deps = {}) {
         delete runMetadata.workspaceReadConsent;
         delete runMetadata.workspaceMaterials;
         delete runMetadata.workspaceProtocolFallback;
-        if (typeof workspaceAdmission?.commit === 'function') {
-            runMetadata.workspaceTurn = workspaceAdmission.scope;
-            runMetadata.workspaceReadOnly = !workspaceAdmission.scope.check;
-        }
         delete runMetadata.task_transaction_id;
         delete runMetadata.verification_policy;
         delete runMetadata.task_verification;
@@ -290,7 +285,7 @@ function createAgentRunFactory(deps = {}) {
             ? await inferDagRunGoal({ goal, title, workflowId, runMetadata, dagSpec, user })
             : goal, goalMaxLength ? { maxLength: goalMaxLength } : undefined);
         // 直接创建的自然语言任务也必须独立核验交付，不能仅凭最终回复非空标记完成。
-        runMetadata.taskContract = normalizeTaskContract(withSkillFormats(taskContract || runMetadata.taskContract || {}, runMetadata.skillRequiredFormats), cleanGoal, { verifyByDefault: normalizedRunMode !== 'dag' && !runMetadata.workspaceTurn });
+        runMetadata.taskContract = normalizeTaskContract(withSkillFormats(taskContract || runMetadata.taskContract || {}, runMetadata.skillRequiredFormats), cleanGoal, { verifyByDefault: normalizedRunMode !== 'dag' });
         require('../agent-verification-policy').admitVerificationPolicy(runMetadata, normalizedRunMode, user, undefined, { scheduleId: normalizedScheduleId });
         runMetadata.workingState = createTaskWorkingState(runMetadata.taskContract, cleanGoal);
         const runId = createRunId();
@@ -364,7 +359,6 @@ function createAgentRunFactory(deps = {}) {
                     return { ...existing, deduplicated: true };
                 }
             }
-            if (runMetadata.workspaceTurn) await workspaceAdmission.lock(trx);
             if (parentRunId) {
                 const inherited = await reserveChildRunResources({
                     parentRunId,
@@ -399,12 +393,12 @@ function createAgentRunFactory(deps = {}) {
                         id, user_id, session_id, model_id, title, goal, status, max_steps, parent_run_id,
                         priority, run_mode, tool_policy, tool_allowlist, approval_policy, timeout_ms, tool_timeout_ms,
                         retry_limit, max_token_budget, template_id, schedule_id, dedupe_key, context_config, resume_from_step,
-                        metadata, model_router, budget_config, usage_stats, network_policy, tenant_id, created_at, updated_at, helper_browser_key, workspace_project_binding
+                        metadata, model_router, budget_config, usage_stats, network_policy, tenant_id, created_at, updated_at, helper_browser_key
                     )
                     VALUES (
                         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
                         ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
-                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+                        ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
                     )
                 `, [
                     runId,
@@ -438,12 +432,8 @@ function createAgentRunFactory(deps = {}) {
                     user.tenant_id || user.tenantId || null,
                     now,
                     now,
-                    require('../request-context').getRequestContext().helperBrowserKey || null,
-                    require('../workspace-project-bindings').targetKey(runMetadata.workspaceTarget) || null
+                    require('../request-context').getRequestContext().helperBrowserKey || null
                 ]);
-            if (runMetadata.workspaceTurn) {
-                runMetadata.chatBridge.userMessageId = await workspaceAdmission.commit(trx, runId);
-            }
             if (typeof createTaskTransaction === 'function') {
                 const taskTransaction = await createTaskTransaction({
                     run: { id: runId, user_id: user.id, tenant_id: user.tenant_id || user.tenantId || 0, goal: cleanGoal },
@@ -458,7 +448,7 @@ function createAgentRunFactory(deps = {}) {
                 runMetadata.taskTransactionId = taskTransaction.id;
                 runMetadata.taskTransactionStatus = taskTransaction.status;
             }
-            if (runMetadata.workspaceTurn || runMetadata.taskTransactionId) {
+            if (runMetadata.taskTransactionId) {
                 await trx.execute('UPDATE agent_runs SET metadata = ?::jsonb, updated_at = ? WHERE id = ? AND user_id = ?', [JSON.stringify(runMetadata), now, runId, user.id]);
             }
             await persistWorkingMemoryRevision({

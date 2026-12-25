@@ -12,12 +12,7 @@ const { query, queryOne, transaction } = require('../db/client');
 const { canonicalJson } = require('./canonical-json');
 const { buildChatAgentMetadata, normalizeChatHistory } = require('./chat-agent-bridge');
 const { resolveAccessibleAnswerModelAsync } = require('./models');
-const projects = require('./workspace-project-bindings');
 const { resolveModelTaskTokenBudget } = require('./agent-token-policy');
-
-// 只有用户显式指定工作区才为本次草案开放这些工具。审批快照不跟随后续目录扩张。
-const WORKSPACE_TOOLS = ['inspect', 'read', 'search', 'analyze', 'symbols', 'definition', 'references', 'git_status',
-    'git_worktree', 'patch', 'install', 'test', 'git_diff'].map(action => 'mcp.0.workspace.' + action);
 
 const ACTIONABLE_STATUSES = new Set(['needs_clarification', 'ready_for_review', 'approved']);
 const RISKY_INTENT = /(删除|清空|覆盖|发布|部署|上线|发送|通知|付款|支付|转账|购买|下单|授权|分享|导出|上传|写入|修改生产|delete|remove|deploy|publish|send|payment|transfer|purchase|authorize|share|export|upload)/i;
@@ -88,13 +83,6 @@ function classifyRisk(goal) {
  * 但必须保留下方服务端策略快照。
  */
 function localDraftScope(goal) {
-    if (/^@workspace\s+\S/.test(goal)) {
-        const readOnly = /^@workspace\s+(?:只读|仅查看|仅审查|只审查|只做审查|read-only\b)/iu.test(goal);
-        const { requiresWorkspaceGrant } = require('./local-workspace-connector-tools');
-        return { type: 'workspace', readOnly, tools: readOnly ? WORKSPACE_TOOLS.filter(name => !requiresWorkspaceGrant(name)) : WORKSPACE_TOOLS };
-    }
-    if (/^@blender\s+\S/.test(goal)) return { type: 'blender',
-        tools: require('./local-blender-tools').blenderDefinitions().map(tool => 'mcp.0.' + tool.name) };
     if (!/^@browser\s+\S/.test(goal)) return null;
     try {
         const url = new URL(goal.split(/\s+/)[1]);
@@ -108,15 +96,14 @@ function localDraftScope(goal) {
 function buildTaskDraftPlan({ goal, title, modelId, modelCfg = {}, maxTokenBudget }) {
     const risk = classifyRisk(goal);
     const local = localDraftScope(goal);
-    if (local?.type === 'browser' || local?.type === 'blender') {
+    if (local?.type === 'browser') {
         risk.level = 'high';
         risk.hasRiskyIntent = true;
-        risk.reasons = [local.type === 'browser' ? '网页操作可能提交表单、保存数据或回传页面内容。' : '本机建模可读取场景摘要并在确认后保存文件。'];
+        risk.reasons = ['网页操作可能提交表单、保存数据或回传页面内容。'];
     }
     const clarificationItems = [];
-    const effectiveGoal = local?.type === 'workspace' ? goal.replace(/^@workspace\s+/i, '').trim() : goal;
-    if (local?.type !== 'workspace' && goal.length < 16) clarificationItems.push('请补充期望交付物、范围或完成标准。');
-    if (/^(帮我|处理一下|做一下|看看|分析一下)[。！!？?]*$/i.test(effectiveGoal)) clarificationItems.push('请说明要处理的对象、范围和可接受的结果形式。');
+    if (goal.length < 16) clarificationItems.push('请补充期望交付物、范围或完成标准。');
+    if (/^(帮我|处理一下|做一下|看看|分析一下)[。！!？?]*$/i.test(goal)) clarificationItems.push('请说明要处理的对象、范围和可接受的结果形式。');
 
     const requiresApproval = !!local || risk.level !== 'low';
     return {
@@ -139,12 +126,7 @@ function buildTaskDraftPlan({ goal, title, modelId, modelCfg = {}, maxTokenBudge
             discovery: '仅在批准后的 Agent Run 中按实时权限发现；本次规划未调用任何工具。',
             externalTools: local?.type === 'browser'
                 ? '限本机已授权站点 ' + local.origin + '。开启单站点会话后可操作表单和标签，登录与验证码由本人完成。网页内容会回传所选模型，下载仅保存到本机。'
-                : local?.type === 'blender'
-                    ? '仅允许 Blender 场景摘要、修改副本、参数建模、渲染与另存导出。摘要回传所选模型，文件由本人选择，不执行外部脚本。'
-                    : local?.readOnly ? '仅查看已授权项目的代码、状态和差异。必要的代码与回执会发送至所选模型。禁止修改、安装、运行命令和发布。'
-                    : local
-                        ? '仅允许读取已授权的本机代码工作区、创建隔离工作树、编辑、离线检查和查看差异。必要的代码与回执会发送至所选模型。逐项审批，不允许提交、合并或推送。'
-                        : '初始受控运行仅允许内置能力；外部工具需在后续策略升级与审批后启用。'
+                : '初始受控运行仅允许内置能力；外部工具需在后续策略升级与审批后启用。'
         },
         risk: {
             level: risk.level,
@@ -162,7 +144,7 @@ function buildTaskDraftPlan({ goal, title, modelId, modelCfg = {}, maxTokenBudge
             retryLimit: 1,
             toolPolicy: local ? 'all' : 'builtin_only',
             ...(local ? { toolAllowlist: [...local.tools] } : {}),
-            approvalPolicy: local && local.type !== 'browser' ? 'approve_all_mcp' : 'safe_mcp_auto'
+            approvalPolicy: 'safe_mcp_auto'
         },
         clarification: {
             required: clarificationItems.length > 0,
@@ -176,7 +158,6 @@ function buildPolicySnapshot(plan) {
         schemaVersion: 1,
         mode: 'chat_task_draft',
         toolPolicy: plan.budget.toolPolicy,
-        ...(plan.workspaceTarget ? { workspaceTarget: plan.workspaceTarget } : {}),
         ...(plan.budget.toolAllowlist ? { toolAllowlist: plan.budget.toolAllowlist } : {}),
         approvalPolicy: plan.budget.approvalPolicy,
         maxSteps: plan.budget.maxSteps,
@@ -242,7 +223,7 @@ async function assertSessionAccess(user, sessionId, db) {
 }
 
 function makeDb(overrides = {}) {
-    return { query, queryOne, transaction, activeTarget: projects.activeTarget, resolveModel: resolveAccessibleAnswerModelAsync, ...overrides };
+    return { query, queryOne, transaction, resolveModel: resolveAccessibleAnswerModelAsync, ...overrides };
 }
 
 async function createTaskDraft(user, input = {}, overrides = {}) {
@@ -254,7 +235,6 @@ async function createTaskDraft(user, input = {}, overrides = {}) {
     const model = await resolveModel(user, input.modelId, db.resolveModel);
     const plan = buildTaskDraftPlan({ goal, title, modelId: model.id, modelCfg: model });
     const draft = await db.transaction(async trx => {
-        await projects.bindDraft(trx, db, user, sessionId, plan, input.workspaceProjectId);
         const policySnapshot = buildPolicySnapshot(plan);
         const id = crypto.randomUUID();
         const revision = 1;
@@ -319,7 +299,6 @@ async function reviseTaskDraft(user, draftId, input = {}, overrides = {}) {
         const previousPlan = jsonObject(current.plan_json);
         const modelId = previousPlan?.budget?.modelId;
         const plan = buildTaskDraftPlan({ goal, title, modelId, maxTokenBudget: previousPlan?.budget?.maxTokenBudget });
-        await projects.bindDraft(trx, db, user, current.session_id, plan, previousPlan.workspaceTarget?.projectId);
         const policySnapshot = buildPolicySnapshot(plan);
         const revision = Number(current.revision) + 1;
         const status = plan.clarification.required ? 'needs_clarification' : 'ready_for_review';
@@ -409,21 +388,14 @@ async function startTaskDraft(user, draftId, input = {}, { createAgentRun, ...ov
     let createdRunId = '';
     try {
         const local = policy.toolPolicy === 'all' && localDraftScope(starting.goal);
-        const workspace = local?.type === 'workspace';
         if (policy.toolPolicy === 'all' && (!local || plan.goal !== starting.goal || !Array.isArray(policy.toolAllowlist) || !policy.toolAllowlist.length
             || hash(plan) !== starting.plan_digest || hash(policy) !== starting.policy_digest
             || hash(buildPolicySnapshot(plan)) !== starting.policy_digest
-            || policy.approvalPolicy !== (local.type === 'browser' ? 'safe_mcp_auto' : 'approve_all_mcp') || !policy.toolAllowlist.every(name => local.tools.includes(name)))) {
+            || policy.approvalPolicy !== 'safe_mcp_auto' || !policy.toolAllowlist.every(name => local.tools.includes(name)))) {
             throw draftError('本机授权范围无效，请重新创建并确认任务计划。', 'AGENT_TASK_DRAFT_SCOPE_INVALID', 409);
         }
-        if (workspace) {
-            if (!projects.targetKey(plan.workspaceTarget)) throw projects.changed();
-            const active = await db.activeTarget(user, plan.workspaceTarget.projectId);
-            if (projects.targetKey(active) !== projects.targetKey(plan.workspaceTarget)
-                || active.activationId !== plan.workspaceTarget.activationId) throw projects.changed();
-        }
         const history = await readChatHistory(user, starting.session_id, db);
-        const userMessageText = String(starting.goal || starting.title || '').replace(/^\s*@workspace\b[:：\s]*/i, '').trim();
+        const userMessageText = String(starting.goal || starting.title || '').trim();
         if (starting.session_id && userMessageText) {
             try {
                 await (overrides.insertMessage || require('../repositories/sessions').insertMessage)({
@@ -457,8 +429,6 @@ async function startTaskDraft(user, draftId, input = {}, { createAgentRun, ...ov
             approvalPolicy: policy.approvalPolicy || 'safe_mcp_auto',
             contextConfig: { mode: 'recent' },
             metadata: {
-                ...(workspace ? { workspaceTarget: plan.workspaceTarget } : {}),
-                ...(local?.readOnly ? { workspaceReadOnly: true } : {}),
                 taskDraft: {
                     ...(local?.origin ? { browserOrigin: local.origin } : {}),
                     id: String(starting.id),

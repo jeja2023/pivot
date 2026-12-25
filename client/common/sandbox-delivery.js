@@ -3,11 +3,7 @@
 (function (scope) {
     'use strict';
     const bindings = new WeakMap();
-    const node = typeof module === 'object' && module.exports;
-    const policy = node ? require('./sandbox-model-policy') : scope.Pivot.moduleApi('chat.modelPolicy');
-    const flags = policy.features(node ? {} : scope.Pivot.moduleApi('chat.sandboxEdition')?.model);
-    const limit = policy.budget().encoded;
-    const glbLimit = policy.budget(flags).encoded;
+    const limit = 16 * 1024 * 1024;
     const extensions = new Map([['image/png', 'png'], ['image/jpeg', 'jpg'], ['application/pdf', 'pdf']]);
     const models = new Map([
         ['model/gltf-binary', 'glb'], ['model/gltf+json', 'gltf'], ['model/obj', 'obj'],
@@ -21,7 +17,7 @@
     let confirming = false;
 
     // 此函数会被序列化，在隔离页或用户下载的单文件里独立执行。
-    function installExport(token, maxBytes, formats, modelBytes) {
+    function installExport(token, maxBytes, formats) {
         const urls = new Map();
         const create = URL.createObjectURL.bind(URL);
         const revoke = URL.revokeObjectURL.bind(URL);
@@ -29,7 +25,7 @@
             const ext = String(name || '').split('.').pop().toLowerCase();
             const target = formats.find(([, extension]) => extension === ext);
             // 兼容 ExcelJS、SheetJS 和 FileSaver 使用通用二进制类型的写法，宿主仍须检查文件内容。
-            const model = target?.[0].startsWith('model/');
+            const model = target && target[0].startsWith('model/');
             if (model && typeof file === 'string') file = new Blob([file]);
             if (file instanceof ArrayBuffer || ArrayBuffer.isView(file)) file = new Blob([file]);
             if (model && file instanceof Blob && ['text/plain', 'application/json', 'application/sla', 'application/vnd.ms-pki.stl'].includes(file.type.split(';')[0])) {
@@ -38,10 +34,9 @@
             if (target && file instanceof Blob && ['', 'application/octet-stream', 'application/zip'].includes(file.type)) {
                 file = file.slice(0, file.size, target[0]);
             }
-            const sizeLimit = ext === 'glb' ? modelBytes : maxBytes;
-            if (!(file instanceof Blob) || !file.size || file.size > sizeLimit
+            if (!(file instanceof Blob) || !file.size || file.size > maxBytes
                 || !formats.some(([type]) => type === file.type)) {
-                if (model) throw new Error('请导出不超过 ' + sizeLimit / 1048576 + ' MiB 的有效三维模型。');
+                if (model) throw new Error('请导出不超过 ' + maxBytes / 1048576 + ' MiB 的有效三维模型。');
                 throw new Error('请导出不超过 16 MiB 的图片、PDF 或办公文件。');
             }
             if (token) {
@@ -61,7 +56,7 @@
         // 兼容 jsPDF.save、Canvas 和 html-to-image 常用的下载链接，不读取任意 URL。
         URL.createObjectURL = file => {
             const url = create(file);
-            if (file instanceof Blob && file.size <= (file.type === 'model/gltf-binary' ? modelBytes : maxBytes)) urls.set(url, file);
+            if (file instanceof Blob && file.size <= maxBytes) urls.set(url, file);
             return url;
         };
         URL.revokeObjectURL = url => { urls.delete(url); revoke(url); };
@@ -97,7 +92,7 @@
 
     function buildExportScript(token) {
         const value = JSON.stringify(String(token || '')).replace(/</g, '\\u003c');
-        const code = `(${installExport.toString()})(${value},${limit},${JSON.stringify([...extensions])},${glbLimit})`;
+        const code = `(${installExport.toString()})(${value},${limit},${JSON.stringify([...extensions])})`;
         return `<script>${code}</script>`;
     }
 
@@ -106,14 +101,13 @@
         bindings.set(frame, { token, current, userId: user?.id, lastRequest: 0 });
     }
 
-    async function validFile(file, config = flags, signal) {
+    async function validFile(file, signal) {
         if (!(file instanceof Blob) || !extensions.has(file.type) || !file.size) return false;
         const extension = extensions.get(file.type);
         if (models.has(file.type)) {
             try {
-                const { prepareModel } = await import('./sandbox-model-import.mjs');
-                await prepareModel(file, extension, { flags: config, host: true, directory: office.directory, signal });
-                return true;
+                const { validateModel } = await import('./sandbox-model-validation.mjs');
+                return await validateModel(file, extension, { directory: office.directory, signal });
             } catch (_) { return false; }
         }
         if (file.size < 12 || file.size > limit) return false;
@@ -164,7 +158,7 @@
             const controller = new AbortController();
             const monitor = modelExt && setInterval(() => { if (!current()) controller.abort(); }, 100);
             let valid;
-            try { valid = await validFile(file, flags, controller.signal); }
+            try { valid = await validFile(file, controller.signal); }
             finally { if (monitor) clearInterval(monitor); }
             if (!valid) {
                 if (current()) notify?.(modelExt

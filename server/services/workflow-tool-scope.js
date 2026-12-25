@@ -14,7 +14,7 @@ function toolExecutionScope(tool, source) {
         if (!isLocalDeviceMcpServerId(mcp[1])) return null;
         const connector = getLocalDeviceMcpServerTypeForTool(mcp[2]);
         if (!connector) return null;
-        const interactive = ['browser', 'workspace', 'desktop_control', 'blender'].includes(connector);
+        const interactive = ['browser', 'workspace', 'desktop_control'].includes(connector);
         return { version: 1, executionContexts: interactive ? localContexts : [...localContexts, 'single_step_test', 'unattended_schedule'],
             requiredContexts: interactive ? ['online_local_device', 'human_interaction'] : ['online_local_device'] };
     }

@@ -131,7 +131,6 @@ async function formatToolList(user, options = {}) {
                 ...(tool.examples ? { examples: tool.examples } : {}),
                 localDevice: tool.localDevice || null,
                 localBrowserConnector: tool.localBrowserConnector === true,
-                localWorkspaceConnector: tool.localWorkspaceConnector === true,
                 localDesktopControl: tool.localDesktopControl === true,
                 ...(tool.side_effect !== undefined ? { side_effect: Boolean(tool.side_effect) } : {}),
                 ...(tool.idempotent !== undefined ? { idempotent: Boolean(tool.idempotent) } : {}),

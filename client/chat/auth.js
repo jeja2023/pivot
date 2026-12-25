@@ -244,9 +244,6 @@ window.Pivot.legacy.logout = async ({ forced = false } = {}) => {
     window.Pivot.legacy.stopAnnouncements?.();
     window.Pivot.authSession?.broadcast?.('logout');
     await window.pivotDesktop?.disconnectLocalTasks?.().catch(() => {});
-    window.Pivot.moduleApi('apps.codeWorkspace')?.suspend?.();
-    window.Pivot.moduleApi('chat.workspaceStatus')?.reset?.();
-    window.Pivot.moduleApi('apps.modeling3d')?.suspend?.();
     window.Pivot.ArtifactViewer?.close?.();
     window.Pivot.moduleApi('chat.voicePlatform')?.cancelLoad?.();
     window.Pivot.moduleApi('chat.realtimeVoice')?.stopRealtimeVoice?.();

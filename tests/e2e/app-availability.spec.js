@@ -47,32 +47,12 @@ test('仅 admin 可在椭圆按钮开关全局应用，覆盖其他管理员、�
             members.push(member);
         }
         const isDesktop = await page.evaluate(() => Boolean(document.body?.classList?.contains('pivot-desktop-runtime') || window.pivotDesktop || window.electronAPI));
-        await expect(page.locator('[data-app-toggle]')).toHaveCount(isDesktop ? 11 : 10);
-        const modelingCard = page.getByRole('button', { name: '打开三维建模', exact: true });
-        await expect(modelingCard).toBeVisible();
+        await expect(page.locator('[data-app-toggle]')).toHaveCount(isDesktop ? 10 : 9);
+        await expect(page.getByRole('button', { name: '打开三维建模', exact: true })).toHaveCount(0);
         if (isDesktop) {
             await expect(page.getByRole('button', { name: '打开代码开发', exact: true })).toBeVisible();
         } else {
             await expect(page.getByRole('button', { name: '打开代码开发', exact: true })).toHaveCount(0);
-        }
-        await modelingCard.click();
-        await expect(page.locator('#apps-workspace-title')).toHaveText('三维建模');
-        await expect(page.locator('#m3d-new-project')).toBeVisible();
-        await page.locator('#m3d-new-project').click();
-        const name = '三维入口验收-' + Date.now();
-        await page.locator('#m3d-create-name').fill(name);
-        await page.locator('#m3d-create-submit').click();
-        const open = page.locator('.m3d-projects-table tbody tr').filter({ hasText: name }).locator('[data-m3d-open]');
-        await expect(open).toBeVisible();
-        const id = await open.getAttribute('data-m3d-open');
-        try {
-            await open.click();
-            await expect(page.frameLocator('#modeling-3d-view iframe').locator('#project-title')).toHaveText(name);
-            await page.locator('#apps-back-btn').click();
-            await expect(modelingCard).toBeFocused();
-            await expect(page.locator('#modeling-3d-view iframe')).toHaveCount(0);
-        } finally {
-            await api(page, '/api/apps/modeling-3d/projects/' + encodeURIComponent(id), 'DELETE');
         }
         await page.locator('[data-app-id="mindmaps"]').focus();
         await page.evaluate(() => window.Pivot.moduleApi('apps.availability').refresh());

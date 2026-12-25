@@ -206,10 +206,10 @@ function listAttachmentTokens(userId, sessionId, now) {
     `, [userId, sessionId, now]);
 }
 
-function createSession({ id, userId, title, createdAt, workspaceBinding = null }) {
+function createSession({ id, userId, title, createdAt }) {
     return execute(
-        'INSERT INTO sessions (id, user_id, title, created_at, workspace_project_binding) VALUES (?, ?, ?, ?, ?)',
-        [id, userId, title, createdAt, workspaceBinding]
+        'INSERT INTO sessions (id, user_id, title, created_at) VALUES (?, ?, ?, ?)',
+        [id, userId, title, createdAt]
     );
 }
 

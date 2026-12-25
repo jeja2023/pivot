@@ -68,17 +68,13 @@ test('独立助手只引导授权原生桌面，浏览器授权由完整客户�
         await body.getByText('请在 Windows 独立助手中授权目标应用。').waitFor();
 
         await value.page.evaluate(() => renderMcpLocalAuthorizationCenter({
-            provider: 'desktop', available: true, supportedTypes: ['local_browser', 'local_blender'], grants: {}
+            provider: 'desktop', available: true, supportedTypes: ['local_browser'], grants: {}
         }));
         await body.getByRole('button', { name: '授权本机浏览器自动化' }).click();
         assert.equal(await browserGrant.getByRole('button', { name: '选择浏览器并授权' }).isEnabled(), true);
         assert.equal(await browserGrant.locator('[data-mcp-local-browser-origins]').count(), 1);
         for (const width of [1280, 390]) {
             await value.page.setViewportSize({ width, height: 800 });
-            await body.getByRole('button', { name: '授权 Blender' }).click();
-            const blender = body.locator('[data-mcp-local-auth-item="local_blender"]');
-            assert.ok(await blender.getByRole('button', { name: '选择 Blender 程序' }).isEnabled());
-            assert.ok(await blender.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
             await body.getByRole('button', { name: '授权本机浏览器自动化' }).click();
             assert.ok(await browserGrant.evaluate(node => node.scrollWidth <= node.clientWidth + 1));
         }

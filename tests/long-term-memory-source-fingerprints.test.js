@@ -5,7 +5,6 @@ const test = require('node:test');
 const { execute, queryOne } = require('../server/db/client');
 const {
     attachMemorySourceEvidence,
-    attachWorkspaceSource,
     approveMemorySourceReview,
     markMemoriesForChangedSource,
     revokeMemoriesForSourceMessages,
@@ -46,27 +45,6 @@ test('外部来源关联只存服务器内计算的 HMAC，不接受客户端提
     assert.match(write[1], /ON CONFLICT \(memory_id, source_kind, source_ref\) WHERE source_ref <> ''/);
     assert.match(write[2][4], /^[a-f0-9]{64}$/);
     assert.notEqual(write[2][4], 'document-version-hash');
-});
-
-test('代码工作区来源只能使用受控设备快照的版本摘要关联', async () => {
-    const calls = [];
-    const result = await attachWorkspaceSource({ id: 7 }, 12, { deviceId: 'device-7', worktreeName: 'review-tree' }, {
-        env: { PIVOT_MEMORY_SOURCE_FINGERPRINT_SECRET: FINGERPRINT_SECRET },
-        resolveConnectorDeviceForTool: async () => 'device-7',
-        executeConnectorTool: async () => ({ action: 'workspace.inspect', revision: 'a'.repeat(64) }),
-        workspaceLifecycle: {
-            workspaceResultRevision: value => value.revision,
-            workspaceMemorySourceReference: (deviceId, worktreeName) => `workspace:${deviceId}:${worktreeName}`
-        },
-        executor: {
-            queryOne: async () => ({ id: 12 }),
-            execute: async (sql, params) => { calls.push({ sql, params }); return 1; }
-        }
-    });
-    assert.deepEqual(result, { memoryId: 12, sourceKind: 'workspace', sourceRef: 'workspace:device-7:review-tree' });
-    assert.equal(calls[0].params[2], 'workspace');
-    assert.equal(calls[0].params[3], 'workspace:device-7:review-tree');
-    assert.match(calls[0].params[4], /^[a-f0-9]{64}$/);
 });
 
 test('删除部分来源会将剩余来源加入复核队列，而非留下不可恢复状态', async () => {

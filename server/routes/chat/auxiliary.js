@@ -56,7 +56,7 @@ function registerChatAuxiliaryRoutes(router, {
     router.get('/chat/capabilities', authMiddleware, asyncHandler(async (_req, res) => {
         const autoRoute = getChatAutoRouteConfig();
         const { agentExecutionEnabled, autoExecutionEnabled, chatGenericAgentEnabled } = readChatExecutionPolicy(autoRoute);
-        let applications = { presentations: true, mindmaps: true, 'official-writing': true, ocr: true, 'pdf-tools': true, 'code-workspace': true };
+        let applications = { presentations: true, mindmaps: true, 'official-writing': true, ocr: true, 'pdf-tools': true };
         try {
             const apps = await require('../../services/app-availability').getAppAvailability();
             const map = Object.fromEntries(apps.map(app => [app.id, app.enabled !== false]));
@@ -65,8 +65,7 @@ function registerChatAuxiliaryRoutes(router, {
                 mindmaps: map.mindmaps !== false,
                 'official-writing': map['official-writing'] !== false,
                 ocr: map.ocr !== false,
-                'pdf-tools': map['pdf-tools'] !== false,
-                'code-workspace': map['code-workspace'] !== false
+                'pdf-tools': map['pdf-tools'] !== false
             };
         } catch (_) { /* 数据库尚未就绪时保持默认可见，由执行时强校验兜底 */ }
         res.json({

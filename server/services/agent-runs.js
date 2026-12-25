@@ -14,6 +14,7 @@ const { taskDisplayTitle } = require('./task-display-title');
 
 function attachRecovery(run) {
     const metadata = require('./agent-runtime/metadata').getRunMetadata(run);
+    if (metadata.workspaceTurn) run.legacyWorkspaceRetired = true;
     const recovery = require('./agent-verification-policy').recoveryView(run.status, run.recovery_snapshot || metadata.recovery, metadata.taskTransactionStatus);
     delete run.recovery_snapshot;
     if (recovery) {
@@ -404,12 +405,6 @@ async function getRunDetailForUser(runId, user, options = {}) {
     if (waiting) run.modelQueueMessage = waiting;
     if (progressOnly) return { detailLevel: 'progress', run };
     attachRecovery(run);
-    const projectMetadata = require('./agent-runtime/metadata').getRunMetadata(run);
-    if (projectMetadata.workspaceTurn) {
-        const { view } = await require('./workspace-actions').state(user.id, run.session_id, run.workspace_project_binding, projectMetadata.workspaceTarget?.activationId, run.id);
-        run.workspaceAction = view;
-        if (view.action !== 'review_receipt' || !run.recovery?.checkpointId) run.recovery = view;
-    }
     if (options.view === 'overview') return require('./agent-run-overview').getRunOverview(run, user);
     const parts = await require('./agent-run-detail-parts').readRunDetailParts([
         () => listSteps(run.id),

@@ -183,43 +183,8 @@
                     </button>
                     <h3 id="current-title" title="点击重命名当前会话">请选择或新建对话</h3>
                     <button id="chat-header-prompt-badge" class="btn-secondary chat-header-prompt-badge hidden" type="button" title="当前会话已配置专属系统提示词，点击查看或修改">已设提示词</button>
-                    <span id="chat-project-badge" class="chat-project-header-badge" hidden aria-label="当前代码项目状态"><strong data-chat-project-name></strong><small data-chat-project-detail></small></span>
                 </div>
                 <div id="chat-header-actions" class="chat-header-actions" role="toolbar" aria-label="当前会话操作">
-                    <div id="chat-workspace-composer" class="chat-workspace-composer" role="group" aria-label="代码开发" hidden>
-                        <div class="workspace-mode-switcher" data-workspace-mode-switcher>
-                            <button type="button" class="btn-secondary workspace-mode-trigger" data-workspace-mode data-mode="ask" aria-label="开发模式" aria-haspopup="menu" aria-expanded="false">
-                                <span class="workspace-mode-dot" aria-hidden="true"></span>
-                                <span class="workspace-mode-label" data-workspace-mode-label>问答</span>
-                                <span class="workspace-mode-perm" data-workspace-mode-perm>只读</span>
-                            </button>
-                            <div class="workspace-mode-popover" data-workspace-mode-menu role="menu" aria-label="切换开发权限与模式" hidden>
-                                <button type="button" class="btn-secondary workspace-mode-option" role="menuitemradio" aria-checked="true" data-workspace-mode-option="ask">
-                                    <span class="workspace-mode-option-head"><span class="workspace-mode-dot is-ask" aria-hidden="true"></span><strong>问答</strong><span class="workspace-mode-tag is-ask">只读</span></span>
-                                    <small>只读查看和解释，禁止改写文件与测试</small>
-                                </button>
-                                <button type="button" class="btn-secondary workspace-mode-option" role="menuitemradio" aria-checked="false" data-workspace-mode-option="plan">
-                                    <span class="workspace-mode-option-head"><span class="workspace-mode-dot is-plan" aria-hidden="true"></span><strong>计划</strong><span class="workspace-mode-tag is-plan">只读</span></span>
-                                    <small>只读调研，先讨论方案再决定实施</small>
-                                </button>
-                                <button type="button" class="btn-secondary workspace-mode-option" role="menuitemradio" aria-checked="false" data-workspace-mode-option="code">
-                                    <span class="workspace-mode-option-head"><span class="workspace-mode-dot is-code" aria-hidden="true"></span><strong>编程</strong><span class="workspace-mode-tag is-code">可改写</span></span>
-                                    <small>在隔离工作树内修改代码与运行测试</small>
-                                </button>
-                            </div>
-                        </div>
-                        <select class="form-input" aria-label="对话工作树" data-chat-tree hidden></select>
-                        <span role="status" data-workspace-hint hidden></span>
-                        <button type="button" class="btn-secondary" data-workspace-grant hidden>限时授权</button>
-                        <button type="button" class="btn-secondary" data-workspace-retest hidden>仅复测</button>
-                        <button type="button" class="btn-primary" data-workspace-implement hidden>切换到编程并实施</button>
-                    </div>
-                    <div id="chat-project-status" class="chat-project-status-inline" hidden aria-label="当前代码项目操作">
-                        <button type="button" class="btn-secondary" data-chat-project-action="diff" hidden>差异</button>
-                        <button type="button" class="btn-secondary" data-chat-project-action="editor" data-editor="vscode" title="在 VS Code 中打开" hidden>打开 VS Code</button>
-                        <button type="button" class="btn-secondary" data-chat-project-action="editor" data-editor="cursor" title="在 Cursor 中打开" hidden>打开 Cursor</button>
-                        <button type="button" class="btn-secondary" data-chat-project-action="manage">项目管理</button>
-                    </div>
                     <div class="chat-header-tool-group">
                         <button id="chat-in-session-search-btn" class="btn-secondary chat-header-action-btn chat-header-requires-messages" type="button" title="当前对话内查找 (Alt+F)" aria-label="当前对话内查找">
                             <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"></circle><line x1="21" y1="21" x2="16.65" y2="16.65"></line></svg>

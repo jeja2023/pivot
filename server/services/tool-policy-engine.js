@@ -101,7 +101,6 @@ async function resolveInvocationTool({ safeName, suppliedTool = null, toolList =
                     risk_level: policy.risk,
                     approval_required: policy.approvalRequired,
                     localBrowserConnector: cached.localBrowserConnector === true,
-                    localWorkspaceConnector: cached.localWorkspaceConnector === true,
                     localDesktopControl: cached.localDesktopControl === true,
                     network: cached.network
                 }),

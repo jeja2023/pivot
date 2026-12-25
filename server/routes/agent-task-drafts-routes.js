@@ -12,46 +12,27 @@ const {
 } = require('../services/agent-task-drafts');
 
 const { getChatExecutionPolicy } = require('../services/chat-route-config');
-const projects = require('../services/workspace-project-bindings');
-
-function isWorkspaceDraftGoal(goal) {
-    return /^@workspace\s+\S/.test(String(goal || '').trim());
-}
 
 function registerAgentTaskDraftRoutes(router, {
     authMiddleware,
     automationGuard,
     logAction,
     createAgentRun,
-    isChatGenericTaskEnabled = () => getChatExecutionPolicy().chatGenericAgentEnabled,
-    isWorkspaceTaskEnabled = () => getChatExecutionPolicy().agentExecutionEnabled
+    isChatGenericTaskEnabled = () => getChatExecutionPolicy().chatGenericAgentEnabled
 }) {
     const isGenericAllowed = () => (typeof isChatGenericTaskEnabled === 'function'
         ? isChatGenericTaskEnabled() === true
         : isChatGenericTaskEnabled === true);
-    const isWorkspaceAllowed = async () => {
-        const enabled = typeof isWorkspaceTaskEnabled === 'function'
-            ? isWorkspaceTaskEnabled() === true
-            : isWorkspaceTaskEnabled === true;
-        return enabled && await projects.workspaceEnabled();
-    };
     const rejectDisabled = res => res.status(403).json({
         error: '聊天内通用任务入口已收口，请直接发送普通问答，或通过「＋」专用应用与「自动化」工作台执行任务。',
         code: 'CHAT_GENERIC_AGENT_DISABLED'
     });
-    const ensureCreateTaskDraftEnabled = asyncHandler(async (req, res, next) => {
+    const ensureCreateTaskDraftEnabled = asyncHandler(async (_req, res, next) => {
         if (isGenericAllowed()) return next();
-        if (isWorkspaceDraftGoal(req.body?.goal) && await isWorkspaceAllowed()) return next();
         return rejectDisabled(res);
     });
-    const ensureExistingTaskDraftEnabled = asyncHandler(async (req, res, next) => {
+    const ensureExistingTaskDraftEnabled = asyncHandler(async (_req, res, next) => {
         if (isGenericAllowed()) return next();
-        if (await isWorkspaceAllowed()) {
-            const draft = await getTaskDraftForUser(req.user, req.params.id).catch(() => null);
-            const isWorkspaceDraft = Boolean(draft?.plan?.workspaceTarget?.projectId) && isWorkspaceDraftGoal(draft?.goal);
-            const nextGoalOk = req.body?.goal === undefined || isWorkspaceDraftGoal(req.body.goal);
-            if (isWorkspaceDraft && nextGoalOk) return next();
-        }
         return rejectDisabled(res);
     });
 

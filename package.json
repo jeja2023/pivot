@@ -1,6 +1,6 @@
 {
   "name": "pivot",
-  "version": "0.10.8",
+  "version": "0.10.11",
   "description": "智枢 Pivot - AI 智能中枢管理系统",
   "author": {
     "name": "jeja2023",
@@ -14,12 +14,10 @@
   },
   "scripts": {
     "build:local-helper": "node scripts/build_local_helper.js",
-    "build:workspace-languages": "node scripts/build_workspace_languages.js",
-    "verify:workspace-templates": "node scripts/verify_workspace_templates.js",
     "publish:local-helper": "node scripts/publish_local_helper.js",
     "start:local-helper": "electron desktop/helper/main.js",
     "compare:code-review": "node scripts/compare_code_review.js",
-    "test:code-review": "node scripts/run_node_tests.js tests/agent-code-review-templates.test.js tests/code-review-comparison.test.js tests/agent-skill-import-assistant.test.js tests/agent-skill-import-client.test.js tests/agent-skill-format-adapters.test.js",
+    "test:code-review": "node scripts/run_node_tests.js tests/code-review-comparison.test.js tests/agent-skill-import-assistant.test.js tests/agent-skill-import-client.test.js tests/agent-skill-format-adapters.test.js",
     "start": "node server/index.js",
     "dev": "nodemon --ignore client server/index.js",
     "lint": "eslint .",
@@ -112,7 +110,7 @@
     "build:mermaid-vendor": "node scripts/build_mermaid_vendor.js",
     "check:mermaid-vendor": "node scripts/check_mermaid_vendor.js",
     "build:sandbox-vendor": "node scripts/build_sandbox_vendor.js",
-    "check:sandbox-vendor": "node scripts/check_sandbox_vendor.js && node scripts/check_model_browser.js",
+    "check:sandbox-vendor": "node scripts/check_sandbox_vendor.js && node scripts/check_sandbox_browser.js",
     "benchmark:bi-modeling": "node scripts/benchmark_bi_modeling.js",
     "operations:bi-modeling": "node scripts/bi_operations.js",
     "security:bi-modeling": "node scripts/bi_security_recovery.js",
@@ -167,7 +165,6 @@
     "playwright": "^1.63.0",
     "postcss": "8.5.34",
     "pptxgenjs": "4.0.1",
-    "pyright": "1.1.414",
     "sharp": "^0.35.4",
     "typescript": "^5.9.3",
     "unzipper": "^0.12.5",
@@ -267,8 +264,7 @@
     "asarUnpack": [
       "node_modules/better-sqlite3/**",
       "node_modules/@duckdb/**",
-      "node_modules/sharp/**",
-      "node_modules/pyright/**"
+      "node_modules/sharp/**"
     ],
     "afterPack": "scripts/after-pack.js",
     "win": {

@@ -534,7 +534,6 @@
     color: var(--chart-blue);
 }
 
-.app-card-icon-modeling-3d,
 .app-card-icon-data-modeling {
     background: color-mix(in srgb, var(--primary) 14%, var(--surface));
     border-color: color-mix(in srgb, var(--primary) 30%, var(--border));

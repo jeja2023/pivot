@@ -18,8 +18,10 @@ module.exports = {
     },
     async checkPg(client) {
         const result = await client.query(`SELECT table_name FROM information_schema.tables
-            WHERE table_schema=current_schema() AND table_name IN ('workspace_authorizations','workspace_authorization_policy')`);
-        return result.rowCount === 2;
+            WHERE table_schema=current_schema() AND table_name IN ('workspace_authorizations','workspace_authorization_policy','archived_workspace_authorizations','archived_workspace_authorization_policy')`);
+        const names = new Set(result.rows.map(row => row.table_name));
+        return (names.has('workspace_authorizations') && names.has('workspace_authorization_policy'))
+            || (names.has('archived_workspace_authorizations') && names.has('archived_workspace_authorization_policy'));
     },
     async downPg(client) {
         await client.query('DROP TABLE IF EXISTS workspace_authorizations,workspace_authorization_policy');

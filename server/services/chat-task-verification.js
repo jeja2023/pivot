@@ -35,9 +35,6 @@ async function verifyAutomaticTaskWithModel({ run, user, contract, answer, obser
         ? await (deps.currentExecutionScope || require('../repositories/chat-conversation-turns').currentExecutionScope)(run.id, user.id) : null;
     if (contract.authorizationRef && (!fresh || fresh.source_active === false)) return { passed: false, reason: 'source_revoked' };
     const taskMetadata = require('./agent-validators').parseJsonObject(fresh?.metadata || run.metadata);
-    if (require('./chat-blender').isBlenderChat(taskMetadata?.chatBridge)) {
-        return require('./blender-engine').verifyBlenderReceipts(run.id, taskMetadata.chatBridge, observations);
-    }
     const documentApp = taskMetadata?.chatBridge?.application;
     const activeJob = taskMetadata?.verificationPolicy?.routing === 'active' && ['ocr', 'pdf-tools'].includes(documentApp);
     const checkJob = async () => {

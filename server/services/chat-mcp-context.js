@@ -171,7 +171,7 @@ async function executeChatMcpTool(tool, input, user, options = {}) {
         options.executionScope.invoked = true;
     }
     const executableTool = isLocalBrowserMcpTool(tool) ? { ...tool, source: 'mcp' } : tool;
-    if (/^mcp\.0\.(?:blender\.|browser\.(?!(?:open|inspect|screenshot)$))/.test(executableTool.fullName || executableTool.name) || input?.sessionId && isLocalBrowserMcpTool(tool)) {
+    if (/^mcp\.0\.browser\.(?!(?:open|inspect|screenshot)$)/.test(executableTool.fullName || executableTool.name) || input?.sessionId && isLocalBrowserMcpTool(tool)) {
         throw approvalFailure('CHAT_LOCAL_TASK_REQUIRED');
     }
     const allowLocalBrowser = options.allowLocalBrowser === true && isLocalBrowserMcpTool(executableTool);

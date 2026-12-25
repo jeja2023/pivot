@@ -134,7 +134,7 @@ test('浏览器验证步骤运行记录布局、窄屏顶部控制、深色标�
         ` });
         for (const file of [
             'client/chat/pivot-core.js', 'client/chat/safe-html.js',
-            'client/chat/chat-task-state.js', 'client/chat/chat-workspace-timeline.js', 'client/chat/chat-task-render.js',
+            'client/chat/chat-task-state.js', 'client/chat/chat-task-render.js',
             'client/chat/chat-task-actions.js', 'client/chat/chat-task-controller.js'
         ]) {
             await page.addScriptTag({ path: path.resolve(__dirname, '..', file) });
@@ -238,41 +238,6 @@ test('浏览器验证步骤运行记录布局、窄屏顶部控制、深色标�
         assert.equal(metrics.histBodyText, '已保存的历史回答正文', '历史任务首刷失败后不得清空历史正文');
         assert.notEqual(metrics.previewTitleColor, 'rgb(15, 23, 42)', `深色模式预览标题不可为暗灰黑: ${metrics.previewTitleColor}`);
         assert.equal(metrics.newOpStatus, 'completed', 'replaceRun 后新运行较小 seq 的同 operationId 事件不应被旧序号丢弃');
-
-        // 折叠和展开时都要能看到未完成提示，不能再用绿色核验勾覆盖。
-        for (const width of [1280, 320]) {
-            await page.setViewportSize({ width, height: 800 });
-            const result = await page.evaluate(() => {
-                const element = document.getElementById('hist-msg');
-                const api = window.Pivot.moduleApi('chat.taskState');
-                const state = api.create('ws', 's1');
-                api.applyFeed(state, {
-                    run: { id: 'ws', session_id: 's1', workspaceMode: 'ask', workspaceIncomplete: true, terminal: true,
-                        status: 'completed', statusText: '已答复，部分检查未完成' },
-                    verification: { status: 'partial', label: '已答复，部分检查未完成' },
-                    events: [
-                        { id: 'w1', seq: 1, kind: 'workspace_progress', stage: 'review', title: '核对差异', status: 'partial', note: '差异超过安全上限，已按文件分批预览 2/3 个文件。' },
-                        { id: 'w2', seq: 2, kind: 'tool', title: '读取代码文件', status: 'failed', detail: '请核对文件名、类型和编码。' }
-                    ]
-                });
-                const entry = { element, state, runId: 'ws', historical: true };
-                const panel = element.querySelector('.chat-task-panel');
-                const renderer = window.Pivot.moduleApi('chat.taskRender');
-                state.expanded = false;
-                renderer.render(entry);
-                const summary = panel.querySelector('.chat-task-status-summary').innerText;
-                state.expanded = true;
-                renderer.render(entry);
-                return { summary, tone: panel.dataset.tone, text: panel.innerText, overflow: panel.scrollWidth - panel.clientWidth,
-                    verified: !!panel.querySelector('[data-verification-status="verified"]') };
-            });
-            assert.equal(result.summary, '已答复，部分检查未完成');
-            assert.equal(result.tone, 'warning');
-            assert.equal(result.verified, false);
-            assert.match(result.text, /部分预览/);
-            assert.match(result.text, /请核对文件名/);
-            assert.ok(result.overflow <= 1);
-        }
 
         // 窄屏 320px 展开后快捷停止按钮仍位于展开内容上方
         await page.setViewportSize({ width: 320, height: 800 });

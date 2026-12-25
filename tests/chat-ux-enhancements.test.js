@@ -1079,53 +1079,6 @@ test('流式生成期间用户向上滚动不被拉回底部，点击回到最�
     }
 });
 
-test('对话 @ 菜单已下线主动 Blender 建模开关，由三维建模应用带入时仍保持会话/账号隔离并可退出', async () => {
-    for (const width of [1440, 375]) {
-        const page = await createChatHarness(width);
-        try {
-            if (width < 720) await page.evaluate(() => document.querySelector('.sidebar').classList.add('collapsed'));
-            const input = page.locator('#user-input');
-            const exit = page.getByRole('button', { name: '退出 Blender 建模' });
-            await input.fill('生成蓝色长方体');
-            await page.locator('#chat-mention-trigger-btn').click();
-            assert.equal(await page.getByRole('option', { name: /Blender 建模/ }).count(), 0);
-            await page.keyboard.press('Escape');
-            // 模拟从「三维建模」应用点击「带到对话」进入的会话级模式
-            await page.evaluate(() => window.Pivot.moduleApi('chat.autoRoute').setBlenderActive(true));
-            assert.equal(await input.inputValue(), '生成蓝色长方体');
-            assert.ok(await exit.isVisible());
-            const request = () => page.evaluate(() => {
-                const state = window.Pivot.moduleApi('chat.sendState');
-                const snapshot = state.capture();
-                const sent = state.createRequest({ snapshot, requestSessionId: snapshot.sessionId, content: snapshot.content,
-                    options: {}, chatMode: 'normal' });
-                state.consume(snapshot);
-                return { text: sent.content, blender: !!sent.blenderMode };
-            });
-            assert.deepEqual(await request(), { text: '生成蓝色长方体', blender: true });
-            await input.fill('再导出 GLB');
-            assert.deepEqual(await request(), { text: '再导出 GLB', blender: true });
-            assert.ok(await exit.isVisible());
-            const bounds = await exit.boundingBox();
-            assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width);
-            const switchTo = (id, session) => page.evaluate(([id, session]) => {
-                document.dispatchEvent(new window.CustomEvent('pivot:chat-session-changing'));
-                window.Pivot.legacy.currentUser = { id };
-                window.Pivot.legacy.currentSessionId = session;
-                document.dispatchEvent(new window.CustomEvent('pivot:chat-session-updated', { detail: { sessionId: session } }));
-            }, [id, session]);
-            await switchTo(101, 'other');
-            assert.equal(await exit.count(), 0);
-            await switchTo(102, 'sess_ux_test');
-            assert.equal(await exit.count(), 0);
-            await switchTo(101, 'sess_ux_test');
-            await exit.click();
-            await input.fill('再导出 GLB');
-            assert.deepEqual(await request(), { text: '再导出 GLB', blender: false });
-        } finally { await page.close(); }
-    }
-});
-
 test('聊天输入栏保留自动增高和快捷触发，简化模型、附件和输入提示', async () => {
     const page = await createChatHarness(1440, 'dark');
     try {

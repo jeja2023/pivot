@@ -102,7 +102,7 @@ function sessionInput(name, input, target, invalid) {
 
 function requiresInteractiveGrant(name) {
     const short = String(name).replace(/^mcp\.0\./, '');
-    return browserWrites.has(short) || ['blender.create', 'blender.revise', 'blender.render', 'blender.export'].includes(short);
+    return browserWrites.has(short);
 }
 
 module.exports = { browserActions, browserSessionTools, sessionInput, sessionFields, targetSchema, browserContract, sessionObservation, requiresInteractiveGrant };

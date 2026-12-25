@@ -13,10 +13,6 @@ async function getTaskSnapshot(runId, userId) {
                r.metadata->'taskContract'->'acceptance'->'requiredFormats' @> '["pptx"]'::jsonb AS presentation_task,
                r.metadata->>'conversationTaskId' AS conversation_task_id,
                r.metadata->'chatBridge'->>'application' AS chat_application,
-               r.metadata->'workspaceTurn' AS workspace_turn, r.workspace_project_binding,
-               r.metadata->'workspaceTarget'->>'activationId' AS workspace_activation,
-               r.metadata->'blenderRecipe'->'parameters'->>'shape' AS modeling_shape,
-               r.metadata->'chatBridge'->'modelingScene'->'still' IS NOT NULL AS modeling_still,
                r.metadata->'chatBridge'->>'userMessageId' AS user_message_id,
                COALESCE(r.metadata->'chatBridge'->>'messageId',
                    (SELECT id::text FROM messages WHERE agent_run_id = r.id AND user_id = r.user_id

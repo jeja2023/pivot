@@ -50,20 +50,17 @@ async function resumeWaitingConversationTask(run, user, deps = {}) {
     if (revisedMetadata.recovery && (revisedMetadata.recovery.version !== 1 || !['resume', 'repair'].includes(revisedMetadata.recovery.action))) {
         throw Object.assign(new Error('请使用任务详情中的核验或回执核对入口。'), { status: 409 });
     }
-    const workspaceTarget = revisedMetadata.workspaceTarget &&
-        await require('./workspace-project-bindings').requireTarget(user, revisedMetadata.workspaceTarget);
     const resumeContext = await (deps.buildAgentResumeContext || buildAgentResumeContext)(run.id);
     const context = { ...resumeContext, previousStatus: run.status, previousAnswer: String(run.final_answer || '').slice(0, 4000), previousError: run.error_message || '' };
     let changed;
     if (revisedMetadata.verificationPolicy) {
-        changed = await require('./agent-verification-recovery').resumeExecutionAfterInput(run, user, revisedMetadata, context, workspaceTarget, deps.recordWorkspaceResume);
+        changed = await require('./agent-verification-recovery').resumeExecutionAfterInput(run, user, revisedMetadata, context);
     } else {
         if (revisedMetadata.taskTransactionId) {
             await (deps.resumeTaskTransactionAfterInput || require('./agent-task-transactions').resumeTaskTransactionAfterInput)(revisedMetadata.taskTransactionId, user, revisedMetadata.taskContract);
         }
         await (deps.updateMetadata || updateAgentRunMetadataWithRetry)(run.id, current => ({
             ...current,
-            ...(workspaceTarget ? { workspaceTarget, approvalGrants: [], approvedTools: [], approvedApprovalKeys: [] } : {}),
             resumeContext: context
         }), { userId: user.id });
         changed = await (deps.requeueWaitingTask || turns.requeueWaitingTask)(run.id, user.id, Number(resumeContext.latestStepIndex || 0));
