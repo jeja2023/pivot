@@ -30,7 +30,7 @@
         const pageDocs = state.documents;
         if (!total) {
             const tr = document.createElement('tr'), td = document.createElement('td');
-            td.colSpan = 9; td.className = 'text-center presentation-table-empty';
+            td.colSpan = 8; td.className = 'text-center presentation-table-empty';
             td.textContent = '暂无演示文稿。可从 AI 创建、空白创建或调整筛选条件开始。';
             tr.appendChild(td); tableBody.appendChild(tr);
             renderLibraryPagination(state, 0, limit, 1, options);
@@ -73,26 +73,26 @@
             if (doc.isOwner !== false) { badge.className = 'presentation-role-badge is-owner'; badge.textContent = '我创建的'; }
             else { badge.className = 'presentation-role-badge is-shared'; const rt = ({ editor: '可编辑', commenter: '可评论', viewer: '只读' }[doc.collaboratorRole] || '协作者'); badge.textContent = '共享 · ' + rt; badge.title = '共享文档（' + rt + '）'; }
             tdRole.appendChild(badge);
-            const tdTags = document.createElement('td'); const tags = Array.isArray(doc.tags) ? doc.tags : [];
-            if (tags.length) { const sp = document.createElement('span'); sp.className = 'presentation-tag-text'; sp.textContent = tags.map(t => '#' + t).join(' '); sp.title = tags.join(', '); tdTags.appendChild(sp); }
-            else { const em = document.createElement('span'); em.className = 'presentation-empty-dash'; em.textContent = '-'; tdTags.appendChild(em); }
             const tdTime = document.createElement('td'); const ft = formatTime(doc.updatedAt); tdTime.textContent = ft; tdTime.title = ft;
             const tdAct = document.createElement('td'); tdAct.className = 'text-center'; const acts = document.createElement('div'); acts.className = 'presentation-row-actions';
             const commands = archived ? [['恢复', 'restore', 'btn-primary']] : [['打开', action, 'btn-primary']];
             if (archived) {
-                if (doc.isOwner !== false) commands.push(['彻底删除', 'purge', 'btn-danger']);
+                if (doc.isOwner !== false) commands.push(['删除', 'purge', 'btn-danger']);
             } else if (isNative) {
-                if (doc.isOwner !== false) commands.push(['归档', 'delete', 'btn-secondary']);
+                if (doc.isOwner !== false) {
+                    commands.push(['归档', 'delete', 'btn-secondary']);
+                    commands.push(['删除', 'purge', 'btn-danger-outline']);
+                }
             } else {
                 commands.push([doc.favorite ? '取消收藏' : '收藏', 'favorite', 'btn-secondary']);
-                if (doc.isOwner !== false || doc.collaboratorRole === 'editor') commands.push(['标签', 'tags', 'btn-secondary']);
                 if (doc.isOwner !== false) {
                     commands.push(['复制', 'duplicate', 'btn-secondary']);
                     commands.push(['归档', 'delete', 'btn-secondary']);
+                    commands.push(['删除', 'purge', 'btn-danger-outline']);
                 }
             }
             commands.forEach(([lbl, act, cls]) => {
-                const btn = document.createElement('button'); btn.type = 'button'; btn.className = cls; btn.textContent = lbl; btn.dataset.presentationAction = act; btn.dataset.presentationId = doc.id; btn.dataset.presentationFavorite = doc.favorite ? 'true' : 'false'; btn.dataset.presentationTags = JSON.stringify(tags);
+                const btn = document.createElement('button'); btn.type = 'button'; btn.className = cls; btn.textContent = lbl; btn.dataset.presentationAction = act; btn.dataset.presentationId = doc.id; btn.dataset.presentationFavorite = doc.favorite ? 'true' : 'false';
                 if (act === 'duplicate' && doc.masterDraft && doc.nativeVersion > 1) {
                     btn.dataset.presentationDuplicateChoices = String(doc.nativeVersion);
                 }
@@ -112,7 +112,7 @@
                 acts.firstChild.after(more);
             }
             tdAct.appendChild(acts);
-            tr.append(tdIdx, tdTitle, tdTpl, tdVer, tdSt, tdRole, tdTags, tdTime, tdAct); tableBody.appendChild(tr);
+            tr.append(tdIdx, tdTitle, tdTpl, tdVer, tdSt, tdRole, tdTime, tdAct); tableBody.appendChild(tr);
             if (!archived && doc.coverAssetRef) {
                 apiFetch(API + '/assets/content/by-ref?ref=' + encodeURIComponent(doc.coverAssetRef) + '&presentationId=' + encodeURIComponent(doc.id)).then(res => res.ok ? res.blob() : null).then(blob => {
                     if (!blob || !tr.isConnected) return; const url = URL.createObjectURL(blob); state.coverUrls.set(doc.id, url); dot.style.backgroundImage = 'url(\"' + url + '\")'; dot.style.backgroundSize = 'cover'; dot.style.backgroundPosition = 'center';
@@ -215,11 +215,6 @@
             if (action === 'favorite') {
                 const favorite = button.dataset.presentationFavorite !== 'true';
                 await requestJson(url + (master ? '/library' : '/favorite'), json(master ? 'PATCH' : 'PUT', { favorite }));
-            } else if (action === 'tags') {
-                const values = JSON.parse(button.dataset.presentationTags || '[]');
-                const tags = await window.Pivot.legacy.showInputPrompt?.({ title: '编辑文稿标签', message: '用逗号分隔，最多 12 个', value: values.join(', '), width: 520 });
-                if (tags === undefined || tags === null) return;
-                await requestJson(url + (master ? '/library' : ''), json('PATCH', { tags: tags.split(/[，,]/u).map(item => item.trim()).filter(Boolean) }));
             } else if (action === 'duplicate' || action === 'duplicate-delivery') {
                 let source = action === 'duplicate-delivery' ? 'delivery' : 'latest';
                 const choicesVersion = Number(button.dataset.presentationDuplicateChoices || 0);
@@ -244,12 +239,12 @@
                 else await requestJson((nativeRow ? API + '/native/documents/' + encodeURIComponent(nativeRow.dataset.presentationNativeDocument || id) : url) + '/restore-archive', json('POST', {}));
                 toast('文稿已恢复，请在“全部状态”中查看。');
             } else if (action === 'purge') {
-                const notice = '彻底删除后该文稿记录将从文稿库永久移除，无法恢复。确定彻底删除吗？';
-                if (!await window.Pivot.legacy.showConfirm?.('彻底删除演示文稿', notice)) return;
+                const notice = '删除后该文稿记录将从文稿库永久移除，无法恢复。确定删除吗？';
+                if (!await window.Pivot.legacy.showConfirm?.('删除演示文稿', notice)) return;
                 if (nativeRow) await requestJson(API + '/native/documents/' + encodeURIComponent(nativeRow.dataset.presentationNativeDocument || id) + '?permanent=true', { method: 'DELETE' });
                 else if (master) await requestJson(url + '/library?permanent=true', { method: 'DELETE' });
                 else await requestJson(url + '?permanent=true', { method: 'DELETE' });
-                toast('演示文稿记录已彻底删除。');
+                toast('演示文稿已删除。');
             } else if (action === 'delete') {
                 const notice = '归档后将从当前列表移除。可在“已归档”中恢复或彻底删除，恢复后原有协作关系仍保留。';
                 if (!await window.Pivot.legacy.showConfirm?.('归档演示文稿', notice)) return;

@@ -68,7 +68,7 @@ test('统一模板入口保留历史版本，深色封面在画布、缩略图�
     expect(catalog.filter(item => item.ownerType === 'engine')).toHaveLength(0);
     await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
-    await expect(page.getByRole('button', { name: '智能制作 PPT', exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '智能制作', exact: true })).toBeVisible();
     await page.getByRole('button', { name: '模板库', exact: true }).click();
     await page.locator('#presentation-catalog-tabs [data-catalog-group="organization"]').click();
     await expect(page.locator('#presentation-catalog-filter')).toHaveValue('organization');

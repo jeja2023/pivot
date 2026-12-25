@@ -50,7 +50,7 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(workspace, /id="presentation-create-submit-btn"[^>]+>生成大纲/);
     assert.match(workspace, /id="presentation-outline-review"/);
     assert.match(workspace, /id="presentation-outline-confirm-btn"[^>]+>确认大纲并生成页面/);
-    assert.match(workspace, /id="presentation-create-ai-btn"[^>]+>智能制作 PPT/);
+    assert.match(workspace, /id="presentation-create-ai-btn"[^>]+>智能制作</);
     assert.match(workspace, /id="presentation-create-communication-mode"/);
     assert.doesNotMatch(workspace, /id="presentation-create-master-mode-btn"/);
     assert.doesNotMatch(workspace, /id="presentation-create-standard-mode-btn"/);
@@ -100,7 +100,8 @@ test('PPT 应用在应用中心、按需脚本和受控模块 API 之间完整�
     assert.match(nativeScript, /data-presentation-open-current-native/);
     const libraryScript = fs.readFileSync(path.join(__dirname, '../client/chat/apps-workbench-presentations-library.js'), 'utf8');
     assert.match(libraryScript, /function chooseDuplicateSource/);
-    assert.match(libraryScript, /\['彻底删除', 'purge', 'btn-danger'\]/);
+    assert.match(libraryScript, /\['删除', 'purge', 'btn-danger'\]/);
+    assert.match(libraryScript, /\['删除', 'purge', 'btn-danger-outline'\]/);
     assert.match(libraryScript, /\?permanent=true/);
     assert.doesNotMatch(libraryScript, /commands\.push\(\['复制原交付稿'/);
     assert.match(editor, /exposeModule\?\.\('apps\.presentations'/);

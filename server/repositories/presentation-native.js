@@ -171,7 +171,7 @@ async function purge(user, tenantId, id) {
     const { parseCasRef } = require('../services/agent-artifact-cas');
     return transaction(async client => {
         const locked = await client.queryOne(`SELECT id FROM presentation_native_documents
-            WHERE id=? AND tenant_id=? AND owner_user_id=? AND deleted_at IS NOT NULL FOR UPDATE`, [id, tenantId, user.id]);
+            WHERE id=? AND tenant_id=? AND owner_user_id=? FOR UPDATE`, [id, tenantId, user.id]);
         if (!locked) return null;
         const versions = await client.query(`SELECT package_ref, manifest_json FROM presentation_native_versions WHERE document_id=?`, [id]);
         const objectIds = new Set();

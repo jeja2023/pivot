@@ -21,7 +21,8 @@ test('Agent 控制台提供档案、记忆、经验和技能日常入口，默�
     assert.match(partial, /data-automation-jump="skills" data-automation-return="runs"/);
     assert.match(schedules, /data-automation-jump="skills" data-automation-return="workflows"/);
     assert.doesNotMatch(partial, /data-automation-return="task-editor"/);
-    assert.match(settings, /data-automation-jump="profile"[\s\S]+data-automation-jump="learning"/);
+    assert.match(settings, /data-automation-jump="profile" data-automation-return="memories">个人偏好与记忆<\/button>/);
+    assert.doesNotMatch(settings, /data-automation-jump="(learning|memory)"/);
     assert.match(schedules, /data-automation-jump="goals"[\s\S]+data-automation-jump="channels"/);
     assert.match(partial, /data-agent-harness-nav="profile"[\s\S]*?>个人档案<\/button>/);
     assert.match(partial, /data-agent-harness-nav="memory"[\s\S]*?>记忆与隐私<\/button>/);

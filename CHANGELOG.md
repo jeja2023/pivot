@@ -1,3 +1,35 @@
+## [v0.10.15] - 2026-12-25
+
+### 长期记忆入口精简、PPT 文稿库直删与标签清理及表格列宽优化
+
+#### 设置 → 长期记忆工具栏精简
+
+- **合并三个重复跳转入口并调整开关顺序**（[memories.html](client/chat/partials/settings/memories.html)、[admin-layout.css](client/chat/styles/admin/admin-layout.css)、[chat.workspace.settings.css](client/chat/chat.workspace.settings.css)、[agent-harness-management-contracts.test.js](tests/agent-harness-management-contracts.test.js)）：
+  - 将原先平铺的「个人偏好」「个人经验」「记忆策略与隐私」三个按钮合并为单个 **「个人偏好与记忆」** 按钮（默认落在 `profile` 个人档案页面，保留 `data-automation-jump="profile"` 兼容现有 E2E 选择器）；
+  - 移除原三按钮胶囊组样式 `.memory-toolbar-links`，使单按钮与工具栏其他操作按钮视觉一致；
+  - 将 **「长期记忆」** 开关复选框移至工具栏最左侧，与 **「个人偏好与记忆」** 按钮位置互换。
+
+#### PPT 应用按钮简化、直删支持、标签清理与表格列宽优化
+
+- **「智能制作 PPT」按钮与弹窗标题统一简化为「智能制作」**（[apps.html](client/chat/partials/workspaces/apps.html)、[apps-workbench-presentation-creation.js](client/chat/apps-workbench-presentation-creation.js)），同步更新契约测试与 E2E 选择器（[presentation-workbench-contract.test.js](tests/presentation-workbench-contract.test.js)、[presentation-delivery.spec.js](tests/e2e/presentation-delivery.spec.js)、[presentation-service-fallback.spec.js](tests/e2e/presentation-service-fallback.spec.js)、[presentation-template-catalog.spec.js](tests/e2e/presentation-template-catalog.spec.js)）。
+- **文稿列表支持未归档与已归档文稿一步直接删除**（[apps-workbench-presentations-library.js](client/chat/apps-workbench-presentations-library.js)、[presentations.css](client/chat/styles/workspaces/apps/presentations.css)、[presentation-document-lifecycle.js](server/repositories/presentation-document-lifecycle.js)、[presentation-native.js](server/repositories/presentation-native.js)、[library-documents.js](server/services/presentations/legacy/library-documents.js)、[presentation-master-tasks.js](server/repositories/presentation-master-tasks.js)、[presentations.js](server/routes/apps/presentations.js)）：
+  - 对所有者（`doc.isOwner !== false`）在未归档文稿操作列新增 **「删除」** 按钮，并将已归档文稿的 **「彻底删除」** 按钮统一更名为 **「删除」**；
+  - 普通文稿、原生 PPTX 文稿及历史 Master 文稿的 `DELETE ?permanent=true` 移除必须先归档的前置限制，保留 `tenant_id` 与 `owner_user_id` 隔离校验，点击确认后单次请求直接彻底删除；
+  - 将 `.btn-danger-outline` 纳入 `.presentation-row-actions` 统一尺寸样式。
+- **彻底清理 PPT 文稿库前端「标签」功能**（[apps.html](client/chat/partials/workspaces/apps.html)、[apps-workbench-presentations-library.js](client/chat/apps-workbench-presentations-library.js)、[apps-workbench-presentations.js](client/chat/apps-workbench-presentations.js)、[presentations.css](client/chat/styles/workspaces/apps/presentations.css)、[presentation-editing.css](client/chat/styles/workspaces/apps/presentation-editing.css)）：
+  - 移除顶部 `#presentation-library-tag` 筛选输入框、表头「标签」列（9 列收敛为 8 列）、单元格渲染、操作列「标签」按钮及编辑弹窗逻辑；
+  - 移除 `#presentation-library-tag`、`.presentation-tag-text` 与 `.presentation-empty-dash` 样式，同步修正移动端隐藏列索引（避免误隐藏操作列）；后端数据库 `tags` 字段及接口保持向后兼容。
+- **优化文稿列表表格列宽分配**（[apps.html](client/chat/partials/workspaces/apps.html)、[presentations.css](client/chat/styles/workspaces/apps/presentations.css)、[chat.workspace.apps.css](client/chat/chat.workspace.apps.css)）：
+  - 在 `table-layout: fixed;` 下，将其余 7 列收紧为固定宽度（序号 `56px`、模板主题 `120px`、版本 `96px`、状态 `88px`、归属权限 `108px`、更新时间 `156px`、操作 `240px`），仅 **「演示文稿名称」** 不设固定 `width` 并设为 `min-width: 320px`（表格总 `min-width: 1184px`），解决宽屏下各列虚胖留白及长标题被截断的问题。
+
+#### 验证结果
+
+- `npm run build:chat-css` 与 `node scripts/check_chat_assets.js`：通过（35 个模板片段，99 个样式导入）；
+- `node scripts/check_syntax.js`：3,142 个 JS 文件语法校验通过；
+- `node --test tests/agent-harness-management-contracts.test.js`：**11/11 通过**；
+- `node --test tests/presentation-workbench-contract.test.js`：**5/5 通过**；
+- **未检查范围**：未连接 PostgreSQL 实跑三类文稿的删除集成测试，未在浏览器中启动服务执行 Playwright E2E 及实际视觉截图目检。
+
 ## [v0.10.14] - 2026-12-25
 
 ### PPT 十套模板视觉与命名全面升级、历史主题彻底下线、封面误套用修复与退役迁移告警消除

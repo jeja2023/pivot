@@ -5,7 +5,7 @@
     const DEFAULT_TEMPLATE_ID = 'executive-clean';
     const state = {
         templates: [], documents: [], assets: [], pendingAssetType: '', fontFaceUrls: new Map(), coverUrls: new Map(), imageUrls: new Map(), dataSets: [], versions: [],
-        libraryFilters: { search: '', tag: '', favorite: false, templateId: '', status: '', createdBy: '', updatedFrom: '', updatedTo: '' }, libraryFilterTimer: null,
+        libraryFilters: { search: '', favorite: false, templateId: '', status: '', createdBy: '', updatedFrom: '', updatedTo: '' }, libraryFilterTimer: null,
         libraryPage: 1, libraryLimit: 15,
         active: null, selectedSlideId: '', selectedElementId: '', selectedElementIds: [], elementClipboard: null, panel: 'properties', zoom: 1, zoomMode: 'fit',
         history: [], historyIndex: -1, saveTimer: null, savePromise: null, saving: false, dirty: false, editRevision: 0, syncing: false, remoteVersionAvailable: false, remoteSession: null, drag: null,
@@ -169,7 +169,6 @@
         setStatus('正在加载演示文稿…');
         const params = new URLSearchParams({ page: String(page), limit: String(state.libraryLimit), includeMasterDrafts: 'true' });
         if (state.libraryFilters.search) params.set('search', state.libraryFilters.search);
-        if (state.libraryFilters.tag) params.set('tag', state.libraryFilters.tag);
         if (state.libraryFilters.templateId) params.set('templateId', state.libraryFilters.templateId);
         if (state.libraryFilters.status) params.set('status', state.libraryFilters.status);
         if (state.libraryFilters.createdBy) params.set('createdBy', state.libraryFilters.createdBy);
@@ -185,7 +184,7 @@
         renderLibrary();
     }
     function syncLibraryFilters() {
-        state.libraryFilters = { ...state.libraryFilters, search: byId('presentation-library-search')?.value.trim() || '', tag: byId('presentation-library-tag')?.value.trim() || '', templateId: byId('presentation-library-template')?.value || '', status: byId('presentation-library-status')?.value || '', createdBy: byId('presentation-library-created-by')?.value.trim() || '', updatedFrom: byId('presentation-library-updated-from')?.value || '', updatedTo: byId('presentation-library-updated-to')?.value || '' };
+        state.libraryFilters = { ...state.libraryFilters, search: byId('presentation-library-search')?.value.trim() || '', templateId: byId('presentation-library-template')?.value || '', status: byId('presentation-library-status')?.value || '', createdBy: byId('presentation-library-created-by')?.value.trim() || '', updatedFrom: byId('presentation-library-updated-from')?.value || '', updatedTo: byId('presentation-library-updated-to')?.value || '' };
     }
     function scheduleLibraryFilter() {
         state.libraryLoadSequence = (state.libraryLoadSequence || 0) + 1;
@@ -195,7 +194,7 @@
     }
     function resetLibraryFilters() {
         state.libraryPage = 1;
-        ['presentation-library-search', 'presentation-library-created-by', 'presentation-library-template', 'presentation-library-status', 'presentation-library-updated-from', 'presentation-library-updated-to', 'presentation-library-tag'].forEach(id => setInput(id, ''));
+        ['presentation-library-search', 'presentation-library-created-by', 'presentation-library-template', 'presentation-library-status', 'presentation-library-updated-from', 'presentation-library-updated-to'].forEach(id => setInput(id, ''));
         const fav = byId('presentation-library-favorite-only'); if (fav) fav.checked = false;
         syncLibraryFilters(); state.libraryFilters.favorite = false;
         loadDocuments().catch(error => toast(error.message, 'error'));
@@ -803,7 +802,7 @@
             if (titleHistoryTimer) clearTimeout(titleHistoryTimer);
             titleHistoryTimer = setTimeout(() => { titleHistoryTimer = null; if (state.active?.content && canEditActivePresentation() && !state.versionAction) recordHistory(); }, 400);
         };
-        view.addEventListener('input', event => { if (['presentation-library-search', 'presentation-library-tag', 'presentation-library-created-by'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-title-input' && state.active?.content && canEditActivePresentation() && !state.versionAction) { state.active.content.title = event.target.value.slice(0, 160); state.active.title = state.active.content.title; scheduleSave(); scheduleTitleHistory(); } if (event.target?.id === 'presentation-speaker-notes') { const slide = activeSlide(); if (slide && canMutateSlide()) { slide.speakerNotes = event.target.value.slice(0, 8000); scheduleSave(); } } if (event.target?.closest('#presentation-properties-form') && canMutateSlide()) updateElementFromForm(); });
+        view.addEventListener('input', event => { if (['presentation-library-search', 'presentation-library-created-by'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-title-input' && state.active?.content && canEditActivePresentation() && !state.versionAction) { state.active.content.title = event.target.value.slice(0, 160); state.active.title = state.active.content.title; scheduleSave(); scheduleTitleHistory(); } if (event.target?.id === 'presentation-speaker-notes') { const slide = activeSlide(); if (slide && canMutateSlide()) { slide.speakerNotes = event.target.value.slice(0, 8000); scheduleSave(); } } if (event.target?.closest('#presentation-properties-form') && canMutateSlide()) updateElementFromForm(); });
         view.addEventListener('change', event => { if (event.target?.id === 'presentation-title-input' && state.active?.content && canEditActivePresentation() && !state.versionAction) { if (titleHistoryTimer) { clearTimeout(titleHistoryTimer); titleHistoryTimer = null; } recordHistory(); return; } if (['presentation-library-template', 'presentation-library-status', 'presentation-library-updated-from', 'presentation-library-updated-to'].includes(event.target?.id)) { scheduleLibraryFilter(); return; } if (event.target?.id === 'presentation-blank-create-template') { updateBlankCreateNote(); return; } if (event.target?.id === 'presentation-library-favorite-only') { state.libraryPage = 1; state.libraryFilters.favorite = Boolean(event.target.checked); loadDocuments().catch(error => toast(error.message, 'error')); return; } if (event.target?.id === 'presentation-speaker-notes') { recordHistory(); return; } if (['presentation-image-input', 'presentation-replace-image-input'].includes(event.target?.id)) {
                 const upload = event.target.id === 'presentation-image-input' ? uploadImage : replaceSelectedImage;
                 upload(event.target.files?.[0]).catch(error => toast(error.message, 'error'));

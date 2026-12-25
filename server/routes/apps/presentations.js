@@ -703,7 +703,7 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         const deleted = permanent
             ? await purgePresentation(req.user, req.params.id)
             : await deletePresentation(req.user, req.params.id);
-        if (!deleted) return res.status(404).json({ error: permanent ? '未找到可彻底删除的归档文稿。' : '演示文稿不存在或无权访问。' });
+        if (!deleted) return res.status(404).json({ error: permanent ? '未找到可删除的演示文稿或无权访问。' : '演示文稿不存在或无权访问。' });
         writeLog(req, permanent ? '彻底删除PPT演示文稿' : '归档PPT演示文稿', `文稿: ${req.params.id}`);
         return res.json({ success: true, permanent });
     }));

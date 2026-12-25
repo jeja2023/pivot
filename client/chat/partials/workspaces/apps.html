@@ -527,7 +527,7 @@
                         <div id="presentation-library" class="presentation-library">
                             <div class="presentation-library-filters">
                                 <div class="presentation-library-actions">
-                                    <button id="presentation-create-ai-btn" class="btn-primary" type="button">智能制作 PPT</button>
+                                    <button id="presentation-create-ai-btn" class="btn-primary" type="button">智能制作</button>
                                     <button id="presentation-catalog-btn" class="btn-secondary" type="button" data-presentation-catalog-open="all" title="查看内置标准模板与单位规范">模板库</button>
                                     <details class="presentation-dropdown" id="presentation-more-create-dropdown">
                                         <summary class="btn-secondary presentation-dropdown-summary" title="更多创建与导入方式">
@@ -567,7 +567,6 @@
                                     <select id="presentation-library-status" class="form-input" aria-label="筛选状态" title="筛选状态"><option value="">全部状态</option></select>
                                     <input id="presentation-library-updated-from" class="form-input" type="date" aria-label="更新时间起始" title="更新时间起始">
                                     <input id="presentation-library-updated-to" class="form-input" type="date" aria-label="更新时间截止" title="更新时间截止">
-                                    <input id="presentation-library-tag" class="form-input" maxlength="32" placeholder="标签" title="筛选标签">
                                     <label class="presentation-library-favorite-filter"><input id="presentation-library-favorite-only" type="checkbox"> 仅收藏</label>
                                     <button id="presentation-library-reset-btn" class="btn-secondary presentation-library-reset-btn" type="button" title="重置全部筛选">重置</button>
                                     <button id="presentation-refresh-btn" class="btn-secondary presentation-library-reset-btn" type="button" title="刷新文稿列表">刷新</button>
@@ -578,15 +577,14 @@
                                 <table class="data-table compact-table presentation-doc-table">
                                     <thead>
                                         <tr>
-                                            <th style="width: 58px;" class="text-center">序号</th>
-                                            <th style="min-width: 260px;">演示文稿名称</th>
-                                            <th style="width: 140px;">模板主题</th>
-                                            <th style="width: 76px;" class="text-center">版本</th>
-                                            <th style="width: 86px;" class="text-center">状态</th>
-                                            <th style="width: 110px;" class="text-center">归属权限</th>
-                                            <th style="width: 130px;">标签</th>
-                                            <th style="width: 160px;">更新时间</th>
-                                            <th style="width: 240px;" class="text-center">操作</th>
+                                            <th class="presentation-col-index text-center">序号</th>
+                                            <th class="presentation-col-title">演示文稿名称</th>
+                                            <th class="presentation-col-template">模板主题</th>
+                                            <th class="presentation-col-version text-center">版本</th>
+                                            <th class="presentation-col-status text-center">状态</th>
+                                            <th class="presentation-col-role text-center">归属权限</th>
+                                            <th class="presentation-col-updated">更新时间</th>
+                                            <th class="presentation-col-actions text-center">操作</th>
                                         </tr>
                                     </thead>
                                     <tbody id="presentation-library-table-body" aria-label="演示文稿列表"></tbody>

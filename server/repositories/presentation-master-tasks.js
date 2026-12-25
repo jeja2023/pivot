@@ -84,7 +84,6 @@ async function purgeDraftLibrary(user, tenantId, id) {
         const locked = await client.queryOne(`SELECT id, result_json FROM tool_tasks
             WHERE id=? AND user_id=? AND (tenant_id IS NULL OR tenant_id=?) AND tool_name=?
                 AND (status='completed' OR result_json->>'publishedRevision' IS NOT NULL)
-                AND COALESCE(result_json->'library'->>'archived','false')='true'
                 AND COALESCE(result_json->'library'->>'deleted','false')<>'true'
             FOR UPDATE`,
         [id, user.id, tenantId, TOOL]);

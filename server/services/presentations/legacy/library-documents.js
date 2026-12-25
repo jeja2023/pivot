@@ -59,7 +59,7 @@ function createLegacyLibraryDocuments(lookup) {
         const result = await lookup(user, id);
         const data = result?.row?.result_json;
         const request = data?.state?.request;
-        if (!request || Boolean(data.library?.archived) !== restoring || (!request.draftFirst && !request.outlinePlan)) {
+        if (!request || (restoring !== null && Boolean(data.library?.archived) !== restoring) || (!request.draftFirst && !request.outlinePlan)) {
             throw pptError('文稿不存在或无权管理。', 'PPT_MASTER_LIBRARY_NOT_FOUND', 404);
         }
         return { ...await completedSource(user, id, result), data, request };
@@ -126,9 +126,9 @@ function createLegacyLibraryDocuments(lookup) {
     }
 
     async function purgeLibraryDocument(user, id) {
-        const { rendition } = await librarySource(user, id, true);
+        const { rendition } = await librarySource(user, id, null);
         if (!await repository.purgeDraftLibrary(user, rendition.tenant_id, id)) {
-            throw pptError('未找到可彻底删除的归档文稿，请先归档后再操作。', 'PPT_MASTER_LIBRARY_NOT_FOUND', 404);
+            throw pptError('未找到可删除的演示文稿或无权访问。', 'PPT_MASTER_LIBRARY_NOT_FOUND', 404);
         }
         return true;
     }

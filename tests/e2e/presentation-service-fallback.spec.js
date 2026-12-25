@@ -15,7 +15,7 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     await page.goto('/chat', { waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
     const info = await (await page.request.get('/api/apps/presentations/master/info')).json(); expect(info.engine.enabled).toBe(false); expect(info.engine.mode).toBe('pure_node');
-    await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
+    await page.getByRole('button', { name: '智能制作', exact: true }).click();
     await expect(page.locator('#presentation-create-modal')).toBeVisible();
     await page.locator('#presentation-create-topic').fill('无独立引擎时继续制作'); await page.locator('#presentation-create-pages').fill('3');
     await page.locator('#presentation-create-model').selectOption(String(model.id));
@@ -27,7 +27,7 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     await page.reload({ waitUntil: 'domcontentloaded' });
     await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(() => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations' }));
-    await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
+    await page.getByRole('button', { name: '智能制作', exact: true }).click();
     await page.getByRole('button', { name: /查看最近.*大纲/ }).click();
     await expect(page.locator('#presentation-outline-evidence')).toBeVisible();
     const chartSources = page.locator('[data-outline-chart="sourceId"]');
@@ -101,7 +101,7 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     if (await page.locator('#presentation-create-modal').isVisible().catch(() => false)) {
         await page.locator('#presentation-create-modal').getByRole('button', { name: '取消', exact: true }).click();
     }
-    await page.getByRole('button', { name: '智能制作 PPT', exact: true }).click();
+    await page.getByRole('button', { name: '智能制作', exact: true }).click();
     await page.locator('#presentation-create-recent-plan').selectOption(plan.id);
     await expect(page.locator('#presentation-outline-review')).toBeVisible();
     await page.locator('#presentation-create-modal').getByRole('button', { name: '取消', exact: true }).click();

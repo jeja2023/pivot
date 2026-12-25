@@ -207,7 +207,7 @@ dialog.presentation-data-editor[open] {
         width: auto;
         max-width: none;
     }
-    #presentation-library-table-body td:is(:first-child, :nth-child(3), :nth-child(7), :nth-child(8)):not([colspan]) { display: none; }
+    #presentation-library-table-body td:is(:first-child, :nth-child(3), :nth-child(7)):not([colspan]) { display: none; }
     #presentation-library-table-body td:is(:nth-child(2), :last-child) { grid-column: 1 / -1; }
     #presentation-library-table-body .presentation-table-title-btn {
         font-size: 15px;

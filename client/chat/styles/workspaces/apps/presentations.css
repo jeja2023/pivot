@@ -8,7 +8,6 @@
 #presentation-library-template{flex:0 1 106px;width:106px;min-width:90px}
 #presentation-library-status{flex:0 1 96px;width:96px;min-width:85px}
 #presentation-library-updated-from,#presentation-library-updated-to{flex:0 1 122px;width:122px;min-width:110px}
-#presentation-library-tag{flex:0 1 86px;width:86px;min-width:75px}
 .presentation-library-filters .presentation-library-favorite-filter{flex:0 0 auto;display:flex;align-items:center;gap:4px;min-height:32px;padding:0 4px;white-space:nowrap;color:var(--text-muted);font-size:.72rem;font-weight:750;cursor:pointer}
 .presentation-library-filters .presentation-library-actions{margin-left:0;flex:0 0 auto;display:flex;align-items:center;gap:6px;flex-wrap:wrap}
 .presentation-library-filters .presentation-library-filter-group{margin-left:auto;flex:1 1 auto;display:flex;align-items:center;justify-content:flex-end;gap:6px;flex-wrap:wrap}
@@ -476,11 +475,20 @@
 
 .presentation-doc-table {
     width: 100%;
-    min-width: 1060px;
+    min-width: 1184px;
     border-collapse: collapse;
     table-layout: fixed;
     font-size: 0.78rem;
 }
+
+.presentation-doc-table .presentation-col-index { width: 56px; }
+.presentation-doc-table .presentation-col-title { min-width: 320px; }
+.presentation-doc-table .presentation-col-template { width: 120px; }
+.presentation-doc-table .presentation-col-version { width: 96px; }
+.presentation-doc-table .presentation-col-status { width: 88px; }
+.presentation-doc-table .presentation-col-role { width: 108px; }
+.presentation-doc-table .presentation-col-updated { width: 156px; }
+.presentation-doc-table .presentation-col-actions { width: 240px; }
 
 .presentation-doc-table th,
 .presentation-doc-table td {
@@ -650,18 +658,6 @@
     color: #1d4ed8;
 }
 
-.presentation-tag-text {
-    color: var(--primary, #10a37f);
-    font-size: 0.72rem;
-    font-weight: 600;
-    white-space: nowrap !important;
-}
-
-.presentation-empty-dash {
-    color: #cbd5e1;
-    font-weight: 600;
-}
-
 .presentation-row-actions {
     display: inline-flex;
     align-items: center;
@@ -673,7 +669,8 @@
 
 .presentation-row-actions .btn-primary,
 .presentation-row-actions .btn-secondary,
-.presentation-row-actions .btn-danger {
+.presentation-row-actions .btn-danger,
+.presentation-row-actions .btn-danger-outline {
     display: inline-flex;
     min-width: 0;
     height: 22px;

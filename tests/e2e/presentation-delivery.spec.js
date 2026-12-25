@@ -44,7 +44,7 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
         if (/\/master\/outlines\/(?:templates|[^/]+\/produce)$|\/delivery\/jobs\/latest$/u.test(request.url())) requests.push(request.url());
         if (/\/api\/apps\/presentations\/pptgen_[a-f0-9]+(?:[/?]|$)/u.test(request.url())) opened.push(request.url());
     });
-    await button('智能制作 PPT').click();
+    await button('智能制作').click();
     await page.locator('#presentation-create-topic').fill('离线经营汇报');
     await page.locator('#presentation-create-pages').fill('3');
     await page.locator('#presentation-create-material').fill('春季净利润-25万元。\n夏季净利润80万元。');
@@ -200,7 +200,7 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
     await button('撤销本页换版').click();
     await expect(button('撤销本页换版')).toBeHidden();
     await page.locator('#presentation-back-to-library-btn').click();
-    await button('智能制作 PPT').click();
+    await button('智能制作').click();
     const recent = page.locator('#presentation-create-recent-plan');
     await expect(recent).toBeVisible();
     await recent.selectOption({ index: 1 });
@@ -209,14 +209,14 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
     await expect(page.locator('#presentation-outline-fallback-btn')).toBeHidden();
     await expect(page.locator('#presentation-delivery-formats')).toBeVisible();
     await page.locator('#presentation-create-cancel-btn').click();
-    await button('智能制作 PPT').click();
+    await button('智能制作').click();
     await page.locator('#presentation-create-recover-outline-btn').click();
     await expect(mode).toBeVisible();
     await expect(mode).toHaveValue('native');
     await expect(page.locator('#presentation-delivery-formats input[value=pptx]')).toBeChecked();
     await expect(page.locator('#presentation-delivery-formats input[value=html]')).not.toBeChecked();
     await page.locator('#presentation-create-cancel-btn').click();
-    await button('智能制作 PPT').click();
+    await button('智能制作').click();
     const topic = page.locator('#presentation-create-topic');
     const material = page.locator('#presentation-create-material');
     const attachment = page.locator('#presentation-create-material-file');
@@ -264,7 +264,7 @@ test('智能制作原生交付、离线交互与单页换版', async ({ page, br
     await expect(page.locator('#presentation-editor')).toBeHidden();
     expect(opened).toEqual([]);
     await page.locator('#presentation-create-cancel-btn').click();
-    await button('智能制作 PPT').click();
+    await button('智能制作').click();
     await button('查看最近交付').click();
     await records.getByRole('button', { name: '打开文稿' }).click();
     await expect(page.locator('#presentation-editor')).toBeVisible();

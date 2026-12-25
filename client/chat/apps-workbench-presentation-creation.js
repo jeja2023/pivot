@@ -81,7 +81,7 @@
                 const recentSelect = byId('presentation-create-recent-plan');
                 if (recentSelect) recentSelect.value = '';
             }
-            text('presentation-create-title', reviewing ? '确认演示大纲' : guided ? '智能制作 PPT' : 'AI 创建演示文稿');
+            text('presentation-create-title', reviewing ? '确认演示大纲' : guided ? '智能制作' : 'AI 创建演示文稿');
             text('presentation-create-subtitle', reviewing ? '核对页序、标题、要点和材料依据。' : '提供需求与材料，先生成可编辑大纲。');
             text('presentation-create-actions-tip-text', guided ? '按确认的大纲与模板制作演示文稿。' : '先确认大纲，再生成可逐页查看、修改并下载的初稿。');
             text('presentation-outline-confirm-btn', guided ? '确认大纲并开始制作' : '确认大纲并生成页面');
