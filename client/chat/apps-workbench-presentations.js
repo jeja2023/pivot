@@ -459,56 +459,31 @@
         content.metadata = { ...(content.metadata || {}), coverAssetRef: element.assetRef }; recordHistory(); renderEditor(); toast('已将所选图片设为文稿封面。');
     }
     function updateElementFromForm() { return elementOpsApi()?.updateElementFromForm?.(byId); }
-    function addText() {
-        const slide = activeSlide(); if (!slide) return;
+    function toolbarCtx(s) {
         const cw = Number(state.active?.content?.width || 1280);
-        const surface = templatePresenter()?.resolveSlideThemeSurface?.(state, slide);
+        const sf = templatePresenter()?.resolveSlideThemeSurface?.(state, s) || {};
         const fb = window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
-        const id = `text_${Date.now()}`;
-        slide.elements.push(textElement(id, 120, 260, Math.min(600, cw - 200), 80, '双击或在右侧编辑文字', {
-            fontFamily: surface?.bodyFont || 'Microsoft YaHei',
-            color: surface?.textColor || fb.darkText
-        }));
-        state.selectedElementId = id; recordHistory(); renderEditor();
+        return { cw, sf, fb, push: (el) => { s.elements.push(el); state.selectedElementId = el.id; recordHistory(); renderEditor(); } };
+    }
+    function addText() {
+        const s = activeSlide(); if (!s) return; const { cw, sf, fb, push } = toolbarCtx(s);
+        push(textElement(`text_${Date.now()}`, 120, 260, Math.min(600, cw - 200), 80, '双击或在右侧编辑文字', { fontFamily: sf.bodyFont || 'Microsoft YaHei', color: sf.textColor || fb.darkText }));
     }
     function addShape() {
-        const s = activeSlide(); if (!s) return;
-        const cw = Number(state.active?.content?.width || 1280);
-        const surface = templatePresenter()?.resolveSlideThemeSurface?.(state, s);
-        const fb = window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
-        const id = `shape_${Date.now()}`;
-        s.elements.push({ id, type: 'shape', x: Math.min(180, cw - 320), y: 260, width: Math.min(300, cw - 200), height: 150, rotation: 0, zIndex: 5, locked: false, visible: true, sourceRefs: [], shapeType: 'roundRect', style: { fill: surface?.cardSurface || fb.secondaryLight, stroke: surface?.primary || fb.primaryLight, strokeWidth: 1.5, opacity: 1, radius: 12 } });
-        state.selectedElementId = id; recordHistory(); renderEditor();
+        const s = activeSlide(); if (!s) return; const { cw, sf, fb, push } = toolbarCtx(s);
+        push({ id: `shape_${Date.now()}`, type: 'shape', x: Math.min(180, cw - 320), y: 260, width: Math.min(300, cw - 200), height: 150, rotation: 0, zIndex: 5, locked: false, visible: true, sourceRefs: [], shapeType: 'roundRect', style: { fill: sf.cardSurface || fb.secondaryLight, stroke: sf.primary || fb.primaryLight, strokeWidth: 1.5, opacity: 1, radius: 12 } });
     }
     function addTable() {
-        const s = activeSlide(); if (!s) return;
-        const cw = Number(state.active?.content?.width || 1280);
-        const surface = templatePresenter()?.resolveSlideThemeSurface?.(state, s);
-        const fb = window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
-        const w = Math.min(760, cw - 160);
-        const id = `table_${Date.now()}`;
-        s.elements.push({ id, type: 'table', x: Math.round((cw - w) / 2), y: 240, width: w, height: 260, rotation: 0, zIndex: 7, locked: false, visible: true, sourceRefs: [], columns: ['指标', '当前值', '说明'], rows: [['目标', '请填写', '待补充'], ['进度', '请填写', '待补充']], style: { headerFill: surface?.primary || fb.primaryLight, headerColor: surface?.headerColor || fb.white, cellFill: surface?.cardSurface || fb.white, cellColor: surface?.cardTextColor || fb.darkText, borderColor: surface?.cardBorder || fb.lightMuted, fontSize: 16 } });
-        state.selectedElementId = id; recordHistory(); renderEditor();
+        const s = activeSlide(); if (!s) return; const { cw, sf, fb, push } = toolbarCtx(s); const w = Math.min(760, cw - 160);
+        push({ id: `table_${Date.now()}`, type: 'table', x: Math.round((cw - w) / 2), y: 240, width: w, height: 260, rotation: 0, zIndex: 7, locked: false, visible: true, sourceRefs: [], columns: ['指标', '当前值', '说明'], rows: [['目标', '请填写', '待补充'], ['进度', '请填写', '待补充']], style: { headerFill: sf.primary || fb.primaryLight, headerColor: sf.headerColor || fb.white, cellFill: sf.cardSurface || fb.white, cellColor: sf.cardTextColor || fb.darkText, borderColor: sf.cardBorder || fb.lightMuted, fontSize: 16 } });
     }
     function addChart() {
-        const s = activeSlide(); if (!s) return;
-        const cw = Number(state.active?.content?.width || 1280);
-        const surface = templatePresenter()?.resolveSlideThemeSurface?.(state, s);
-        const fb = window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
-        const w = Math.min(720, cw - 160);
-        const id = `chart_${Date.now()}`;
-        s.elements.push({ id, type: 'chart', x: Math.round((cw - w) / 2), y: 210, width: w, height: 360, rotation: 0, zIndex: 7, locked: false, visible: true, sourceRefs: [], chartType: 'bar', title: '示例趋势', data: { columns: ['阶段', '数值'], rows: [['第一阶段', 35], ['第二阶段', 62], ['第三阶段', 85]] }, options: { showLegend: false, showLabels: true, colors: surface?.chartPalette || [fb.primaryLight, fb.secondaryLight, fb.teal], background: surface?.cardSurface || fb.white, textColor: surface?.cardTextColor || fb.darkText, gridColor: surface?.cardBorder || fb.lightMuted } });
-        state.selectedElementId = id; recordHistory(); renderEditor();
+        const s = activeSlide(); if (!s) return; const { cw, sf, fb, push } = toolbarCtx(s); const w = Math.min(720, cw - 160);
+        push({ id: `chart_${Date.now()}`, type: 'chart', x: Math.round((cw - w) / 2), y: 210, width: w, height: 360, rotation: 0, zIndex: 7, locked: false, visible: true, sourceRefs: [], chartType: 'bar', title: '示例趋势', data: { columns: ['阶段', '数值'], rows: [['第一阶段', 35], ['第二阶段', 62], ['第三阶段', 85]] }, options: { showLegend: false, showLabels: true, colors: sf.chartPalette || [fb.primaryLight, fb.secondaryLight, fb.teal], background: sf.cardSurface || fb.white, textColor: sf.cardTextColor || fb.darkText, gridColor: sf.cardBorder || fb.lightMuted } });
     }
     function addDiagram() {
-        const s = activeSlide(); if (!s) return;
-        const cw = Number(state.active?.content?.width || 1280);
-        const surface = templatePresenter()?.resolveSlideThemeSurface?.(state, s);
-        const fb = window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
-        const w = Math.min(820, cw - 140);
-        const id = 'diagram_' + Date.now();
-        s.elements.push({ id, type: 'diagram', x: Math.round((cw - w) / 2), y: 240, width: w, height: 180, rotation: 0, zIndex: 9, locked: false, visible: true, sourceRefs: [], diagramType: 'process', items: ['规划', '执行', '复盘'], style: { fill: surface?.slideBg || fb.diagramFill, stroke: surface?.primary || fb.diagramStroke, textColor: surface?.textColor || fb.diagramText, fontSize: 18 } });
-        state.selectedElementId = id; recordHistory(); renderEditor();
+        const s = activeSlide(); if (!s) return; const { cw, sf, fb, push } = toolbarCtx(s); const w = Math.min(820, cw - 140);
+        push({ id: `diagram_${Date.now()}`, type: 'diagram', x: Math.round((cw - w) / 2), y: 240, width: w, height: 180, rotation: 0, zIndex: 9, locked: false, visible: true, sourceRefs: [], diagramType: 'process', items: ['规划', '执行', '复盘'], style: { fill: sf.slideBg || fb.diagramFill, stroke: sf.primary || fb.diagramStroke, textColor: sf.textColor || fb.diagramText, fontSize: 18 } });
     }
     async function uploadImage(file) { return editing.uploadImage(file); }
     async function loadChartDatasetFields() { return presenter()?.loadChartDatasetFields?.(); }
@@ -550,44 +525,36 @@
         return modelId;
     }
     async function refreshPresentationAiModelSelectors() {
-        const appModels = window.Pivot?.legacy?.PivotAppModels;
-        await Promise.all([appModels?.refresh?.('presentations', 'presentation-create-model'), appModels?.refresh?.('presentations', 'presentation-ai-model')]);
+        const m = window.Pivot?.legacy?.PivotAppModels;
+        await Promise.all([m?.refresh?.('presentations', 'presentation-create-model'), m?.refresh?.('presentations', 'presentation-ai-model')]);
     }
     function openCreateModal(templateId = DEFAULT_TEMPLATE_ID, note = '') { creation?.open({ templateId, note, guided: true }); }
     function openCreationMode() { creation?.open({ guided: true }); }
-    function populateTemplateSelect(select, selected = '') {
-        if (!select) return; window.Pivot.moduleApi('apps.presentations.catalog').populate(select, selected);
-    }
+    function populateTemplateSelect(select, selected = '') { if (select) window.Pivot.moduleApi('apps.presentations.catalog').populate(select, selected); }
     async function generateDraft(request, button = byId('presentation-create-submit-btn'), source = null) { return creation?.requestOutline(request, button, source); }
     async function reviseDraft(button) {
-        const id = state.active?.id;
-        const model = requirePresentationAiModel(), instruction = byId('presentation-ai-instruction')?.value.trim();
+        const id = state.active?.id, model = requirePresentationAiModel(), instruction = byId('presentation-ai-instruction')?.value.trim();
         if (!id || !model) return;
         if (!instruction) { toast('请先填写整份修改要求。', 'warning'); return; }
         if (!await persistence.flush() || state.active?.id !== id) return;
-        const source = state.active, { content, template } = source;
-        const topic = content.title.replace(/-初稿$/, '');
-        const materials = content.sources.filter(item => item.excerpt && !item.analysisBinding).slice(0, 20).map(item => ({
-            id: item.id, title: item.title, type: item.type, locator: item.locator, text: item.excerpt
-        }));
-        await generateDraft({ topic, title: topic, model, instruction, templateId: template.id, templateVersion: template.version, aspectRatio: content.aspectRatio,
-            productionProfile: content.metadata?.productionProfile, pageCount: content.slides.length, materials }, button, source);
+        const source = state.active, { content, template } = source, topic = content.title.replace(/-初稿$/, '');
+        const materials = content.sources.filter(i => i.excerpt && !i.analysisBinding).slice(0, 20).map(i => ({ id: i.id, title: i.title, type: i.type, locator: i.locator, text: i.excerpt }));
+        await generateDraft({ topic, title: topic, model, instruction, templateId: template.id, templateVersion: template.version, aspectRatio: content.aspectRatio, productionProfile: content.metadata?.productionProfile, pageCount: content.slides.length, materials }, button, source);
     }
     async function runCheck() {
         if (!state.active?.id) return; setSaveState('正在检查…', 'saving');
-        const checkIssuesBtn = byId('presentation-check-issues-btn'); const checkBtn = byId('presentation-check-btn');
-        if (checkIssuesBtn) { checkIssuesBtn.disabled = true; checkIssuesBtn.textContent = '体检中…'; }
-        if (checkBtn) checkBtn.disabled = true;
+        const ib = byId('presentation-check-issues-btn'), cb = byId('presentation-check-btn');
+        if (ib) { ib.disabled = true; ib.textContent = '体检中…'; }
+        if (cb) cb.disabled = true;
         try {
             const current = editorTarget(false);
             if (!await persistence.flush() || !current()) return;
-            const unchanged = editorTarget();
-            const data = await requestJson(`${API}/${encodeURIComponent(state.active.id)}/render-quality`);
+            const unchanged = editorTarget(), data = await requestJson(`${API}/${encodeURIComponent(state.active.id)}/render-quality`);
             if (!unchanged()) return;
             state.active.validation = data.validation; switchPanel('issues'); renderIssues();
-            const label = data.validation.status === 'passed' ? `已完成 ${data.validation.summary?.renderedSlides || 0} 页渲染检查` : `发现 ${data.validation.issues?.length || 0} 项检查结果`;
-            toast(label, Number(data.validation.summary?.blocking || 0) > 0 ? 'warning' : 'success');
-        } finally { setSaveState(state.dirty ? '待保存' : '已保存', state.dirty ? 'dirty' : 'saved'); if (checkIssuesBtn) { checkIssuesBtn.disabled = false; checkIssuesBtn.textContent = '立即体检'; } if (checkBtn) checkBtn.disabled = false; }
+            const msg = data.validation.status === 'passed' ? `已完成 ${data.validation.summary?.renderedSlides || 0} 页渲染检查` : `发现 ${data.validation.issues?.length || 0} 项检查结果`;
+            toast(msg, Number(data.validation.summary?.blocking || 0) > 0 ? 'warning' : 'success');
+        } finally { setSaveState(state.dirty ? '待保存' : '已保存', state.dirty ? 'dirty' : 'saved'); if (ib) { ib.disabled = false; ib.textContent = '立即体检'; } if (cb) cb.disabled = false; }
     }
     async function runVisualReview() { return designMod()?.runVisualReview(state, { ...deckHelpers(), beginAiRequest, endAiRequest, aiJsonOptions, isAiAbort }); }
     async function applyTemplate(templateId) {
@@ -611,18 +578,14 @@
             toast('文稿包含已批准的页面，请先解除批准后再更换主题或重新排版。', 'warning');
             return;
         }
-        const prevTemplate = deepClone(state.active.content.template);
-        const prevApplyMode = state.pendingTemplateApplyMode;
+        const prevTemplate = deepClone(state.active.content.template), prevApplyMode = state.pendingTemplateApplyMode;
         state.active.content.template = { id: template.id, version: template.version, snapshotDigest: template.snapshotDigest };
-        // 主题背景和文字配色由服务端使用同一模板快照处理，避免保存前先把白字写到浅色背景上。
         state.pendingTemplateApplyMode = reflow ? 'reflow' : 'theme'; recordHistory();
         try {
             await saveActive({ force: true, templateApplyMode: state.pendingTemplateApplyMode });
-            renderEditor();
-            toast(reflow ? '模板已重新套版。' : '主题模板已应用。');
+            renderEditor(); toast(reflow ? '模板已重新套版。' : '主题模板已应用。');
         } catch (error) {
-            state.active.content.template = prevTemplate;
-            state.pendingTemplateApplyMode = prevApplyMode || '';
+            state.active.content.template = prevTemplate; state.pendingTemplateApplyMode = prevApplyMode || '';
             renderEditor();
             throw error;
         }
@@ -660,33 +623,26 @@
     async function replaceSelectedImage(file) { return editing.uploadImage(file, true); }
     function changeLayer(delta) { return elementOpsApi()?.changeLayer(delta); }
     function moveDrag(event) {
-        const drag = state.drag;
-        if (!drag || drag.pointerId !== event.pointerId || !drag.current() || drag.slide !== activeSlide() || !canMutateSlide()) return;
-        const { element, node } = drag, { width, height } = state.active.content;
-        element.x = Math.max(0, Math.min(width - element.width, Math.round(drag.originX + (event.clientX - drag.startX) / state.zoom)));
-        element.y = Math.max(0, Math.min(height - element.height, Math.round(drag.originY + (event.clientY - drag.startY) / state.zoom)));
-        if (node?.isConnected) { node.style.left = element.x * state.zoom + 'px'; node.style.top = element.y * state.zoom + 'px'; }
+        const d = state.drag;
+        if (!d || d.pointerId !== event.pointerId || !d.current() || d.slide !== activeSlide() || !canMutateSlide()) return;
+        const { element: el, node } = d, { width, height } = state.active.content;
+        el.x = Math.max(0, Math.min(width - el.width, Math.round(d.originX + (event.clientX - d.startX) / state.zoom)));
+        el.y = Math.max(0, Math.min(height - el.height, Math.round(d.originY + (event.clientY - d.startY) / state.zoom)));
+        if (node?.isConnected) { node.style.left = el.x * state.zoom + 'px'; node.style.top = el.y * state.zoom + 'px'; }
     }
     function endDrag(event) {
-        const drag = state.drag;
-        if (!drag || event?.pointerId !== undefined && event.pointerId !== drag.pointerId) return;
+        const d = state.drag;
+        if (!d || event?.pointerId !== undefined && event.pointerId !== d.pointerId) return;
         state.drag = null;
-        if (!drag.current() || drag.element.x === drag.originX && drag.element.y === drag.originY) return;
-        recordHistory();
-        renderStage();
-        renderProperties();
+        if (!d.current() || d.element.x === d.originX && d.element.y === d.originY) return;
+        recordHistory(); renderStage(); renderProperties();
     }
     function editorTarget(checkRevision = true) {
         const { active, activeEpoch, editRevision } = state;
-        return () => Boolean(state.active && state.active.id === active?.id && state.activeEpoch === activeEpoch
-            && (!checkRevision || state.editRevision === editRevision));
+        return () => Boolean(state.active?.id === active?.id && state.activeEpoch === activeEpoch && (!checkRevision || state.editRevision === editRevision));
     }
     function suspendStandard() {
-        closeInline();
-        delivery?.leave();
-        presenter()?.closeDataChartModal?.();
-        endDrag(); stopCollaboration();
-        closePresenterMode();
+        closeInline(); delivery?.leave(); presenter()?.closeDataChartModal?.(); endDrag(); stopCollaboration(); closePresenterMode();
         if (state.dirty) void persistence.flush().catch(() => {});
     }
     function suspend() {

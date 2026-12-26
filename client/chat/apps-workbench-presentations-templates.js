@@ -7,12 +7,7 @@
     async function requestJson(url, options = {}) {
         const res = await apiFetch(url, options);
         const data = await res.clone().json().catch(() => ({}));
-        if (!res.ok) {
-            const error = new Error(data?.error?.message || data?.error || data?.message || `请求失败（${res.status}）`);
-            error.status = res.status;
-            error.code = data?.code || data?.error?.code || '';
-            throw error;
-        }
+        if (!res.ok) throw Object.assign(new Error(data?.error?.message || data?.error || data?.message || `请求失败（${res.status}）`), { status: res.status, code: data?.code || data?.error?.code || '' });
         return data;
     }
 
@@ -68,29 +63,22 @@
     async function saveAsTemplate(scope = 'organization', state, { templateById, renderTemplatePanel, renderLibrary, selectedElement, toast } = {}) {
         if (!state.active?.content) return;
         const scopeLabel = scope === 'department' ? '部门' : '组织';
-        const name = await window.Pivot.legacy.showInputPrompt?.({ title: '保存为' + scopeLabel + '模板', message: '模板名称', value: state.active.content.title + ' 模板', required: true, width: 480 });
+        const name = await window.Pivot.legacy.showInputPrompt?.({ title: `保存为${scopeLabel}模板`, message: '模板名称', value: `${state.active.content.title} 模板`, required: true, width: 480 });
         if (!name) return;
-        let departmentName = '';
-        if (scope === 'department') {
-            departmentName = await window.Pivot.legacy.showInputPrompt?.({ title: '部门模板范围', message: '部门名称', value: '', required: true, width: 480 });
-            if (!departmentName) return;
-        }
-        const currentTemplate = templateById?.(state.active.template?.id);
-        const useBrandControls = await window.Pivot.legacy.showConfirm?.('品牌控制', '是否将当前选中的图片作为锁定 Logo，并为模板设置锁定页脚、页码和字体？') === true;
-        let brandControls = currentTemplate?.definition?.brandControls || {};
-        if (useBrandControls) {
+        const departmentName = scope === 'department' ? await window.Pivot.legacy.showInputPrompt?.({ title: '部门模板范围', message: '部门名称', value: '', required: true, width: 480 }) : '';
+        if (scope === 'department' && !departmentName) return;
+        const cur = templateById?.(state.active.template?.id);
+        let brandControls = cur?.definition?.brandControls || {};
+        if (await window.Pivot.legacy.showConfirm?.('品牌控制', '是否将当前选中的图片作为锁定 Logo，并为模板设置锁定页脚、页码和字体？') === true) {
             const footerText = await window.Pivot.legacy.showInputPrompt?.({ title: '品牌页脚', message: '页脚文字（可留空）', value: brandControls.footerText || '', width: 520 }) || '';
-            const element = selectedElement?.();
-            const selectedLogo = element?.type === 'image' ? element.assetRef : '';
-            if (selectedLogo) await requestJson(API + '/assets/publish', jsonOptions({ ref: selectedLogo, scope, departmentName }));
+            const el = selectedElement?.(), selectedLogo = el?.type === 'image' ? el.assetRef : '';
+            if (selectedLogo) await requestJson(`${API}/assets/publish`, jsonOptions({ ref: selectedLogo, scope, departmentName }));
             brandControls = { footerText, logoAssetRef: selectedLogo || brandControls.logoAssetRef || '', lockBrandElements: true, lockFonts: true, showPageNumber: true };
         }
-        const definition = { ...(currentTemplate?.definition || {}), theme: state.active.content.theme, layouts: currentTemplate?.definition?.layouts || [], brandControls };
-        const data = await requestJson(API + '/templates', jsonOptions({ name, description: '由 ' + state.active.content.title + ' 保存的' + scopeLabel + '模板', definition, aspectRatio: state.active.content.aspectRatio, scope, departmentName, publish: true }));
-        state.templates.push(data.template);
-        renderTemplatePanel?.();
-        renderLibrary?.();
-        toast?.(scopeLabel + '模板已提交审核，审核通过后对授权用户可见。');
+        const definition = { ...(cur?.definition || {}), theme: state.active.content.theme, layouts: cur?.definition?.layouts || [], brandControls };
+        const data = await requestJson(`${API}/templates`, jsonOptions({ name, description: `由 ${state.active.content.title} 保存的${scopeLabel}模板`, definition, aspectRatio: state.active.content.aspectRatio, scope, departmentName, publish: true }));
+        state.templates.push(data.template); renderTemplatePanel?.(); renderLibrary?.();
+        toast?.(`${scopeLabel}模板已提交审核，审核通过后对授权用户可见。`);
     }
 
     async function submitCurrentTemplateReview(state, { templateById, renderTemplatePanel, toast } = {}) {
@@ -293,127 +281,34 @@
             .replace(/\{\{slideCount\}\}/g, String(total));
     }
 
-    function fallbackColors() {
-        return window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
-    }
+    const colorsMod = () => window.Pivot?.moduleApi?.('apps.presentations.colors') || {};
+    const fallbackColors = () => colorsMod().FALLBACK_COLORS || {};
+    const isValidHex = value => /^#[0-9a-fA-F]{6}$/.test(String(value || '').trim());
+    const resolveSlideThemeSurface = (state, slide) => colorsMod().resolveSlideThemeSurface?.(state, slide) || {};
+    const scaleLayoutGeometry = (item, scaleX, cw, ch, opts) => colorsMod().scaleLayoutGeometry?.(item, scaleX, cw, ch, opts)
+        || { x: item.x, y: item.y, width: item.width, height: item.height, ...(item.style ? { style: { ...item.style } } : {}) };
 
-    function mixHex(hexA, hexB, ratio) {
-        const api = window.Pivot?.moduleApi?.('apps.presentations.colors');
-        if (api?.mixHex) return api.mixHex(hexA, hexB, ratio);
-        const fb = fallbackColors();
-        const parseHex = hex => {
-            const raw = String(hex || fb.slate || '').trim().replace(/^#/, '');
-            const norm = raw.length === 3 ? raw.split('').map(ch => ch + ch).join('') : raw.padEnd(6, '0').slice(0, 6);
-            return [0, 2, 4].map(offset => Number.parseInt(norm.slice(offset, offset + 2), 16) || 0);
-        };
-        const a = parseHex(hexA);
-        const b = parseHex(hexB);
-        const t = Math.max(0, Math.min(1, Number(ratio) || 0));
-        return '#' + [0, 1, 2].map(i => Math.round(a[i] + (b[i] - a[i]) * t).toString(16).padStart(2, '0')).join('').toUpperCase();
-    }
-
-    function isValidHex(value) {
-        return /^#[0-9a-fA-F]{6}$/.test(String(value || '').trim());
-    }
-
-    function resolveSlideThemeSurface(state = {}, slide = null) {
-        const colorsApi = window.Pivot?.moduleApi?.('apps.presentations.colors');
-        const fb = colorsApi?.FALLBACK_COLORS || {};
-        const template = state.active?.templateDefinition
-            ? { ...state.active.template, definition: state.active.templateDefinition }
-            : state.templates?.find(item => item.id === (state.active?.content?.template?.id || state.active?.template?.id));
-        const theme = state.active?.content?.theme || template?.definition?.theme || {};
-        const tColors = theme?.colors || {};
-        const slideBg = isValidHex(slide?.background?.fill)
-            ? slide.background.fill
-            : (isValidHex(tColors.background) ? tColors.background : fb.white);
-        const contrastFn = (a, b) => colorsApi?.contrast ? colorsApi.contrast(a, b) : (parseInt(String(a || fb.white).slice(1, 3), 16) < 120 ? 12 : 1);
-        const readableFn = (bg, preferred) => colorsApi?.readable ? colorsApi.readable(bg, preferred) : (contrastFn(bg, fb.white) >= 4.5 ? fb.lightInk : fb.darkInk);
-        const isDark = contrastFn(slideBg, fb.white) >= 4.5;
-        const stageDec = (slide?.elements || []).find(el => el?.type === 'shape' && /(?:visual_stage_bg|kc_chart_bg)$/i.test(String(el.id || '')) && isValidHex(el.style?.fill));
-        const cardSurface = stageDec?.style?.fill || (isDark ? mixHex(slideBg, fb.white, 0.08) : fb.white);
-        const cardTint = isDark ? mixHex(slideBg, fb.white, 0.13) : mixHex(slideBg, fb.black, 0.05);
-        const cardBorder = (stageDec && isValidHex(stageDec.style?.stroke) ? stageDec.style.stroke : '') || (isDark ? mixHex(slideBg, fb.white, 0.22) : mixHex(slideBg, fb.black, 0.15));
-        const primary = isValidHex(tColors.primary) ? tColors.primary : (isDark ? fb.primaryDark : fb.primaryLight);
-        const secondary = isValidHex(tColors.secondary) ? tColors.secondary : (isDark ? fb.secondaryDark : fb.secondaryLight);
-        const accent = isValidHex(tColors.accent) ? tColors.accent : fb.accent;
-        const textColor = readableFn(slideBg, isValidHex(tColors.text) ? tColors.text : (isDark ? fb.lightText : fb.darkInk));
-        const cardTextColor = readableFn(cardSurface, isValidHex(tColors.text) ? tColors.text : (isDark ? fb.lightText : fb.darkInk));
-        const headerColor = readableFn(primary, fb.white);
-        const chartPalette = Array.isArray(theme.chartPalette) && theme.chartPalette.length
-            ? theme.chartPalette.filter(isValidHex)
-            : [primary, secondary, accent, fb.teal, fb.amber];
-        return {
-            isDark,
-            slideBg,
-            cardSurface,
-            cardTint,
-            cardBorder,
-            primary,
-            secondary,
-            accent,
-            textColor,
-            cardTextColor,
-            headerColor,
-            chartPalette: chartPalette.length ? chartPalette : [primary, secondary, accent],
-            headingFont: theme?.fonts?.heading || 'Microsoft YaHei',
-            bodyFont: theme?.fonts?.body || 'Microsoft YaHei'
-        };
-    }
-
-    function scaleLayoutGeometry(item, scaleX, canvasW, canvasH, { isDecoration = false } = {}) {
-        const rawX = Number(item.x) || 0;
-        const rawW = Number(item.width) || 1;
-        const scaledX = scaleX === 1 ? rawX : rawX * scaleX;
-        const scaledW = scaleX === 1 ? rawW : (isDecoration && rawW <= 6 ? rawW : rawW * scaleX);
-        const width = Math.max(1, Math.min(Math.round(scaledW * 100) / 100, canvasW));
-        const height = Math.max(1, Math.min(Math.round((Number(item.height) || 1) * 100) / 100, canvasH));
-        const x = Math.round(Math.max(0, Math.min(scaledX, canvasW - width)) * 100) / 100;
-        const y = Math.round(Math.max(0, Math.min(Number(item.y) || 0, canvasH - height)) * 100) / 100;
-        const rawFs = Number(item.style?.fontSize);
-        let style = item.style ? { ...item.style } : item.style;
-        if (scaleX < 1 && Number.isFinite(rawFs)) {
-            if (isDecoration && item.type === 'text' && rawFs > 12) {
-                style = { ...style, fontSize: Math.max(11, Math.round(rawFs * Math.min(1, scaleX + 0.1))) };
-            } else if (!isDecoration && rawFs >= 36) {
-                style = { ...style, fontSize: Math.max(24, Math.round(rawFs * Math.min(1, scaleX + 0.12))) };
-            }
-        }
-        return { x, y, width, height, ...(style ? { style } : {}) };
-    }
-
+    const ROLE_PLACEHOLDERS = Object.freeze({
+        title: '新页面标题', subtitle: '副标题或简要说明', section: '章节导航',
+        left: '左侧要点与阐述', right: '右侧要点与阐述', evidence: '支撑依据与核验数据',
+        insight: '在此提炼核心数据结论', caption: '在此输入图解说明与洞察',
+        quote: '“在此输入重点引言或核心金句”', attribution: '—— 引述来源或负责人',
+        summary: '总结与成果回顾', nextSteps: '下一步推进规划', cta: '立即确认下阶段重点目标与行动'
+    });
     function placeholderTextForRole(role) {
         const key = String(role || '');
-        if (key === 'title') return '新页面标题';
-        if (key === 'subtitle') return '副标题或简要说明';
-        if (key === 'section') return '章节导航';
-        if (key === 'left') return '左侧要点与阐述';
-        if (key === 'right') return '右侧要点与阐述';
-        if (key === 'evidence') return '支撑依据与核验数据';
-        if (key === 'insight') return '在此提炼核心数据结论';
-        if (key === 'caption') return '在此输入图解说明与洞察';
-        if (key === 'quote') return '“在此输入重点引言或核心金句”';
-        if (key === 'attribution') return '—— 引述来源或负责人';
-        if (key === 'summary') return '总结与成果回顾';
-        if (key === 'nextSteps') return '下一步推进规划';
-        if (key === 'cta') return '立即确认下阶段重点目标与行动';
-        const cardMatch = /^card(\d+)$/.exec(key);
-        if (cardMatch) return `核心卡片 ${cardMatch[1]}`;
-        const stepMatch = /^step(\d+)$/.exec(key);
-        if (stepMatch) return `第 ${stepMatch[1]} 项要点说明`;
-        const itemMatch = /^item(\d+)$/.exec(key);
-        if (itemMatch) return `清单要点 ${itemMatch[1]}：请补充具体说明`;
-        const pillarMatch = /^pillar(\d+)$/.exec(key);
-        if (pillarMatch) return `核心支柱 ${pillarMatch[1]}\n请补充对应支撑举措`;
-        const quadMatch = /^quad(\d+)$/.exec(key);
-        if (quadMatch) return `象限 ${quadMatch[1]}\n请补充分类特征与应对策略`;
-        const layerMatch = /^layer(\d+)$/.exec(key);
-        if (layerMatch) return `第 ${layerMatch[1]} 层级：请补充核心职责与内容`;
-        const valMatch = /^value(\d+)$/.exec(key);
-        if (valMatch) return ['92.4%', '+18.6%', '98.5分', '14天'][Number(valMatch[1]) - 1] || '100%';
-        const lblMatch = /^label(\d+)$/.exec(key);
-        if (lblMatch) return `关键指标说明 ${lblMatch[1]}`;
-        return '在此输入页面内容';
+        if (ROLE_PLACEHOLDERS[key]) return ROLE_PLACEHOLDERS[key];
+        const m = /^(card|step|item|pillar|quad|layer|value|label)(\d+)$/.exec(key);
+        if (!m) return '在此输入页面内容';
+        const [, kind, n] = m;
+        if (kind === 'card') return `核心卡片 ${n}`;
+        if (kind === 'step') return `第 ${n} 项要点说明`;
+        if (kind === 'item') return `清单要点 ${n}：请补充具体说明`;
+        if (kind === 'pillar') return `核心支柱 ${n}\n请补充对应支撑举措`;
+        if (kind === 'quad') return `象限 ${n}\n请补充分类特征与应对策略`;
+        if (kind === 'layer') return `第 ${n} 层级：请补充核心职责与内容`;
+        if (kind === 'value') return ['92.4%', '+18.6%', '98.5分', '14天'][Number(n) - 1] || '100%';
+        return `关键指标说明 ${n}`;
     }
 
     const ENGLISH_LAYOUT_NAME_MAP = Object.freeze({
@@ -921,54 +816,44 @@
             slide.layoutId = layoutId;
             return;
         }
-        const cw = Number(state.active?.content?.width || 1280);
-        const padX = Math.round(cw * 0.0625);
-        const contentW = cw - padX * 2;
-        const gutter = Math.round(cw * 0.022);
-        const textElements = slide.elements.filter(element => element.type === 'text').sort((a, b) => (b.style?.fontSize || 0) - (a.style?.fontSize || 0));
-        const title = textElements[0];
-        const body = textElements.filter(element => element !== title);
-        const nonTitle = slide.elements.filter(element => element !== title);
+        const cw = Number(state.active?.content?.width || 1280), padX = Math.round(cw * 0.0625), contentW = cw - padX * 2, gutter = Math.round(cw * 0.022);
+        const textElements = slide.elements.filter(el => el.type === 'text').sort((a, b) => (b.style?.fontSize || 0) - (a.style?.fontSize || 0));
+        const title = textElements[0], body = textElements.filter(el => el !== title), nonTitle = slide.elements.filter(el => el !== title);
+        const setBox = (el, x, y, w, h) => Object.assign(el, { x, y, width: w, height: h });
         if (layoutId === 'cover' && title) {
-            title.x = padX; title.y = 205; title.width = contentW; title.height = 96; title.style.align = 'center';
+            setBox(title, padX, 205, contentW, 96); title.style.align = 'center';
             const subW = Math.round(contentW * 0.82);
-            body.forEach((element, index) => { element.x = Math.round((cw - subW) / 2); element.y = 345 + index * 72; element.width = subW; element.height = 54; if (element.type === 'text') element.style.align = 'center'; });
+            body.forEach((el, i) => { setBox(el, Math.round((cw - subW) / 2), 345 + i * 72, subW, 54); if (el.type === 'text') el.style.align = 'center'; });
         }
-        if (layoutId === 'section' && title) { title.x = padX + 20; title.y = 280; title.width = Math.max(200, contentW - 40); title.height = 100; title.style.align = 'center'; title.style.fontSize = Math.max(36, title.style.fontSize); }
+        if (layoutId === 'section' && title) { setBox(title, padX + 20, 280, Math.max(200, contentW - 40), 100); title.style.align = 'center'; title.style.fontSize = Math.max(36, title.style.fontSize); }
         if (layoutId === 'title-content' && title) {
-            title.x = padX; title.y = 50; title.width = contentW; title.height = 56; title.style.align = 'left';
-            body.forEach((element, index) => { element.x = padX + 8; element.y = 165 + index * 120; element.width = Math.max(120, contentW - 16); element.height = index ? 150 : 390; });
+            setBox(title, padX, 50, contentW, 56); title.style.align = 'left';
+            body.forEach((el, i) => setBox(el, padX + 8, 165 + i * 120, Math.max(120, contentW - 16), i ? 150 : 390));
         }
         if (layoutId === 'two-column' && title) {
-            title.x = padX; title.y = 50; title.width = contentW; title.height = 56;
-            const colW = Math.floor((contentW - gutter) / 2);
-            nonTitle.forEach((element, index) => { const column = index % 2; const row = Math.floor(index / 2); element.x = padX + column * (colW + gutter); element.y = 165 + row * 250; element.width = colW; element.height = 220; });
+            setBox(title, padX, 50, contentW, 56); const colW = Math.floor((contentW - gutter) / 2);
+            nonTitle.forEach((el, i) => setBox(el, padX + (i % 2) * (colW + gutter), 165 + Math.floor(i / 2) * 250, colW, 220));
         }
         if (layoutId === 'three-card' && title) {
-            title.x = padX; title.y = 50; title.width = contentW; title.height = 56;
-            const cardW = Math.floor((contentW - gutter * 2) / 3);
-            nonTitle.forEach((element, index) => { element.x = padX + (index % 3) * (cardW + gutter); element.y = 165 + Math.floor(index / 3) * 240; element.width = cardW; element.height = 210; });
+            setBox(title, padX, 50, contentW, 56); const cardW = Math.floor((contentW - gutter * 2) / 3);
+            nonTitle.forEach((el, i) => setBox(el, padX + (i % 3) * (cardW + gutter), 165 + Math.floor(i / 3) * 240, cardW, 210));
         }
         if (layoutId === 'image-focus' && title) {
-            title.x = padX; title.y = 50; title.width = contentW; title.height = 56;
-            const leftW = Math.round(contentW * 0.36);
-            const rightW = contentW - leftW - gutter;
-            nonTitle.forEach((element, index) => { element.x = index === 0 ? padX : padX + leftW + gutter; element.y = index === 0 ? 165 : 155; element.width = index === 0 ? leftW : rightW; element.height = index === 0 ? 445 : 465; });
+            setBox(title, padX, 50, contentW, 56); const leftW = Math.round(contentW * 0.36), rightW = contentW - leftW - gutter;
+            nonTitle.forEach((el, i) => setBox(el, i === 0 ? padX : padX + leftW + gutter, i === 0 ? 165 : 155, i === 0 ? leftW : rightW, i === 0 ? 445 : 465));
         }
         if ((layoutId === 'chart' || layoutId === 'table') && title) {
-            title.x = padX; title.y = 50; title.width = contentW; title.height = 56;
-            const leftW = Math.round(contentW * 0.28);
-            const rightW = contentW - leftW - gutter;
-            nonTitle.forEach((element, index) => { element.x = index === 0 ? padX : padX + leftW + gutter; element.y = index === 0 ? 165 : 155; element.width = index === 0 ? leftW : rightW; element.height = index === 0 ? 445 : 465; });
+            setBox(title, padX, 50, contentW, 56); const leftW = Math.round(contentW * 0.28), rightW = contentW - leftW - gutter;
+            nonTitle.forEach((el, i) => setBox(el, i === 0 ? padX : padX + leftW + gutter, i === 0 ? 165 : 155, i === 0 ? leftW : rightW, i === 0 ? 445 : 465));
         }
         if (layoutId === 'quote') {
-            if (title) { title.x = padX; title.y = 50; title.width = contentW; title.height = 56; }
+            if (title) setBox(title, padX, 50, contentW, 56);
             const qW = Math.round(contentW * 0.8);
-            nonTitle.forEach((element, index) => { element.x = Math.round((cw - qW) / 2); element.y = 200 + index * 200; element.width = qW; element.height = 170; if (element.type === 'text') element.style.align = 'center'; });
+            nonTitle.forEach((el, i) => { setBox(el, Math.round((cw - qW) / 2), 200 + i * 200, qW, 170); if (el.type === 'text') el.style.align = 'center'; });
         }
         if (layoutId === 'summary' && title) {
-            title.x = padX; title.y = 50; title.width = contentW; title.height = 56;
-            nonTitle.forEach((element, index) => { element.x = padX + 8; element.y = 160 + index * 160; element.width = Math.max(120, contentW - 16); element.height = 125; });
+            setBox(title, padX, 50, contentW, 56);
+            nonTitle.forEach((el, i) => setBox(el, padX + 8, 160 + i * 160, Math.max(120, contentW - 16), 125));
         }
         slide.layoutId = layoutId;
     }

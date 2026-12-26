@@ -75,7 +75,7 @@ const {
 const { listSharedPresence, recordSharedPresence, leaveSharedPresence } = require('../../services/presentations/presentation-shared-presence');
 const { getDeploymentProfile } = require('../../services/deployment-profile');
 const { runPresentationValidation } = require('../../services/presentations/presentation-validation');
-const { buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, filterOutlineSourceRefs, compilePresentationProposal, compileRewriteProposal, parseValidationProposal } = require('../../services/presentations/presentation-ai');
+const { buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, filterOutlineSourceRefs, compileContinueProposal, compileRewriteProposal, parseValidationProposal } = require('../../services/presentations/presentation-ai');
 const { resolveAppsModel, buildModelSecretErrorPayload } = require('./helpers');
 const { buildChart } = require('../../services/data-analysis');
 const { getPresentationMetricsSnapshot, recordPresentationOutcome } = require('../../services/presentations/presentation-metrics');
@@ -594,39 +594,15 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
         if (!body.outline && !body.presentation) return res.status(400).json({ error: '请提供当前大纲或演示文稿。', code: 'PRESENTATION_CONTEXT_REQUIRED' });
         const requestedSlides = Math.max(1, Math.min(Number.parseInt(body.additionalSlideCount || body.additional_slide_count, 10) || 1, 10));
         const aspectRatio = body.aspectRatio || body.presentation?.aspectRatio || '16:9';
-        const productionProfile = require('../../services/presentations/presentation-production-profile').fromRequest({
-            ...body,
-            productionProfile: body.productionProfile || body.presentation?.metadata?.productionProfile
-        });
+        const productionProfile = require('../../services/presentations/presentation-production-profile').fromRequest({ ...body, productionProfile: body.productionProfile || body.presentation?.metadata?.productionProfile });
         const existingCount = Math.max(1, Array.isArray(body.presentation?.slides) ? body.presentation.slides.length : 1);
-        return runAiRequest(req, res, { ...body, aspectRatio, productionProfile, additionalSlideCount: requestedSlides }, buildContinueMessages({ ...body, aspectRatio, productionProfile, additionalSlideCount: requestedSlides }), { source: 'presentation_continue', auditAction: 'PPT AI继续生成', maxTokens: Math.min(6000, 1100 * requestedSlides), retryMalformedJson: true, parse: async (result, signal) => {
-            const proposal = await compilePresentationProposal(result.content, {
-                title: body.title || body.topic || body.presentation?.title,
-                templateId: body.templateId,
-                template: body.template,
-                aspectRatio,
-                language: body.language || body.presentation?.metadata?.language,
-                sources: body.materials,
-                productionProfile,
-                allowSplit: false,
-                outlinePosition: existingCount,
-                signal
-            });
-            if (!Array.isArray(proposal.presentation?.slides) || proposal.presentation.slides.length !== requestedSlides) {
-                const error = new Error('AI 返回的新增页数与请求不一致，请重试。'); error.status = 422; error.code = 'PRESENTATION_AI_CONTINUE_COUNT_INVALID'; throw error;
+        return runAiRequest(req, res, { ...body, aspectRatio, productionProfile, additionalSlideCount: requestedSlides }, buildContinueMessages({ ...body, aspectRatio, productionProfile, additionalSlideCount: requestedSlides }), {
+            source: 'presentation_continue', auditAction: 'PPT AI继续生成', maxTokens: Math.min(6000, 1100 * requestedSlides), retryMalformedJson: true,
+            parse: async (result, signal) => {
+                const proposal = await compileContinueProposal(result.content, { body, requestedSlides, aspectRatio, productionProfile, existingCount, signal });
+                return { proposal, validation: runPresentationValidation(proposal.presentation) };
             }
-            const hasDesignLayouts = (body.template?.definition?.layouts || body.template?.layouts || []).some(layout => String(layout.id).startsWith('design-'));
-            if (hasDesignLayouts && proposal.presentation.metadata?.designSkillVersion !== '3.0.0') {
-                const { adaptEditorialTemplateForTone } = require('../../services/presentations/presentation-editorial-templates');
-                const { applyTemplateLayoutLayers } = require('../../services/presentations/presentation-template-reflow');
-                const { normalizePresentation } = require('../../services/presentations/presentation-schema');
-                const toned = adaptEditorialTemplateForTone(body.template, productionProfile?.colorTone);
-                proposal.presentation = applyTemplateLayoutLayers(proposal.presentation, toned, {
-                    reflow: true, recolor: true, templateChanged: true, slideNumberOffset: existingCount, normalizePresentation
-                });
-            }
-            return { proposal, validation: runPresentationValidation(proposal.presentation) };
-        } });
+        });
     }));
 
     router.post('/apps/presentations/ai/rewrite', authMiddleware, asyncHandler(async (req, res) => {

@@ -621,12 +621,7 @@ async function listProductDocumentVersions(documentId, user) {
                v.submitted_at, v.reviewed_at, v.reviewed_by, v.published_at, v.published_by, v.created_at, v.updated_at,
                lr.status AS latest_review_status
         FROM knowledge_document_versions v
-        LEFT JOIN LATERAL (
-            SELECT status FROM knowledge_reviews r
-            WHERE r.version_id = v.id
-            ORDER BY r.id DESC
-            LIMIT 1
-        ) lr ON TRUE
+        LEFT JOIN LATERAL (SELECT status FROM knowledge_reviews r WHERE r.version_id = v.id ORDER BY r.id DESC LIMIT 1) lr ON TRUE
         WHERE v.document_id = ? ORDER BY v.version_no DESC
     `, [document.id]);
     return { document, versions: rows };
@@ -820,31 +815,15 @@ async function refreshKnowledgeFreshness({ limit = 500 } = {}) {
 async function backfillKnowledgeProductProjections({ limit = 100 } = {}) {
     const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 100, 1000));
     const rows = await query(`
-        SELECT d.id, d.user_id, d.status
-        FROM knowledge_docs d
+        SELECT d.id, d.user_id, d.status FROM knowledge_docs d
         LEFT JOIN knowledge_documents product ON product.id = d.product_document_id AND product.deleted_at IS NULL
-        WHERE d.deleted_at IS NULL
-          AND d.index_stage_of IS NULL
-          AND d.status IN ('ready', 'lexical_ready')
-          AND COALESCE(d.lifecycle_status, 'published') <> 'archived'
-          AND COALESCE(d.chunk_count, 0) > 0
-          AND product.id IS NULL
-        ORDER BY d.id ASC
-        LIMIT ?
+        WHERE d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status IN ('ready', 'lexical_ready')
+          AND COALESCE(d.lifecycle_status, 'published') <> 'archived' AND COALESCE(d.chunk_count, 0) > 0 AND product.id IS NULL
+        ORDER BY d.id ASC LIMIT ?
     `, [safeLimit]);
-    let projected = 0;
-    let failed = 0;
+    let projected = 0; let failed = 0;
     for (const row of rows) {
-        try {
-            const result = await publishLegacyDocumentProjection({
-                legacyDocId: row.id,
-                userId: row.user_id,
-                indexStatus: row.status
-            });
-            if (result) projected += 1;
-        } catch (_) {
-            failed += 1;
-        }
+        try { if (await publishLegacyDocumentProjection({ legacyDocId: row.id, userId: row.user_id, indexStatus: row.status })) projected += 1; } catch (_) { failed += 1; }
     }
     return { scanned: rows.length, projected, failed };
 }
@@ -855,19 +834,8 @@ async function getDocumentVersionDiff({ documentId, fromVersionId, toVersionId, 
     const toId = normalizeId(toVersionId);
     if (!document || !fromId || !toId) return null;
     if (fromId === toId) {
-        const single = await queryOne(`
-            SELECT id FROM knowledge_document_versions
-            WHERE document_id = ? AND id = ?
-        `, [document.id, fromId]);
-        if (!single) return null;
-        return {
-            documentId: Number(document.id),
-            fromVersionId: fromId,
-            toVersionId: toId,
-            changed: 0,
-            truncated: false,
-            changes: []
-        };
+        const single = await queryOne('SELECT id FROM knowledge_document_versions WHERE document_id = ? AND id = ?', [document.id, fromId]);
+        return single ? { documentId: Number(document.id), fromVersionId: fromId, toVersionId: toId, changed: 0, truncated: false, changes: [] } : null;
     }
     const versions = await query(`
         SELECT id, version_no, article_markdown FROM knowledge_document_versions

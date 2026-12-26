@@ -54,9 +54,7 @@
         return String(file?.name || '自定义字体').replace(/\.(ttf|otf|woff2?)$/i, '').replace(/[._-]+/g, ' ').trim().slice(0, 80) || '自定义字体';
     }
 
-    // ==========================================
-    // 1. 远程演示与全屏展示会话
-    // ==========================================
+    // 1. 远程演示会话
     async function startRemotePresentation(state, { toast, canPresent = () => state.active?.isOwner !== false } = {}) {
         if (!state.active?.id || !canPresent()) {
             toast?.('只有文稿所有者或管理员可以发起远程投屏。', 'warning');
@@ -235,11 +233,11 @@
         syncRemoteSlide?.().catch(() => {});
     }
 
-    function renderSpeakerNotes(state) {
+    const renderSpeakerNotes = state => {
         const input = byId('presentation-speaker-notes');
         const slide = state.active?.content?.slides?.find(s => s.id === state.selectedSlideId) || state.active?.content?.slides?.[0];
         if (input && document.activeElement !== input) input.value = slide?.speakerNotes || '';
-    }
+    };
 
     // ==========================================
     // 3. 组织/部门模板管理、审核与导入导出
@@ -759,32 +757,9 @@
     // ==========================================
     // 11. 表格与图表渲染
     // ==========================================
-    function mixHex(hexA, hexB, ratio) {
-        const colorsApi = window.Pivot?.moduleApi?.('apps.presentations.colors');
-        if (colorsApi?.mixHex) return colorsApi.mixHex(hexA, hexB, ratio);
-        return hexA;
-    }
-
-    function themedChartForStage(element, state, slide) {
-        if (!state || !element) return element;
-        const surface = window.Pivot?.moduleApi?.('apps.presentations.templates')?.resolveSlideThemeSurface?.(state, slide);
-        if (!surface) return element;
-        const colorsApi = window.Pivot?.moduleApi?.('apps.presentations.colors');
-        const fb = colorsApi?.FALLBACK_COLORS || {};
-        const curBg = element.options?.background;
-        const curIsDark = curBg && colorsApi?.contrast ? colorsApi.contrast(curBg, fb.white) >= 4.5 : false;
-        const mismatch = !curBg || curIsDark !== surface.isDark;
-        const hasColors = Array.isArray(element.options?.colors) && element.options.colors.length > 0;
-        if (!mismatch && hasColors) return element;
-        return {
-            ...element,
-            options: {
-                ...(element.options || {}),
-                ...(mismatch ? { background: surface.cardSurface, textColor: surface.cardTextColor, gridColor: surface.cardBorder } : {}),
-                ...(!hasColors ? { colors: surface.chartPalette } : {})
-            }
-        };
-    }
+    const colorsApiRef = () => window.Pivot?.moduleApi?.('apps.presentations.colors') || {};
+    const mixHex = (hexA, hexB, ratio) => colorsApiRef().mixHex?.(hexA, hexB, ratio) || hexA;
+    const themedChartForStage = (element, state, slide) => colorsApiRef().themedChartForStage?.(element, state, slide) || element;
 
     function renderTableElement(node, element, zoom = 0.65) {
         const table = document.createElement('table');
@@ -813,11 +788,11 @@
         node.appendChild(table);
     }
 
-    function renderChartElement(node, element, state = null, slide = null) {
-        const graphics = window.Pivot.presentationGraphics;
-        const prepared = state ? themedChartForStage(element, state, slide) : element;
-        graphics.mountSvg(node, graphics.chartSvg(prepared), prepared.title || '数据图表');
-    }
+    const renderChartElement = (node, element, state = null, slide = null) => {
+        const g = window.Pivot.presentationGraphics;
+        const p = state ? themedChartForStage(element, state, slide) : element;
+        g.mountSvg(node, g.chartSvg(p), p.title || '数据图表');
+    };
 
     // ==========================================
     // 12. 大纲确认与结构化编辑

@@ -64,5 +64,76 @@
         });
         return '#' + channels.join('').toUpperCase();
     }
-    return { contrast, readable, textBackground, mixHex, FALLBACK_COLORS };
+    function isValidHex(value) {
+        return /^#[0-9a-fA-F]{6}$/.test(String(value || '').trim());
+    }
+    function resolveSlideThemeSurface(state = {}, slide = null) {
+        const template = state.active?.templateDefinition
+            ? { ...state.active.template, definition: state.active.templateDefinition }
+            : state.templates?.find(item => item.id === (state.active?.content?.template?.id || state.active?.template?.id));
+        const theme = state.active?.content?.theme || template?.definition?.theme || {};
+        const tColors = theme?.colors || {};
+        const slideBg = isValidHex(slide?.background?.fill)
+            ? slide.background.fill
+            : (isValidHex(tColors.background) ? tColors.background : FALLBACK_COLORS.white);
+        const isDark = contrast(slideBg, FALLBACK_COLORS.white) >= 4.5;
+        const stageDec = (slide?.elements || []).find(el => el?.type === 'shape' && /(?:visual_stage_bg|kc_chart_bg)$/i.test(String(el.id || '')) && isValidHex(el.style?.fill));
+        const cardSurface = stageDec?.style?.fill || (isDark ? mixHex(slideBg, FALLBACK_COLORS.white, 0.08) : FALLBACK_COLORS.white);
+        const cardTint = isDark ? mixHex(slideBg, FALLBACK_COLORS.white, 0.13) : mixHex(slideBg, FALLBACK_COLORS.black, 0.05);
+        const cardBorder = (stageDec && isValidHex(stageDec.style?.stroke) ? stageDec.style.stroke : '') || (isDark ? mixHex(slideBg, FALLBACK_COLORS.white, 0.22) : mixHex(slideBg, FALLBACK_COLORS.black, 0.15));
+        const primary = isValidHex(tColors.primary) ? tColors.primary : (isDark ? FALLBACK_COLORS.primaryDark : FALLBACK_COLORS.primaryLight);
+        const secondary = isValidHex(tColors.secondary) ? tColors.secondary : (isDark ? FALLBACK_COLORS.secondaryDark : FALLBACK_COLORS.secondaryLight);
+        const accent = isValidHex(tColors.accent) ? tColors.accent : FALLBACK_COLORS.accent;
+        const preferredText = isValidHex(tColors.text) ? tColors.text : (isDark ? FALLBACK_COLORS.lightText : FALLBACK_COLORS.darkInk);
+        const chartPalette = Array.isArray(theme.chartPalette) && theme.chartPalette.length
+            ? theme.chartPalette.filter(isValidHex)
+            : [primary, secondary, accent, FALLBACK_COLORS.teal, FALLBACK_COLORS.amber];
+        return {
+            isDark, slideBg, cardSurface, cardTint, cardBorder, primary, secondary, accent,
+            textColor: readable(slideBg, preferredText),
+            cardTextColor: readable(cardSurface, preferredText),
+            headerColor: readable(primary, FALLBACK_COLORS.white),
+            chartPalette: chartPalette.length ? chartPalette : [primary, secondary, accent],
+            headingFont: theme?.fonts?.heading || 'Microsoft YaHei',
+            bodyFont: theme?.fonts?.body || 'Microsoft YaHei'
+        };
+    }
+    function scaleLayoutGeometry(item, scaleX, canvasW, canvasH, { isDecoration = false } = {}) {
+        const rawX = Number(item.x) || 0;
+        const rawW = Number(item.width) || 1;
+        const scaledX = scaleX === 1 ? rawX : rawX * scaleX;
+        const scaledW = scaleX === 1 ? rawW : (isDecoration && rawW <= 6 ? rawW : rawW * scaleX);
+        const width = Math.max(1, Math.min(Math.round(scaledW * 100) / 100, canvasW));
+        const height = Math.max(1, Math.min(Math.round((Number(item.height) || 1) * 100) / 100, canvasH));
+        const x = Math.round(Math.max(0, Math.min(scaledX, canvasW - width)) * 100) / 100;
+        const y = Math.round(Math.max(0, Math.min(Number(item.y) || 0, canvasH - height)) * 100) / 100;
+        const rawFs = Number(item.style?.fontSize);
+        let style = item.style ? { ...item.style } : item.style;
+        if (scaleX < 1 && Number.isFinite(rawFs)) {
+            if (isDecoration && item.type === 'text' && rawFs > 12) {
+                style = { ...style, fontSize: Math.max(11, Math.round(rawFs * Math.min(1, scaleX + 0.1))) };
+            } else if (!isDecoration && rawFs >= 36) {
+                style = { ...style, fontSize: Math.max(24, Math.round(rawFs * Math.min(1, scaleX + 0.12))) };
+            }
+        }
+        return { x, y, width, height, ...(style ? { style } : {}) };
+    }
+    function themedChartForStage(element, state, slide) {
+        if (!state || !element) return element;
+        const surface = resolveSlideThemeSurface(state, slide);
+        const curBg = element.options?.background;
+        const curIsDark = curBg ? contrast(curBg, FALLBACK_COLORS.white) >= 4.5 : false;
+        const mismatch = !curBg || curIsDark !== surface.isDark;
+        const hasColors = Array.isArray(element.options?.colors) && element.options.colors.length > 0;
+        if (!mismatch && hasColors) return element;
+        return {
+            ...element,
+            options: {
+                ...(element.options || {}),
+                ...(mismatch ? { background: surface.cardSurface, textColor: surface.cardTextColor, gridColor: surface.cardBorder } : {}),
+                ...(!hasColors ? { colors: surface.chartPalette } : {})
+            }
+        };
+    }
+    return { contrast, readable, textBackground, mixHex, isValidHex, FALLBACK_COLORS, resolveSlideThemeSurface, scaleLayoutGeometry, themedChartForStage };
 });

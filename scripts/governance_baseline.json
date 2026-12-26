@@ -3,7 +3,7 @@
   "largeFileThreshold": 1000,
   "legacyWindowGlobalBudget": 276,
   "files": {
-    "client/chat/rag-documents.js": 1502,
+    "client/chat/rag-documents.js": 1359,
     "client/chat/mcp-workbench-main.js": 1242,
     "client/chat/dag-inspector.js": 1139,
     "client/chat/agent-harness.js": 1080,

@@ -42,77 +42,43 @@ function setKnowledgeWorkbenchState(state = '', message = '', { retry = false } 
         showToast(message, 'error');
     }
 }
-function normalizeSelectedRagDocId(value) {
-    const id = Number.parseInt(value, 10);
-    return Number.isSafeInteger(id) && id > 0 ? id : null;
-}
-
+function normalizeSelectedRagDocId(value) { const id = Number.parseInt(value, 10); return Number.isSafeInteger(id) && id > 0 ? id : null; }
 function toSelectedRagDocMeta(doc, fallbackId = null) {
     const id = normalizeSelectedRagDocId(doc?.id ?? fallbackId);
     if (!id) return null;
     const ownerId = Number.parseInt(doc?.user_id, 10);
-    return {
-        id,
-        user_id: Number.isSafeInteger(ownerId) && ownerId > 0 ? ownerId : null,
-        name: String(doc?.name || ''),
-        uploader: doc?.uploader && typeof doc.uploader === 'object' ? doc.uploader : null,
-        can_delete: typeof doc?.can_delete === 'boolean' ? doc.can_delete : true
-    };
+    return { id, user_id: Number.isSafeInteger(ownerId) && ownerId > 0 ? ownerId : null, name: String(doc?.name || ''), uploader: doc?.uploader && typeof doc.uploader === 'object' ? doc.uploader : null, can_delete: typeof doc?.can_delete === 'boolean' ? doc.can_delete : true };
 }
-
 function getSelectedRagDocIds() {
-    // 兼容直接修改复选框 DOM 状态而未触发 change 事件的调用方。
     document.querySelectorAll('.rag-doc-check:checked').forEach(input => {
         const id = normalizeSelectedRagDocId(input.value);
-        if (!id || ragSelectedDocs.has(id)) return;
-        const meta = toSelectedRagDocMeta(getCachedKnowledgeDoc(id), id);
-        if (meta) ragSelectedDocs.set(id, meta);
+        if (id && !ragSelectedDocs.has(id)) { const meta = toSelectedRagDocMeta(getCachedKnowledgeDoc(id), id); if (meta) ragSelectedDocs.set(id, meta); }
     });
     return [...ragSelectedDocs.keys()];
 }
-
-function getSelectedRagDocMeta(id) {
-    const docId = normalizeSelectedRagDocId(id);
-    if (!docId) return null;
-    return ragSelectedDocs.get(docId) || getCachedKnowledgeDoc(docId) || null;
-}
-
+function getSelectedRagDocMeta(id) { const docId = normalizeSelectedRagDocId(id); return docId ? (ragSelectedDocs.get(docId) || getCachedKnowledgeDoc(docId) || null) : null; }
 function setRagDocSelection(id, selected, meta = null) {
     const docId = normalizeSelectedRagDocId(id);
     if (!docId) return;
-    if (selected) {
-        const normalized = toSelectedRagDocMeta(meta || getCachedKnowledgeDoc(docId), docId);
-        if (normalized) ragSelectedDocs.set(docId, normalized);
-    } else {
-        ragSelectedDocs.delete(docId);
-    }
-    const checkbox = document.querySelector(`.rag-doc-check[value="${docId}"]`);
-    if (checkbox) checkbox.checked = Boolean(selected);
+    if (selected) { const n = toSelectedRagDocMeta(meta || getCachedKnowledgeDoc(docId), docId); if (n) ragSelectedDocs.set(docId, n); }
+    else ragSelectedDocs.delete(docId);
+    const cb = document.querySelector(`.rag-doc-check[value="${docId}"]`);
+    if (cb) cb.checked = Boolean(selected);
     syncRagSelectAllState();
 }
-
 function toggleCurrentPageRagDocSelection(selected) {
-    const checks = [...document.querySelectorAll('.rag-doc-check')];
-    checks.forEach(input => {
+    document.querySelectorAll('.rag-doc-check').forEach(input => {
         const docId = normalizeSelectedRagDocId(input.value);
         input.checked = Boolean(selected);
         if (!docId) return;
-        if (selected) {
-            const normalized = toSelectedRagDocMeta(getCachedKnowledgeDoc(docId), docId);
-            if (normalized) ragSelectedDocs.set(docId, normalized);
-        } else {
-            ragSelectedDocs.delete(docId);
-        }
+        if (selected) { const n = toSelectedRagDocMeta(getCachedKnowledgeDoc(docId), docId); if (n) ragSelectedDocs.set(docId, n); }
+        else ragSelectedDocs.delete(docId);
     });
     syncRagSelectAllState();
 }
-
 function clearRagDocSelection(ids = null) {
-    if (ids) ids.forEach(id => ragSelectedDocs.delete(id));
-    else ragSelectedDocs.clear();
-    document.querySelectorAll('.rag-doc-check:checked').forEach(input => {
-        if (!ids || ids.has(Number(input.value))) input.checked = false;
-    });
+    if (ids) ids.forEach(id => ragSelectedDocs.delete(id)); else ragSelectedDocs.clear();
+    document.querySelectorAll('.rag-doc-check:checked').forEach(input => { if (!ids || ids.has(Number(input.value))) input.checked = false; });
     syncRagSelectAllState();
 }
 
@@ -1215,70 +1181,34 @@ function patchKnowledgeUploadItem(index) {
     if (removeBtn) removeBtn.hidden = entry.status === 'uploading' || entry.status === 'success';
 }
 
-// 渲染整个待上传列表、底部摘要与按钮状态（含数量/总量上限提示）。
 function renderKnowledgeUploadQueue() {
-    const listEl = document.getElementById('knowledge-upload-list');
-    const summaryEl = document.getElementById('knowledge-upload-summary');
-    const submitBtn = document.getElementById('knowledge-upload-submit-btn');
-    const clearBtn = document.getElementById('knowledge-upload-clear-btn');
-    const count = knowledgeUploadQueue.length;
-    const totalBytes = knowledgeUploadQueue.reduce((sum, entry) => sum + (entry.file.size || 0), 0);
-    const overCount = count > knowledgeMaxBatchFiles;
-    const overSize = totalBytes > knowledgeMaxBatchBytes;
-    const overSingle = knowledgeMaxSingleFileBytes > 0 && knowledgeUploadQueue.some(entry => (entry.file.size || 0) > knowledgeMaxSingleFileBytes);
+    const listEl = document.getElementById('knowledge-upload-list'), summaryEl = document.getElementById('knowledge-upload-summary');
+    const submitBtn = document.getElementById('knowledge-upload-submit-btn'), clearBtn = document.getElementById('knowledge-upload-clear-btn');
+    const count = knowledgeUploadQueue.length, totalBytes = knowledgeUploadQueue.reduce((s, e) => s + (e.file.size || 0), 0);
+    const overCount = count > knowledgeMaxBatchFiles, overSize = totalBytes > knowledgeMaxBatchBytes;
+    const overSingle = knowledgeMaxSingleFileBytes > 0 && knowledgeUploadQueue.some(e => (e.file.size || 0) > knowledgeMaxSingleFileBytes);
     const limitMb = knowledgeBatchLimitMb();
-
+    const mk = (tag, cls, txt) => { const n = document.createElement(tag); if (cls) n.className = cls; if (txt !== undefined) n.textContent = txt; return n; };
     if (listEl) {
-        listEl.hidden = count === 0;
-        PivotSafeHtml.setHtml(listEl, '');
-        // 用 DOM 构建，文件名以 textContent 写入，避免任何转义/注入问题。
-        knowledgeUploadQueue.forEach((entry, index) => {
-            const meta = KNOWLEDGE_UPLOAD_STATUS[entry.status] || KNOWLEDGE_UPLOAD_STATUS.pending;
-            const item = document.createElement('div');
-            item.className = 'knowledge-upload-item';
-            item.dataset.uploadIndex = String(index);
-            item.dataset.status = entry.status;
-
-            const name = document.createElement('span');
-            name.className = 'knowledge-upload-item-name';
-            name.textContent = entry.file.name;
-            name.title = entry.file.name;
-
-            const size = document.createElement('span');
-            size.className = 'knowledge-upload-item-size';
-            size.textContent = formatUploadSize(entry.file.size);
-
-            const badge = document.createElement('span');
-            badge.className = `knowledge-upload-item-badge ${meta.cls}`.trim();
-            badge.textContent = entry.status === 'uploading' ? `上传中 ${entry.progress || 0}%` : meta.label;
-            if (entry.status === 'error') badge.title = entry.error || '上传失败';
-
-            const remove = document.createElement('button');
-            remove.type = 'button';
-            remove.className = 'knowledge-upload-item-remove';
-            remove.dataset.index = String(index);
-            remove.title = '移除';
-            remove.setAttribute('aria-label', '移除');
-            remove.textContent = '×';
-            remove.hidden = entry.status === 'uploading' || entry.status === 'success';
-
-            const bar = document.createElement('div');
-            bar.className = 'knowledge-upload-item-bar';
-            bar.hidden = !(entry.status === 'uploading' || entry.status === 'success');
-            const fill = document.createElement('div');
-            fill.className = 'knowledge-upload-item-bar-fill';
-            fill.style.width = `${entry.status === 'success' ? 100 : (entry.progress || 0)}%`;
-            bar.appendChild(fill);
-
-            item.append(name, size, badge, remove, bar);
-            listEl.appendChild(item);
+        listEl.hidden = count === 0; PivotSafeHtml.setHtml(listEl, '');
+        knowledgeUploadQueue.forEach((e, idx) => {
+            const meta = KNOWLEDGE_UPLOAD_STATUS[e.status] || KNOWLEDGE_UPLOAD_STATUS.pending;
+            const item = mk('div', 'knowledge-upload-item'); item.dataset.uploadIndex = String(idx); item.dataset.status = e.status;
+            const name = mk('span', 'knowledge-upload-item-name', e.file.name); name.title = e.file.name;
+            const size = mk('span', 'knowledge-upload-item-size', formatUploadSize(e.file.size));
+            const badge = mk('span', `knowledge-upload-item-badge ${meta.cls}`.trim(), e.status === 'uploading' ? `上传中 ${e.progress || 0}%` : meta.label);
+            if (e.status === 'error') badge.title = e.error || '上传失败';
+            const remove = mk('button', 'knowledge-upload-item-remove', '×');
+            remove.type = 'button'; remove.dataset.index = String(idx); remove.title = '移除'; remove.setAttribute('aria-label', '移除');
+            remove.hidden = e.status === 'uploading' || e.status === 'success';
+            const bar = mk('div', 'knowledge-upload-item-bar'); bar.hidden = !remove.hidden;
+            const fill = mk('div', 'knowledge-upload-item-bar-fill'); fill.style.width = `${e.status === 'success' ? 100 : (e.progress || 0)}%`;
+            bar.appendChild(fill); item.append(name, size, badge, remove, bar); listEl.appendChild(item);
         });
     }
-
     if (summaryEl) {
-        if (!count) {
-            summaryEl.textContent = `未选择文件（单次最多 ${knowledgeMaxBatchFiles} 个、累计不超过 ${limitMb}MB${knowledgeMaxSingleFileBytes > 0 ? `，单文件不超过 ${formatUploadSize(knowledgeMaxSingleFileBytes)}` : ''}）`;
-        } else {
+        if (!count) summaryEl.textContent = `未选择文件（单次最多 ${knowledgeMaxBatchFiles} 个、累计不超过 ${limitMb}MB${knowledgeMaxSingleFileBytes > 0 ? `，单文件不超过 ${formatUploadSize(knowledgeMaxSingleFileBytes)}` : ''}）`;
+        else {
             let text = `共 ${count} 个文件，约 ${formatUploadSize(totalBytes)}（上限 ${knowledgeMaxBatchFiles} 个 / ${limitMb}MB）`;
             if (overCount) text += '，已超出数量上限';
             else if (overSize) text += '，已超出总量上限';
@@ -1287,35 +1217,17 @@ function renderKnowledgeUploadQueue() {
         }
         summaryEl.classList.toggle('is-over-limit', overCount || overSize || overSingle);
     }
-
-    if (submitBtn) {
-        submitBtn.disabled = knowledgeUploading || !count || overCount || overSize || overSingle;
-        submitBtn.textContent = knowledgeUploading ? '上传中…' : (count ? `开始上传（${count}）` : '开始上传');
-    }
-    if (clearBtn) {
-        clearBtn.disabled = !count && !knowledgeUploading;
-        clearBtn.textContent = knowledgeUploading ? '取消上传' : '清空';
-    }
+    if (submitBtn) { submitBtn.disabled = knowledgeUploading || !count || overCount || overSize || overSingle; submitBtn.textContent = knowledgeUploading ? '上传中…' : (count ? `开始上传（${count}）` : '开始上传'); }
+    if (clearBtn) { clearBtn.disabled = !count && !knowledgeUploading; clearBtn.textContent = knowledgeUploading ? '取消上传' : '清空'; }
 }
-
-// 将文件加入待上传队列（按 名称+大小 去重），不立即上传。
 window.Pivot.legacy.addKnowledgeUploadFiles = (fileList = null) => {
     if (knowledgeUploading) { showToast('正在上传，请稍候再添加', 'info'); return; }
-    const fileInput = document.getElementById('rag-upload-input');
-    const incoming = Array.from(fileList && fileList.length ? fileList : (fileInput?.files || []));
-    if (fileInput) fileInput.value = ''; // 重置，便于再次选择同名文件
+    const fileInput = document.getElementById('rag-upload-input'), incoming = Array.from(fileList?.length ? fileList : (fileInput?.files || []));
+    if (fileInput) fileInput.value = '';
     if (!incoming.length) return;
-    const seen = new Set(knowledgeUploadQueue.map(entry => `${entry.file.name}|${entry.file.size}`));
-    let added = 0;
-    incoming.forEach(file => {
-        const key = `${file.name}|${file.size}`;
-        if (seen.has(key)) return;
-        seen.add(key);
-        knowledgeUploadQueue.push({ file, status: 'pending', progress: 0, error: '' });
-        added += 1;
-    });
-    const skipped = incoming.length - added;
-    if (skipped > 0) showToast(`已忽略 ${skipped} 个重复文件`, 'info');
+    const seen = new Set(knowledgeUploadQueue.map(e => `${e.file.name}|${e.file.size}`)); let added = 0;
+    incoming.forEach(file => { const key = `${file.name}|${file.size}`; if (!seen.has(key)) { seen.add(key); knowledgeUploadQueue.push({ file, status: 'pending', progress: 0, error: '' }); added += 1; } });
+    if (incoming.length > added) showToast(`已忽略 ${incoming.length - added} 个重复文件`, 'info');
     renderKnowledgeUploadQueue();
 };
 
@@ -1334,92 +1246,44 @@ window.Pivot.legacy.clearKnowledgeUploadQueue = () => {
     renderKnowledgeUploadQueue();
 };
 
-// 上传当前待上传队列：以并发 KNOWLEDGE_UPLOAD_CONCURRENCY 上传，并逐文件更新进度/状态徽标。
-// 成功的文件移出队列；全部成功才关闭弹窗，否则保留失败文件供重试。
 window.Pivot.legacy.uploadKnowledgeDocs = async () => {
     if (knowledgeUploading) return;
     const entries = knowledgeUploadQueue.slice();
     if (!entries.length) return;
-
-    if (entries.length > knowledgeMaxBatchFiles) {
-        showToast(`单次最多上传 ${knowledgeMaxBatchFiles} 个文件，请分批上传`, 'error');
-        return;
-    }
-    const totalBytes = entries.reduce((sum, entry) => sum + (entry.file.size || 0), 0);
-    if (totalBytes > knowledgeMaxBatchBytes) {
-        showToast(`本次文件总大小约 ${formatUploadSize(totalBytes)}，超过 ${knowledgeBatchLimitMb()}MB 上限，请减少文件或分批上传`, 'error');
-        return;
-    }
-    if (knowledgeMaxSingleFileBytes > 0) {
-        const oversized = entries.find(entry => (entry.file.size || 0) > knowledgeMaxSingleFileBytes);
-        if (oversized) {
-            showToast(`文件「${oversized.file.name}」超过单文件上限 ${formatUploadSize(knowledgeMaxSingleFileBytes)}`, 'error');
-            return;
-        }
-    }
-
+    if (entries.length > knowledgeMaxBatchFiles) { showToast(`单次最多上传 ${knowledgeMaxBatchFiles} 个文件，请分批上传`, 'error'); return; }
+    const totalBytes = entries.reduce((sum, e) => sum + (e.file.size || 0), 0);
+    if (totalBytes > knowledgeMaxBatchBytes) { showToast(`本次文件总大小约 ${formatUploadSize(totalBytes)}，超过 ${knowledgeBatchLimitMb()}MB 上限，请减少文件或分批上传`, 'error'); return; }
+    const oversized = knowledgeMaxSingleFileBytes > 0 ? entries.find(e => (e.file.size || 0) > knowledgeMaxSingleFileBytes) : null;
+    if (oversized) { showToast(`文件「${oversized.file.name}」超过单文件上限 ${formatUploadSize(knowledgeMaxSingleFileBytes)}`, 'error'); return; }
     const selectedCollectionId = normalizeRagCollectionId(document.getElementById('knowledge-upload-collection')?.value);
     const uploadTags = getSelectedRagTagCheckboxes('knowledge-upload-tags-list');
     const uploader = window.Pivot?.moduleApi?.('rag.documents')?.uploadKnowledgeFileWithProgress;
-    const account = String(currentUser?.id ?? '');
-    const controller = new AbortController();
-
-    knowledgeUploading = true;
-    knowledgeUploadController = controller;
-    // 重置（含重试场景），锁定按钮、隐藏移除并展示进度条。
-    entries.forEach(entry => { entry.status = 'pending'; entry.progress = 0; entry.error = ''; });
+    const account = String(currentUser?.id ?? ''), controller = new AbortController();
+    knowledgeUploading = true; knowledgeUploadController = controller;
+    entries.forEach(e => { e.status = 'pending'; e.progress = 0; e.error = ''; });
     renderKnowledgeUploadQueue();
-
     const total = entries.length;
     showToast(total > 1 ? `正在上传 ${total} 个文档，请稍候...` : '正在上传并向量化文档，请稍候...', 'info');
-
-    const outcomes = await runWithConcurrency(entries, KNOWLEDGE_UPLOAD_CONCURRENCY, async (entry, index) => {
-        if (controller.signal.aborted || String(currentUser?.id ?? '') !== account) {
-            return { ok: false, entry, error: '上传已取消' };
-        }
-        entry.status = 'uploading';
-        entry.progress = 0;
-        patchKnowledgeUploadItem(index);
+    const outcomes = await runWithConcurrency(entries, KNOWLEDGE_UPLOAD_CONCURRENCY, async (entry, idx) => {
+        if (controller.signal.aborted || String(currentUser?.id ?? '') !== account) return { ok: false, entry, error: '上传已取消' };
+        entry.status = 'uploading'; entry.progress = 0; patchKnowledgeUploadItem(idx);
         try {
             await uploader(entry.file, { collectionId: selectedCollectionId, tags: uploadTags }, (pct) => {
                 if (controller.signal.aborted || String(currentUser?.id ?? '') !== account) return;
-                entry.progress = pct;
-                patchKnowledgeUploadItem(index);
+                entry.progress = pct; patchKnowledgeUploadItem(idx);
             }, controller.signal);
-            entry.status = 'success';
-            entry.progress = 100;
-            patchKnowledgeUploadItem(index);
-            return { ok: true, entry };
-        } catch (e) {
-            entry.status = 'error';
-            entry.error = e.message || '上传失败';
-            patchKnowledgeUploadItem(index);
-            return { ok: false, entry, error: entry.error };
-        }
+            entry.status = 'success'; entry.progress = 100; patchKnowledgeUploadItem(idx); return { ok: true, entry };
+        } catch (e) { entry.status = 'error'; entry.error = e.message || '上传失败'; patchKnowledgeUploadItem(idx); return { ok: false, entry, error: entry.error }; }
     });
-
-    if (knowledgeUploadController === controller) {
-        knowledgeUploading = false;
-        knowledgeUploadController = null;
-    }
+    if (knowledgeUploadController === controller) { knowledgeUploading = false; knowledgeUploadController = null; }
     if (String(currentUser?.id ?? '') !== account || controller.signal.aborted) return;
-    const success = outcomes.filter(outcome => outcome.ok).length;
-    const failures = outcomes.filter(outcome => !outcome.ok);
-
-    // 成功的文件移出队列，失败的保留供重试。
-    const succeeded = new Set(outcomes.filter(outcome => outcome.ok).map(outcome => outcome.entry));
-    knowledgeUploadQueue = knowledgeUploadQueue.filter(entry => !succeeded.has(entry));
+    const success = outcomes.filter(o => o.ok).length, failures = outcomes.filter(o => !o.ok);
+    const succeeded = new Set(outcomes.filter(o => o.ok).map(o => o.entry));
+    knowledgeUploadQueue = knowledgeUploadQueue.filter(e => !succeeded.has(e));
     renderKnowledgeUploadQueue();
-
-    const failText = failures.map(outcome => `${outcome.entry.file.name}：${outcome.error}`).join('；');
-    if (failures.length === 0) {
-        showToast(total > 1 ? `已加入 ${success} 个文档到后台索引队列` : '文档已加入后台索引队列');
-    } else if (success > 0) {
-        showToast(`成功 ${success} 个，失败 ${failures.length} 个：${failText}`, 'error');
-    } else {
-        showToast(`上传失败：${failText}`, 'error');
-    }
-
+    const failText = failures.map(o => `${o.entry.file.name}：${o.error}`).join('；');
+    if (!failures.length) showToast(total > 1 ? `已加入 ${success} 个文档到后台索引队列` : '文档已加入后台索引队列');
+    else showToast(success > 0 ? `成功 ${success} 个，失败 ${failures.length} 个：${failText}` : `上传失败：${failText}`, 'error');
     if (success > 0) {
         invalidateRagTagCache();
         await window.Pivot.legacy.loadKnowledgeCollections?.();
@@ -1427,9 +1291,8 @@ window.Pivot.legacy.uploadKnowledgeDocs = async () => {
         if (String(currentUser?.id ?? '') !== account) return;
         window.Pivot.legacy.loadKnowledgeDocs();
     }
-
-    if (failures.length === 0) {
-        document.querySelectorAll('#knowledge-upload-tags-list input[type="checkbox"]').forEach(input => { input.checked = false; });
+    if (!failures.length) {
+        document.querySelectorAll('#knowledge-upload-tags-list input[type="checkbox"]').forEach(i => { i.checked = false; });
         window.Pivot.legacy.closeKnowledgeUploadModal?.();
     }
 };
@@ -1459,71 +1322,37 @@ window.Pivot.legacy.reindexKnowledgeDoc = async (id) => {
         void window.Pivot.getModule?.('knowledge.retrievalSummary')?.loadReindexProgress?.({ knownRun: data.run });
         showToast(data.message || '已加入重新索引队列');
         window.Pivot.legacy.loadKnowledgeDocs();
-    } catch (e) {
-        if (account === window.Pivot.legacy.currentUser?.id) showToast(e.message || '重新索引失败', 'error');
-    } finally {
-        ragActionLocks.delete(lockKey);
-        syncRagSelectAllState();
-    }
+    } catch (e) { if (account === window.Pivot.legacy.currentUser?.id) showToast(e.message || '重新索引失败', 'error'); }
+    finally { ragActionLocks.delete(lockKey); syncRagSelectAllState(); }
 };
-
 const resumeKnowledgeOcr = async (id, { locations = false } = {}) => {
-    const docId = normalizeRagCollectionId(id);
-    if (!docId) return;
-    const lockKey = `resume-ocr:${docId}`;
-    if (ragActionLocks.has(lockKey)) return;
+    const docId = normalizeRagCollectionId(id), lockKey = `resume-ocr:${docId}`;
+    if (!docId || ragActionLocks.has(lockKey)) return;
     ragActionLocks.add(lockKey);
     try {
-        const response = await apiFetch(`${API_BASE}/rag/docs/${docId}/${locations ? 'refresh-ocr-locations' : 'resume-ocr'}`, { method: 'POST', headers: authHeaders() });
-        const result = await response.json().catch(() => ({}));
-        if (!response.ok || result.error) throw new Error(result.error || '扫描页续处理失败');
-        showToast(result.message || '已加入扫描页续处理队列');
-        window.Pivot.legacy.loadKnowledgeDocs();
-    } catch (error) {
-        showToast(error.message || '扫描页续处理失败', 'error');
-    } finally {
-        ragActionLocks.delete(lockKey);
-        syncRagSelectAllState();
-    }
+        const r = await apiFetch(`${API_BASE}/rag/docs/${docId}/${locations ? 'refresh-ocr-locations' : 'resume-ocr'}`, { method: 'POST', headers: authHeaders() });
+        const d = await r.json().catch(() => ({}));
+        if (!r.ok || d.error) throw new Error(d.error || '扫描页续处理失败');
+        showToast(d.message || '已加入扫描页续处理队列'); window.Pivot.legacy.loadKnowledgeDocs();
+    } catch (e) { showToast(e.message || '扫描页续处理失败', 'error'); }
+    finally { ragActionLocks.delete(lockKey); syncRagSelectAllState(); }
 };
 window.Pivot?.exposeModule?.('rag.documents', { resumeKnowledgeOcr });
-
 window.Pivot.legacy.deleteKnowledgeDoc = async (id) => {
-    const account = String(currentUser?.id ?? '');
-    const docId = normalizeRagCollectionId(id);
+    const account = String(currentUser?.id ?? ''), docId = normalizeRagCollectionId(id);
     if (!docId) return;
     const cachedDoc = getCachedKnowledgeDoc(docId);
-    const confirmMessage = isOtherUserRagDoc(cachedDoc)
-        ? `确定要删除用户「${getRagDocOwnerLabel(cachedDoc)}」上传的知识库文档「${cachedDoc.name || `#${docId}`}」吗？删除后该用户和大模型将不再参考此文档。`
-        : '确定要从知识库中移除该文档吗？大模型将不再参考此文档。';
-    const confirmed = await ragConfirm('删除知识库文档', confirmMessage);
-    if (!confirmed || String(currentUser?.id ?? '') !== account) return;
+    const msg = isOtherUserRagDoc(cachedDoc) ? `确定要删除用户「${getRagDocOwnerLabel(cachedDoc)}」上传的知识库文档「${cachedDoc.name || `#${docId}`}」吗？删除后该用户和大模型将不再参考此文档。` : '确定要从知识库中移除该文档吗？大模型将不再参考此文档。';
+    if (!await ragConfirm('删除知识库文档', msg) || String(currentUser?.id ?? '') !== account) return;
     const lockKey = `delete:${docId}`;
     if (ragActionLocks.has(lockKey)) return;
     ragActionLocks.add(lockKey);
-
     try {
-        const res = await apiFetch(`${API_BASE}/rag/docs/${docId}`, {
-            method: 'DELETE',
-            headers: authHeaders()
-        });
-        const data = await res.json().catch(() => ({}));
+        const res = await apiFetch(`${API_BASE}/rag/docs/${docId}`, { method: 'DELETE', headers: authHeaders() }), data = await res.json().catch(() => ({}));
         if (String(currentUser?.id ?? '') !== account) return;
         if (!res.ok || data.error) throw new Error(data.error || '删除失败');
-        ragSelectedDocs.delete(Number(docId));
-        invalidateRagTagCache();
-        showToast('文档已移除');
-        window.Pivot.legacy.loadKnowledgeDocs();
-    } catch (e) {
-        if (String(currentUser?.id ?? '') === account) showToast(e.message || '删除失败', 'error');
-    } finally {
-        ragActionLocks.delete(lockKey);
-        syncRagSelectAllState();
-    }
+        ragSelectedDocs.delete(Number(docId)); invalidateRagTagCache(); showToast('文档已移除'); window.Pivot.legacy.loadKnowledgeDocs();
+    } catch (e) { if (String(currentUser?.id ?? '') === account) showToast(e.message || '删除失败', 'error'); }
+    finally { ragActionLocks.delete(lockKey); syncRagSelectAllState(); }
 };
-
-document.addEventListener('change', async (event) => {
-    if (event.target?.id === 'rag-debug-collection') {
-        await window.Pivot.legacy.handleRagCollectionScopeChange?.('debug');
-    }
-});
+document.addEventListener('change', async (e) => { if (e.target?.id === 'rag-debug-collection') await window.Pivot.legacy.handleRagCollectionScopeChange?.('debug'); });

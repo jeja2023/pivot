@@ -804,4 +804,24 @@ function applyBlueprintRhythmToOutline(outline, body = {}) {
     return outline;
 }
 
-module.exports = { outlinePageCount, buildOutlineMessages, applyBlueprintRhythmToOutline, buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, buildLayoutVariantsMessages, filterOutlineSourceRefs, parseAiJsonObject, parsePresentationProposal, compilePresentationProposal, compileRewriteProposal, parseValidationProposal, parseLayoutVariantsProposal, repairAiPresentationProposal };
+async function compileContinueProposal(content, { body, requestedSlides, aspectRatio, productionProfile, existingCount, signal }) {
+    const proposal = await compilePresentationProposal(content, {
+        title: body.title || body.topic || body.presentation?.title,
+        templateId: body.templateId, template: body.template, aspectRatio,
+        language: body.language || body.presentation?.metadata?.language,
+        sources: body.materials, productionProfile, allowSplit: false, outlinePosition: existingCount, signal
+    });
+    if (!Array.isArray(proposal.presentation?.slides) || proposal.presentation.slides.length !== requestedSlides) {
+        throw presentationError('AI 返回的新增页数与请求不一致，请重试。', 422, 'PRESENTATION_AI_CONTINUE_COUNT_INVALID');
+    }
+    const hasDesignLayouts = (body.template?.definition?.layouts || body.template?.layouts || []).some(layout => String(layout.id).startsWith('design-'));
+    if (hasDesignLayouts && proposal.presentation.metadata?.designSkillVersion !== '3.0.0') {
+        const toned = require('./presentation-editorial-templates').adaptEditorialTemplateForTone(body.template, productionProfile?.colorTone);
+        proposal.presentation = require('./presentation-template-reflow').applyTemplateLayoutLayers(proposal.presentation, toned, {
+            reflow: true, recolor: true, templateChanged: true, slideNumberOffset: existingCount, normalizePresentation
+        });
+    }
+    return proposal;
+}
+
+module.exports = { outlinePageCount, buildOutlineMessages, applyBlueprintRhythmToOutline, buildSlidesMessages, buildContinueMessages, buildRewriteMessages, buildValidationMessages, buildLayoutVariantsMessages, filterOutlineSourceRefs, parseAiJsonObject, parsePresentationProposal, compilePresentationProposal, compileContinueProposal, compileRewriteProposal, parseValidationProposal, parseLayoutVariantsProposal, repairAiPresentationProposal };
