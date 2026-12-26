@@ -196,7 +196,8 @@
     overflow: visible;
 }
 .ops-spark-area {
-    fill: color-mix(in srgb, var(--series) 14%, transparent);
+    fill: var(--series);
+    fill-opacity: 0.14;
     stroke: none;
 }
 .ops-spark polyline {

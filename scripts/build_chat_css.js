@@ -79,31 +79,70 @@ function parseColorMixArg(raw) {
     return { color: text, pct: null };
 }
 
+const COLOR_MIX_TOKEN_RGB = Object.freeze({
+    '--primary': '16,163,127',
+    '--primary-hover': '13,138,106',
+    '--success': '16,185,129',
+    '--warning': '245,158,11',
+    '--danger': '239,68,68',
+    '--chart-blue': '59,130,246'
+});
+
+function tokenToRgb(color) {
+    const match = String(color || '').trim().match(/^var\(\s*(--[a-z0-9-]+)(?:\s*,[^)]*)?\)$/i);
+    return match ? (COLOR_MIX_TOKEN_RGB[match[1]] || null) : null;
+}
+
+function alphaFromPct(pct) {
+    return String(Math.round(Math.max(0, Math.min(100, pct))) / 100);
+}
+
 function resolveColorMixFallback(prop, inner) {
     const args = splitTopLevelCommas(inner);
     if (args.length < 3) return null;
     const first = parseColorMixArg(args[1]);
     const second = parseColorMixArg(args[2]);
     const p1 = first.pct !== null ? first.pct : (second.pct !== null ? 100 - second.pct : 50);
+    const p2 = 100 - p1;
     const isTransparent2 = /^transparent$/i.test(second.color);
     const isTransparent1 = /^transparent$/i.test(first.color);
+    const rgb1 = tokenToRgb(first.color);
+    const rgb2 = tokenToRgb(second.color);
+    const isSurface1 = /^var\(\s*--surface(?:\s*,|\s*\))/i.test(first.color);
+    const isSurface2 = /^var\(\s*--surface(?:\s*,|\s*\))/i.test(second.color);
+    const isBorder1 = /^var\(\s*--border(?:\s*,|\s*\))/i.test(first.color);
+    const isBorder2 = /^var\(\s*--border(?:\s*,|\s*\))/i.test(second.color);
     const propName = prop.toLowerCase();
 
     if (propName === 'color' || propName === 'fill' || propName === 'stroke') {
+        if (!isTransparent1 && isTransparent2 && rgb1) return `rgba(${rgb1},${alphaFromPct(p1)})`;
+        if (!isTransparent2 && isTransparent1 && rgb2) return `rgba(${rgb2},${alphaFromPct(p2)})`;
         if (!isTransparent1) return first.color;
         return isTransparent2 ? 'currentColor' : second.color;
     }
     if (propName === 'background' || propName === 'background-color') {
+        if (isTransparent2 && rgb1) return `rgba(${rgb1},${alphaFromPct(p1)})`;
+        if (isTransparent1 && rgb2) return `rgba(${rgb2},${alphaFromPct(p2)})`;
+        if (isSurface2 && rgb1 && p1 <= 40) return `rgba(${rgb1},${alphaFromPct(p1)})`;
+        if (isSurface1 && rgb2 && p2 <= 40) return `rgba(${rgb2},${alphaFromPct(p2)})`;
         if (isTransparent2) return p1 <= 25 ? 'rgba(148,163,184,0.14)' : first.color;
         if (isTransparent1) return p1 >= 75 ? 'rgba(148,163,184,0.14)' : second.color;
         return p1 <= 35 ? second.color : first.color;
     }
     if (propName.startsWith('border') || propName.startsWith('outline')) {
+        if (isTransparent2 && rgb1) return `rgba(${rgb1},${alphaFromPct(Math.max(18, p1))})`;
+        if (isTransparent1 && rgb2) return `rgba(${rgb2},${alphaFromPct(Math.max(18, p2))})`;
+        if (isBorder2 && rgb1 && p1 <= 70) return `rgba(${rgb1},${alphaFromPct(Math.max(24, p1))})`;
+        if (isBorder1 && rgb2 && p2 <= 70) return `rgba(${rgb2},${alphaFromPct(Math.max(24, p2))})`;
+        if (isBorder2 && p1 <= 65) return 'var(--border)';
+        if (isBorder1 && p2 <= 65) return 'var(--border)';
         if (isTransparent2) return p1 <= 35 ? 'var(--border)' : first.color;
         if (isTransparent1) return p1 >= 65 ? 'var(--border)' : second.color;
         return p1 <= 35 ? second.color : first.color;
     }
     if (propName === 'box-shadow') {
+        if (isTransparent2 && rgb1) return `rgba(${rgb1},${alphaFromPct(Math.max(12, p1))})`;
+        if (isTransparent1 && rgb2) return `rgba(${rgb2},${alphaFromPct(Math.max(12, p2))})`;
         return isTransparent2 ? 'rgba(15,23,42,0.12)' : (p1 <= 35 ? second.color : first.color);
     }
     return isTransparent1 ? second.color : first.color;

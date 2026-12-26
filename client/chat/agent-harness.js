@@ -205,11 +205,12 @@
             }
         }
         if (inboxPanel && activeSubview === 'inbox') {
-            const currentFilter = state.inboxFilter || 'all';
             const allItems = state.inbox;
             const approvalItems = allItems.filter(i => i.sourceType === 'approval');
             const runItems = allItems.filter(i => i.sourceType === 'run' || i.sourceType === 'notification');
             const evolutionItems = allItems.filter(i => i.sourceType === 'evolution');
+            const currentFilter = (state.inboxFilter === 'evolution' && !evolutionItems.length) ? 'all' : (state.inboxFilter || 'all');
+            if (currentFilter !== state.inboxFilter) state.inboxFilter = currentFilter;
             const filteredItems = currentFilter === 'approval' ? approvalItems
                 : currentFilter === 'notification' ? runItems
                 : currentFilter === 'evolution' ? evolutionItems
@@ -222,12 +223,15 @@
             state.inboxPage = currentPage;
             const startIndex = (currentPage - 1) * limit;
             const pageItems = filteredItems.slice(startIndex, startIndex + limit);
+            const evolutionPill = evolutionItems.length
+                ? `<button type="button" class="btn-secondary agent-inbox-filter-pill ${currentFilter === 'evolution' ? 'active' : ''}" data-agent-inbox-filter="evolution">进化提案 (${evolutionItems.length})</button>`
+                : '';
             const filterBar = `<div class="agent-inbox-header-bar">
                 <div class="agent-inbox-filter-pills" role="tablist">
                     <button type="button" class="agent-inbox-filter-pill ${currentFilter === 'all' ? 'active' : ''}" data-agent-inbox-filter="all">全部 (${allItems.length})</button>
                     <button type="button" class="agent-inbox-filter-pill ${currentFilter === 'approval' ? 'active' : ''}" data-agent-inbox-filter="approval">待审批 (${approvalItems.length})</button>
                     <button type="button" class="agent-inbox-filter-pill ${currentFilter === 'notification' ? 'active' : ''}" data-agent-inbox-filter="notification">运行通知 (${runItems.length})</button>
-                    <button type="button" class="agent-inbox-filter-pill ${currentFilter === 'evolution' ? 'active' : ''}" data-agent-inbox-filter="evolution">进化提案 (${evolutionItems.length})</button>
+                    ${evolutionPill}
                 </div>
             </div>`;
             const tableHtml = pageItems.length ? `<div class="agent-inbox-table-wrap"><table class="agent-inbox-table"><thead><tr><th class="text-center" style="width: 50px;">序号</th><th class="text-center" style="width: 96px;">类型</th><th style="width: 200px;">事项名称</th><th>内容说明</th><th class="text-center" style="width: 130px;">发生时间</th><th class="text-center" style="width: 110px;">操作</th></tr></thead><tbody>${pageItems.map((item, index) => {

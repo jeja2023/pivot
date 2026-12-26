@@ -1,3 +1,56 @@
+## [v0.10.24] - 2026-12-26
+
+### 待办中心筛选胶囊精简与旧版浏览器 `color-mix()` 样式兼容修复
+
+#### 待办中心轻量优化
+
+- **按需隐藏空的「进化提案」筛选胶囊**（[agent-harness.js](client/chat/agent-harness.js)、[automation-page-contract.test.js](tests/automation-page-contract.test.js)）：当当前账号待办中 `evolutionItems.length === 0` 时，自动隐藏「进化提案 (0)」筛选胶囊并在原选中 `evolution` 时回退至 `all`；存在提案时正常显示 `进化提案 (N)` 并补齐 `btn-secondary` 全局按钮类，同步补充契约测试断言。
+
+#### 旧版浏览器样式与颜色兼容修复
+
+- **优化 `build_chat_css.js` 的 `color-mix()` 兼容回退策略**（[build_chat_css.js](scripts/build_chat_css.js)、`client/chat/chat.*.css`）：
+  - 为核心主题语义色变量（`--primary`、`--primary-hover`、`--success`、`--warning`、`--danger`、`--chart-blue`）建立 RGB 映射，在与 `transparent`、`var(--surface)` 或 `var(--border)` 混合时生成对应的半透明 `rgba(...)` 回退色值，解决不支持 `color-mix()` 的旧内核浏览器（如 Chromium < 111）中个人工作台横幅渐变变白变灰、数据概览「全平台」徽标及涨跌胶囊丢失浅色底的问题；
+  - 动态变量（如 `--series`）与 `var(--border)` 混色时回退为柔和 `var(--border)`，避免 `.ops-stat.is-active` 出现过重实心深色边框；
+  - 重新编译全部 6 个合并样式包（`chat.shell.css`、`chat.workspace.apps.css`、`chat.workspace.agent.css`、`chat.workspace.knowledge.css`、`chat.workspace.mcp.css`、`chat.workspace.settings.css`）。
+- **数据概览面积图兼容写法**（[usage-overview.css](client/chat/styles/stats-monitor/usage-overview.css)）：`.ops-spark-area` 由 `fill: color-mix(in srgb, var(--series) 14%, transparent)` 调整为 `fill: var(--series); fill-opacity: 0.14;`，消除旧内核下趋势迷你面积图变成实心色块的问题。
+
+#### 验证结果
+
+- `npm run build:chat-css`、`node scripts/check_chat_assets.js`（35 个模板片段，99 个样式导入）、`npm run check:safe-html`、`node scripts/check_development_standards.js --changed`、`npx eslint`（`agent-harness.js`、`build_chat_css.js`、`automation-page-contract.test.js`）：全部通过。
+- `node --test tests/chat-css-build.test.js`（`7/7`，含模拟禁用 `color-mix()` 的计算样式回归）、`node scripts/run_node_tests.js tests/automation-page-contract.test.js`（`33/33`）：全部通过。
+- 未部署至生产环境及旧内核浏览器实机截图复核；未运行全仓 `npm test` 与 Playwright 端到端测试。
+
+## [v0.10.23] - 2026-12-26
+
+### 使用帮助深度优化与 `/manual` 帮助页阅读器升级
+
+#### 使用帮助文档重构与精简
+
+- **面向普通用户全面重写与结构整理**（[使用帮助.md](使用帮助.md)）：
+  - 顶部新增「你想做什么 → 建议阅读」场景速查表，将提问示例、功能入口、工具追问、自动化选型与任务状态处理等高频内容整理为表格，并将重要提醒与安全提示统一改为引用提示块（`>`），提升可读性与扫读效率。
+  - 移除已下线的 `@workspace` 只读代码检查说明，清理正文中的历史版本号（如 `v0.9.25`）、内部标识/原因码（如 `render_diagram`、`CHAT_SAVE_FAILED`）及面向运维文档的相对死链（`docs/deployment/日志审计与运维.md`）；文件大小单位统一调整为 `MB`。
+  - 将原 7.3–7.5 节大段管理员功能说明收拢为「7.3 管理员常用功能速查（普通用户可跳过）」，降低普通用户阅读干扰。
+  - 保持左侧导航顺序（`搜索 → 应用 → 自动化 → 知识库 → 工具库 → 设置`）、自动化四主标签与右上角入口、「记忆与隐私」精简说明及 10 套 PPT 内置模板等现行界面表述一致。
+
+#### `/manual` 帮助页阅读器增强
+
+- **新增目录导航、锚点跳转、实时搜索与提示卡片渲染**（[manual-page.js](server/manual-page.js)）：
+  - 为 `h2`/`h3` 标题自动生成唯一 `id` 锚点，修复页内链接跳转；
+  - 新增左侧固定目录栏（桌面端常驻，窄屏折叠为「目录与搜索」），支持滚动高亮当前章节与「回到顶部」按钮；
+  - 新增无外部依赖的实时关键词搜索框，支持即时过滤目录并回车定位首个匹配小节；
+  - 新增 `>` 引用块（`.manual-callout`）提示卡片渲染与样式，全部内联样式与脚本均遵守 CSP `nonce`，同时适配独立页 `/manual` 与弹窗内嵌页 `/manual?embed=1`。
+- **升级提示**：升级部署后需重启 Node.js 后端服务以加载新版 `server/manual-page.js`，否则运行中的旧进程不会渲染 `>` 提示卡片与新版目录搜索栏。
+
+#### 文档与版本同步
+
+- **同步设计规范与项目版本号**（[DESIGN.md](docs/design/DESIGN.md)、[package.json](package.json)、[package-lock.json](package-lock.json)、[README.md](README.md)）：通过 `npm run version:sync` 将项目版本同步至 `v0.10.23`（`README.md` 仅更新版本号徽标）。
+
+#### 验证结果
+
+- `node scripts/check_chat_assets.js`（35 个模板片段，99 个样式导入）、`node scripts/check_text_integrity.js`、`node scripts/check_development_standards.js --changed`、`npx eslint server/manual-page.js`（0 错误）、`node scripts/run_node_tests.js tests/manual-navigation-contract.test.js`（`2/2`）：全部通过。
+- 本地实测 `renderManualHtml` 输出确认 `> **小提示**：...` 已正确渲染为 `<blockquote class="manual-callout">`。
+- 未在重启后的真实浏览器中对 `/manual` 与 `/manual?embed=1` 进行人工截图验收，未运行全仓 `npm test` 与 Playwright 端到端测试。
+
 ## [v0.10.22] - 2026-12-26
 
 ### 自动化四主标签导航与公共页头「新建自主任务」上移、个人工作台横幅精简与智枢流转动效

@@ -316,6 +316,8 @@ test('Agent控制台各模块具备分页控件且收件箱点击详情自动标
 
     // 2. JS 包含分页与详情自动标记已读逻辑
     assert.match(js, /document\.getElementById\(['"]agent-inbox-pagination['"]\)/);
+    assert.match(js, /const evolutionPill = evolutionItems\.length/);
+    assert.match(js, /state\.inboxFilter === 'evolution' && !evolutionItems\.length/);
     assert.match(js, /document\.getElementById\(['"]agent-goals-pagination['"]\)/);
     assert.match(js, /document\.getElementById\(['"]agent-reliability-pagination['"]\)/);
     assert.match(js, /document\.getElementById\(['"]agent-feedback-pagination['"]\)/);
