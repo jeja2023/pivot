@@ -88,23 +88,128 @@
                         <h2 id="personal-hero-title">你好，今天想先处理什么？</h2>
                         <p id="personal-hero-summary" class="personal-hero-subtitle">常用应用、待处理事项与自动化工作流一屏总览</p>
                     </div>
-                    <div class="personal-hero-kpis" role="group" aria-label="工作台核心指标">
-                        <button type="button" class="btn-secondary personal-kpi-card" data-personal-action="open-inbox">
-                            <span id="personal-kpi-attention" class="personal-kpi-value">—</span>
-                            <span class="personal-kpi-label">待处理</span>
-                        </button>
-                        <button type="button" class="btn-secondary personal-kpi-card" data-personal-action="open-runs">
-                            <span id="personal-kpi-runs" class="personal-kpi-value">—</span>
-                            <span class="personal-kpi-label">近期运行</span>
-                        </button>
-                        <button type="button" class="btn-secondary personal-kpi-card" data-personal-action="open-automation">
-                            <span id="personal-kpi-workflows" class="personal-kpi-value">—</span>
-                            <span class="personal-kpi-label">已发布工作流</span>
-                        </button>
-                        <button type="button" class="btn-secondary personal-kpi-card" data-personal-action="open-search">
-                            <span id="personal-kpi-recent" class="personal-kpi-value">—</span>
-                            <span class="personal-kpi-label">可继续工作</span>
-                        </button>
+                    <div class="personal-hero-ambient" aria-hidden="true">
+                        <svg class="personal-hero-ambient-svg" viewBox="0 0 980 92" fill="none" preserveAspectRatio="xMaxYMid slice">
+                            <defs>
+                                <linearGradient id="personal-hero-grad-track" x1="0" y1="0" x2="980" y2="0" gradientUnits="userSpaceOnUse">
+                                    <stop offset="0%" stop-color="var(--success)" stop-opacity="0"/>
+                                    <stop offset="14%" stop-color="var(--success)" stop-opacity="0.22"/>
+                                    <stop offset="52%" stop-color="var(--chart-blue)" stop-opacity="0.26"/>
+                                    <stop offset="90%" stop-color="var(--success)" stop-opacity="0.24"/>
+                                    <stop offset="100%" stop-color="var(--success)" stop-opacity="0.06"/>
+                                </linearGradient>
+                                <linearGradient id="personal-hero-grad-flow" x1="0" y1="0" x2="980" y2="0" gradientUnits="userSpaceOnUse">
+                                    <stop offset="0%" stop-color="var(--success)" stop-opacity="0"/>
+                                    <stop offset="28%" stop-color="var(--primary)" stop-opacity="0.58"/>
+                                    <stop offset="72%" stop-color="var(--chart-blue)" stop-opacity="0.62"/>
+                                    <stop offset="100%" stop-color="var(--success)" stop-opacity="0.24"/>
+                                </linearGradient>
+                                <linearGradient id="personal-hero-grad-pivot-arc" x1="-18" y1="-20" x2="18" y2="20" gradientUnits="userSpaceOnUse">
+                                    <stop offset="0%" stop-color="var(--chart-blue)" stop-opacity="0.72"/>
+                                    <stop offset="52%" stop-color="var(--primary)" stop-opacity="0.68"/>
+                                    <stop offset="100%" stop-color="var(--success)" stop-opacity="0.62"/>
+                                </linearGradient>
+                                <radialGradient id="personal-hero-grad-glow" cx="50%" cy="50%" r="50%">
+                                    <stop offset="0%" stop-color="var(--success)" stop-opacity="0.32"/>
+                                    <stop offset="58%" stop-color="var(--chart-blue)" stop-opacity="0.1"/>
+                                    <stop offset="100%" stop-color="var(--success)" stop-opacity="0"/>
+                                </radialGradient>
+                            </defs>
+
+                            <!-- 贯穿宽屏的 Pivot 流转虚线轨道（输入、智枢与成果审计） -->
+                            <path class="personal-hero-track" d="M24 58 C110 22, 190 22, 264 60 C338 92, 412 20, 538 46 C646 68, 704 18, 808 58 C860 76, 892 42, 954 34" stroke="url(#personal-hero-grad-track)" stroke-width="1.1" stroke-linecap="round" stroke-dasharray="4 6"/>
+                            <path class="personal-hero-flow personal-hero-flow--a" d="M24 58 C110 22, 190 22, 264 60 C338 92, 412 20, 538 46 C646 68, 704 18, 808 58 C860 76, 892 42, 954 34" stroke="url(#personal-hero-grad-flow)" stroke-width="1.65" stroke-linecap="round" stroke-dasharray="56 640"/>
+
+                            <path class="personal-hero-track" d="M154 30 L264 60 L378 30 L538 46 L696 30 L808 60 L914 34" stroke="url(#personal-hero-grad-track)" stroke-width="0.9" stroke-dasharray="2 5"/>
+                            <path class="personal-hero-flow personal-hero-flow--b" d="M154 30 L264 60 L378 30 L538 46 L696 30 L808 60 L914 34" stroke="url(#personal-hero-grad-flow)" stroke-width="1.35" stroke-linecap="round" stroke-dasharray="42 580"/>
+
+                            <!-- 输入侧 1：智能对话 -->
+                            <g class="personal-hero-tile personal-hero-tile--1" transform="translate(154 30)">
+                                <rect x="-14" y="-14" width="28" height="28" rx="8" fill="var(--surface)" fill-opacity="0.72" stroke="var(--success)" stroke-opacity="0.3" stroke-width="1"/>
+                                <g transform="translate(-7 -7) scale(0.583)" stroke="var(--primary)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.78">
+                                    <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+                                    <path d="M8 9h8"/>
+                                    <path d="M8 13h5"/>
+                                </g>
+                            </g>
+
+                            <!-- 输入侧 2：知识检索 -->
+                            <g class="personal-hero-tile personal-hero-tile--2" transform="translate(264 60)">
+                                <rect x="-14" y="-14" width="28" height="28" rx="8" fill="var(--surface)" fill-opacity="0.72" stroke="var(--chart-blue)" stroke-opacity="0.32" stroke-width="1"/>
+                                <g transform="translate(-7 -7) scale(0.583)" stroke="var(--chart-blue)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.8">
+                                    <path d="M4 19.5v-15A2.5 2.5 0 0 1 6.5 2H20v20H6.5a2.5 2.5 0 0 1-2.5-2.5Z"/>
+                                    <path d="M7 7h9"/>
+                                    <path d="M7 11h6"/>
+                                </g>
+                            </g>
+
+                            <!-- 输入侧 3：数据分析 -->
+                            <g class="personal-hero-tile personal-hero-tile--3" transform="translate(378 30)">
+                                <rect x="-14" y="-14" width="28" height="28" rx="8" fill="var(--surface)" fill-opacity="0.72" stroke="var(--success)" stroke-opacity="0.3" stroke-width="1"/>
+                                <g transform="translate(-7 -7) scale(0.583)" stroke="var(--success)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.82">
+                                    <path d="M4 20h16"/>
+                                    <rect x="6" y="12" width="3" height="6" rx="0.8"/>
+                                    <rect x="11" y="7" width="3" height="11" rx="0.8"/>
+                                    <rect x="16" y="10" width="3" height="8" rx="0.8"/>
+                                </g>
+                            </g>
+
+                            <!-- 中央 Pivot 智枢核心：呼应 logo.png 的 P 弧环与中心球 -->
+                            <g transform="translate(538 46)">
+                                <circle class="personal-hero-halo" r="38" fill="url(#personal-hero-grad-glow)"/>
+                                <g class="personal-hero-orbit personal-hero-orbit--hub">
+                                    <circle r="29" stroke="var(--success)" stroke-opacity="0.28" stroke-width="1" stroke-dasharray="4 6"/>
+                                    <circle cx="29" cy="0" r="2" fill="var(--chart-blue)" fill-opacity="0.62"/>
+                                    <circle cx="-29" cy="0" r="1.8" fill="var(--success)" fill-opacity="0.6"/>
+                                </g>
+                                <circle r="22" fill="var(--surface)" fill-opacity="0.78" stroke="var(--success)" stroke-opacity="0.24" stroke-width="1"/>
+                                <path class="personal-hero-pivot-arc" d="M-7.5 11.5 L-7.5 -2.5 A8.5 8.5 0 1 1 5.5 4.8 L1.5 7.4" stroke="url(#personal-hero-grad-pivot-arc)" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round"/>
+                                <circle class="personal-hero-pivot-core" cx="0.8" cy="-1.5" r="3.4" fill="var(--primary)" fill-opacity="0.8"/>
+                            </g>
+
+                            <!-- 交付侧 1：流程自动化 (DAG) -->
+                            <g class="personal-hero-tile personal-hero-tile--4" transform="translate(696 30)">
+                                <rect x="-14" y="-14" width="28" height="28" rx="8" fill="var(--surface)" fill-opacity="0.72" stroke="var(--chart-blue)" stroke-opacity="0.32" stroke-width="1"/>
+                                <g transform="translate(-7 -7) scale(0.583)" stroke="var(--chart-blue)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.82">
+                                    <circle cx="6" cy="7" r="2.4"/>
+                                    <circle cx="18" cy="7" r="2.4"/>
+                                    <circle cx="12" cy="18" r="2.4"/>
+                                    <path d="M8.5 7h7"/>
+                                    <path d="M7.6 9.1 10.6 15.8"/>
+                                    <path d="m16.4 9.1-3 6.7"/>
+                                </g>
+                            </g>
+
+                            <!-- 交付侧 2：专业应用（PPT/公文） -->
+                            <g class="personal-hero-tile personal-hero-tile--5" transform="translate(808 60)">
+                                <rect x="-14" y="-14" width="28" height="28" rx="8" fill="var(--surface)" fill-opacity="0.72" stroke="var(--success)" stroke-opacity="0.3" stroke-width="1"/>
+                                <g transform="translate(-7 -7) scale(0.583)" stroke="var(--primary)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.78">
+                                    <rect x="3" y="4" width="18" height="13" rx="2"/>
+                                    <path d="M8 20h8"/>
+                                    <path d="M12 17v3"/>
+                                    <path d="M7 11h4"/>
+                                    <path d="M14 9v4"/>
+                                    <path d="M17 11v2"/>
+                                </g>
+                            </g>
+
+                            <!-- 交付侧 3：安全审计 -->
+                            <g class="personal-hero-tile personal-hero-tile--6" transform="translate(914 34)">
+                                <rect x="-14" y="-14" width="28" height="28" rx="8" fill="var(--surface)" fill-opacity="0.72" stroke="var(--success)" stroke-opacity="0.32" stroke-width="1"/>
+                                <g transform="translate(-7 -7) scale(0.583)" stroke="var(--success)" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" stroke-opacity="0.82">
+                                    <path d="M12 3 5 6v5c0 5 3.5 8.5 7 10 3.5-1.5 7-5 7-10V6l-7-3Z"/>
+                                    <path d="m9 12 2 2 4-4"/>
+                                </g>
+                            </g>
+
+                            <!-- 辅助细小链路节点 -->
+                            <g class="personal-hero-nodes">
+                                <circle class="personal-hero-node personal-hero-node--1" cx="96" cy="40" r="2.1" fill="var(--success)" fill-opacity="0.46"/>
+                                <circle class="personal-hero-node personal-hero-node--2" cx="462" cy="36" r="2" fill="var(--chart-blue)" fill-opacity="0.48"/>
+                                <circle class="personal-hero-node personal-hero-node--3" cx="614" cy="54" r="2.1" fill="var(--success)" fill-opacity="0.46"/>
+                                <circle class="personal-hero-node personal-hero-node--4" cx="866" cy="45" r="1.9" fill="var(--chart-blue)" fill-opacity="0.45"/>
+                            </g>
+                        </svg>
                     </div>
                     <form id="personal-quick-task-form" class="personal-command-form" aria-label="快速开始对话">
                         <div class="personal-command-row">

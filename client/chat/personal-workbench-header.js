@@ -24,7 +24,6 @@
         const automation = dashboard.automation || {};
         const workflowCount = Array.isArray(automation.workflows) ? automation.workflows.length : 0;
         const planCount = Array.isArray(automation.plans) ? automation.plans.length : 0;
-        const recentRunCount = Array.isArray(automation.recentRuns) ? automation.recentRuns.length : 0;
         const recentWorkCount = Array.isArray(dashboard.recentWork) ? dashboard.recentWork.length : 0;
 
         const heroSummary = document.getElementById('personal-hero-summary');
@@ -37,15 +36,6 @@
                 heroSummary.textContent = `今日暂无待办 · ${workflowCount} 个已发布工作流 · 可直接继续下方近期工作`;
             }
         }
-
-        const setKpi = (id, value) => {
-            const el = document.getElementById(id);
-            if (el) el.textContent = String(value);
-        };
-        setKpi('personal-kpi-attention', inboxUnavailable ? '—' : inboxList.length);
-        setKpi('personal-kpi-runs', recentRunCount);
-        setKpi('personal-kpi-workflows', workflowCount);
-        setKpi('personal-kpi-recent', recentWorkCount);
 
         const date = document.getElementById('personal-workbench-date');
         if (date) date.textContent = formatWorkbenchDate();
@@ -61,10 +51,6 @@
         if (avatar) avatar.textContent = '我';
         const summary = document.getElementById('personal-hero-summary');
         if (summary) summary.textContent = '常用应用、待处理事项与自动化工作流一屏总览';
-        for (const key of ['attention', 'runs', 'workflows', 'recent']) {
-            const count = document.getElementById('personal-kpi-' + key);
-            if (count) count.textContent = '—';
-        }
     }
 
     window.Pivot.exposeModule('workspaces.personalHeader', { render, reset });

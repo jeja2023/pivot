@@ -7,6 +7,8 @@
                 <p id="agent-workspace-subtitle">集中查看工作流、计划执行与历史任务记录；需要由模型自主推进的少数任务可在此显式新建。</p>
             </div>
             <div class="agent-modal-header-actions">
+                <button id="task-create-open-btn" class="btn-secondary" type="button" aria-haspopup="dialog"
+                    aria-controls="agent-task-editor-modal" aria-expanded="false">新建自主任务</button>
                 <button class="btn-secondary" type="button" data-automation-jump="skills" data-automation-return="runs">技能管理</button>
                 <button id="agent-refresh-btn" class="btn-secondary" type="button">刷新</button>
                 <button id="agent-modal-close" class="btn-secondary agent-modal-close">关闭</button>
@@ -19,6 +21,8 @@
                 aria-controls="automation-schedules-panel" aria-selected="false" tabindex="-1">计划任务</button>
             <button class="automation-primary-tab active" type="button" data-automation-section="tasks" role="tab"
                 aria-controls="agent-workbench-modal" aria-selected="true" tabindex="0">运行记录</button>
+            <button class="automation-primary-tab" type="button" data-automation-section="inbox" role="tab"
+                aria-controls="agent-control-plane" aria-selected="false" tabindex="-1">待办中心</button>
         </div>
         <div id="agent-goal-modal" class="modal-overlay hidden" style="z-index: 1860;" role="dialog" aria-modal="true"
             aria-labelledby="agent-goal-modal-title" aria-hidden="true">
@@ -334,8 +338,6 @@
                         <p>一次性后台任务、工作流及计划执行状态。</p>
                     </div>
                     <div class="agent-history-head-actions">
-                        <button id="task-create-open-btn" class="btn-primary btn-xs" type="button" aria-haspopup="dialog"
-                            aria-controls="agent-task-editor-modal" aria-expanded="false">新建自主任务</button>
                         <details class="workspace-disclosure workspace-disclosure--popover">
                             <summary class="btn-secondary btn-xs">更多</summary>
                             <div class="workspace-disclosure-items">

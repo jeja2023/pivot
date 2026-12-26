@@ -34,16 +34,22 @@ test('工作台页头按实际数据更新，切换账号时清除待办、姓�
         header = api;
     } } };
     require('node:vm').runInNewContext(read('client/chat/personal-workbench-header.js'), { window, document });
-    header.render({ inbox: [{}], automation: { recentRuns: [{}, {}], plans: [{}] }, recentWork: [{}] }, { nickname: '测试账号' });
+    header.render({ inbox: [{}], automation: { workflows: [{}, {}], recentRuns: [{}, {}], plans: [{}] }, recentWork: [{}] }, { nickname: '测试账号' });
     assert.match(nodes.get('personal-hero-title').textContent, /测试账号/);
     assert.match(nodes.get('personal-hero-summary').textContent, /1 项待处理/);
-    assert.equal(nodes.get('personal-kpi-runs').textContent, '2');
-    header.render({ inboxUnavailable: true }, { nickname: '测试账号' });
+    assert.match(nodes.get('personal-hero-summary').textContent, /1 个待执行计划/);
+    assert.match(nodes.get('personal-hero-summary').textContent, /1 条工作可继续/);
+    header.render({ inboxUnavailable: true, automation: { workflows: [{}, {}] }, recentWork: [{}] }, { nickname: '测试账号' });
     assert.match(nodes.get('personal-hero-summary').textContent, /暂不可用/);
+    assert.match(nodes.get('personal-hero-summary').textContent, /2 个已发布工作流/);
     header.reset();
     assert.doesNotMatch(nodes.get('personal-hero-title').textContent, /测试账号/);
     assert.equal(nodes.get('personal-rail-user-initial').textContent, '我');
-    for (const key of ['attention', 'recent', 'workflows', 'runs']) assert.equal(nodes.get('personal-kpi-' + key).textContent, '—');
+    assert.equal(nodes.get('personal-hero-summary').textContent, '常用应用、待处理事项与自动化工作流一屏总览');
+    assert.equal(nodes.has('personal-kpi-attention'), false);
+    assert.equal(nodes.has('personal-kpi-recent'), false);
+    assert.equal(nodes.has('personal-kpi-workflows'), false);
+    assert.equal(nodes.has('personal-kpi-runs'), false);
 });
 
 test('个人工作台接入主模板、当前用户聚合接口与持久化快捷入口', () => {
@@ -93,8 +99,10 @@ test('个人工作台使用不重复的行动优先 Hero 和内容自适应卡�
     assert.match(client, /Mac\|iPhone\|iPad\|iPod/);
     assert.match(template, /type="submit">开始对话<\/button>/);
     assert.match(client, /startConversation\(\)[\s\S]*?await openShortcut\('chat'\)/);
-    assert.doesNotMatch(template, /personal-hero-pulse|personal-workbench-stats/);
-    assert.doesNotMatch(styles, /\.personal-top-icon/);
+    assert.doesNotMatch(template, /personal-hero-pulse|personal-workbench-stats|personal-hero-kpis|personal-kpi-card/);
+    assert.match(template, /class="personal-hero-ambient" aria-hidden="true"/);
+    assert.match(styles, /@media \(prefers-reduced-motion: reduce\)[\s\S]*?\.personal-hero-ambient \*/);
+    assert.doesNotMatch(styles, /\.personal-top-icon|\.personal-hero-kpis|\.personal-kpi-card/);
     assert.doesNotMatch(client, /function renderStats|function renderHeroPulse|personal-stat-attention/);
     assert.match(styles, /grid-template-areas:\s*'shortcuts shortcuts shortcuts'\s*'attention recent automation'/);
     assert.doesNotMatch(template, /personal-card-assistant|personal-assistant-list|偏好与记忆/);

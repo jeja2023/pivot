@@ -7,6 +7,7 @@
                     <p id="automation-workspace-description">集中管理工作流与计划任务，可视化编排、发布与执行多步流程。</p>
                 </div>
                 <div class="agent-dag-header-actions">
+                    <button id="automation-new-task-btn" class="btn-secondary" type="button" data-automation-new-task>新建自主任务</button>
                     <button id="automation-skills-btn" class="btn-secondary" type="button" data-automation-jump="skills" data-automation-return="workflows">技能管理</button>
                     <button id="automation-refresh-btn" class="btn-secondary" type="button">刷新</button>
                     <button id="agent-dag-save-btn" class="btn-primary hidden" type="button">保存</button>
@@ -21,6 +22,7 @@
                 <button class="automation-primary-tab active" type="button" data-automation-section="workflows" role="tab" aria-controls="automation-workflows-panel" aria-selected="true" tabindex="0">工作流</button>
                 <button class="automation-primary-tab" type="button" data-automation-section="schedules" role="tab" aria-controls="automation-schedules-panel" aria-selected="false" tabindex="-1">计划任务</button>
                 <button class="automation-primary-tab" type="button" data-automation-section="tasks" role="tab" aria-controls="agent-workbench-modal" aria-selected="false" tabindex="-1">运行记录</button>
+                <button class="automation-primary-tab" type="button" data-automation-section="inbox" role="tab" aria-controls="agent-workbench-modal" aria-selected="false" tabindex="-1">待办中心</button>
             </div>
             <div id="automation-assets-view" class="automation-assets-view">
                 <div class="automation-summary-grid" aria-label="自动化资产概览">

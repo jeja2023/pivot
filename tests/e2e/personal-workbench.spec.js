@@ -241,17 +241,21 @@ test('首页待办查看后保留，显式标为已读才移除提醒', async ({
     expect(readRequests.at(-1)).toBe('event:43');
 });
 
-test('工作台的待办独立加载，自动化入口收为三个标签', async ({ page }) => {
+test('工作台的待办独立加载，自动化入口提供四个主标签', async ({ page }) => {
     await page.route('**/api/agents/inbox?limit=100', route => route.fulfill({ json: { data: [] } }));
     await openHome(page);
     const requests = [];
     page.on('request', request => requests.push(new URL(request.url()).pathname));
     const workbench = page.locator('#personal-workbench-modal');
+    await expect(workbench.locator('.personal-hero-kpis')).toHaveCount(0);
     await workbench.locator('.personal-card-link[data-personal-action="open-inbox"]').click();
     const agent = page.locator('#agent-workbench-modal');
     await expect(agent.locator('#agent-workspace-title')).toHaveText('待办中心');
     await expect(agent.locator('[data-agent-inbox-filter="all"]')).toBeVisible();
-    await expect(agent.locator('.automation-primary-tabs')).toBeHidden();
+    await expect(agent.locator('.automation-primary-tabs')).toBeVisible();
+    await expect(agent.getByRole('tab')).toHaveText(['工作流', '计划任务', '运行记录', '待办中心']);
+    await expect(agent.getByRole('tab', { name: '待办中心', exact: true })).toHaveAttribute('aria-selected', 'true');
+    await expect(agent.getByRole('button', { name: '技能管理', exact: true })).toBeVisible();
     expect(requests).toContain('/api/agents/inbox');
     for (const path of ['/api/agents/goals', '/api/agents/quality', '/api/agents/channels', '/api/agents/tools/reliability']) {
         expect(requests).not.toContain(path);
@@ -260,7 +264,7 @@ test('工作台的待办独立加载，自动化入口收为三个标签', async
     await expect(workbench).toBeVisible();
     await workbench.locator('.personal-rail-nav [data-personal-action="open-automation"]').click();
     const automation = page.locator('#agent-dag-workbench-modal');
-    await expect(automation.getByRole('tab')).toHaveText(['工作流', '计划任务', '运行记录']);
+    await expect(automation.getByRole('tab')).toHaveText(['工作流', '计划任务', '运行记录', '待办中心']);
 });
 
 test('窄屏工作台直达工具库和知识库，所选专题可带入下一条对话', async ({ page }) => {

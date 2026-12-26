@@ -59,6 +59,12 @@
             try { sessionStorage.setItem('pivot.agent.harness_section', navTab.dataset.agentHarnessNav); } catch (_) {}
             return;
         }
+        const newTaskButton = event.target.closest?.('[data-automation-new-task]');
+        if (newTaskButton && !newTaskButton.closest('[inert]')) {
+            window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench({ tab: 'tasks', create: true })
+                .catch(error => showToast(error.message || '新建任务页面加载失败', 'error'));
+            return;
+        }
         const button = event.target.closest?.('[data-automation-jump]');
         if (!button || button.closest('[inert]')) return;
         const section = button.dataset.automationJump;

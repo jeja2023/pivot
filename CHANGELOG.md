@@ -1,3 +1,29 @@
+## [v0.10.22] - 2026-12-26
+
+### 自动化四主标签导航与公共页头「新建自主任务」上移、个人工作台横幅精简与智枢流转动效
+
+#### 自动化导航与入口优化
+
+- **主标签栏扩展为四项，新增「待办中心」**（[agent-dag.html](client/chat/partials/workspaces/agent-dag.html)、[agent.html](client/chat/partials/workspaces/agent.html)、[agents.js](client/chat/agents.js)）：将 `.automation-primary-tabs` 调整为「工作流 / 计划任务 / 运行记录 / 待办中心」，解决待办中心此前仅能从个人工作台首页进入的问题；进入「待办中心」时保持四主标签栏与页头右上角「技能管理」可见，并动态将「技能管理」返回目标设为 `inbox`（在 `closeAgentWorkbench` 补齐 `target === 'inbox'` 回跳），同时继续隐藏重复的 `#agent-refresh-btn`。`goals / channels / quality / governance` 子视图仍保持隐藏主标签栏。
+- **「新建自主任务」上移至自动化公共页头右侧（「技能管理」左侧）**（[agent-dag.html](client/chat/partials/workspaces/agent-dag.html)、[agent.html](client/chat/partials/workspaces/agent.html)、[agent-workflows.js](client/chat/agent-workflows.js)、[automation-navigation.js](client/chat/automation-navigation.js)、[main.js](client/chat/app/main.js)、[agents.js](client/chat/agents.js)）：从「运行记录 → 任务活动」列表头移除主色按钮，在公共页头右侧统一放置次级按钮 `.btn-secondary`（保留 `#task-create-open-btn` 及无障碍属性），在四个主标签页均可见并在进入工作流编辑器或高级治理页时隐藏；在「工作流 / 计划任务 / 待办中心」点击时自动切至任务视图并打开新建弹窗（避免在隐藏的 `#agent-tasks-view` 内弹窗不可见）。
+
+#### 个人工作台横幅精简与 Pivot 智枢流转动效
+
+- **移除横幅 4 张重复指标卡，仅保留问候语与动态摘要行**（[personal.html](client/chat/partials/workspaces/personal.html)、[personal-workbench-header.js](client/chat/personal-workbench-header.js)、[personal.css](client/chat/styles/workspaces/personal.css)、[chat.shell.css](client/chat/chat.shell.css)）：去除 `.personal-hero-kpis` 及其 `待处理 / 近期运行 / 已发布工作流 / 可继续工作` 双入口卡片（避免与下方各业务区域及顶部全局搜索重复），清理无用 `setKpi` 逻辑与死样式并重新编译合并样式 `client/chat/chat.shell.css`；保留现有隐藏 `#personal-quick-task-form` 以兼容既有单测契约。
+- **新增符合 Pivot 品牌与六大能力的宽屏 SVG 智枢流转动效**（[personal.html](client/chat/partials/workspaces/personal.html)、[personal.css](client/chat/styles/workspaces/personal.css)、[chat.shell.css](client/chat/chat.shell.css)）：替换原有边缘裁剪圆环，参照 `client/common/logo.png` 与登录页六大能力（智能对话、知识检索、数据分析、流程自动化、专业应用、安全审计），在横幅右侧铺设贯穿宽屏（`min(74%, 1120px)`）的纯主题变量 SVG 装饰层（`aria-hidden="true"`、不可点击），中央为微缩 `P` 型智枢弧环与呼吸球体，配以慢速光脉冲、轻柔呼吸、辅助节点微浮及斜向玻璃扫光；支持深浅色自适应、窄屏（`≤ 760px`）自动隐藏以及 `@media (prefers-reduced-motion: reduce)` 全停保护。
+
+#### 文档与测试同步
+
+- **更新设计规范与使用帮助**（[DESIGN.md](docs/design/DESIGN.md)、[使用帮助.md](使用帮助.md)）：同步自动化四主标签、「新建自主任务」公共页头入口与「技能管理」返回路径说明。
+- **同步单元、契约与端到端测试**（[personal-workbench.test.js](tests/personal-workbench.test.js)、[automation-page-contract.test.js](tests/automation-page-contract.test.js)、[personal-workbench.spec.js](tests/e2e/personal-workbench.spec.js)、[smoke.spec.js](tests/e2e/smoke.spec.js)）：覆盖横幅精简与动效无障碍保护、公共页头「新建自主任务」位置与跨视图显隐/跳转、四主标签导航以及「待办中心 ↔ 技能管理」返回断言。
+
+#### 验证结果
+
+- `npm run build:chat-css`、`node scripts/check_chat_assets.js`（35 个模板片段，99 个样式导入）、`npm run check:safe-html`、`node scripts/check_development_standards.js --changed`、`node scripts/check_governance_metrics.js`（1926 个生产 JS，6 个存量大文件未增长，E2E 247 项）：全部通过。
+- `npx eslint`（改动 JS 与测试文件）：0 错误。
+- `node scripts/run_node_tests.js tests/automation-page-contract.test.js tests/personal-workbench.test.js tests/security-agent.test.js`（`110/110`）及横幅动效调整后复测 `tests/personal-workbench.test.js`（`16/16`）：全部通过。
+- 未运行 Playwright 端到端测试（`personal-workbench.spec.js`、`smoke.spec.js`）、全仓 `npm test` 及真实浏览器亮/暗/窄屏实测截图验收。
+
 ## [v0.10.21] - 2026-12-26
 
 ### 「记忆与隐私」页面精简、对话知识库目录与检索回退增强及测试同步

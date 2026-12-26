@@ -495,14 +495,18 @@ test.describe('Pivot browser smoke', () => {
         for (const { section, shell, heading } of [
             { section: 'workflows', shell: assets, heading: '工作流' },
             { section: 'schedules', shell: assets, heading: '计划任务' },
-            { section: 'tasks', shell: runs, heading: '运行记录' }
+            { section: 'tasks', shell: runs, heading: '运行记录' },
+            { section: 'inbox', shell: runs, heading: '待办中心' }
         ]) {
-            if (section !== 'workflows') await assets.getByRole('tab', { name: heading, exact: true }).click();
+            if (section === 'schedules') await assets.getByRole('tab', { name: heading, exact: true }).click();
+            if (section === 'tasks') await assets.getByRole('tab', { name: heading, exact: true }).click();
+            if (section === 'inbox') await runs.getByRole('tab', { name: heading, exact: true }).click();
             await shell.getByRole('button', { name: '技能管理', exact: true }).click();
             await expect(page.locator('#agent-workspace-title')).toHaveText('技能管理');
             await expect(skills).toBeVisible();
             await expect(nav).toBeHidden();
             await expect(runs.getByRole('button', { name: '技能管理', exact: true })).toHaveCount(0);
+            await expect(runs.getByRole('button', { name: '新建自主任务', exact: true })).toBeHidden();
             if (section === 'workflows') {
                 await expect(page.locator('#agent-refresh-btn')).toBeHidden();
                 await page.locator('#agent-harness-skills-refresh').click();
@@ -516,10 +520,16 @@ test.describe('Pivot browser smoke', () => {
             await runs.getByRole('button', { name: '返回', exact: true }).click();
             await expect(shell.getByRole('tab', { name: heading, exact: true })).toHaveAttribute('aria-selected', 'true');
             await expect(shell.getByRole('button', { name: '技能管理', exact: true })).toBeVisible();
+            await expect(shell.getByRole('button', { name: '新建自主任务', exact: true })).toBeVisible();
         }
 
-        await page.locator('#task-create-open-btn').click();
+        await runs.locator('#task-create-open-btn').click();
         const composer = page.locator('#agent-task-editor-modal');
+        await expect(composer).toBeVisible();
+        await composer.locator('#task-create-cancel-btn').click();
+        await expect(composer).toBeHidden();
+        await runs.getByRole('tab', { name: '工作流', exact: true }).click();
+        await assets.locator('#automation-new-task-btn').click();
         await expect(composer).toBeVisible();
         await expect(composer.locator('#agent-skill-select')).toBeVisible();
         await expect(composer.getByRole('button', { name: /管理技能|技能管理/ })).toHaveCount(0);

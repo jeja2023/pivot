@@ -147,6 +147,7 @@ window.Pivot.legacy.bindUnifiedAutomationTabs = function() {
                     if (!confirmed) return;
                 }
                 if (section === 'tasks') return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'tasks' });
+                if (section === 'inbox') return window.Pivot.moduleApi('workspaces.navigation').openAgentWorkbench?.({ tab: 'inbox', subview: 'inbox' });
                 if (document.body?.dataset.activeWorkspace === 'agent-dag' && !isWorkflowEditorOpen && typeof setAutomationTab === 'function') {
                     return setAutomationTab(section);
                 }
@@ -206,7 +207,10 @@ async function openAgentWorkbench(options = {}) {
         if (tab === 'workbench' && agentAdvancedReturn) sessionStorage.setItem('pivot.agent.advanced_return', agentAdvancedReturn);
         else sessionStorage.removeItem('pivot.agent.advanced_return');
     } catch (_) {}
-    window.Pivot.legacy.syncAutomationPrimaryTabs(tab);
+    const isAdvanced = tab === 'workbench';
+    const isInboxView = isAdvanced && subview === 'inbox';
+    const hidePrimaryNav = isAdvanced && !isInboxView;
+    window.Pivot.legacy.syncAutomationPrimaryTabs(isInboxView ? 'inbox' : tab);
     const panel = document.getElementById('agent-workbench-modal');
     if (!panel) return;
     panel.dataset.advancedReturn = agentAdvancedReturn;
@@ -216,13 +220,16 @@ async function openAgentWorkbench(options = {}) {
     const newTaskBtn = document.getElementById('task-create-open-btn');
     const title = panel.querySelector('.agent-modal-header h3');
     const subtitle = panel.querySelector('.agent-modal-header p');
-    const isAdvanced = tab === 'workbench';
     agentActiveSubview = isAdvanced ? subview : '';
-    panel.querySelector('.automation-primary-tabs')?.classList.toggle('hidden', isAdvanced);
+    panel.querySelector('.automation-primary-tabs')?.classList.toggle('hidden', hidePrimaryNav);
     tasksView?.classList.toggle('hidden', isAdvanced);
     controlPlaneView?.classList.toggle('hidden', !isAdvanced);
-    newTaskBtn?.classList.toggle('hidden', isAdvanced);
-    panel.querySelector('[data-automation-jump="skills"]')?.classList.toggle('hidden', isAdvanced);
+    newTaskBtn?.classList.toggle('hidden', hidePrimaryNav);
+    const skillsBtn = panel.querySelector('[data-automation-jump="skills"]');
+    if (skillsBtn) {
+        skillsBtn.classList.toggle('hidden', hidePrimaryNav);
+        skillsBtn.dataset.automationReturn = isInboxView ? 'inbox' : 'runs';
+    }
     panel.querySelector('#agent-refresh-btn')?.classList.toggle('hidden', isAdvanced && (subview === 'inbox' || subview === 'governance'));
     const closeBtn = panel.querySelector('#agent-modal-close');
     if (closeBtn) closeBtn.textContent = agentAdvancedReturn ? '返回' : '关闭';
@@ -287,6 +294,7 @@ window.Pivot.legacy.closeAgentWorkbench = function() {
     agentAdvancedReturn = '';
     try { sessionStorage.removeItem('pivot.agent.advanced_return'); } catch (_) {}
     if (target === 'workflows' || target === 'schedules') return navigation.openAgentDagWorkbench({ tab: target });
+    if (target === 'inbox') return navigation.openAgentWorkbench({ tab: 'inbox', subview: 'inbox' });
     if (target === 'runs') return navigation.openAgentWorkbench({ tab: 'tasks', scheduleId: agentScheduleFilterId });
     if (['memories', 'monitor'].includes(target)) return navigation.openAdminPanel({ tab: target });
     navigation.returnFromWorkspace?.('personal');

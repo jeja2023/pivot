@@ -128,19 +128,31 @@ test('新建评测集弹窗主体使用自适应滚动且无多余预留槽', ()
     assert.doesNotMatch(evalCss, /\.agent-eval-editor-body\s*\{[\s\S]*?scrollbar-gutter:/);
 });
 
-test('任务页面新建任务按钮移动至删除审计左侧，工作流搜索栏居左且新建按钮居右，控制台持续目标按钮去重去加号', () => {
+test('自动化公共页头将新建自主任务置于技能管理左侧，工作流搜索栏居左且新建按钮居右，控制台持续目标按钮去重去加号', () => {
     const agent = read('client/chat/partials/workspaces/agent.html');
     const agentRunsCss = read('client/chat/styles/workspaces/agent/agent-runs-list-table.css');
     const dag = read('client/chat/partials/workspaces/agent-dag.html');
     const dagCss = read('client/chat/styles/workspaces/agent/agent-dag-workspace-shell.css');
+    const automationNav = read('client/chat/automation-navigation.js');
+    const workflowsJs = read('client/chat/agent-workflows.js');
+    const agentsJs = read('client/chat/agents.js');
+    const mainJs = read('client/chat/app/main.js');
 
-    // 1. 任务页面：新建任务按钮在删除审计左侧，顶栏不再放置新建任务
-    assert.match(agent, /class="agent-history-head-actions"[\s\S]*?id="task-create-open-btn"[\s\S]*?id="agent-audit-btn"/);
+    // 1. 自动化四个主标签页：新建自主任务置于页头右侧技能管理左侧（次级按钮），运行记录列表头不再放置
+    const agentTopActions = agent.match(/<div class="agent-modal-header-actions">([\s\S]*?)<\/div>/)?.[1] || '';
+    const dagTopActions = dag.match(/<div class="agent-dag-header-actions">([\s\S]*?)<\/div>/)?.[1] || '';
+    const historyHeadActions = agent.match(/<div class="agent-history-head-actions">([\s\S]*?)<\/div>/)?.[1] || '';
+    assert.match(agentTopActions, /id="task-create-open-btn"[^>]*class="btn-secondary"[\s\S]*?data-automation-jump="skills"/);
+    assert.doesNotMatch(agentTopActions, /id="agent-goal-create-top-btn"/);
+    assert.doesNotMatch(historyHeadActions, /id="task-create-open-btn"/);
+    assert.match(dagTopActions, /id="automation-new-task-btn"[^>]*class="btn-secondary"[^>]*data-automation-new-task[\s\S]*?id="automation-skills-btn"/);
+    assert.match(automationNav, /closest\?\.\('\[data-automation-new-task\]'\)[\s\S]*?openAgentWorkbench\(\{ tab: 'tasks', create: true \}\)/);
+    assert.match(workflowsJs, /automation-new-task-btn[\s\S]*?classList\.remove\('hidden'\)/);
+    assert.match(workflowsJs, /automation-new-task-btn[\s\S]*?classList\.add\('hidden'\)/);
+    assert.match(agentsJs, /newTaskBtn\?\.classList\.toggle\('hidden', hidePrimaryNav\)/);
+    assert.match(mainJs, /bind\('task-create-open-btn',[\s\S]*?agent-tasks-view[\s\S]*?openAgentWorkbench\?\.\(\{ tab: 'tasks', create: true \}\)/);
     assert.match(agent, /id="agent-audit-btn"[^>]*\badmin-root-only\b[^>]*\bhidden\b/);
     assert.match(agentRunsCss, /\.agent-history-head-actions > button\.hidden\s*\{[\s\S]*?display:\s*none !important;/);
-    const topActions = agent.match(/<div class="agent-modal-header-actions">([\s\S]*?)<\/div>/)?.[1] || '';
-    assert.doesNotMatch(topActions, /id="task-create-open-btn"/);
-    assert.doesNotMatch(topActions, /id="agent-goal-create-top-btn"/);
 
     // 2. 工作流页面：搜索栏靠左，新建工作流靠右
     assert.match(dag, /class="automation-assets-toolbar"[\s\S]*?class="automation-assets-search"[\s\S]*?class="automation-assets-actions"[\s\S]*?id="automation-new-workflow-btn"/);
