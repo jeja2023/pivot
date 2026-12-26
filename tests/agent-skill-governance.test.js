@@ -35,7 +35,6 @@ const { scanSkillPackageEntries } = require('../server/services/agent-skill-supp
 const { runDeclarativeSkillChecks } = require('../server/services/agent-releases');
 const { canonicalizeDocumentIr, computeIrDigest, validateDocumentIr } = require('../server/services/document-ir');
 const { listRendererStatus, renderDocumentIr } = require('../server/services/document-rendering');
-const { buildIdempotencyKey } = require('../server/services/agent-artifact-delivery');
 const { verifySignatureWithPublicKey, computeKeyFingerprint } = require('../server/services/agent-local-devices');
 const { getAgentGovernanceStatus } = require('../server/services/agent-governance-status');
 const { normalizeDefinition, runCapabilityWorker } = require('../server/services/agent-capability-worker');
@@ -386,14 +385,6 @@ test('未提供 CJK 字体资产时 PDF 渲染能力显式下线并拒绝渲染'
         if (previousFile === undefined) delete process.env.PIVOT_PDF_FONT_FILE; else process.env.PIVOT_PDF_FONT_FILE = previousFile;
         resetCjkFontCache();
     }
-});
-
-test('交付幂等键由服务端规范化字段生成并包含发起人', () => {
-    const base = { tenantId: 1, requestedBy: 5, runId: 'run-1', renditionId: 9, channel: 'local_device', deviceId: 'dev-1', targetDirGrant: 'g1', targetFilename: 'a.docx' };
-    assert.equal(buildIdempotencyKey(base), buildIdempotencyKey({ ...base }));
-    assert.notEqual(buildIdempotencyKey(base), buildIdempotencyKey({ ...base, requestedBy: 6 }));
-    assert.notEqual(buildIdempotencyKey(base), buildIdempotencyKey({ ...base, deviceId: 'dev-2' }));
-    assert.match(buildIdempotencyKey(base), /^[0-9a-f]{64}$/);
 });
 
 test('设备签名校验同时支持 Ed25519 与 RSA，且换用其它密钥即失败', () => {

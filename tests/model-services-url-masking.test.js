@@ -86,7 +86,7 @@ test('非系统管理员查看模型与服务配置时URL受控脱敏，且支�
             assert.equal(regularRes.body.rerankConfig.apiUrl, '********');
         }
 
-        // 3. 普通用户配置了个人向量服务后，个人 embeddingConfig 返回自身配置 URL，系统 retrieval 与 OCR 依然脱敏
+        // 3. 普通用户调用 PUT /settings/embedding 仅允许修改检索参数，不能覆盖系统向量服务地址，返回 URL 依然受控脱敏
         const putReq = {
             headers: {},
             body: {
@@ -103,7 +103,10 @@ test('非系统管理员查看模型与服务配置时URL受控脱敏，且支�
         };
         await runExpressHandlers(routeHandler(embeddingPutRoute), putReq, putRes);
         assert.equal(putRes.statusCode, 200);
-        assert.equal(putRes.body.embeddingConfig.apiUrl, 'https://embedding.example.com/v1');
+        assert.notEqual(putRes.body.embeddingConfig.apiUrl, 'https://embedding.example.com/v1');
+        if (putRes.body.embeddingConfig?.apiUrl) {
+            assert.equal(putRes.body.embeddingConfig.apiUrl, '********');
+        }
         if (putRes.body.rerankConfig?.apiUrl) {
             assert.equal(putRes.body.rerankConfig.apiUrl, '********');
         }

@@ -79,12 +79,17 @@ function assertWritableDirectory(directory) {
 function validateOutputDirectory(directory, options = {}) {
     const platform = String(options.platform || process.platform);
     const homeDir = String(options.homeDir || os.homedir() || '');
-    const resolvedInput = assertWritableDirectory(directory);
-    let resolved = resolvedInput;
+    const raw = String(directory || '').trim();
+    if (!raw) throw writeError('缺少写入目录。', 'DELIVERY_DIR_REQUIRED', false);
+    const candidate = path.resolve(raw);
+    let resolved = candidate;
     try {
-        resolved = fs.realpathSync(resolvedInput);
-    } catch (_) {
-        throw grantError('保存目录无法解析真实路径，请重新选择。', 'DELIVERY_GRANT_PATH_UNRESOLVED');
+        const stats = fs.statSync(candidate);
+        if (!stats.isDirectory()) throw writeError('保存目标不是目录，请重新选择一个真实文件夹。', 'DELIVERY_DIR_INVALID', false);
+        resolved = fs.realpathSync(candidate);
+    } catch (error) {
+        if (error?.code === 'DELIVERY_DIR_INVALID') throw error;
+        throw writeError('保存目录不存在或已被移动，请重新选择后再试。', 'DELIVERY_DIR_MISSING', false);
     }
     const parsed = path.parse(resolved);
     if (isSamePath(resolved, parsed.root, platform)) {
@@ -101,6 +106,7 @@ function validateOutputDirectory(directory, options = {}) {
     if (hit) {
         throw grantError('不允许保存到系统目录（如 Program Files、Windows 或系统盘保留目录）。', 'DELIVERY_GRANT_SYSTEM_DENIED');
     }
+    assertWritableDirectory(resolved);
     const base = path.basename(resolved);
     const parent = path.basename(path.dirname(resolved));
     return { directory: resolved, pathHint: (base && parent ? `${parent}/${base}` : (base || resolved)).slice(0, 255) };
