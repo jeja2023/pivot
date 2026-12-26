@@ -6,14 +6,32 @@ const { db } = require('../server/db');
 const repository = require('../server/repositories/knowledge');
 const { buildKnowledgeRetrievalPlan } = require('../server/services/knowledge-query-planner');
 const { extractKnowledgeSources } = require('../server/services/knowledge-grounding');
-const { buildKnowledgeCatalogAnswer, buildKnowledgeOverviewContext, isKnowledgeCatalogQuestion, isKnowledgeOverviewQuestion, resolveConversationKnowledgeScope } = require('../server/services/chat-knowledge-catalog');
+const { buildKnowledgeCatalogAnswer, buildKnowledgeOverviewContext, isKnowledgeCatalogQuestion, isKnowledgeCollectionCatalogQuestion, isKnowledgeOverviewQuestion, resolveConversationKnowledgeScope } = require('../server/services/chat-knowledge-catalog');
 
 test('截图中的目录和内容问题分流，具体内容问答及本机文件请求不混淆', () => {
     assert.equal(isKnowledgeCatalogQuestion('@法律 这个知识库专题中有哪些文档'), true);
     assert.equal(isKnowledgeCatalogQuestion('这个知识库专题有哪些文档，文档的名称是什么？'), true);
+    const asciiQuestionMark = String.fromCharCode(63);
+    assert.equal(isKnowledgeCatalogQuestion(`查询目前的知识库有几项${asciiQuestionMark}`), true);
+    assert.equal(isKnowledgeCollectionCatalogQuestion(`查询目前的知识库有几项${asciiQuestionMark}`), true);
+    assert.equal(isKnowledgeCatalogQuestion('查询目前的知识库有几项？'), true);
+    assert.equal(isKnowledgeCatalogQuestion('查询目前的知识库有哪几个文档'), true);
+    assert.equal(isKnowledgeCollectionCatalogQuestion('查询目前的知识库有哪几个文档'), false);
+    assert.equal(isKnowledgeCatalogQuestion('目前有哪些知识库？'), true);
+    assert.equal(isKnowledgeCollectionCatalogQuestion('目前有哪些知识库？'), true);
+    assert.equal(isKnowledgeCatalogQuestion('@法律 有几项？', { scoped: true }), true);
     assert.equal(isKnowledgeCatalogQuestion('@法律 文档内有哪些内容'), false);
+    assert.equal(isKnowledgeCatalogQuestion('@法律 知识库主要是什么内容'), false);
     assert.equal(isKnowledgeCatalogQuestion('列出本机文件夹里的文档'), false);
+    assert.equal(isKnowledgeCatalogQuestion('知识库有哪些功能？'), false);
+    assert.equal(isKnowledgeCatalogQuestion('知识库里报销有几项要求？'), false);
     assert.equal(isKnowledgeOverviewQuestion('@法律 文档内有哪些内容'), true);
+    assert.equal(isKnowledgeOverviewQuestion('@法律 知识库主要是什么内容'), true);
+    assert.equal(isKnowledgeOverviewQuestion('目前的知识库主要是什么内容'), true);
+    assert.equal(isKnowledgeOverviewQuestion('@法律 主要是什么内容', { scoped: true }), true);
+    assert.equal(isKnowledgeOverviewQuestion('@法律 介绍一下', { scoped: true }), true);
+    assert.equal(isKnowledgeOverviewQuestion('@法律 刑法第二百六十四条主要是什么内容', { scoped: true }), false);
+    assert.equal(isKnowledgeOverviewQuestion('请使用知识库总结一下入职须知'), false);
     assert.equal(isKnowledgeOverviewQuestion('文档规定的刑期是多少？'), false);
 });
 
@@ -24,6 +42,7 @@ test('仅继承最近一轮明确 @ 的可见专题，歧义和未知专题不�
     assert.deepEqual(resolved.scope.collectionIds, [1]);
     assert.equal(resolved.inherited, true);
     assert.equal((await resolveConversationKnowledgeScope({ question: '这个专题有哪些文档？', history: [{ role: 'user', content: '普通聊天' }], state: {}, listCollections })).unresolvedReference, true);
+    assert.equal((await resolveConversationKnowledgeScope({ question: '当前知识库有哪些文档？', history: [{ role: 'user', content: '普通聊天' }], state: {}, listCollections })).unresolvedReference, false);
     assert.equal((await resolveConversationKnowledgeScope({ question: '@秘密 有哪些文档', state: {}, listCollections })).unresolvedReference, true);
     assert.equal((await resolveConversationKnowledgeScope({ question: '@法律 有哪些文档', state: {}, listCollections: async () => [{ id: 1, name: '法律' }, { id: 2, name: '法律' }] })).unresolvedReference, true);
     assert.deepEqual((await resolveConversationKnowledgeScope({ question: '这个专题有哪些文档？', history, state: { routeOverrides: { collections: [2] } }, listCollections })).scope.collectionIds, [2]);
@@ -66,6 +85,10 @@ test('PostgreSQL 目录与概览仅返回授权范围，目录包括未就绪资
         assert.equal(await buildKnowledgeOverviewContext({ user: other, scope }), '');
         assert.deepEqual(await repository.listChatKnowledgeCatalog(other, scope), []);
         assert.doesNotMatch(await buildKnowledgeCatalogAnswer({ user: owner }), /机密/);
+        const collectionSummary = await buildKnowledgeCatalogAnswer({ user: owner, includeCollections: true });
+        assert.match(collectionSummary, /共有 1 个专题、3 份文档/);
+        assert.match(collectionSummary, /法律（3 份文档，其中 1 份可检索）/);
+        assert.doesNotMatch(collectionSummary, /秘密|机密|已删除/);
     } finally {
         for (const docId of docIds) {
             db.prepare('DELETE FROM knowledge_chunks WHERE doc_id = ?').run(docId);

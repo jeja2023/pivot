@@ -27,7 +27,7 @@ const { requestedToolIdentifier } = require('./chat-mcp-intent');
 const { resolveRoutePlan, buildRouteMetadata, buildRouteSseEvent, explicitlyRequestsKnowledgeSearch, requiresKnowledgeRetrieval, filterChatToolOverrides, normalizeRouteOverrides } = require('./semantic-router');
 const { retrieveWikiContext } = require('./knowledge-wiki');
 const { buildKnowledgeRetrievalPlan } = require('./knowledge-query-planner');
-const { buildKnowledgeCatalogAnswer, buildKnowledgeOverviewContext, isKnowledgeCatalogQuestion, isKnowledgeOverviewQuestion, resolveConversationKnowledgeScope } = require('./chat-knowledge-catalog');
+const { buildKnowledgeCatalogAnswer, buildKnowledgeOverviewContext, isKnowledgeCatalogQuestion, isKnowledgeCollectionCatalogQuestion, isKnowledgeOverviewQuestion, resolveConversationKnowledgeScope } = require('./chat-knowledge-catalog');
 const { buildAgentAuditFields, buildWorldStatePrompt } = require('./agent-step-context');
 const { createPersistedChatStepContext } = require('./chat-context-state-store');
 const { currentUserText, currentRequestText } = require('./chat-request-constraints');
@@ -140,8 +140,8 @@ async function assembleChatContext({
     let { sessionId, userId, modelId, modelContent, ragEnabled, ragScope, mcpEnabled, mcpToolAllowlist } = state;
     const requestPrompt = currentUserText(modelContent);
     const command = currentRequestText(requestPrompt);
-    const catalogQuestion = isKnowledgeCatalogQuestion(command);
-    const overviewQuestion = isKnowledgeOverviewQuestion(command);
+    let catalogQuestion = isKnowledgeCatalogQuestion(command);
+    let overviewQuestion = isKnowledgeOverviewQuestion(command);
     const { getAgentProfile, buildAgentProfileContext } = require('./agent-profile');
     const loadProfile = () => getAgentProfile(userId).catch(() => null);
     const profilePromise = state.ephemeralVoice || catalogQuestion || overviewQuestion ? null : loadProfile();
@@ -170,7 +170,8 @@ async function assembleChatContext({
     if (state.intentDecision) state = { ...state, intentDecision: constrainChatDecision(state.intentDecision, requestScope) };
     // 临时语音的本轮文本未落库，必须显式加入请求；也不能进入持久任务上下文。
     if (state.ephemeralVoice) return require('./chat-voice-context').buildEphemeralVoiceContext(state, history, modelCfg);
-    const hasKnowledgeReference = /知识库|专题库|专题|资料库/u.test(command) || /^\s*@/u.test(command)
+    const hasExplicitKnowledgeNoun = /知识库|专题库|专题|资料库/u.test(command);
+    const hasKnowledgeReference = hasExplicitKnowledgeNoun || /^\s*@/u.test(command)
         || hasRagScopeFilter(ragScope) || Boolean(state.routeOverrides?.collections?.length);
     if (ragEnabled && state.routeOverrides?.excludeRag !== true && (hasKnowledgeReference || catalogQuestion || overviewQuestion)) {
         try {
@@ -183,10 +184,23 @@ async function assembleChatContext({
             if (resolved.unresolvedReference) {
                 return { catalogAnswer: '无法确定所指的知识库专题，请通过 @ 选择一个当前账号可访问的专题后重试。', catalogUnavailable: true, routePlan: null };
             }
+            const isScopedKnowledge = hasRagScopeFilter(resolved.scope) && !state.routeOverrides?.tools?.length;
+            if (isScopedKnowledge) {
+                catalogQuestion = catalogQuestion || isKnowledgeCatalogQuestion(command, { scoped: true });
+                overviewQuestion = overviewQuestion || isKnowledgeOverviewQuestion(command, { scoped: true });
+            }
             if (catalogQuestion && (hasKnowledgeReference || resolved.scope.collectionIds.length) && canUseKnowledge && !state.routeOverrides?.tools?.length) {
-                const catalogAnswer = await buildKnowledgeCatalogAnswer({ user: req.user, scope: resolved.scope });
-                writeSse(JSON.stringify({ type: 'rag', status: 'hit', message: '已读取当前权限范围内的知识库文档目录。' }));
+                const includeCollections = !hasRagScopeFilter(resolved.scope) && isKnowledgeCollectionCatalogQuestion(command);
+                const catalogAnswer = await buildKnowledgeCatalogAnswer({ user: req.user, scope: resolved.scope, includeCollections });
+                writeSse(JSON.stringify({
+                    type: 'rag',
+                    status: 'hit',
+                    message: includeCollections ? '已读取当前权限范围内的知识库专题与文档目录。' : '已读取当前权限范围内的知识库文档目录。'
+                }));
                 return { catalogAnswer, routePlan: null };
+            }
+            if (overviewQuestion && (hasExplicitKnowledgeNoun || isScopedKnowledge) && !state.routeOverrides?.tools?.length) {
+                state = { ...state, routeOverrides: { ...state.routeOverrides, forceRag: true } };
             }
         } catch (error) {
             req.log.warn({ sessionId, userId, err: error.message }, '读取知识库专题或目录失败');
@@ -375,9 +389,10 @@ async function assembleChatContext({
         routePlan.rag.previousTurns = retrievalPlan.previousTurns;
         writeSse(JSON.stringify({ type: 'rag', status: 'searching', message: '正在检索知识库资料。' }));
     }
+    const useKnowledgeOverview = Boolean(overviewQuestion && (hasRagScopeFilter(effectiveRagScope) || hasExplicitKnowledgeNoun));
     const ragPromise = (async () => {
         if (!shouldRetrieveRag) return null;
-        if (overviewQuestion && hasRagScopeFilter(effectiveRagScope)) {
+        if (useKnowledgeOverview) {
             return await buildKnowledgeOverviewContext({ user: req.user, scope: effectiveRagScope });
         }
         return await retrieveChatKnowledgeQueries({
@@ -730,7 +745,7 @@ async function assembleChatContext({
                 && ragResult?.status === 'fulfilled'
                 && ragResult.value
             ),
-            overview: Boolean(overviewQuestion && hasRagScopeFilter(effectiveRagScope)),
+            overview: useKnowledgeOverview,
             query: retrievalQuery,
             followUpResolved: retrievalPlan.followUpResolved
         },

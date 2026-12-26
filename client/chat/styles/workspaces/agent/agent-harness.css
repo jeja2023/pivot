@@ -4377,7 +4377,7 @@ body.dark-mode .agent-assistant-memory-panel .agent-memory-chip:has(input:checke
     display: flex;
     justify-content: flex-end;
     gap: 6px;
-    padding-top: 0;
+    padding-top: 8px;
     margin-top: auto;
 }
 
@@ -4900,114 +4900,6 @@ body.dark-mode .agent-assistant-memory-panel .agent-memory-chip:has(input:checke
     transform: scale(0.88);
     transform-origin: center center;
     margin: 0;
-}
-
-.agent-memory-console-card {
-    margin-top: 14px;
-    padding: 14px;
-    border: 1px solid rgba(148, 163, 184, 0.28);
-    border-radius: 10px;
-    background: linear-gradient(145deg, #ffffff 0%, #f8fafc 100%);
-}
-
-.agent-memory-console-card .agent-harness-panel-head {
-    margin-bottom: 10px;
-}
-
-.agent-memory-console-summary {
-    display: flex;
-    align-items: center;
-    flex-wrap: wrap;
-    gap: 8px;
-    margin-bottom: 10px;
-}
-
-.agent-memory-console-metric {
-    padding: 3px 8px;
-    border-radius: 999px;
-    background: #e0f2fe;
-    color: #075985;
-    font-size: 0.72rem;
-    font-weight: 700;
-}
-
-.agent-memory-console-hint {
-    color: #64748b;
-    font-size: 0.72rem;
-}
-
-.agent-memory-console-empty {
-    min-height: 180px !important;
-}
-
-.agent-memory-console-card .aht th,
-.agent-memory-console-card .aht td {
-    height: 28px !important;
-    min-height: 28px !important;
-    max-height: 28px !important;
-    padding: 2px 8px !important;
-    line-height: 22px !important;
-    font-size: 0.72rem !important;
-}
-
-.agent-memory-console-card .aht-actions {
-    gap: 4px;
-}
-
-.agent-memory-console-card .aht-actions .btn-xs,
-.agent-memory-console-card .aht-actions .btn-secondary,
-.agent-memory-console-card .aht-actions .btn-danger-outline {
-    height: 20px !important;
-    min-height: 20px !important;
-    max-height: 20px !important;
-    line-height: 18px !important;
-    padding: 0 6px !important;
-    font-size: 0.68rem !important;
-    border-radius: 3px !important;
-}
-
-.agent-memory-console-card .agent-inbox-type-badge {
-    height: 18px;
-    min-height: 18px;
-    max-height: 18px;
-    line-height: 16px;
-    padding: 0 5px;
-    font-size: 0.68rem;
-    box-sizing: border-box;
-}
-
-.agent-memory-console-card .agent-harness-inline-actions .btn-xs {
-    height: 22px !important;
-    min-height: 22px !important;
-    line-height: 20px !important;
-    padding: 0 8px !important;
-    font-size: 0.7rem !important;
-}
-
-.agent-assistant-memory-actions {
-    margin-top: 10px;
-    display: flex;
-    justify-content: flex-end;
-    gap: 8px;
-}
-
-.agent-assistant-memory-actions .btn-xs {
-    height: 24px !important;
-    min-height: 24px !important;
-    line-height: 22px !important;
-    padding: 0 10px !important;
-    font-size: 0.72rem !important;
-    border-radius: 5px !important;
-}
-
-@media (max-width: 760px) {
-    .agent-memory-console-card {
-        padding: 10px;
-    }
-
-    .agent-memory-console-hint {
-        width: 100%;
-    }
 }
 
 .agent-learning-settings button#agent-learning-settings-save,

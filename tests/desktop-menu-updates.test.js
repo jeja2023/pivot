@@ -133,18 +133,17 @@ test('桌面菜单使用真实模块注册表初始化，支持文件/编辑/视
     assert.equal(popover.classList.contains('hidden'), true);
 });
 
-test('标题栏按客户端能力打开浏览器会话和编辑器原生菜单，旧版不显示不可用入口', () => {
+test('标题栏按客户端能力打开浏览器会话原生菜单，旧版不显示不可用入口', () => {
     const legacy = createMenuHarness();
     legacy.open('file');
     assert.equal(legacy.body.children[0].children.some(item => item.dataset.desktopAction === 'window:interactive-menu'), false);
     const menu = createMenuHarness({ localToolsMenu: true });
-    for (const name of ['interactive-menu', 'external-editors']) {
-        menu.open('file');
-        const item = menu.body.children[0].children.find(entry => entry.dataset.desktopAction === 'window:' + name);
-        assert.ok(item);
-        menu.invoke(item);
-    }
-    assert.deepEqual(menu.windowActions, ['interactive-menu', 'external-editors']);
+    menu.open('file');
+    assert.equal(menu.body.children[0].children.some(item => item.dataset.desktopAction === 'window:external-editors'), false);
+    const item = menu.body.children[0].children.find(entry => entry.dataset.desktopAction === 'window:interactive-menu');
+    assert.ok(item);
+    menu.invoke(item);
+    assert.deepEqual(menu.windowActions, ['interactive-menu']);
 });
 
 test('锁定服务器配置时隐藏服务器连接配置且不残留首行分隔线', async () => {

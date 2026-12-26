@@ -174,6 +174,7 @@ test('知识库严格回答核验拒绝在已引用结论旁夹带未引用事�
 
 test('首次语义核验和修复复核均收到当前问题，不接受只符合旧主题的答复', async () => {
     const questions = [];
+    const seenSources = [];
     const answer = '出差住宿标准按城市分级执行。[引用 1]';
     const question = '报销申请期限是什么？';
     const result = await verifyKnowledgeAnswerWithRepair({
@@ -181,11 +182,14 @@ test('首次语义核验和修复复核均收到当前问题，不接受只符�
         ragContext: '[引用 1 | citation:kb:1:v1:b1 | 来源:差旅制度]: 出差住宿标准按城市分级执行。',
         callModel: async ({ source, messages }) => {
             if (source === 'knowledge_citation_repair') return { content: answer };
-            questions.push(JSON.parse(messages[1].content).question);
+            const payload = JSON.parse(messages[1].content);
+            questions.push(payload.question);
+            seenSources.push(payload.sources);
             return { content: JSON.stringify({ claims: [{ index: 1, supported: false, sourceIds: [1] }] }) };
         }
     });
     assert.deepEqual(questions, [question, question]);
+    assert.equal(seenSources[0][0].source, '差旅制度');
     assert.equal(result.grounding.accepted, false);
 });
 

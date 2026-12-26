@@ -127,7 +127,7 @@
     }
 
     async function load() {
-        const [data] = await Promise.all([request('/agents/learning/overview', { cache: 'no-store' }), loadMemories()]);
+        const data = await request('/agents/learning/overview', { cache: 'no-store' });
         state.settings = data.settings || {};
         state.jobs = Array.isArray(data.jobs) ? data.jobs : [];
         state.experiences = Array.isArray(data.experiences) ? data.experiences : [];

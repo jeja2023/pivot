@@ -1,3 +1,35 @@
+## [v0.10.21] - 2026-12-26
+
+### 「记忆与隐私」页面精简、对话知识库目录与检索回退增强及测试同步
+
+#### 个人偏好与记忆「记忆与隐私」界面优化
+
+- **移除重复的「我的记忆」区块**（[agent.html](client/chat/partials/workspaces/agent.html)、[agent-harness.css](client/chat/styles/workspaces/agent/agent-harness.css)、[chat.workspace.agent.css](client/chat/chat.workspace.agent.css)）：长期记忆管理已统一收口至「长期记忆」页面，移除「记忆与隐私」页签下的 `section.agent-memory-console-card` 及不再使用的 `.agent-memory-console-*` 样式，并重新编译 `client/chat/chat.workspace.agent.css`。
+- **取消「高级记忆设置」默认折叠并优化保存按钮位置**（[agent.html](client/chat/partials/workspaces/agent/agent.html)、[agent-harness.css](client/chat/styles/workspaces/agent/agent-harness.css)）：移除 `<details>` 折叠外壳，直接展开三组治理策略卡片；将 `保存治理策略`（`#agent-memory-policy-save`）移至底部操作栏 `.agent-harness-form-actions.agent-assistant-memory-actions`，改用 `btn-primary` 并留出 `padding-top: 8px` 间距，与「个人档案」页签的 `保存档案` 按钮保持一致，同时移除重复覆盖按钮尺寸的旧 CSS 规则。
+- **停止无效的记忆列表拉取请求**（[agent-harness.js](client/chat/agent-harness.js)、[agent-learning.js](client/chat/agent-learning.js)、[agent-harness-management-contracts.test.js](tests/agent-harness-management-contracts.test.js)）：切换至 `memory` 页签、点击策略刷新按钮及 `agent.learning.load()` 时不再触发已无展示容器的 `loadMemories()` 请求，并同步更新契约测试断言。
+
+#### 对话知识库目录、语义路由回退与引用核验增强
+
+- **扩展知识库目录与概览问法识别**（[chat-knowledge-catalog.js](server/services/chat-knowledge-catalog.js)、[chat-context-assembler.js](server/services/chat-context-assembler.js)、[knowledge.js](server/repositories/knowledge.js)）：
+  - 扩展 `isKnowledgeCatalogQuestion` 与 `isKnowledgeOverviewQuestion`，覆盖“查询目前的知识库有几项 / 有哪些知识库 / 有哪几个文档”及“主要是什么内容 / 介绍一下”等常见中文问法，并支持 `@专题` 解析后的短问法（`scoped: true`）；保留对本机文件、具体业务条款与产品功能问答的排除。
+  - 新增 `isKnowledgeCollectionCatalogQuestion`，未限定单个专题且询问专题数量/列表时，由 `buildKnowledgeCatalogAnswer`（`includeCollections: true`）返回当前权限范围内的专题清单（含文档总数与可检索数）及文档列表。
+  - 在 `chat-context-assembler.js` 中对已解析专题补充带范围短问法识别，并为无范围但显式指向知识库的概览提问启用 `buildKnowledgeOverviewContext` 与一致的覆盖范围提示。
+  - `listCollections` 补充 `enabled_ready_count`（排除已停用文档），`listChatKnowledgeCatalog` 排除 `draft` 文档，`listChatKnowledgeOverviewChunks` 对齐排除 `index_stage_of` 及 `archived`/`expired` 文档。
+- **完善显式知识库指代、路由兜底与语义核验来源**（[chat-knowledge-request.js](server/services/chat-knowledge-request.js)、[semantic-router.js](server/services/semantic-router.js)、[knowledge-grounding.js](server/services/knowledge-grounding.js)）：
+  - 扩展 `LIBRARY` 修饰词（目前/当前/现有等）与 `专题库`，`knowledgeSearchText` 清理前缀后的“关于/有关”；收敛 `REFERENCE`，避免无历史 `@` 时“当前知识库”被误判为未解析专题指代（保留“当前专题/这个专题”等指代语义）。
+  - 仅在 `queryVector` 与目录条目向量均有效时使用向量阈值 `config.ragThreshold`；目录低置信度或未命中专题时回退至当前权限内全范围检索（`catalog_low_confidence_fallback` / `catalog_unmatched_fallback`），并固定 `knowledge_base` 依据请求的检索决策，避免未检索即误报“知识库当前不可用或未选择可用的检索范围”。
+  - 语义核验消息补传 `source` 标题字段，与确定性引用核验口径保持一致。
+- **补充对应回归测试**（[chat-adaptive-routing.test.js](tests/chat-adaptive-routing.test.js)、[chat-knowledge-catalog.test.js](tests/chat-knowledge-catalog.test.js)、[chat-knowledge-retrieval-http.test.js](tests/chat-knowledge-retrieval-http.test.js)、[knowledge-ai-grounding.test.js](tests/knowledge-ai-grounding.test.js)）：覆盖专题数量/文档清单/概览短问法、无历史“当前知识库”解析、目录未命中回退全范围检索、`source` 标题透传及 HTTP 对话接口端到端复现。
+
+#### 桌面端测试同步
+
+- **同步移除 `external-editors` 后的标题栏菜单断言**（[desktop-menu-updates.test.js](tests/desktop-menu-updates.test.js)）：对齐 `v0.10.20` 已下线 `文件 → 外部编辑器…` 菜单项的行为，断言 `window:external-editors` 不再显示且 `window:interactive-menu` 可正常触发。
+
+#### 验证结果
+
+- 知识库与对话路由回归测试 10 个文件（含真实 PostgreSQL 与 HTTP 聊天接口复现截图三类提问及自动路由回退）：`107/107` 通过，0 失败。
+- `npm run check`（全部 25 项门禁）、`npm run lint`（0 errors，4 条存量无关 warnings）、`npm run typecheck`（0 错误）：全部通过。
+
 ## [v0.10.20] - 2026-12-26
 
 ### 桌面端菜单与弹窗精简、设备挑战旧用途兼容提示及 CI 门禁收敛

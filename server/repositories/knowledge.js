@@ -44,6 +44,7 @@ function listCollections(user) {
             c.updated_at,
             COUNT(d.id) AS doc_count,
             COALESCE(SUM(CASE WHEN d.status IN ('ready', 'lexical_ready') THEN 1 ELSE 0 END), 0) AS ready_count,
+            COALESCE(SUM(CASE WHEN d.status IN ('ready', 'lexical_ready') AND ${isEnabledCond} THEN 1 ELSE 0 END), 0) AS enabled_ready_count,
             COALESCE(SUM(CASE WHEN d.status IN ('ready', 'lexical_ready') AND ${isEnabledCond} THEN d.chunk_count ELSE 0 END), 0) AS chunk_count
         FROM knowledge_collections c
         LEFT JOIN knowledge_docs d
@@ -359,7 +360,7 @@ function listChatKnowledgeCatalog(user, scope = {}, limit = 101) {
         ${filter.accessJoin}
         WHERE d.deleted_at IS NULL
           AND d.index_stage_of IS NULL
-          AND d.status <> 'source_staging'
+          AND d.status NOT IN ('source_staging', 'draft')
           AND COALESCE(d.lifecycle_status, 'published') <> 'archived'
           ${filter.accessSql} ${filter.sql}
         ORDER BY d.updated_at DESC, d.id DESC
@@ -381,7 +382,10 @@ function listChatKnowledgeOverviewChunks(user, scope = {}, limit = 12) {
             FROM knowledge_chunks WHERE doc_id = d.id
             ORDER BY chunk_index ASC, id ASC LIMIT 2
         ) ch ON TRUE
-        WHERE d.deleted_at IS NULL AND d.status IN ('ready', 'lexical_ready')
+        WHERE d.deleted_at IS NULL
+          AND d.index_stage_of IS NULL
+          AND d.status IN ('ready', 'lexical_ready')
+          AND COALESCE(d.lifecycle_status, 'published') NOT IN ('archived', 'expired')
           AND COALESCE(d.is_enabled, 1) != 0 ${filter.accessSql} ${filter.sql}
         ORDER BY ch.chunk_index ASC, d.updated_at DESC, d.id DESC
         LIMIT ?

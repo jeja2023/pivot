@@ -34,8 +34,9 @@ test('Agent 控制台提供档案、记忆、经验和技能日常入口，默�
     assert.match(partial, /data-agent-harness-section="memory"/);
     assert.match(partial, /data-agent-harness-section="learning"/);
     assert.match(partial, />记忆与隐私<\/strong>/);
-    assert.match(partial, /id="agent-memory-console-title">我的记忆/);
-    assert.match(partial, /id="agent-memory-console-list"/);
+    assert.doesNotMatch(partial, /id="agent-memory-console-title"|id="agent-memory-console-list"/);
+    assert.doesNotMatch(partial, /<summary>高级记忆设置<\/summary>/);
+    assert.match(partial, /class="agent-harness-form-actions agent-assistant-memory-actions"[\s\S]*?id="agent-memory-policy-save" class="btn-primary"/);
     assert.match(partial, /agent-harness-skill-manifest/);
     assert.match(partial, /data-agent-harness-nav="packs"[^>]*hidden/);
     assert.match(partial, /data-agent-harness-section="packs"[^>]*hidden/);
@@ -54,7 +55,7 @@ test('Agent 控制台提供档案、记忆、经验和技能日常入口，默�
     assert.match(profilePreferences, /add\(field, rawValue\)/);
     assert.match(script, /agent\.runtimePacks/);
     assert.match(script, /target === 'memory'/);
-    assert.match(script, /loadMemories/);
+    assert.match(script, /loadMemoryPolicy/);
     assert.match(script, /hiddenByDefaultNavs/);
     assert.match(learning, /\/memories\?status=active/);
     assert.match(learning, /\/memories\?status=disabled/);

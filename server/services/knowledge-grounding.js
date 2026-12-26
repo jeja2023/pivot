@@ -110,7 +110,7 @@ function buildSemanticVerifierMessages({ claims = [], sources = [], question = '
             content: JSON.stringify({
                 ...(question ? { question: String(question).slice(0, 2000) } : {}),
                 claims: claims.map((claim, index) => ({ index: index + 1, text: claim.text, citedSourceIds: claim.citations })),
-                sources: sources.map(source => ({ index: source.index, text: source.excerpts.join('\n').slice(0, 3000) }))
+                sources: sources.map(source => ({ index: source.index, source: source.source, text: source.excerpts.join('\n').slice(0, 3000) }))
             })
         }
     ];

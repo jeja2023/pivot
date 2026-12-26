@@ -140,3 +140,43 @@ test('手动开启的知识库无命中、检索故障或服务停用时均不�
     const stopped = await off.ask('红色代号含义是什么？', options);
     assert.match(stopped.streamedContent, /不可用/);
 });
+
+test('对话查询知识库专题与文档数量、文档列表及 @专题主要内容均返回真实结果', async t => {
+    const { user, finance, ask, calls } = await setup(t, retrieveContext);
+    const law = Number(db.prepare(`INSERT INTO knowledge_collections (user_id,name,created_at,updated_at)
+        VALUES (?,?,NOW(),NOW())`).run(user.id, '法律').lastInsertRowid);
+    const article = await createKnowledgeArticle({
+        user,
+        title: '中华人民共和国刑法节选',
+        collectionId: law,
+        content: '第一条 为了惩罚犯罪，保护人民，根据宪法制定本法。出差住宿标准按城市分级执行。'
+    });
+    const versionId = article.version.id;
+    await submitDocumentVersionForReview({ versionId, actor: user, reviewerUserId: user.id });
+    await reviewDocumentVersion({ versionId, actor: user, approved: true });
+    await publishDocumentVersion({ versionId, actor: user });
+
+    const countReply = await ask(`查询目前的知识库有几项${String.fromCharCode(63)}`);
+    assert.equal(calls.length, 0);
+    assert.match(countReply.streamedContent, /共有 3 个专题、1 份文档/);
+    assert.match(countReply.streamedContent, /法律（1 份文档，其中 1 份可检索）/);
+    assert.doesNotMatch(countReply.streamedContent, /知识库当前不可用/);
+
+    const docsReply = await ask('查询目前的知识库有哪几个文档');
+    assert.equal(calls.length, 0);
+    assert.match(docsReply.streamedContent, /中华人民共和国刑法节选（法律） — (?:就绪|关键词就绪)/);
+    assert.doesNotMatch(docsReply.streamedContent, /知识库当前不可用/);
+
+    const overviewReply = await ask('@法律 知识库主要是什么内容', {
+        routeOverrides: { collections: [law] }
+    });
+    assert.equal(calls.length, 0);
+    assert.match(overviewReply.streamedContent, /以下内容基于部分文档的开头片段/);
+    assert.match(overviewReply.streamedContent, /住宿标准按城市/);
+    assert.ok(overviewReply.events.some(e => e.type === 'rag_grounding' && e.accepted));
+
+    const autoRouted = await ask('出差住宿报销标准是什么？');
+    assert.ok(calls.length > 0);
+    assert.match(autoRouted.streamedContent, /住宿标准按城市/);
+    assert.ok(finance > 0);
+});

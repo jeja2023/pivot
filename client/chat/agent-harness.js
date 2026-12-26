@@ -861,7 +861,7 @@
                 if (target === 'packs') window.Pivot.moduleApi('agent.runtimePacks')?.load?.();
                 if (target === 'learning') loadLearningModule().then(l => l?.load?.()).catch(() => {});
                 if (target === 'skills') loadSkills().catch(() => {});
-                if (target === 'memory') { loadMemoryPolicy().catch(() => {}); loadLearningModule().then(l => l?.loadMemories?.()).catch(() => {}); }
+                if (target === 'memory') loadMemoryPolicy().catch(() => {});
                 if (target === 'hooks') loadLifecycleHooks().catch(error => setNotice(error.message || '生命周期 Hook 加载失败。', 'error'));
                 if (target === 'delegation-policies') delegationRolePolicies.loadDelegationRolePolicies().catch(error => setNotice(error.message || '组织协作角色策略加载失败。', 'error'));
                 if (target === 'profile') loadProfile().catch(() => {});
@@ -920,7 +920,7 @@
         document.getElementById('agent-profile-save')?.addEventListener('click', saveProfile);
         document.getElementById('agent-profile-wizard')?.addEventListener('click', openProfileWizard);
         document.getElementById('agent-wizard-save')?.addEventListener('click', saveProfileWizard);
-        document.getElementById('agent-memory-policy-refresh')?.addEventListener('click', () => { loadMemoryPolicy().catch(error => setNotice(error.message, 'error')); loadLearningModule().then(l => l?.loadMemories?.()).catch(error => setNotice(error.message, 'error')); });
+        document.getElementById('agent-memory-policy-refresh')?.addEventListener('click', () => loadMemoryPolicy().catch(error => setNotice(error.message, 'error')));
         document.getElementById('agent-memory-policy-save')?.addEventListener('click', saveMemoryPolicy);
         document.getElementById('agent-feedback-refresh')?.addEventListener('click', () => loadFeedback().catch(error => setNotice(error.message, 'error')));
         document.getElementById('agent-evolution-refresh')?.addEventListener('click', () => loadProposals().catch(error => setNotice(error.message, 'error')));

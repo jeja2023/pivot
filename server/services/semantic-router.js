@@ -377,7 +377,8 @@ function createSemanticRouter(deps = {}) {
     async function resolveRouteDecisions({ taskState, user, modelCfg = null, state, rag, tools, routeEnabled, hasExplicitRagRequest, overrides, evaluateRag = false, evaluateTools = false, env, signal }) {
         const ragFallback = rag.action === 'retrieve' ? 'retrieve' : 'skip';
         // 观察模式保留相同的候选范围，仅在执行前阻止偏好改变实际路径。
-        const ragFixed = !routeEnabled || hasExplicitRagRequest || overrides.excludeRag || !state.ragEnabled || Boolean(getCapabilityDecision(state));
+        const ragFixed = !routeEnabled || hasExplicitRagRequest || overrides.excludeRag || !state.ragEnabled || Boolean(getCapabilityDecision(state))
+            || (ragFallback === 'retrieve' && Array.isArray(taskState?.evidenceNeeds) && taskState.evidenceNeeds.includes('knowledge_base'));
         const ragCandidates = [
             buildDecisionActionCandidate('chat.rag', 'retrieve', { allowed: ragFixed ? ragFallback === 'retrieve' : true }),
             buildDecisionActionCandidate('chat.rag', 'skip', { allowed: ragFixed ? ragFallback === 'skip' : true })
@@ -537,8 +538,10 @@ function createSemanticRouter(deps = {}) {
                     .sort((left, right) => right.score - left.score || right.semantic - left.semantic)
                     .slice(0, config.maxCollections);
                 const best = scored[0];
-                const threshold = queryVector?.length ? config.ragThreshold : Math.min(config.ragThreshold, 0.34);
-                const grayThreshold = queryVector?.length ? config.ragGrayThreshold : Math.min(config.ragGrayThreshold, 0.18);
+                const hasSemanticVectors = Boolean(queryVector?.length)
+                    && entries.some(entry => Array.isArray(entry.vector) && entry.vector.length === queryVector.length);
+                const threshold = hasSemanticVectors ? config.ragThreshold : Math.min(config.ragThreshold, 0.34);
+                const grayThreshold = hasSemanticVectors ? config.ragGrayThreshold : Math.min(config.ragGrayThreshold, 0.18);
                 if (!entries.length) {
                     // 目录还未建成、刚升级或没有可用元数据时，不能因增强层让
                     // 原本的 RAG 消失；回到现有全范围检索，由底层访问控制兜底。
@@ -563,8 +566,14 @@ function createSemanticRouter(deps = {}) {
                     rag.reasonCode = 'embedding_fallback_legacy_rag';
                     rag.scope = normalizeRetrievalScope(state.ragScope || {});
                 } else {
+                    // 已进入自动知识库检索说明本轮问题依赖知识库依据；专题名称较泛、
+                    // 目录向量尚未预热或目标文档未归类时，回退当前权限内全范围检索，
+                    // 由底层权限与可信度门槛裁决，避免未检索即误报“未选择可用检索范围”。
+                    rag.action = 'retrieve';
                     rag.confidence = best?.score || 0;
-                    rag.reasonCode = best && best.score >= grayThreshold ? 'rag_low_confidence' : entries.length ? 'rag_no_match' : 'no_accessible_collection';
+                    rag.reasonCode = best && best.score >= grayThreshold ? 'catalog_low_confidence_fallback' : 'catalog_unmatched_fallback';
+                    rag.scope = normalizeRetrievalScope(state.ragScope || {});
+                    rag.fallback = 'all_accessible_scope';
                 }
                 if (entries.some(entry => !Array.isArray(entry.vector) || entry.vector.length === 0)) {
                     catalogIndex.scheduleRefresh(entries, { user, embeddingConfig });

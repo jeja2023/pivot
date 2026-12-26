@@ -739,6 +739,40 @@ test('工具授权与显式排除在影子、关闭和目录故障分支继续�
     }
 });
 
+test('知识库自动路由在专题元数据未命中或目录向量未就绪时回退全范围检索，不误判跳过', async () => {
+    const { router } = routerForTests({
+        collections: [
+            { collectionId: 12, name: '法律', description: '', domainTags: [], vector: [] }
+        ],
+        vectors: [1, 0, 0],
+        config: { ragThreshold: 0.58, ragGrayThreshold: 0.38 }
+    });
+    const plan = await router.resolveRoutePlan({
+        prompt: '出差住宿报销标准是什么？',
+        user: { id: 7 },
+        state: { ragEnabled: true, ragPreference: 'auto', mcpEnabled: false, autoRouteEnabled: true }
+    });
+    assert.equal(plan.rag.action, 'retrieve');
+    assert.equal(plan.execution.rag.shouldRetrieve, true);
+    assert.deepEqual(plan.execution.rag.scope.collectionIds, []);
+    assert.equal(plan.rag.reasonCode, 'catalog_unmatched_fallback');
+});
+
+test('查询目前的知识库等带修饰词的显式请求直接执行检索', async () => {
+    const { router } = routerForTests({
+        collections: [{ collectionId: 12, name: '法律', description: '', domainTags: [], vector: [0, 1, 0] }],
+        vectors: [1, 0, 0]
+    });
+    const plan = await router.resolveRoutePlan({
+        prompt: '查询目前的知识库中关于出差住宿标准的规定',
+        user: { id: 7 },
+        state: { ragEnabled: true, ragPreference: 'auto', mcpEnabled: false, autoRouteEnabled: true }
+    });
+    assert.equal(plan.mode, 'explicit');
+    assert.equal(plan.rag.action, 'retrieve');
+    assert.equal(plan.execution.rag.shouldRetrieve, true);
+});
+
 test('路由影子和工具发现开关能阻止语义建议开启自动只读，同时保留人工授权', () => {
     const { applyAutomaticExecutionDecision } = require('../server/services/chat-route-correction');
     const proposal = { action: 'direct_answer', routing: { source: 'semantic_intent', knowledge: 'required', tools: 'read_only', allowAutomaticRead: true, requestedCapabilities: ['data.query'] } };
