@@ -284,7 +284,7 @@ function createKnowledgeUploadMiddleware() {
         fileSize: () => getKnowledgeLimits().uploadMaxBytes,
         maxFields: 6,
         maxParts: 10,
-        errorMessage: '仅支持 txt、md、pdf、doc、docx、xls、xlsx、csv、json、html 文档'
+        errorMessage: '仅支持 txt、md、pdf、doc、docx、xls、xlsx、ofd、csv、json、html 及常见图片格式'
     });
 }
 

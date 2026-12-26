@@ -465,10 +465,10 @@
     },
     {
       "file": "server/services/knowledge-content.js",
-      "count": 90,
-      "rationale": "投影和引用随索引事务发布，文章审核限制状态，验证功能先检查发布版本和可用索引。文档版本、评论位置和治理操作按资料归属与版本核对。",
-      "verification": "knowledge-content、knowledge-release-consistency 和 knowledge-pdf-coverage 回归。",
-      "reviewedAt": "2026-12-10"
+      "count": 91,
+      "rationale": "投影和引用随索引事务发布，文章审核限制状态，验证功能先检查发布版本和可用索引。文档版本、同版本差异校验、评论位置和治理操作按资料归属与版本核对；归档旧投影时同事务入队 source_archived 事件。",
+      "verification": "knowledge-content、knowledge-release-consistency、knowledge-pdf-coverage 和 knowledge-audit-fixes-20261226 回归。",
+      "reviewedAt": "2026-12-26"
     },
     {
       "file": "server/repositories/knowledge-source-deletion-approvals.js",
@@ -512,10 +512,17 @@
     },
     {
       "file": "server/repositories/knowledge.js",
-      "count": 37,
-      "rationale": "资料目录、上传用户汇总、可重试失败/部分就绪文档筛选、筛选范围全选（上限 2000 截断检测）、集合化单事务批量软删除（校验归属人或系统管理员权限并同步归档无剩余活跃引用的产品文档与版本）、分块入库小批次子事务写入（120s 事务超时）、图谱候选截取与有界计数、检索和引用均使用绑定参数。资料统计和最近错误共用权限与筛选条件。图谱按授权范围汇总有效关系的两端，失效来源单独计数。上传用户列表与跨用户筛选仅系统管理员可用。引用按实际账号和当前版本批量确认，旧向量走独立兼容召回。",
-      "verification": "chat-knowledge-catalog、knowledge-docs-filters、knowledge-graph-summary、knowledge-graph-list-bounded、knowledge-index-staging-timeout、knowledge-release-consistency、knowledge-chain-postgres 和 security-rag 回归。",
-      "reviewedAt": "2026-12-15"
+      "count": 36,
+      "rationale": "资料目录、上传用户汇总、可重试失败/部分就绪文档筛选、筛选范围全选（上限 2000 截断检测）、集合化单事务批量软删除（校验归属人或系统管理员权限并同步归档无剩余活跃引用的产品文档与版本）、分块入库小批次子事务写入（120s 事务超时）、图谱候选截取与有界计数、检索和引用均使用绑定参数并统一排除草稿与归档投影。旧向量回退先在 MATERIALIZED CTE 内完成格式与维度过滤并统一走注入 query。",
+      "verification": "chat-knowledge-catalog、knowledge-docs-filters、knowledge-graph-summary、knowledge-graph-list-bounded、knowledge-index-staging-timeout、knowledge-release-consistency、knowledge-chain-postgres、knowledge-audit-fixes-20261226 和 security-rag 回归。",
+      "reviewedAt": "2026-12-26"
+    },
+    {
+      "file": "server/repositories/knowledge-user-cleanup.js",
+      "count": 15,
+      "rationale": "删用户事务专用仓储边界：全部 SQL 均使用绑定参数按 targetUserId 严格限定归属，原子软删知识库文档/产品文档/专题/来源/Wiki 空间与页面/评测用例/标签，取消在途入库/编译/评测/全库重建/同步任务并批量写入 source_deleted 生命周期事件。",
+      "verification": "knowledge-audit-fixes-20261226 真实 PostgreSQL 端到端 DELETE /admin/users/:id 用例验证。",
+      "reviewedAt": "2026-12-26"
     },
     {
       "file": "server/repositories/mindmap-previews.js",

@@ -237,12 +237,6 @@ async function downloadAgentArtifactRendition(rendition) {
     downloadAgentArtifactBlob(`产物-${rendition.id}.${rendition.format}`, blob);
 }
 
-async function saveAgentArtifactRenditionToDesktop(rendition) {
-    const sharedQueue = window.Pivot.moduleApi('chat.codeDelivery').queueRenditionToDesktop;
-    if (typeof sharedQueue === 'function') return sharedQueue(rendition, `产物-${rendition.id}`);
-    return showToast('本机交付模块尚未加载，请刷新页面后重试。', 'error');
-}
-
 async function loadAgentArtifactRenditions(modal, artifactId) {
     const list = modal.querySelector('#agent-artifact-rendition-list');
     if (!list) return;
@@ -287,7 +281,6 @@ async function loadAgentArtifactRenditions(modal, artifactId) {
                         </td>
                         <td class="artifact-actions-cell" style="text-align: left;">
                             <button type="button" class="btn-secondary btn-xs" data-artifact-rendition-download="${agentEscape(item.id)}">下载</button>
-                            <button type="button" class="btn-secondary btn-xs" data-artifact-rendition-local="${agentEscape(item.id)}">保存到本机</button>
                         </td>
                     </tr>
                 `).join('')}
@@ -298,12 +291,6 @@ async function loadAgentArtifactRenditions(modal, artifactId) {
         button.addEventListener('click', () => {
             const rendition = renditions.find(item => String(item.id) === String(button.dataset.artifactRenditionDownload));
             if (rendition) void downloadAgentArtifactRendition(rendition);
-        });
-    });
-    list.querySelectorAll('[data-artifact-rendition-local]').forEach(button => {
-        button.addEventListener('click', () => {
-            const rendition = renditions.find(item => String(item.id) === String(button.dataset.artifactRenditionLocal));
-            if (rendition) void saveAgentArtifactRenditionToDesktop(rendition);
         });
     });
 }

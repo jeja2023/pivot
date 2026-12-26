@@ -58,7 +58,7 @@ function buildDesignPresentation(input, template, sources = []) {
             if (!slot || !content) return;
             const useHeadingFont = role === 'title' || role === 'quote' || /^value\d+$/.test(role);
             const fontFamily = useHeadingFont ? (theme.fonts.heading || theme.fonts.body) : theme.fonts.body;
-            const paragraphs = layout.editorial && ['body', 'evidence', 'left', 'right'].includes(role) && layout.editorial.kind !== 'section' ? String(content).split('\n\n') : [content];
+            const paragraphs = (layout.editorial || kind === 'title-content') && ['body', 'evidence', 'left', 'right'].includes(role) && layout.editorial?.kind !== 'section' ? String(content).split('\n\n') : [content];
             paragraphs.forEach((paragraph, part) => elements.push({ id: part ? `${role}_${part + 1}` : role, type: 'text', x: slot.x, y: slot.y, width: slot.width, height: slot.height, sourceRefs: refs,
                 content: { text: text(paragraph, 2400) }, style: { ...slot.style, fontFamily } }));
         };
@@ -76,9 +76,12 @@ function buildDesignPresentation(input, template, sources = []) {
             const slot = layout.placeholders.find(slot => slot.kind === role);
             let element;
             const isDarkTheme = contrast(theme.colors.background || '#FFFFFF', '#FFFFFF') >= 4.5;
-            const darkThemeMeta = isDarkTheme ? require('./themes').getTheme(tonedTemplate.id) : null;
-            const darkSurface = darkThemeMeta?.palette?.surfaceAlt || '#131F36';
-            const darkBorder = darkThemeMeta?.palette?.rule || '#2A3B54';
+            const stageFill = layout.decorations?.find(d => d.id === 'visual_stage_bg')?.style?.fill;
+            const stageStroke = layout.decorations?.find(d => d.id === 'visual_stage_bg')?.style?.stroke;
+            const baseTheme = require('./themes').getTheme(tonedTemplate.id);
+            const tonedPalette = baseTheme ? require('./themes/tones').resolveThemePaletteForTone(baseTheme, isDarkTheme ? 'dark' : 'light') : null;
+            const cardSurface = stageFill || tonedPalette?.surfaceAlt || (isDarkTheme ? '#0F2233' : '#FFFFFF');
+            const cardBorder = stageStroke || tonedPalette?.rule || (isDarkTheme ? '#254159' : '#CBD5E1');
             if (kind === 'chart' && slide.chart) {
                 element = {
                     type: 'chart',
@@ -92,7 +95,9 @@ function buildDesignPresentation(input, template, sources = []) {
                         colors: theme.chartPalette,
                         ...(slide.chart.barOrientation ? { barOrientation: slide.chart.barOrientation } : {}),
                         ...(slide.chart.stacked !== undefined ? { stacked: slide.chart.stacked } : {}),
-                        ...(isDarkTheme ? { background: darkSurface, textColor: theme.colors.text, gridColor: darkBorder } : {})
+                        background: cardSurface,
+                        textColor: theme.colors.text,
+                        gridColor: cardBorder
                     }
                 };
             }
@@ -105,9 +110,9 @@ function buildDesignPresentation(input, template, sources = []) {
                         fontSize: 24,
                         headerFill: theme.colors.primary,
                         headerColor: readableTextColor(theme.colors.primary, '#FFFFFF'),
-                        cellFill: isDarkTheme ? darkSurface : '#FFFFFF',
+                        cellFill: cardSurface,
                         cellColor: theme.colors.text,
-                        borderColor: isDarkTheme ? darkBorder : '#CBD5E1'
+                        borderColor: cardBorder
                     }
                 };
             }

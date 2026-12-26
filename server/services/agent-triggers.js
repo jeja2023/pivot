@@ -247,6 +247,8 @@ async function updateWorkflowTrigger(triggerId, user, body = {}) {
     const reset = current.trigger_type === 'database' && [...databaseSourceFields, 'initialWatermark']
         .some(field => previous[field] !== data.config[field]);
     await assertTriggerWorkflowAccess(data.workflowId, user, { active: data.status === 'active' });
+    // 更新文件触发器时同步校验目录授权，避免通过修改路径绕过创建期边界检查
+    if (current.trigger_type === 'file') await assertDirectoryWithinReportRoots(data.config.directory, user.id);
     const now = getBeijingTimestamp();
     await execute(`
         UPDATE agent_workflow_triggers
@@ -495,13 +497,11 @@ async function dispatchWebhookTrigger(token, payload = {}, meta = {}) {
 }
 
 /**
- * 校验监听目录是否落在该账号已配置的报表目录范围内。
- * 复用工具库既有的目录授权边界，触发器不新开一条可读路径。
+ * 列出该账号可见的服务器报表受控根目录（本人或全局启用中的 reports 内置服务）。
+ * 供工作流文件触发器与持续目标文件监控共用，统一服务端受控目录边界。
  */
-async function assertDirectoryWithinReportRoots(directory, userId) {
-    const target = path.resolve(directory);
-    // 报表目录配置存放在 mcp_builtin_configs，服务归属限定为本人或全局服务。
-    // service_type 存在多个历史别名，统一交给 getBuiltinConfigForServerAsync 归一化后再判断
+async function listAuthorizedReportRoots(userId) {
+    if (!userId) return [];
     const servers = await query(`
         SELECT c.mcp_server_id
         FROM mcp_builtin_configs c
@@ -510,10 +510,19 @@ async function assertDirectoryWithinReportRoots(directory, userId) {
           AND (s.user_id = ? OR s.user_id IS NULL)
     `, [userId]);
     const configs = await Promise.all(servers.map(item => getBuiltinConfigForServerAsync(item.mcp_server_id)));
-    const roots = configs
+    return [...new Set(configs
         .filter(config => config?.service_type === 'reports')
         .flatMap(config => config.config?.roots || [])
-        .map(root => path.resolve(root));
+        .map(root => path.resolve(root)))];
+}
+
+/**
+ * 校验监听目录是否落在该账号已配置的报表目录范围内。
+ * 复用工具库既有的目录授权边界，触发器不新开一条可读路径。
+ */
+async function assertDirectoryWithinReportRoots(directory, userId) {
+    const target = path.resolve(directory);
+    const roots = await listAuthorizedReportRoots(userId);
     if (!roots.length) {
         throw invalid('请先在工具库配置服务器可访问报表目录，再创建文件触发器。', 403);
     }
@@ -758,6 +767,7 @@ module.exports = {
     dispatchWebhookTrigger,
     assertWebhookSignature,
     hashTriggerToken,
+    listAuthorizedReportRoots,
     listWorkflowTriggers,
     listWorkflowTriggerEvents,
     pollDatabaseTrigger,

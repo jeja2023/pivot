@@ -456,8 +456,7 @@
 }
 .code-copy-btn,
 .code-download-btn,
-.code-toolbar-actions [data-code-view],
-.code-save-local-btn {
+.code-toolbar-actions [data-code-view] {
     display: inline-flex;
     align-items: center;
     gap: 4px;
@@ -476,8 +475,7 @@
 }
 .code-copy-btn:hover,
 .code-download-btn:hover,
-.code-toolbar-actions [data-code-view]:hover,
-.code-save-local-btn:hover {
+.code-toolbar-actions [data-code-view]:hover {
     background: var(--bg-hover);
     border-color: var(--primary);
     color: var(--primary);

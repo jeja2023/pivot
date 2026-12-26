@@ -8,8 +8,7 @@ const os = require('node:os');
 const { createTemporaryDirectory, clearTemporaryDirectory, sweepTemporaryDirectories } = require('../desktop/local-interactive-storage');
 const { createLocalMcpController } = require('../desktop/local-mcp-controller');
 const { createInteractiveMenu } = require('../desktop/local-interactive-menu');
-const { deliverLocalOutput } = require('../desktop/local-output');
-const { writeDeliveryFile } = require('../desktop/delivery/atomic-write');
+const { deliverLocalOutput, writeDeliveryFile } = require('../desktop/local-output');
 const { createBrowserSessions } = require('../desktop/local-browser-sessions');
 const { connectorClaimPayload } = require('../server/services/agent-local-connector');
 

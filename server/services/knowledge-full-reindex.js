@@ -10,7 +10,7 @@ const { presentRun, latestFullRun, cancelReindexRun } = require('./knowledge-rei
 const BATCH_SIZE = 40;
 const MAX_ACTIVE_JOBS = 200;
 const ACTIVE_RUN = "kind = 'full' AND status IN ('queued', 'running') AND paused_at IS NULL";
-const ELIGIBLE_DOCUMENT = `deleted_at IS NULL AND index_stage_of IS NULL AND status <> 'source_staging'
+const ELIGIBLE_DOCUMENT = `deleted_at IS NULL AND index_stage_of IS NULL AND status NOT IN ('source_staging', 'draft')
     AND COALESCE(lifecycle_status, 'published') NOT IN ('archived', 'expired')
     AND source_path IS NOT NULL AND source_path <> ''`;
 

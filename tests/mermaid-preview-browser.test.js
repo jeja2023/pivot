@@ -32,15 +32,22 @@ async function fixture(run) {
         window.API_BASE = '/api';
         window.currentSessionId = 'mermaid-session';
         window.apiFetch = (url, options) => fetch(url, options);
-        const device = { available: true, registered: true, deviceId: 'test-device', grants: [{ grantId: 'text-grant', allowedFormats: ['txt', 'svg'] }] };
-        window.pivotDesktop = { getDeliveryStatus: async () => device, prepareDelivery: async () => device, startDelivery: async () => {} };
     `));
+    let lastCode = null;
     app.post('/api/agents/code-renditions', (req, res) => {
         const normalized = normalizeCodeFile(req.body);
+        lastCode = normalized;
         calls.push({ route: 'code', body: req.body, normalized });
-        res.json({ rendition: { id: 'source-file', format: normalized.format } });
+        res.json({ artifact: { title: normalized.filename }, rendition: { id: 'source-file', format: normalized.format } });
     });
-    app.post('/api/agents/deliveries', (req, res) => { calls.push({ route: 'delivery', body: req.body }); res.json({ intent: { id: 'delivery-one' } }); });
+    app.post('/api/agents/renditions/:id/download-token', (_req, res) => {
+        res.json({ token: 'dl-token-1' });
+    });
+    app.get('/api/agents/renditions/:id/download', (_req, res) => {
+        const filename = lastCode?.filename || '流程图源码.txt';
+        res.setHeader('Content-Disposition', `attachment; filename="source.txt"; filename*=UTF-8''${encodeURIComponent(filename)}`);
+        res.type(lastCode?.mimeType || 'text/plain; charset=utf-8').send(lastCode?.content || '');
+    });
     app.get('/', (_req, res) => res.send(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
         <link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.shell.css">
         <script defer src="/common/vendor/marked.min.js"></script><script defer src="/common/vendor/purify.min.js"></script><script defer src="/fixture.js"></script><script defer src="/chat/safe-html.js"></script>
@@ -122,13 +129,16 @@ test('截图流程图默认预览，源码切换、复制、下载 SVG 与源码
     assert.match(svg, /<svg/); assert.match(svg, /用户登录/); assert.match(svg, /验证账号/); assert.match(svg, /开始/);
     assert.doesNotMatch(svg, /foreignObject|<script|onload=|href="https?:/i);
     const filenameInput = answerInputPrompt(page, '流程图源码.txt');
-    const saved = page.waitForResponse(response => response.url().endsWith('/api/agents/deliveries'));
-    await clickMermaidMoreItem(page, 'save-source');
-    await saved;
+    const [sourceDownload] = await Promise.all([
+        page.waitForEvent('download'),
+        clickMermaidMoreItem(page, 'save-source')
+    ]);
     await filenameInput;
     await page.waitForFunction(() => !document.querySelector('[data-mermaid-action="save-source"]').disabled);
+    assert.equal(sourceDownload.suggestedFilename(), '流程图源码.txt');
+    assert.equal(await fs.readFile(await sourceDownload.path(), 'utf8'), source);
     assert.equal(calls[0].body.content, source); assert.equal(calls[0].body.filename, '流程图源码.txt');
-    assert.equal(calls[0].body.language, 'mermaid'); assert.equal(calls[1].body.renditionId, 'source-file');
+    assert.equal(calls[0].body.language, 'mermaid');
     await fs.mkdir(path.resolve('output/mermaid-preview'), { recursive: true });
     await page.screenshot({ path: path.resolve('output/mermaid-preview/light.png'), fullPage: true, animations: 'disabled' });
     const toolbarHeights = await page.locator('.mermaid-toolbar [data-mermaid-action]').evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().height)));
@@ -218,7 +228,7 @@ test('真实任务呈现保留结果文件入口，文件就绪或失效时同�
     assert.equal(await page.locator('.mermaid-supplement').count(), 1);
     assert.equal(await page.locator('[data-mermaid-action="download-svg"]').count(), 0);
     assert.deepEqual(await page.locator('.text-body [data-mermaid-action]').evaluateAll(buttons => buttons.map(button => button.dataset.mermaidAction)), ['copy-source']);
-    assert.equal(await page.locator('.chat-task-artifacts [data-task-action="save-local"]').count(), 1);
+    assert.equal(await page.locator('.chat-task-artifacts [data-task-action="save-local"]').count(), 0);
     await page.screenshot({ path: path.resolve('output/mermaid-preview/task-with-result-file.png'), fullPage: true, animations: 'disabled' });
     await page.evaluate(() => {
         window.diagramTaskEntry.state.artifacts = [];
@@ -288,7 +298,7 @@ test('时序、类、状态、实体关系、甘特、饼图和思维导图使�
     }
 }));
 
-test('SVG 小白兔默认安全预览，支持源码、下载、本机保存和桌面窄屏放大', { timeout: 90000 }, async () => fixture(async ({ page, calls }) => {
+test('SVG 小白兔默认安全预览，支持源码、下载和桌面窄屏放大，不再展示已下线的本机受控保存', { timeout: 90000 }, async () => fixture(async ({ page }) => {
     const rabbit = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><title>小白兔</title><g fill="white" stroke="#999"><ellipse cx="170" cy="95" rx="25" ry="65"/><ellipse cx="230" cy="95" rx="25" ry="65"/><ellipse cx="200" cy="285" rx="90" ry="85"/><circle cx="200" cy="200" r="70"/></g><g fill="black"><circle cx="178" cy="190" r="6"/><circle cx="222" cy="190" r="6"/></g><ellipse cx="200" cy="218" rx="8" ry="6" fill="pink"/></svg>';
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await show(page, '```SVG\n' + rabbit + '\n```');
@@ -306,15 +316,7 @@ test('SVG 小白兔默认安全预览，支持源码、下载、本机保存和�
     assert.equal(downloaded.suggestedFilename(), '图形.svg');
     const svg = await fs.readFile(await downloaded.path(), 'utf8');
     assert.match(svg, /小白兔/); assert.match(svg, /width="400"/);
-    const filenameInput = answerInputPrompt(page, '小白兔.svg', '图形.svg');
-    const saved = page.waitForResponse(response => response.url().endsWith('/api/agents/deliveries'));
-    await clickMermaidMoreItem(page, 'save-source');
-    await saved;
-    await filenameInput;
-    assert.equal(calls[0].body.language, 'svg'); assert.equal(calls[0].body.filename, '小白兔.svg');
-    assert.equal(calls[0].normalized.mimeType, 'image/svg+xml; charset=utf-8');
-    assert.match(calls[0].normalized.content, /小白兔/);
-    assert.equal(calls[1].body.targetDirGrant, 'text-grant'); assert.equal(calls[1].body.targetFilename, '小白兔.svg');
+    assert.equal(await page.locator('[data-mermaid-action="save-source"]').count(), 0);
     await fs.mkdir(path.resolve('output/svg-preview'), { recursive: true });
     for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 844 });
@@ -361,10 +363,11 @@ test('SVG 支持固定宽高、流式等待、结果文件去重并释放旧图�
     assert.deepEqual(await page.locator('[data-mermaid-action]').evaluateAll(buttons => buttons.map(button => button.dataset.mermaidAction)), ['copy-source']);
     await show(page, '```xml\n' + svg + '\n```');
     assert.equal(await page.locator('[data-mermaid-card]').count(), 0);
-    assert.equal(await page.locator('.code-save-local-btn').count(), 1);
+    assert.equal(await page.locator('.code-download-btn').count(), 1);
+    assert.equal(await page.locator('.code-save-local-btn').count(), 0);
 }));
 
-test('非法或含危险动态属性的 SVG 保留源码和错误反馈，不能预览、下载或进入本机交付', { timeout: 90000 }, async () => fixture(async ({ page, calls }) => {
+test('非法或含危险动态属性的 SVG 保留源码和错误反馈，不能预览或下载', { timeout: 90000 }, async () => fixture(async ({ page, calls }) => {
     const outbound = []; page.on('request', request => { if (!request.url().startsWith(new URL(page.url()).origin) && !request.url().startsWith('blob:')) outbound.push(request.url()); });
     const base = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">';
     for (const svg of [
@@ -378,17 +381,14 @@ test('非法或含危险动态属性的 SVG 保留源码和错误反馈，不能
         await show(page, '```svg\n' + svg + '\n```');
         await page.locator('.mermaid-retry:not(.hidden)').waitFor();
         assert.equal(await page.locator('[data-mermaid-action="download-svg"]').isDisabled(), true);
+        assert.equal(await page.locator('[data-mermaid-action="save-source"]').count(), 0);
         assert.equal(await page.locator('code').textContent(), svg);
         assert.equal(await page.locator('#answer svg').count(), 0);
-        const filenameInput = answerInputPrompt(page, '图形.svg');
-        await clickMermaidMoreItem(page, 'save-source');
-        await filenameInput;
-        await page.waitForFunction(() => !document.querySelector('[data-mermaid-action="save-source"]').disabled);
     }
     assert.deepEqual(calls, []); assert.deepEqual(outbound, []);
 }));
 
-test('声明式 SVG 动画在隔离图片中持续播放，下载和受控保存保留动画且不调用 prompt', { timeout: 60000 }, async () => fixture(async ({ page, calls }) => {
+test('声明式 SVG 动画在隔离图片中持续播放，下载保留动画且不再渲染已下线的保存到本机', { timeout: 60000 }, async () => fixture(async ({ page }) => {
     const errors = []; const outbound = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('request', request => { if (!request.url().startsWith(new URL(page.url()).origin) && !request.url().startsWith('blob:')) outbound.push(request.url()); });
@@ -410,13 +410,7 @@ test('声明式 SVG 动画在隔离图片中持续播放，下载和受控保存
     assert.match(downloaded, /<animateMotion/);
     assert.match(downloaded, /<mpath href="#track"/);
     assert.match(downloaded, /<set\b[^>]*attributeName="fill"/);
-    const input = answerInputPrompt(page, '骑行动画.svg', '图形.svg');
-    const saved = page.waitForResponse(response => response.url().endsWith('/api/agents/deliveries'));
-    await clickMermaidMoreItem(page, 'save-source');
-    await input; await saved;
-    assert.match(calls[0].normalized.content, /<animateTransform/);
-    assert.match(calls[0].normalized.content, /repeatCount="indefinite"/);
-    assert.equal(calls[1].body.targetFilename, '骑行动画.svg');
+    assert.equal(await page.locator('[data-mermaid-action="save-source"]').count(), 0);
     await fs.mkdir(path.resolve('output/svg-animation'), { recursive: true });
     for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 844 });

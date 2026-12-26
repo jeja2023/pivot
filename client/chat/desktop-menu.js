@@ -15,9 +15,6 @@
     const MENU_GROUPS = {
         file: [
             { label: '服务器连接配置', action: 'server-config', shortcut: 'Ctrl+,' },
-            { separator: true },
-            { label: '受控交付目录', action: 'configure-delivery' },
-            { label: '受控交付状态', action: 'delivery-status' },
             ...(desktopApi.localToolsMenu === true ? [
                 { separator: true },
                 { label: '浏览器会话与本机文件…', action: 'window:interactive-menu' },
@@ -348,12 +345,6 @@
                 break;
             case 'server-config':
                 await runWindowAction('server-config');
-                break;
-            case 'configure-delivery':
-                await runWindowAction('configure-delivery');
-                break;
-            case 'delivery-status':
-                await runWindowAction('delivery-status');
                 break;
             case 'check-updates':
                 if (activeUpdateState?.status === 'downloaded') {

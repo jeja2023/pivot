@@ -10,8 +10,6 @@ const {
     stripInternalAgentScaffolding
 } = require('../server/llm');
 const { normalizeCodeFile, normalizeCodeFormat } = require('../server/services/agent-code-renditions');
-const { parseAllowedFormats } = require('../desktop/delivery/executor');
-const { normalizeLocalAllowedFormats } = require('../desktop/delivery/output-grants');
 const { CODE_FORMAT_ALIASES, CODE_MIME_TYPES } = require('../client/common/code-formats');
 const { buildDeliveryFilename } = require('../server/services/agent-path-safety');
 
@@ -30,16 +28,6 @@ test('代码文件必须经过安全格式白名单并保留源代码空白', ()
     assert.equal(mermaid.content, 'flowchart TD\nA-->B\n');
     assert.throws(() => normalizeCodeFile({ filename: '流程图.svg', language: 'mermaid', content: 'flowchart TD\nA-->B' }), /扩展名/);
     assert.throws(() => normalizeCodeFile({ filename: '危险.exe', language: 'python', content: 'x' }), /格式|扩展名/);
-});
-
-test('旧版默认文档授权升级后继续允许源码格式', () => {
-    const formats = parseAllowedFormats(['docx', 'pdf', 'xlsx', 'html', 'md']);
-    assert.ok(formats.includes('py'));
-    assert.ok(formats.includes('docx'));
-    assert.ok(normalizeLocalAllowedFormats(['docx', 'pdf', 'xlsx', 'html', 'md']).includes('py'));
-    assert.ok(formats.includes('svg'));
-    assert.ok(normalizeLocalAllowedFormats(['docx', 'pdf', 'xlsx', 'html', 'md']).includes('svg'));
-    assert.ok(!parseAllowedFormats(['txt']).includes('svg'));
 });
 
 test('SVG 源码保存为矢量图片并拒绝脚本、外链和扩展名冒充', () => {
@@ -68,8 +56,6 @@ test('所有声明的源码语言、MIME 和桌面白名单保持一致，常见
         assert.equal(result.format, extension, language);
         assert.equal(result.mimeType, CODE_MIME_TYPES[extension], language);
         assert.equal(buildDeliveryFilename(result.filename, extension), result.filename);
-        assert.ok(parseAllowedFormats([extension]).includes(extension), language);
-        assert.ok(normalizeLocalAllowedFormats([extension]).includes(extension), language);
         if (extension !== 'svg') assert.equal(result.content, content);
     }
     for (const [language, extension] of [['HTML5', 'html'], ['PYTHON3', 'py'], ['csharp', 'cs'], ['plaintext', 'txt'], ['csv', 'csv'], ['tsv', 'tsv'], ['toml', 'toml'], ['ini', 'ini'], ['ndjson', 'jsonl']]) {
@@ -106,10 +92,11 @@ test('内部 Agent 区块跨流式分片时不会泄漏', () => {
     assert.equal(filter.finish(), '后');
 });
 
-test('聊天代码块提供受控本机保存入口并加载对应交付模块', () => {
+test('聊天代码块提供文件下载入口且不再渲染已下线的本机受控保存入口', () => {
     const root = path.resolve(__dirname, '..');
     const render = fs.readFileSync(path.join(root, 'client', 'chat', 'render.js'), 'utf8');
     const scripts = fs.readFileSync(path.join(root, 'client', 'chat', 'partials', 'scripts.html'), 'utf8');
-    assert.match(render, /code-save-local-btn/);
+    assert.match(render, /code-download-btn/);
+    assert.doesNotMatch(render, /code-save-local-btn/);
     assert.match(scripts, /code-delivery\.js/);
 });

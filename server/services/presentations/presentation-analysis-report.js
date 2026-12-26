@@ -59,13 +59,15 @@ async function createAnalysisReport(user, body = {}, { signal } = {}) {
     const snapshot = await readAnalysisChart(user, artifactId);
     const title = String(body.title || `${String(snapshot.chart.title || '数据分析').slice(0, 80)}汇报`).trim();
     if (!title || title.length > 90) throw presentationError('汇报标题须为一至九十个字符。');
-    const id = `analysis_${digest(JSON.stringify([user.id, artifactId, requestKey, title])).slice(0, 40)}`;
+    const requestedTemplateId = typeof body.templateId === 'string' && body.templateId.trim() ? body.templateId.trim().slice(0, 96) : 'executive-clean';
+    const id = `analysis_${digest(JSON.stringify([user.id, artifactId, requestKey, title, ...(requestedTemplateId === 'executive-clean' ? [] : [requestedTemplateId])])).slice(0, 40)}`;
     const store = require('./presentation-service');
     signal?.throwIfAborted();
     const existing = await store.getPresentation(user, id);
     if (existing?.isOwner) return { presentation: existing, reused: true };
     const plan = buildAnalysisReportPlan(snapshot, title);
-    const template = await store.resolveTemplateForUser(user, 'executive-clean');
+    const template = await store.resolveTemplateForUser(user, requestedTemplateId);
+    if (!template) throw presentationError('所选模板不存在或无权使用。', 404, 'PRESENTATION_TEMPLATE_NOT_FOUND');
     const compiled = await require('./presentation-design-compiler').compileDesignPlan(plan, template, [plan.source], { signal });
     const content = { ...compiled.presentation, sources: [plan.source], metadata: { ...compiled.presentation.metadata, aiGenerated: false } };
     await require('./presentation-analysis-sources').assertAnalysisSources(content, user);

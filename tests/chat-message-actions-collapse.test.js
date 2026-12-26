@@ -533,7 +533,7 @@ test('代码块与 HTML 预览顶栏统一为纯图标并折叠低频操作至�
     assert.match(jsHtml, /class="code-more-menu"[^>]*hidden/);
     assert.match(jsHtml, /data-code-ux="wrap"[^>]*><span>自动换行<\/span>/);
     assert.match(jsHtml, /code-download-btn[^>]*><span>下载文件<\/span>/);
-    assert.match(jsHtml, /code-save-local-btn[^>]*><span>保存到本机<\/span>/);
+    assert.doesNotMatch(jsHtml, /code-save-local-btn/);
 
     // 2. HTML 预览卡片：顶栏为纯图标 预览 / 源码 / 复制 / 更多，下载离线版收纳在更多菜单
     const htmlCard = context.renderMarkdown('```html\n<!doctype html><h1>预览</h1>\n```');

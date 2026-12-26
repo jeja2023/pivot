@@ -40,15 +40,39 @@ function elementFontSizePx(element) {
     return Number(element.style?.fontSize || 18);
 }
 
-function themedChartElement(element, slideBg, theme) {
-    const isDark = contrast(slideBg || theme?.colors?.background || '#FFFFFF', '#FFFFFF') >= 4.5;
-    if (!isDark) return element;
+const { mixHex } = require('./smart-layouts/grid');
+
+function tableRowFill(style, rowIndex) {
+    if (rowIndex === 0) return style.headerFill;
+    const base = style.cellFill || '#FFFFFF';
+    if (rowIndex % 2 === 1) return base;
+    const isDarkCell = contrast(base, '#FFFFFF') >= 4.5;
+    return mixHex(base, isDarkCell ? '#FFFFFF' : '#000000', isDarkCell ? 0.045 : 0.03);
+}
+
+function themedChartElement(element, slideBg, theme, templateId) {
+    const baseBg = slideBg || theme?.colors?.background || '#FFFFFF';
+    const isDark = contrast(baseBg, '#FFFFFF') >= 4.5;
+    const baseTheme = templateId ? require('./themes').getTheme(templateId) : null;
+    const resolved = baseTheme ? require('./themes/tones').resolveThemePaletteForTone(baseTheme, isDark ? 'dark' : 'light') : null;
+    const palette = resolved && ((contrast(resolved.surface, '#FFFFFF') >= 4.5) === isDark) ? resolved : null;
+    if (!isDark) {
+        return {
+            ...element,
+            options: {
+                background: palette?.surfaceAlt || '#FFFFFF',
+                textColor: theme?.colors?.text || '#1F2937',
+                gridColor: palette?.rule || '#E4E7EC',
+                ...(element.options || {})
+            }
+        };
+    }
     return {
         ...element,
         options: {
-            background: '#131F36',
+            background: palette?.surfaceAlt || mixHex(baseBg, '#FFFFFF', 0.055),
             textColor: theme?.colors?.text || '#F1F5F9',
-            gridColor: '#2A3B54',
+            gridColor: palette?.rule || mixHex(baseBg, '#FFFFFF', 0.16),
             ...(element.options || {})
         }
     };
@@ -333,7 +357,7 @@ async function slideSvg(slide, presentation, options = {}) {
             continue;
         }
         if (element.type === 'chart') {
-            const chart = createChartSvg(themedChartElement(element, slide.background?.fill, presentation.theme), element.width, element.height);
+            const chart = createChartSvg(themedChartElement(element, slide.background?.fill, presentation.theme, presentation.template?.id), element.width, element.height);
             pieces.push(`<g transform="translate(${element.x} ${element.y})">${chart.replace(/^<svg[^>]*>|<\/svg>$/g, '')}</g>`);
             continue;
         }
@@ -351,10 +375,14 @@ async function slideSvg(slide, presentation, options = {}) {
                     const y = rowY;
                     const header = rowIndex === 0;
                     const clipId = `clip_${safeTableId}_${rowIndex}_${columnIndex}`;
-                    pieces.push(`<rect x="${x}" y="${y}" width="${columnWidth}" height="${rowHeight}" fill="${header ? element.style.headerFill : element.style.cellFill}" stroke="${element.style.borderColor}"/>`);
-                    const lines = require('./presentation-text-metrics').wrapByWidth(String(cell ?? ''), Math.max(8, columnWidth - 16), value => metrics.measure(value, element.style.fontSize, presentation.theme?.fonts?.body, header ? 700 : 400));
+                    const cellPadX = Math.min(14, Math.max(8, Math.floor(columnWidth * 0.08)));
+                    const lineStep = element.style.fontSize * 1.25;
+                    pieces.push(`<rect x="${x}" y="${y}" width="${columnWidth}" height="${rowHeight}" fill="${tableRowFill(element.style, rowIndex)}" stroke="${element.style.borderColor}"/>`);
+                    const lines = require('./presentation-text-metrics').wrapByWidth(String(cell ?? ''), Math.max(8, columnWidth - cellPadX * 2), value => metrics.measure(value, element.style.fontSize, presentation.theme?.fonts?.body, header ? 700 : 400));
+                    const textSpan = Math.max(0, lines.length - 1) * lineStep + element.style.fontSize * 0.78;
+                    const startY = y + Math.max(element.style.fontSize + 4, (rowHeight - textSpan) / 2 + element.style.fontSize * 0.76);
                     pieces.push(`<defs><clipPath id="${clipId}"><rect x="${x + 2}" y="${y + 2}" width="${Math.max(1, columnWidth - 4)}" height="${Math.max(1, rowHeight - 4)}"/></clipPath></defs>`);
-                    pieces.push(`<g clip-path="url(#${clipId})">${lines.map((line, lineIndex) => `<text x="${x + 8}" y="${y + element.style.fontSize + 5 + lineIndex * element.style.fontSize * 1.25}" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="${element.style.fontSize}" fill="${header ? element.style.headerColor : element.style.cellColor}">${escapeXml(line)}</text>`).join('')}</g>`);
+                    pieces.push(`<g clip-path="url(#${clipId})">${lines.map((line, lineIndex) => `<text x="${x + cellPadX}" y="${startY + lineIndex * lineStep}" font-family="Microsoft YaHei, Noto Sans SC, sans-serif" font-size="${element.style.fontSize}" font-weight="${header ? '700' : '400'}" fill="${header ? element.style.headerColor : element.style.cellColor}">${escapeXml(line)}</text>`).join('')}</g>`);
                 });
                 rowY += rowHeight;
             });
@@ -548,7 +576,7 @@ async function renderPdf(presentation, options = {}) {
                     const rowHeight = rowHeights[rowIndex];
                     row.forEach((cell, colIndex) => {
                         const header = rowIndex === 0;
-                        const fill = hexToRgb(header ? element.style.headerFill : element.style.cellFill);
+                        const fill = hexToRgb(tableRowFill(element.style, rowIndex));
                         const stroke = hexToRgb(element.style.borderColor);
                         const cellX = (element.x + colIndex * colWidth) * 0.75;
                         const cellY = height - (rowY + rowHeight) * 0.75;
@@ -559,7 +587,7 @@ async function renderPdf(presentation, options = {}) {
                         page.pushOperators(pushGraphicsState(), rectangle(cellX + 1, cellY + 1, Math.max(1, cellW - 2), Math.max(1, cellH - 2)), clip(), endPath());
                         drawPdfText(page, cellFont, String(cell), {
                             ...element, x: element.x + colIndex * colWidth, y: rowY,
-                            width: colWidth, height: rowHeight, rotation: 0, style: { ...element.style, padding: 6, lineHeight: 1.2,
+                            width: colWidth, height: rowHeight, rotation: 0, style: { ...element.style, padding: 8, lineHeight: 1.2, verticalAlign: 'middle',
                                 color: header ? element.style.headerColor : element.style.cellColor }
                         }, height);
                         page.pushOperators(popGraphicsState());
@@ -594,7 +622,7 @@ async function renderPdf(presentation, options = {}) {
                 continue;
             }
             if (element.type === 'chart') {
-                const chartPng = await sharp(Buffer.from(createChartSvg(themedChartElement(element, slide.background?.fill, presentation.theme), Math.round(element.width), Math.round(element.height))), { density: 144, limitInputPixels: 48_000_000 }).png().toBuffer();
+                const chartPng = await sharp(Buffer.from(createChartSvg(themedChartElement(element, slide.background?.fill, presentation.theme, presentation.template?.id), Math.round(element.width), Math.round(element.height))), { density: 144, limitInputPixels: 48_000_000 }).png().toBuffer();
                 const image = await pdf.embedPng(chartPng);
                 page.drawImage(image, { x: element.x * 0.75, y, width: element.width * 0.75, height: element.height * 0.75 });
                 continue;
@@ -716,14 +744,14 @@ async function renderPptx(presentation, options = {}) {
             }
             if (element.type === 'table') {
                 const rows = [element.columns, ...element.rows].map((row, index) => row.map(value => ({ text: String(value), options: {
-                    fill: index === 0 ? pptColor(element.style.headerFill) : pptColor(element.style.cellFill),
-                    color: index === 0 ? pptColor(element.style.headerColor) : pptColor(element.style.cellColor), bold: index === 0
+                    fill: pptColor(tableRowFill(element.style, index)),
+                    color: index === 0 ? pptColor(element.style.headerColor) : pptColor(element.style.cellColor), bold: index === 0, valign: 'mid'
                 } })));
                 slide.addTable(rows, {
                     ...pos, border: { type: 'solid', color: pptColor(element.style.borderColor), pt: 0.5 },
                     fontFace: presentation.theme.fonts.body, fontSize: element.style.fontSize * 0.75,
                     color: pptColor(element.style.cellColor), fill: pptColor(element.style.cellFill),
-                    bold: false, margin: 0.05,
+                    bold: false, valign: 'mid', margin: 0.08,
                     rowH: pos.h / Math.max(1, element.rows.length + 1),
                     autoFit: false, autoPage: false, objectName: exportedAnimationName(element)
                 });

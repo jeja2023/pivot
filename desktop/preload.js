@@ -40,6 +40,9 @@ contextBridge.exposeInMainWorld('pivotDesktop', {
     windowAction(action) {
         return ipcRenderer.invoke('pivot-desktop:window-action', action);
     },
+    getWindowState() {
+        return ipcRenderer.invoke('pivot-desktop:window-state');
+    },
     disconnectLocalTasks() {
         return ipcRenderer.invoke('pivot-local-auth:disconnect');
     },
@@ -51,12 +54,6 @@ contextBridge.exposeInMainWorld('pivotDesktop', {
     },
     revokeLocalAuthorization(type) {
         return ipcRenderer.invoke('pivot-local-auth:revoke', type);
-    },
-    onOcrWatchFile(callback) {
-        if (typeof callback !== 'function') return () => {};
-        const listener = (_event, payload) => callback(payload || {});
-        ipcRenderer.on('pivot-ocr-watch:file', listener);
-        return () => ipcRenderer.removeListener('pivot-ocr-watch:file', listener);
     },
     async executeLocalMcpTool(task) {
         const response = await ipcRenderer.invoke('pivot-local-auth:execute-tool', task || {});
@@ -75,24 +72,6 @@ contextBridge.exposeInMainWorld('pivotDesktop', {
     },
     syncLocalMcpConnector() {
         return ipcRenderer.invoke('pivot-local-connector:sync');
-    },
-    getDeliveryStatus() {
-        return ipcRenderer.invoke('pivot-delivery:status');
-    },
-    startDelivery() {
-        return ipcRenderer.invoke('pivot-delivery:start');
-    },
-    prepareDelivery() {
-        return ipcRenderer.invoke('pivot-delivery:prepare');
-    },
-    stopDelivery() {
-        return ipcRenderer.invoke('pivot-delivery:stop');
-    },
-    authorizeDeliveryDirectory(options = {}) {
-        return ipcRenderer.invoke('pivot-delivery:authorize-directory', options || {});
-    },
-    revokeDeliveryDirectory(grantId) {
-        return ipcRenderer.invoke('pivot-delivery:revoke-directory', String(grantId || ''));
     },
     requestAgentWorkerApproval(task = {}) {
         return ipcRenderer.invoke('pivot-agent:request-approval', task || {});
@@ -494,10 +473,265 @@ function installSessionListScrollFallback() {
     }
 }
 
+function createWindowControlSvg(kind) {
+    const ns = 'http://www.w3.org/2000/svg';
+    const svg = document.createElementNS(ns, 'svg');
+    svg.setAttribute('width', '10');
+    svg.setAttribute('height', '10');
+    svg.setAttribute('viewBox', '0 0 10 10');
+    svg.setAttribute('fill', 'none');
+    svg.setAttribute('aria-hidden', 'true');
+    if (kind === 'minimize') {
+        const line = document.createElementNS(ns, 'line');
+        line.setAttribute('x1', '0');
+        line.setAttribute('y1', '5');
+        line.setAttribute('x2', '10');
+        line.setAttribute('y2', '5');
+        line.setAttribute('stroke', 'currentColor');
+        line.setAttribute('stroke-width', '1.1');
+        svg.appendChild(line);
+    } else if (kind === 'maximize') {
+        const rect = document.createElementNS(ns, 'rect');
+        rect.setAttribute('x', '0.75');
+        rect.setAttribute('y', '0.75');
+        rect.setAttribute('width', '8.5');
+        rect.setAttribute('height', '8.5');
+        rect.setAttribute('rx', '1');
+        rect.setAttribute('stroke', 'currentColor');
+        rect.setAttribute('stroke-width', '1.1');
+        svg.appendChild(rect);
+    } else if (kind === 'restore') {
+        const back = document.createElementNS(ns, 'path');
+        back.setAttribute('d', 'M2.5 2.5V1.25C2.5 0.97 2.72 0.75 3 0.75H8.75C9.03 0.75 9.25 0.97 9.25 1.25V7C9.25 7.28 9.03 7.5 8.75 7.5H7.5');
+        back.setAttribute('stroke', 'currentColor');
+        back.setAttribute('stroke-width', '1.05');
+        const front = document.createElementNS(ns, 'rect');
+        front.setAttribute('x', '0.75');
+        front.setAttribute('y', '2.75');
+        front.setAttribute('width', '6.5');
+        front.setAttribute('height', '6.5');
+        front.setAttribute('rx', '0.8');
+        front.setAttribute('stroke', 'currentColor');
+        front.setAttribute('stroke-width', '1.05');
+        svg.appendChild(back);
+        svg.appendChild(front);
+    } else if (kind === 'close') {
+        const path = document.createElementNS(ns, 'path');
+        path.setAttribute('d', 'M1 1L9 9M9 1L1 9');
+        path.setAttribute('stroke', 'currentColor');
+        path.setAttribute('stroke-width', '1.15');
+        path.setAttribute('stroke-linecap', 'round');
+        svg.appendChild(path);
+    }
+    return svg;
+}
+
+const hasCustomRoundedFrameArg = Array.isArray(process.argv) && process.argv.includes('--pivot-custom-frame=1');
+let customFrameInstalled = false;
+let customMaximizeButton = null;
+
+function syncCustomFrameThemeClass() {
+    if (!document.documentElement) return;
+    const bodyDark = document.body?.classList?.contains('dark-mode') === true;
+    const isErrorPage = window.location?.protocol === 'file:';
+    const mediaDark = isErrorPage && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-color-scheme: dark)').matches;
+    document.documentElement.classList.toggle('pivot-desktop-dark', bodyDark || mediaDark);
+}
+
+function applyCustomWindowState(state = {}) {
+    if (state.customRounded === true) {
+        installCustomRoundedFrame();
+    }
+    if (!customFrameInstalled || !document.documentElement) return;
+    const isMaximized = state.isMaximized === true;
+    const isFullScreen = state.isFullScreen === true;
+    document.documentElement.classList.toggle('pivot-desktop-maximized', isMaximized);
+    document.documentElement.classList.toggle('pivot-desktop-fullscreen', isFullScreen);
+    if (customMaximizeButton) {
+        const label = isMaximized || isFullScreen ? '还原' : '最大化';
+        customMaximizeButton.setAttribute('title', label);
+        customMaximizeButton.setAttribute('aria-label', label);
+        customMaximizeButton.replaceChildren(createWindowControlSvg(isMaximized || isFullScreen ? 'restore' : 'maximize'));
+    }
+}
+
+function installCustomRoundedFrame() {
+    if (!document.documentElement) return;
+    document.documentElement.classList.add('pivot-desktop-custom-frame');
+    syncCustomFrameThemeClass();
+
+    const styleId = 'pivot-desktop-custom-frame-style';
+    if (!document.getElementById(styleId) && document.head) {
+        const style = document.createElement('style');
+        style.id = styleId;
+        style.textContent = `
+            html.pivot-desktop-custom-frame {
+                background: transparent !important;
+                clip-path: inset(0 round 12px);
+                overflow: hidden !important;
+            }
+            html.pivot-desktop-custom-frame.pivot-desktop-maximized,
+            html.pivot-desktop-custom-frame.pivot-desktop-fullscreen {
+                clip-path: none !important;
+            }
+            html.pivot-desktop-custom-frame::after {
+                content: "";
+                position: fixed;
+                inset: 0;
+                border-radius: 12px;
+                border: 1px solid rgba(15, 23, 42, 0.16);
+                pointer-events: none;
+                z-index: 2147483647;
+                box-sizing: border-box;
+            }
+            html.pivot-desktop-custom-frame.pivot-desktop-dark::after {
+                border-color: rgba(148, 163, 184, 0.24);
+            }
+            html.pivot-desktop-custom-frame.pivot-desktop-maximized::after,
+            html.pivot-desktop-custom-frame.pivot-desktop-fullscreen::after {
+                display: none !important;
+            }
+            #pivot-desktop-fallback-drag {
+                position: fixed;
+                top: 0;
+                left: 0;
+                right: 138px;
+                height: var(--pivot-desktop-titlebar-height, 30px);
+                -webkit-app-region: drag;
+                z-index: 2590;
+                pointer-events: auto;
+            }
+            body.pivot-desktop-runtime:not(.auth-active) #pivot-desktop-fallback-drag {
+                display: none;
+            }
+            #pivot-desktop-window-controls {
+                position: fixed;
+                top: 0;
+                right: 0;
+                height: var(--pivot-desktop-titlebar-height, 30px);
+                display: inline-flex;
+                align-items: stretch;
+                z-index: 2147483646;
+                -webkit-app-region: no-drag;
+                user-select: none;
+            }
+            #pivot-desktop-window-controls .pivot-win-ctrl-btn {
+                width: 46px;
+                height: 100%;
+                margin: 0;
+                padding: 0;
+                border: 0;
+                border-radius: 0;
+                background: transparent;
+                color: #334155;
+                display: inline-flex;
+                align-items: center;
+                justify-content: center;
+                cursor: pointer;
+                transition: background-color 0.12s ease, color 0.12s ease;
+                -webkit-app-region: no-drag;
+                outline: none;
+            }
+            html.pivot-desktop-custom-frame.pivot-desktop-dark #pivot-desktop-window-controls .pivot-win-ctrl-btn {
+                color: #cbd5e1;
+            }
+            #pivot-desktop-window-controls .pivot-win-ctrl-btn:hover {
+                background: rgba(15, 23, 42, 0.08);
+                color: #0f172a;
+            }
+            html.pivot-desktop-custom-frame.pivot-desktop-dark #pivot-desktop-window-controls .pivot-win-ctrl-btn:hover {
+                background: rgba(255, 255, 255, 0.1);
+                color: #f8fafc;
+            }
+            #pivot-desktop-window-controls .pivot-win-ctrl-btn.is-close:hover {
+                background: #e81123 !important;
+                color: #ffffff !important;
+            }
+            html.pivot-desktop-custom-frame:not(.pivot-desktop-maximized):not(.pivot-desktop-fullscreen) #pivot-desktop-window-controls .pivot-win-ctrl-btn.is-close {
+                border-top-right-radius: 12px;
+            }
+            html.pivot-desktop-custom-frame:not(.pivot-desktop-maximized):not(.pivot-desktop-fullscreen) body::before {
+                display: none !important;
+            }
+        `;
+        document.head.appendChild(style);
+    }
+
+    if (customFrameInstalled || !document.body) return;
+    customFrameInstalled = true;
+
+    if (!document.getElementById('pivot-desktop-fallback-drag')) {
+        const dragStrip = document.createElement('div');
+        dragStrip.id = 'pivot-desktop-fallback-drag';
+        dragStrip.setAttribute('aria-hidden', 'true');
+        document.body.appendChild(dragStrip);
+    }
+
+    if (!document.getElementById('pivot-desktop-window-controls')) {
+        const controls = document.createElement('div');
+        controls.id = 'pivot-desktop-window-controls';
+        controls.setAttribute('role', 'group');
+        controls.setAttribute('aria-label', '窗口控制');
+
+        const makeBtn = (action, label, iconKind, extraClass = '') => {
+            const btn = document.createElement('button');
+            btn.type = 'button';
+            btn.className = extraClass ? `pivot-win-ctrl-btn ${extraClass}` : 'pivot-win-ctrl-btn';
+            btn.setAttribute('title', label);
+            btn.setAttribute('aria-label', label);
+            btn.dataset.pivotWindowControl = action;
+            btn.appendChild(createWindowControlSvg(iconKind));
+            btn.addEventListener('click', (event) => {
+                event.preventDefault();
+                event.stopPropagation();
+                void ipcRenderer.invoke('pivot-desktop:window-action', action);
+            });
+            return btn;
+        };
+
+        const minBtn = makeBtn('minimize', '最小化', 'minimize');
+        const maxBtn = makeBtn('toggle-maximize', '最大化', 'maximize');
+        const closeBtn = makeBtn('close', '关闭', 'close', 'is-close');
+        customMaximizeButton = maxBtn;
+        controls.append(minBtn, maxBtn, closeBtn);
+        document.body.appendChild(controls);
+    }
+
+    document.addEventListener('dblclick', (event) => {
+        const target = event.target;
+        if (!target || typeof target.closest !== 'function') return;
+        const onDragRegion = target.closest('.desktop-window-drag-region, #pivot-desktop-fallback-drag');
+        if (!onDragRegion) return;
+        if (target.closest('button, a, input, select, textarea, [role="menuitem"], #pivot-desktop-window-controls')) return;
+        void ipcRenderer.invoke('pivot-desktop:window-action', 'toggle-maximize');
+    });
+
+    if (typeof window.MutationObserver === 'function') {
+        const themeObserver = new window.MutationObserver(syncCustomFrameThemeClass);
+        themeObserver.observe(document.body, { attributes: true, attributeFilter: ['class'] });
+    }
+    if (typeof window.matchMedia === 'function') {
+        try {
+            window.matchMedia('(prefers-color-scheme: dark)').addEventListener('change', syncCustomFrameThemeClass);
+        } catch (_) {}
+    }
+}
+
+ipcRenderer.on('pivot-desktop:window-state', (_event, state) => {
+    applyCustomWindowState(state || {});
+});
+
 function bootstrapDesktopSessionScroll() {
     ensureDesktopRuntimeClass();
+    if (hasCustomRoundedFrameArg) {
+        installCustomRoundedFrame();
+    }
+    ipcRenderer.invoke('pivot-desktop:window-state').then(state => {
+        if (state) applyCustomWindowState(state);
+    }).catch(() => {});
     const style = document.createElement('style');
-    style.innerHTML = `
+    style.textContent = `
         body::before {
             content: "";
             position: fixed;
@@ -520,6 +754,9 @@ function bootstrapDesktopSessionScroll() {
 }
 
 ensureDesktopRuntimeClass();
+if (hasCustomRoundedFrameArg && document.documentElement) {
+    document.documentElement.classList.add('pivot-desktop-custom-frame');
+}
 if (document.readyState === 'loading') {
     window.addEventListener('DOMContentLoaded', bootstrapDesktopSessionScroll, { once: true });
 } else {

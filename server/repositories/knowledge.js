@@ -8,6 +8,7 @@ const { query, queryOne, execute, isPgStatementTimeout } = require('../db/client
 const { getGraphSummaryCounts, countGraphRowsBounded, listGraphEntityCandidates } = require('./knowledge-graph-queries');
 const { nowOffsetExpr, orderNocase } = require('../db/dialect');
 const {
+    buildActiveKnowledgeDocCondition,
     buildCollectionAccessFilter,
     buildDocumentAccessFilter,
     buildKnowledgePartialCondition,
@@ -48,9 +49,7 @@ function listCollections(user) {
         LEFT JOIN knowledge_docs d
           ON d.collection_id = c.id
           AND d.user_id = c.user_id
-          AND d.deleted_at IS NULL
-          AND d.index_stage_of IS NULL
-          AND d.status <> 'source_staging'
+          AND ${buildActiveKnowledgeDocCondition('d')}
         WHERE c.deleted_at IS NULL AND ${access.sql}
         GROUP BY c.id
         ORDER BY c.updated_at DESC, c.created_at DESC, c.id DESC
@@ -98,7 +97,7 @@ async function listAvailableKnowledgeDocumentIds(ids, user) {
     const access = buildDocumentAccessFilter(user, 'd');
     const rows = await query(`SELECT d.id FROM knowledge_docs d
         WHERE d.id = ANY(?::bigint[]) AND d.deleted_at IS NULL AND d.index_stage_of IS NULL
-          AND d.status <> 'source_staging' AND COALESCE(d.is_enabled, 1) = 1
+          AND d.status NOT IN ('source_staging', 'draft') AND COALESCE(d.is_enabled, 1) = 1
           AND COALESCE(d.lifecycle_status, 'published') NOT IN ('archived', 'expired') AND ${access.sql}`, [ids, ...access.params]);
     return rows.map(row => Number(row.id));
 }
@@ -126,7 +125,7 @@ async function listRetryableFailedDocuments(user, {
         access.sql,
         'd.deleted_at IS NULL',
         'd.index_stage_of IS NULL',
-        "d.status <> 'source_staging'",
+        "d.status NOT IN ('source_staging', 'draft')",
         "COALESCE(d.lifecycle_status, 'published') NOT IN ('archived', 'expired')",
         'd.source_path IS NOT NULL',
         "d.source_path <> ''",
@@ -194,9 +193,7 @@ async function listSelectableDocuments(user, {
 
     const filters = [
         access.sql,
-        'd.deleted_at IS NULL',
-        'd.index_stage_of IS NULL',
-        "d.status <> 'source_staging'"
+        buildActiveKnowledgeDocCondition('d')
     ];
     const params = [...access.params];
     if (Number.isSafeInteger(parsedCollectionId) && parsedCollectionId > 0) {
@@ -261,9 +258,7 @@ async function listDocumentUploaders(user) {
             COUNT(*) AS doc_count
         FROM knowledge_docs d
         LEFT JOIN users u ON u.id = d.user_id
-        WHERE d.deleted_at IS NULL
-          AND d.index_stage_of IS NULL
-          AND d.status <> 'source_staging'
+        WHERE ${buildActiveKnowledgeDocCondition('d')}
         GROUP BY d.user_id, u.username, u.nickname
         ORDER BY doc_count DESC, d.user_id ASC
     `);
@@ -304,9 +299,7 @@ function listCollectionResourceDocuments(collectionId, user, limit = 100) {
         FROM knowledge_docs d
         LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL
         WHERE d.collection_id = ?
-          AND d.deleted_at IS NULL
-          AND d.index_stage_of IS NULL
-          AND d.status <> 'source_staging'
+          AND ${buildActiveKnowledgeDocCondition('d')}
           AND ${access.sql}
         ORDER BY d.updated_at DESC, d.id DESC
         LIMIT ?
@@ -501,17 +494,37 @@ async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null,
     ]);
     if (indexedRows.length >= safeLimit) return indexedRows;
 
-    const legacyCheck = await queryOne(
+    const legacyCheckRows = await runQuery(
         'SELECT 1 AS has_legacy FROM knowledge_chunks WHERE COALESCE(embedding_dimensions, 0) = 0 AND embedding IS NOT NULL LIMIT 1'
     );
-    if (!legacyCheck) return indexedRows;
+    if (!legacyCheckRows?.length) return indexedRows;
 
     // 只为升级期间尚未补齐 profile 的旧记录保留有限回退，避免全库精确扫描。
     const remaining = Math.min(Math.max(safeLimit - indexedRows.length, 1), 200);
-    // 空 profile 只可能来自升级前的历史投影；它们不会进入 HNSW 主查询，
-    // 仅在剩余 200 条的兼容池中参与，避免旧库升级后语义召回完全消失。
-    const legacyRows = await runQuery(baseSql(`AND COALESCE(c.embedding_dimensions, 0) = 0 AND (${safeEmbeddingDimensions}) = ?`), [
-        vectorPayload,
+    // 先在 MATERIALIZED CTE 内完成格式与维度过滤，防止 PostgreSQL 在外层投影/排序提前对异构或损坏向量执行 vector(N) 转换。
+    const legacySql = `
+        WITH legacy_candidates AS MATERIALIZED (
+            SELECT c.id, c.content, c.heading_path, c.chunk_index, c.char_start, c.char_end, c.embedding, d.name
+            FROM knowledge_chunks c
+            JOIN knowledge_docs d ON c.doc_id = d.id
+            ${scopeFilter.accessJoin}
+            WHERE c.embedding IS NOT NULL
+              ${ownerFilter}
+              AND d.status IN ('ready', 'lexical_ready')
+              AND d.deleted_at IS NULL
+              AND ${isEnabledCond}
+              ${scopeFilter.sql}
+              ${scopeFilter.accessSql}
+              AND COALESCE(c.embedding_dimensions, 0) = 0
+              AND (${safeEmbeddingDimensions}) = ?
+        )
+        SELECT id, content, heading_path, chunk_index, char_start, char_end, name,
+               (1 - ((embedding::vector(${vector.length})) <=> ?::vector)) AS dense_score
+        FROM legacy_candidates
+        ORDER BY dense_score DESC, id ASC
+        LIMIT ?
+    `;
+    const legacyRows = await runQuery(legacySql, [
         ...accessParams,
         vector.length,
         vectorPayload,
@@ -538,8 +551,7 @@ async function getDocumentName(docId) {
 
 async function getDocumentStatusSummary(user, scopeFilter) {
     const access = buildDocumentAccessFilter(user, 'd');
-    const where = `${access.sql} AND d.deleted_at IS NULL AND d.index_stage_of IS NULL
-        AND d.status <> 'source_staging' ${scopeFilter.sql}`;
+    const where = `${access.sql} AND ${buildActiveKnowledgeDocCondition('d')} ${scopeFilter.sql}`;
     const params = [...access.params, ...scopeFilter.params];
     const ready = "d.status IN ('ready', 'lexical_ready')";
     const counts = await queryOne(`
@@ -582,7 +594,7 @@ function getDocumentQualityOverview(userId) {
             COALESCE(SUM(chunk_count), 0) AS chunks,
             COALESCE(SUM(source_size), 0) AS "sourceSize"
         FROM knowledge_docs
-        WHERE user_id = ? AND deleted_at IS NULL AND index_stage_of IS NULL AND status <> 'source_staging'
+        WHERE user_id = ? AND deleted_at IS NULL AND index_stage_of IS NULL AND status NOT IN ('source_staging', 'draft') AND COALESCE(lifecycle_status, 'published') <> 'archived'
     `, [userId]);
 }
 
@@ -600,7 +612,7 @@ function listProblemDocuments(userId) {
                COALESCE(f.unhelpful, 0) AS unhelpful, COALESCE(f.helpful, 0) AS helpful
         FROM knowledge_docs d
         LEFT JOIN feedback f ON f.doc_name = d.name
-        WHERE d.user_id = ? AND d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging'
+        WHERE d.user_id = ? AND ${buildActiveKnowledgeDocCondition('d')}
           AND (d.status = 'error'
             OR ${isEnabledFalse}
             OR (d.status IN ('ready', 'lexical_ready') AND COALESCE(d.chunk_count, 0) = 0)

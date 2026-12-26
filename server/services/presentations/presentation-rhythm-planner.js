@@ -13,7 +13,7 @@ function planDeckRhythm(slides = [], { communicationMode = 'briefing' } = {}) {
         ...slide,
         index: idx + 1,
         layout: String(slide.layout || (idx === 0 ? 'cover' : idx === slides.length - 1 ? 'summary' : 'title-content')).replace(/^design-/, ''),
-        emphasis: slide.emphasis || (idx === 0 || idx === slides.length - 1 ? 'dark' : 'light')
+        ...(slide.emphasis ? { emphasis: slide.emphasis } : {})
     }));
 
     // 1. 消除连续 3 页相同版式（跳过封面、章节、收尾等固定锚点）。
@@ -37,7 +37,7 @@ function planDeckRhythm(slides = [], { communicationMode = 'briefing' } = {}) {
         }
     }
 
-    // 2. 6 页及以上文稿检查是否存在视觉锚点页；若缺失，在中段提升一页为关键锚点。
+    // 2. 6 页及以上文稿检查是否存在视觉锚点页；若缺失，在中段提升一页为关键锚点（保持与封面同色系背景）。
     if (planned.length >= 6) {
         const body = planned.slice(1, -1);
         const hasAnchor = body.some(item => VISUAL_ANCHOR_LAYOUTS.has(item.layout));
@@ -48,23 +48,7 @@ function planDeckRhythm(slides = [], { communicationMode = 'briefing' } = {}) {
                 target.layout = communicationMode === 'showcase' ? 'quote'
                     : communicationMode === 'pyramid' ? 'key-metrics'
                         : 'executive-summary';
-                target.emphasis = communicationMode === 'showcase' || communicationMode === 'narrative' ? 'dark' : 'light';
                 target.rhythmAdjusted = true;
-            }
-        }
-    }
-
-    // 3. 长稿（>=10 页）控制每 4~5 页出现一次深色或高强调锚点，避免视觉疲劳。
-    let lightRun = 0;
-    for (let i = 1; i < planned.length - 1; i++) {
-        const item = planned[i];
-        if (item.emphasis === 'dark' || VISUAL_ANCHOR_LAYOUTS.has(item.layout)) {
-            lightRun = 0;
-        } else {
-            lightRun++;
-            if (lightRun >= 5 && item.role !== 'data') {
-                item.emphasis = 'tint';
-                lightRun = 0;
             }
         }
     }

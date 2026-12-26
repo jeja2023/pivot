@@ -123,7 +123,7 @@
             let contextText;
             if (target === 'chat' || target === 'official-writing') {
                 const context = await requestJson(`${api}/jobs/${encodeURIComponent(job.id)}/context?expectedRevision=${job.contentRevision}`);
-                if (String(job.id) !== state.activeJobId || state.owner !== owner()) return;
+                if (String(job.id) !== state.activeJobId || state.owner !== String(pivotLegacy.currentUser?.id || '')) return;
                 contextText = String(context.context?.text || '');
                 if (!contextText) throw new Error('当前版本没有可分发的文字。');
             }
@@ -302,72 +302,6 @@
             const form = document.getElementById('ocr-upload-form');
             if (!form) throw new Error('文字识别上传表单未加载。');
             await submitUpload(form, [file]);
-        }
-
-        const pendingFiles = new Map();
-        let watching = false;
-        let watchGeneration = 0;
-        const owner = () => String(pivotLegacy.currentUser?.id || '');
-
-        async function authorizeWatchDirectory() {
-            if (typeof window.pivotDesktop?.requestLocalAuthorization !== 'function') throw new Error('当前不是支持本机目录授权的桌面客户端。');
-            await requireDesktopCapability('local_ocr_watch_dir', '监控目录授权');
-            const result = await window.pivotDesktop.requestLocalAuthorization('local_ocr_watch_dir');
-            if (result?.canceled) return false;
-            pendingFiles.clear();
-            watchGeneration++;
-            toast('已授权。停留在文字识别时自动收件，切换应用期间的文件将在本次会话返回时处理。', 'success');
-            return true;
-        }
-
-        async function revokeWatchDirectory() {
-            if (typeof window.pivotDesktop?.revokeLocalAuthorization !== 'function') throw new Error('当前不是支持本机目录授权的桌面客户端。');
-            await requireDesktopCapability('local_ocr_watch_dir', '监控目录监听');
-            await window.pivotDesktop.revokeLocalAuthorization('local_ocr_watch_dir');
-            watchGeneration++;
-            pendingFiles.clear();
-            toast('已停止文字识别目录监听', 'success');
-        }
-
-        async function flushWatchFiles() {
-            if (watching || !pendingFiles.size) return;
-            watching = true;
-            try {
-                while (pendingFiles.size && pivotLegacy.getAppsSessionValue?.('pivot_apps_active_app') === 'ocr') {
-                    const [name, entry] = pendingFiles.entries().next().value;
-                    if (entry.owner !== owner() || entry.generation !== watchGeneration) {
-                        pendingFiles.delete(name);
-                        continue;
-                    }
-                    try {
-                        const result = await window.pivotDesktop.executeLocalMcpTool({ toolName: 'ocr.watch.read', input: { fileName: name } });
-                        if (pendingFiles.get(name) !== entry || entry.owner !== owner()) continue;
-                        if (pivotLegacy.getAppsSessionValue?.('pivot_apps_active_app') !== 'ocr') break;
-                        const file = result?.file;
-                        if (!file?.dataBase64) throw new Error('未能读取授权文件，请重新选择。');
-                        const bytes = Uint8Array.from(globalThis.atob(file.dataBase64), char => char.charCodeAt(0));
-                        const upload = new File([bytes], file.originalName, { type: file.mimeType || 'application/octet-stream' });
-                        await submitUpload(document.getElementById('ocr-upload-form'), [upload], { ocrMode: 'text', watched: true });
-                    } catch (error) {
-                        if (error?.code === 'OCR_WATCH_FILE_UNSTABLE' && entry.retries++ < 3) {
-                            await new Promise(resolve => setTimeout(resolve, 1500));
-                            continue;
-                        }
-                        toast(name + '：' + (error.message || '读取授权目录文件失败'), 'warning');
-                    }
-                    if (pendingFiles.get(name) === entry) pendingFiles.delete(name);
-                }
-            } finally { watching = false; }
-        }
-
-        function bindWatchEvents() {
-            if (typeof window.pivotDesktop?.onOcrWatchFile !== 'function') return;
-            if (!state.ocrWatchUnsubscribe) state.ocrWatchUnsubscribe = window.pivotDesktop.onOcrWatchFile(payload => {
-                if (!payload?.fileName || !owner()) return;
-                pendingFiles.set(payload.fileName, { owner: owner(), retries: 0, generation: watchGeneration });
-                return flushWatchFiles();
-            });
-            void flushWatchFiles();
         }
 
         async function retryJob(jobId) {
@@ -550,7 +484,7 @@
             return true;
         }
 
-        return { submitUpload, saveReview, shareResult, applyHandoff, authorizeWatchDirectory, bindRegionPointerEvents, bindWatchEvents, cancelJob, captureDesktopScreenshot, clearHandoff, deleteJob, downloadOutput, exportOutput, extractFields, openReviewers, recognizeSelectedRegion, renderModes, retryJob, returnToChat, revokeWatchDirectory, saveReviewers, submitFeedback };
+        return { submitUpload, saveReview, shareResult, applyHandoff, bindRegionPointerEvents, cancelJob, captureDesktopScreenshot, clearHandoff, deleteJob, downloadOutput, exportOutput, extractFields, openReviewers, recognizeSelectedRegion, renderModes, retryJob, returnToChat, saveReviewers, submitFeedback };
     }
 
     pivotLegacy.PivotOcrActions = { create };

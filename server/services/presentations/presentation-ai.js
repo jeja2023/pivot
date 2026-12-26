@@ -132,6 +132,8 @@ function buildSlidesMessages(body = {}) {
     const coverLayoutId = preferredTemplateLayoutId(template, 'cover');
     const compact = body.compact === true;
     const semantic = template.layouts.some(layout => String(layout.id).startsWith('design-'));
+    const semanticKinds = [...new Set(layouts.map(item => String(item.id || '').replace(/^design-/, '')).filter(Boolean))];
+    const semanticLayoutList = semanticKinds.length ? semanticKinds.join('|') : 'cover|content|agenda|section|executive-summary|two-column|comparison|three-card|grid-cards|numbered-list|icon-pillars|key-metrics|kpi-chart-split|chart|table|image-focus|matrix-2x2|pyramid-layers|funnel-cycle|timeline|process|roadmap|risk-actions|quote|summary|closing-cta';
     const materials = Array.isArray(body.materials) ? body.materials.slice(0, 20).map(item => `来源 ${item.id || ''} / ${clamp(item.title || '', 120)}：${materialText(item)}`).filter(Boolean).join('\n') : '';
     return [
         { role: 'system', content: presentationAiSystemPrompt() },
@@ -153,7 +155,7 @@ function buildSlidesMessages(body = {}) {
                 materials ? `材料：\n${materials}` : '材料：未提供。',
                 '',
                 '为大纲中的每一页生成结构化页面。返回格式：',
-                semantic ? '{"title":"...","slides":[{' + (body.enforcePageIds ? '"outlinePageId":"复制本批对应大纲页标识",' : '') + '"title":"页面核心信息","layout":"cover|content|agenda|section|executive-summary|two-column|comparison|three-card|key-metrics|chart|table|image-focus|timeline|process|roadmap|risk-actions|quote|summary","points":["完整要点"],"left":[],"right":[],"metrics":[{"value":"真实数值与单位","label":"指标含义"}],"chart":{"type":"bar|line|area|pie","columns":[],"rows":[]},"table":{"columns":[],"rows":[]},"speakerNotes":"详细说明"}],"warnings":[],"assumptions":[]}'
+                semantic ? '{"title":"...","slides":[{' + (body.enforcePageIds ? '"outlinePageId":"复制本批对应大纲页标识",' : '') + '"title":"页面核心信息","layout":"' + semanticLayoutList + '","points":["完整要点"],"left":[],"right":[],"metrics":[{"value":"真实数值与单位","label":"指标含义"}],"chart":{"type":"bar|line|area|pie|doughnut|radar","columns":[],"rows":[]},"table":{"columns":[],"rows":[]},"speakerNotes":"详细说明"}],"warnings":[],"assumptions":[]}'
                     : `{"title":"...","slides":[{${body.enforcePageIds ? '"outlinePageId":"复制本批对应大纲页标识"' : '"id":"slide_1"'},"type":"cover","layoutId":"${coverLayoutId}","elements":[{"id":"title","type":"text","x":100,"y":180,"width":1080,"height":100,"content":{"text":"..."},"style":{"fontSize":40,"fontWeight":700,"color":"#1F2937","align":"center"}}],"speakerNotes":"...","sourceRefs":[]}],"assumptions":[],"warnings":[]}`,
                 semantic ? '使用语义页面，不输出 elements、坐标或字号。layout从可用布局中选择并去除design-前缀；每页最多8条要点，每条不超过280字。双栏使用left/right，指标用metrics，图表或表格只填真实数据；无关字段省略。版式引擎负责字号、几何与溢出拆页，禁止静默省略关键事实。详细内容保留speakerNotes，不超过4000字。'
                     : '使用 text、shape、table、chart 元素，每页最多 16 个元素（含标题）；每个 text 不超过 240 字，speakerNotes 不超过 1600 字。优先使用允许布局中的槽位 role 作为元素 id，由模板确定几何。坐标基于 1280x720。正文通常不低于24px（导出18pt），文字过密时拆页或将细节移入备注。禁止任意外部URL。表格必须有 columns，rows 列数一致；图表必须至少有两个 data.columns 字段及真实数值行。',
@@ -168,6 +170,9 @@ function buildSlidesMessages(body = {}) {
 function buildContinueMessages(body = {}) {
     const presentation = body.presentation && typeof body.presentation === 'object' ? body.presentation : {};
     const template = templateForAi({ ...body, templateId: body.templateId || presentation.template?.id });
+    const layouts = templateLayoutSummary(template);
+    const semantic = (template.layouts || []).some(layout => String(layout.id).startsWith('design-'));
+    const semanticKinds = [...new Set(layouts.map(item => String(item.id || '').replace(/^design-/, '')).filter(id => id && id !== 'cover' && id !== 'image-focus'))];
     const contentLayoutId = preferredTemplateLayoutId(template, 'title-content');
     const additionalSlides = Math.max(1, Math.min(Number.parseInt(body.additionalSlideCount || body.additional_slide_count, 10) || 1, 10));
     const existing = (presentation.slides || []).slice(-12).map(slide => ({ title: (slide.elements || []).filter(item => item.type === 'text').sort((a, b) => Number(b.style?.fontSize || 0) - Number(a.style?.fontSize || 0))[0]?.content?.text || '', layoutId: slide.layoutId || '' }));
@@ -181,11 +186,15 @@ function buildContinueMessages(body = {}) {
                 require('./presentation-production-profile').prompt(require('./presentation-production-profile').fromRequest(body)),
                 '补写要求：' + clamp(body.instruction || '延续当前结构补充后续内容。', 1000),
                 '模板：' + template.name + '，主色：' + template.theme.colors.primary,
-                '允许布局：' + templateLayoutSummary(template).map(item => item.id).join('、'),
+                '允许布局：' + layouts.map(item => item.id).join('、'),
                 '已有页面摘要：' + JSON.stringify(existing).slice(0, 12000),
                 materials ? '材料：\n' + materials : '材料：未提供。不得编造精确事实。',
-                '仅返回新增页面，返回格式：{\"title\":\"...\",\"slides\":[{\"id\":\"slide_new_1\",\"type\":\"content\",\"layoutId\":\"' + contentLayoutId + '\",\"elements\":[...],\"speakerNotes\":\"\",\"sourceRefs\":[]}],\"assumptions\":[],\"warnings\":[]}',
-                'slides 数量必须恰好为 ' + additionalSlides + '；仅可使用 text、shape、table、chart 元素，不能引用外部 URL。每页使用intent记录purpose、takeaway、bridgeToNext、stage、relation、durationSeconds，延续已有逐页职责。'
+                semantic
+                    ? '仅返回新增的语义页面（不要输出 elements、坐标或字号，由模板版式引擎自动排版），返回格式：{"title":"...","slides":[{"title":"页面核心信息","layout":"' + (semanticKinds.join('|') || 'title-content|two-column|three-card|summary') + '","points":["完整要点"],"left":[],"right":[],"metrics":[{"value":"真实数值与单位","label":"指标含义"}],"chart":{"type":"bar|line|area|pie","columns":[],"rows":[]},"table":{"columns":[],"rows":[]},"speakerNotes":"详细说明","sourceRefs":[]}],"assumptions":[],"warnings":[]}'
+                    : '仅返回新增页面，返回格式：{"title":"...","slides":[{"id":"slide_new_1","type":"content","layoutId":"' + contentLayoutId + '","elements":[...],"speakerNotes":"","sourceRefs":[]}],"assumptions":[],"warnings":[]}',
+                semantic
+                    ? 'slides 数量必须恰好为 ' + additionalSlides + '；layout 从可用布局中选择并去除 design- 前缀；无关字段省略；每页使用 intent 记录 purpose、takeaway、bridgeToNext、stage、relation、durationSeconds，延续已有逐页职责。'
+                    : 'slides 数量必须恰好为 ' + additionalSlides + '；仅可使用 text、shape、table、chart 元素，不能引用外部 URL。每页使用intent记录purpose、takeaway、bridgeToNext、stage、relation、durationSeconds，延续已有逐页职责。'
             ].join('\n')
         }
     ];
@@ -742,9 +751,16 @@ async function compileRewriteProposal(content, options) {
         throw presentationError('AI 未返回可应用的页面内容，请调整改写要求后重试。', 422, 'PRESENTATION_REWRITE_EMPTY');
     }
     const { mergeLockedElements, buildSlideChangeImpact } = require('./presentation-change-impact');
-    const merged = mergeLockedElements(slide, {
-        ...proposed, background: slide.background || proposed.background,
-        elements: proposed.elements.filter(element => !element.id.startsWith('pivotTemplate_'))
+    const layoutChanged = String(proposed.layoutId || '') !== String(slide.layoutId || '') && proposed.elements.some(element => String(element.id || '').startsWith('pivotTemplate_'));
+    const baseForLockMerge = layoutChanged
+        ? { ...slide, elements: (slide.elements || []).filter(element => !String(element.id || '').startsWith('pivotTemplate_')) }
+        : slide;
+    const merged = mergeLockedElements(baseForLockMerge, {
+        ...proposed,
+        background: layoutChanged ? (proposed.background || slide.background) : (slide.background || proposed.background),
+        elements: layoutChanged
+            ? proposed.elements
+            : proposed.elements.filter(element => !String(element.id || '').startsWith('pivotTemplate_'))
     });
     proposal.presentation = normalizePresentation({ ...proposal.presentation, slides: [merged] });
     return { proposal, changeImpact: buildSlideChangeImpact(slide, merged) };

@@ -68,7 +68,12 @@ function buildKnowledgeStatusCondition(status, docAlias = 'd') {
     return '';
 }
 
+function buildActiveKnowledgeDocCondition(docAlias = 'd') {
+    return `${docAlias}.deleted_at IS NULL AND ${docAlias}.index_stage_of IS NULL AND ${docAlias}.status NOT IN ('source_staging', 'draft') AND COALESCE(${docAlias}.lifecycle_status, 'published') <> 'archived'`;
+}
+
 module.exports = {
+    buildActiveKnowledgeDocCondition,
     buildCollectionAccessFilter,
     buildDocumentAccessFilter,
     buildKnowledgePartialCondition,

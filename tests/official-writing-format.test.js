@@ -239,3 +239,67 @@ test('公文渲染器保留段落显式换行、兼容制表符并居中渲染 P
         assert.ok(Math.abs((minX + maxX) / 2 - cellCenter) < 4, `表头未居中：${minX}..${maxX} vs ${cellCenter}`);
     } finally { await pdf.destroy(); }
 });
+
+test('公文 DOCX 不触发更新域警告、段落属性满足 OOXML 顺序、列表与字体绑定不回退宋体', async (t) => {
+    if (!await officialFontsOrSkip(t)) return;
+    const checked = validateDocumentIr({
+        ir_version: '1', doc_type: 'official_document',
+        meta: { title: '平台建设方案', layout: 'plain', security_level: 'public' },
+        blocks: [
+            { type: 'heading', level: 1, text: '一、建设目标' },
+            { type: 'heading', level: 2, text: '（一）五项建设目标' },
+            { type: 'list', ordered: true, items: ['摸清人员底数：通过AI特征聚类归并。', '还原时空轨迹：形成可检索轨迹。'] },
+            { type: 'list', ordered: false, items: ['强化数据治理。'] }
+        ]
+    });
+    assert.equal(checked.valid, true, checked.errors.join('；'));
+    const zip = await JSZip.loadAsync(await renderDocx(checked.ir));
+    const settingsXml = await zip.file('word/settings.xml').async('string');
+    assert.doesNotMatch(settingsXml, /<w:updateFields\b/, '不应写入 updateFields 触发 Word 打开弹窗');
+
+    const stylesDoc = new DOMParser().parseFromString(await zip.file('word/styles.xml').async('string'), 'text/xml');
+    const styleIds = elements(stylesDoc, 'style').map(node => attr(node, 'styleId'));
+    assert.ok(styleIds.includes('Normal'), 'styles.xml 必须定义 Normal 基础样式');
+    const defaultLang = elements(stylesDoc, 'lang')[0];
+    assert.equal(attr(defaultLang, 'eastAsia'), 'zh-CN');
+
+    const pPrOrder = [
+        'pStyle', 'keepNext', 'keepLines', 'pageBreakBefore', 'framePr', 'widowControl', 'numPr',
+        'suppressLineNumbers', 'pBdr', 'shd', 'tabs', 'suppressAutoHyphens', 'kinsoku', 'wordWrap',
+        'overflowPunct', 'topLinePunct', 'autoSpaceDE', 'autoSpaceDN', 'bidi', 'adjustRightInd',
+        'snapToGrid', 'spacing', 'ind', 'contextualSpacing', 'mirrorIndents', 'suppressOverlap',
+        'jc', 'textDirection', 'textAlignment', 'textboxTightWrap', 'outlineLvl', 'divId', 'cnfStyle',
+        'rPr', 'sectPr', 'pPrChange'
+    ];
+    for (const part of ['word/document.xml', 'word/footer1.xml']) {
+        const partDoc = new DOMParser().parseFromString(await zip.file(part).async('string'), 'text/xml');
+        for (const pPr of elements(partDoc, 'pPr')) {
+            const names = [];
+            for (let child = pPr.firstChild; child; child = child.nextSibling) {
+                if (child.nodeType === 1) names.push(child.localName);
+            }
+            let last = -1;
+            for (const name of names) {
+                const pos = pPrOrder.indexOf(name);
+                assert.ok(pos >= last, `${part} pPr 子元素顺序非法：${names.join(', ')}`);
+                last = pos;
+            }
+        }
+    }
+
+    const doc = new DOMParser().parseFromString(await zip.file('word/document.xml').async('string'), 'text/xml');
+    const paragraphs = elements(doc, 'p');
+    const orderedItem = paragraphs.find(item => text(item).includes('摸清人员底数'));
+    const bulletItem = paragraphs.find(item => text(item).includes('强化数据治理'));
+    assert.ok(orderedItem && text(orderedItem).startsWith('1. 摸清人员底数'));
+    assert.ok(bulletItem && text(bulletItem).startsWith('· 强化数据治理'));
+    for (const item of [orderedItem, bulletItem]) {
+        assert.equal(elements(item, 'numPr').length, 0, '公文列表不应写入悬挂缩进 numPr');
+        assert.equal(attr(elements(item, 'ind')[0], 'firstLineChars'), '200');
+        const fonts = elements(item, 'rFonts')[0];
+        assert.equal(attr(fonts, 'eastAsia'), '方正仿宋_GBK');
+        assert.equal(attr(fonts, 'hAnsi'), '方正仿宋_GBK');
+        assert.equal(attr(fonts, 'ascii'), 'Times New Roman');
+        assert.equal(attr(fonts, 'hint'), 'eastAsia');
+    }
+});

@@ -11,7 +11,6 @@ const {
     shouldUseResponsesApi
 } = require('./model-adapter');
 const { executeCatalogTool } = require('./tool-executor');
-const { getLocalBridgeStatus } = require('./local-device-bridge');
 const {
     cleanCapabilityDisplayName,
     extractModelText,
@@ -250,7 +249,6 @@ async function executeChatMcpTool(tool, input, user, options = {}) {
 const intentHelpers = createMcpIntentHelpers({
     cleanCapabilityDisplayName,
     detectBrowserVisitIntent,
-    getLocalBridgeStatus,
     isDataResultMcpTool,
     isLocalBrowserMcpTool
 });

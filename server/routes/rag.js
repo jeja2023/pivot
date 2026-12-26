@@ -34,7 +34,7 @@ const {
     setKnowledgeDocumentTags,
     setKnowledgeDocumentEnabled
 } = require('../services/rag-documents');
-const { buildDocumentAccessFilter, canReadKnowledgeResource } = require('../services/knowledge-access');
+const { buildActiveKnowledgeDocCondition, buildDocumentAccessFilter, canReadKnowledgeResource } = require('../services/knowledge-access');
 const { attachOcrProgress, listPagesWithoutLocations } = require('../repositories/knowledge-ocr-pages');
 const { attachGraphRepairStatus } = require('../repositories/knowledge-graph-repair');
 const { getKnowledgeLimits } = require('../services/resource-limits');
@@ -50,7 +50,7 @@ const {
     getEmbeddingRuntimeGuardUser,
     debugRetrieveContext
 } = require('../services/rag-index');
-const { getEmbeddingConfigAsync, getRerankConfig } = require('../services/rag-config');
+const { getRerankConfig, getSystemEmbeddingConfig } = require('../services/rag-config');
 const { testRerankConnection } = require('../services/rerank-client');
 const {
     confirmRelation,
@@ -106,7 +106,7 @@ ragRouter.get('/docs', authMiddleware, asyncHandler(async (req, res) => {
     const canViewUploadOwner = isSuperAdmin(req.user);
     const uploaderId = canViewUploadOwner ? Number.parseInt(req.query.uploaderId, 10) : NaN;
     const access = buildDocumentAccessFilter(req.user, 'd', 'c');
-    const filters = [access.sql, 'd.deleted_at IS NULL', 'd.index_stage_of IS NULL', "d.status <> 'source_staging'"];
+    const filters = [access.sql, buildActiveKnowledgeDocCondition('d')];
     const params = [...access.params];
     if (Number.isSafeInteger(collectionId) && collectionId > 0) {
         filters.push('d.collection_id = ?');
@@ -704,7 +704,7 @@ ragRouter.post('/debug-query', authMiddleware, debugQueryLimiter, asyncHandler(a
     return res.json({ ...result, queue, elapsedMs });
 }));
 ragRouter.post('/settings/test-embedding', authMiddleware, connectionTestLimiter, asyncHandler(async (req, res) => {
-    const savedFullConfig = await getEmbeddingConfigAsync(req.user.id);
+    const savedFullConfig = getSystemEmbeddingConfig();
     const savedConfig = savedFullConfig.http;
     const rawUrl = String(req.body?.apiUrl || '').trim();
     const rawKey = String(req.body?.apiKey || '').trim();
@@ -713,11 +713,16 @@ ragRouter.post('/settings/test-embedding', authMiddleware, connectionTestLimiter
         if (!isSuperAdmin(req.user)) return res.status(403).json({ success: false, error: '只有系统管理员可测试自定义向量服务地址。' });
         await assertSafeOutboundUrl(rawUrl, req.user);
     }
+    const targetUrl = isUsingSavedUrl ? savedConfig.url : rawUrl;
+    const sameOrigin = (() => {
+        try { return Boolean(targetUrl && savedConfig.url && new URL(targetUrl).origin === new URL(savedConfig.url).origin); }
+        catch (_) { return false; }
+    })();
     const config = {
         mode: req.body?.mode || 'http',
-        apiUrl: isUsingSavedUrl ? savedConfig.url : rawUrl,
+        apiUrl: targetUrl,
         model: req.body?.model || savedConfig.model,
-        apiKey: (!rawKey || rawKey === '********') ? savedConfig.apiKey : rawKey
+        apiKey: (!rawKey || rawKey === '********') ? (isUsingSavedUrl || sameOrigin ? savedConfig.apiKey : '') : rawKey
     };
     if (!config.apiUrl) {
         return res.status(400).json({ success: false, error: '未配置向量生成服务地址。' });

@@ -92,7 +92,8 @@ async function enqueueKnowledgeReindexBatch({ actor, ids, kind }, { transaction:
         await limitKnowledgeLockWait(trx);
         const docs = await trx.query(`SELECT d.id, d.user_id FROM knowledge_docs d
             WHERE d.id = ANY(?::bigint[]) AND d.deleted_at IS NULL AND d.index_stage_of IS NULL
-              AND d.status <> 'source_staging' AND d.source_path <> '' AND ${access.sql}
+              AND d.status NOT IN ('source_staging', 'draft') AND COALESCE(d.lifecycle_status, 'published') NOT IN ('archived', 'expired')
+              AND d.source_path <> '' AND ${access.sql}
             ORDER BY d.id FOR SHARE`, [ids, ...access.params]);
         const owners = new Map(docs.map(doc => [Number(doc.id), Number(doc.user_id)]));
         const batch = await trx.queryOne(`INSERT INTO knowledge_full_reindex_runs

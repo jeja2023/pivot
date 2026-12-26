@@ -1,3 +1,225 @@
+## [v0.10.19] - 2026-12-26
+
+### 三大 PPT 制作链路（智能制作 / 手动制作 / 对话制作）模板一致性全面修复
+
+全面排查并修复使用内置 10 套 PPT 模板进行**智能制作、手动制作、对话制作**时的 13 项布局与样式偏离问题，打通从大纲制稿、AI 续写/改写、工作台手工编辑到对话卡片预览的全链路所见即所得与深浅主题一致。
+
+#### 智能制作 PPT 链路修复
+
+- **消除默认跨页跳色与深色卡片层级反转**（[presentation-outline-layout.js](server/services/presentations/presentation-outline-layout.js)、[presentation-rhythm-planner.js](server/services/presentations/presentation-rhythm-planner.js)、[presentation-template-reflow.js](server/services/presentations/presentation-template-reflow.js)）：
+  - `emphasisForPage` 与 `planDeckRhythm` 不再对普通内容页或总结页自动强制注入 `tint`/`dark`，默认保持全稿与封面背景色、纹样完全一致（保留连页防重排与视觉锚点晋升）；
+  - 显式指定 `emphasis: 'tint'` 且底板为深色时，`applySlideEmphasis` 对底色做柔和过渡并同步抬升卡片 `surfaceAlt`，消除明暗层级反转。
+- **「AI 继续生成页面」（`/ai/continue`）迁入语义模板引擎**（[presentation-ai.js](server/services/presentations/presentation-ai.js)、[presentations.js](server/routes/apps/presentations.js)、[apps-workbench-presentations-generation.js](client/chat/apps-workbench-presentations-generation.js)）：
+  - 对 `design-*` 模板改为输出语义 JSON 并经 `compilePresentationProposal` / `compileDesignPlan` 排版（透传 `aspectRatio`、`productionProfile`、`colorTone`），兜底元素也强制叠加模板母版层；
+  - 前端插入新增页时保留槽位语义 ID，避免破坏后续重排绑定。
+- **补齐全部 10 套主题与 26 种 Smart Layout 提示词及 Agent Schema**（[presentation-design-skill.js](server/services/presentations/presentation-design-skill.js)、[presentation-ai.js](server/services/presentations/presentation-ai.js)、[agent-tools-presentations.js](server/services/agent-tools-presentations.js)）：
+  - 设计技能升级覆盖全部 10 套主题与新版式；`buildSlidesMessages` 动态列出模板支持的全部语义布局；
+  - `presentation.create` 枚举补全 `numbered-list`、`icon-pillars`、`kpi-chart-split`、`matrix-2x2`、`pyramid-layers`、`funnel-cycle`。
+- **「AI 改写当前页」换版式同步装饰层与模板感知版式方案**（[presentation-ai.js](server/services/presentations/presentation-ai.js)、[presentation-layout-variants.js](server/services/presentations/presentation-layout-variants.js)、[presentation-layout.js](server/routes/apps/presentation-layout.js)）：
+  - `compileRewriteProposal` 在 `layoutId` 变化时自动替换为新版式对应的 `pivotTemplate_*` 装饰层与背景，保留 `pivotBrand_*` 等非模板锁定项；
+  - 新增 `buildTemplateLayoutVariants`，工作台「生成版式方案」优先基于当前模板支持的 `design-*` 版式真实重排。
+- **分析图表汇报支持自选 10 套模板 & Agent 产物封面槽位修复**（[presentation-analysis-report.js](server/services/presentations/presentation-analysis-report.js)、[agent-tools-presentations.js](server/services/agent-tools-presentations.js)、[presentation-service.js](server/services/presentations/presentation-service.js)）：
+  - `presentation.from_analysis` / `createAnalysisReport` 新增可选 `templateId`（默认 `executive-clean`）；
+  - `presentationFromArtifactText` 封面副内容改用 `id: 'subtitle'`（限长 240 字）以命中封面副标题槽。
+
+#### 手动制作 PPT 链路修复
+
+- **工作台手动插入与导入数据图表全面主题化**（[apps-workbench-presentations-templates.js](client/chat/apps-workbench-presentations-templates.js)、[apps-workbench-presentations.js](client/chat/apps-workbench-presentations.js)、[apps-workbench-presentations-presenter.js](client/chat/apps-workbench-presentations-presenter.js)）：
+  - 新增共享 `resolveSlideThemeSurface(state, slide)`，使 `addText`/`addShape`/`addTable`/`addChart`/`addDiagram` 与 `importDataChart`（含明细备份页表格）全部继承当前页深浅极性、`surfaceAlt`、`rule`、高对比文字色与 `chartPalette`，并适配 `4:3` 宽度边界；
+  - 前端画布 `renderChartElement` 与演讲者视图 `presenterTextElement` 增加 `themedChartForStage` 明暗极性兜底，消除深色主题下的纯白大白板。
+- **切换模板同步重着色图表、表格与图示**（[presentation-template-reflow.js](server/services/presentations/presentation-template-reflow.js)）：新增 `rethemeVisualElements`，在切换模板或重新套版时按目标模板刷新 `chart`、`table`、`diagram` 配色（普通保存保留用户自定义色）。
+- **修复新建视觉页 `400` 报错、`4:3` 越界与深浅同步**（[apps-workbench-presentations-templates.js](client/chat/apps-workbench-presentations-templates.js)、[presentation-service.js](server/services/presentations/presentation-service.js)）：
+  - 图表/表格/图片/图示占位框将非法 `fill: 'transparent'` 改为合法 `#RRGGBB` 卡片底色，补齐 `diagram` 占位与 26 版式角色文案；
+  - 新增 `scaleLayoutGeometry`，使 `buildEmptySlide` 与 `applyLayoutToSlide` 在 `4:3` 下等比缩放并收敛大字号；
+  - `getPresentation` 与保存响应返回按文稿 `colorTone` 适配后的 `templateDefinition`。
+- **HTML 表格斑马纹/居中对齐 & 演讲者视图背景纹样同步**（[apps-workbench-presentations-presenter.js](client/chat/apps-workbench-presentations-presenter.js)、[presentation-editing.css](client/chat/styles/workspaces/apps/presentation-editing.css)、[chat.workspace.apps.css](client/chat/chat.workspace.apps.css)）：编辑器与演讲者视图表格补齐斑马纹行、表头加粗与垂直居中；演讲者视图接入 `applyStagePattern` 同步渲染背景纹样。
+
+#### 对话中的 PPT 制作链路修复
+
+- **修复对话首帧本地 Canvas 预览深浅对比度与结构化页渲染**（[render-presentation.js](client/chat/render-presentation.js)）：修正 `ensurePalettes` 按封面底色亮度独立计算 `heroText`，分离深色卡片底色，并支持 `metrics`/`table`/`chart`/`left`/`right` 等结构化页首帧清晰呈现。
+- **支持对话自动识别 10 套模板并扩展声明式版式白名单**（[chat-presentation.js](client/common/chat-presentation.js)、[chat-presentation-intent.js](server/services/chat-presentation-intent.js)、[chat-document.js](server/services/presentations/chat-document.js)、[render-presentation.js](client/chat/render-presentation.js)）：
+  - `pivot-ppt` 协议允许受白名单校验的可选 `templateId`（10 套内置模板 ID），前后端默认优先按 `data.templateId` 预览与保存；
+  - 在严格字段与类型校验下，将支持版式扩展至 18 种（新增 `summary`、`three-card`、`comparison`、`risk-actions`、`executive-summary`、`agenda`、`timeline`、`process`、`roadmap`、`quote`、`key-metrics`、`table`、`chart`）。
+- **对话内「AI 改写本页」共享装饰层同步修复**：复用 `compileRewriteProposal`。
+
+#### 验证结果
+
+- **回归测试**：更新 [presentation-template-catalog.test.js](tests/presentation-template-catalog.test.js)、[chat-presentation.test.js](tests/chat-presentation.test.js)、[presentation-phase4-expansion.test.js](tests/presentation-phase4-expansion.test.js)；
+  - 37 个纯单元 PPT 测试文件：**210 通过，0 失败**（34 个条件跳过）；
+  - 3 个数据库集成 PPT 测试（含 Playwright 浏览器对话卡片）：**16/16 通过**；
+  - `npm run verify:presentation:office`：**312/312 组合、12/12 整稿通过，0 issues**。
+- **708 页全量巡检（`16:9` 236 页 + `4:3` 236 页 + 反向明暗 236 页 + 10 套 `4:3` 编译）**：全部 **0 findings**。
+- **静态门禁**：ESLint（全部 22 个改动文件 0 错误 0 警告）、`check_architecture_boundaries.js`、`check_dead_exports.js`（`442/558`）、`check_text_integrity.js`、`check_chat_assets.js`（含 `build:chat-css`）、`check_safe_html_usage.js`、`check:window-globals`（`276/276`）、`check_development_standards.js` 均已通过。
+- **未检查范围**：未执行全仓非 PPT 模块的 `npm test`，未在真实浏览器手工点测工作台全部工具栏按钮交互，未在 Microsoft PowerPoint / WPS / LibreOffice GUI 中手动打开核验导出文件。
+
+## [v0.10.18] - 2026-12-26
+
+### Word 公文导出兼容性修复与十大内置 PPT 模板全面提质升级
+
+修复 Word 公文导出在 Microsoft Word 中打开弹窗与个别格式/字体偏移问题；对全部 10 套内置 PPT 模板进行多轮视觉质感升级、跨格式（SVG/PNG/PDF/PPTX）图表与表格提质，以及 `16:9`、`4:3` 和反向明暗切换全量 708 页深度巡检与缺陷修复。
+
+#### Word（DOCX）公文导出兼容性与字体格式修复（`docx-2.0.4`）
+
+- **消除 Word 打开警告与严格遵循 ECMA-376 元素顺序**（[docx-renderer.js](server/services/document-rendering/docx-renderer.js)）：
+  - 移除 `features: { updateFields: true }`（页脚 `PAGE` 域由 Word/WPS 分页自动计算），避免每次打开均弹出「该文档包含的域可能引用了其他文件」警告；
+  - 严格按 `CT_PPrBase` 顺序将 `w:autoSpaceDE` / `w:autoSpaceDN` 置于 `w:adjustRightInd` / `w:snapToGrid` 之前，确保严格公文段落属性 XML 合法；
+  - 升级渲染器语义版本至 `docx-2.0.4`，保证 rendition 去重键随版式修复生效。
+- **修复严格公文模式字体回退与列表格式偏差**（[docx-renderer.js](server/services/document-rendering/docx-renderer.js)）：
+  - 严格公文模式将 `w:hAnsi` 同步指向中文字体并声明 `w:hint="eastAsia"`，防止以数字/英文开头的段落或中文标点在 Word/WPS 中回退为宋体；
+  - 补齐 `styles.xml` 中 `Normal` 基础样式与中文语言（`eastAsia: 'zh-CN'`），避免阅读器回退到本地 `Normal.dotm` 默认字体；
+  - 公文列表改为首行缩进两字符、行内编号/圆点、回行顶格渲染（与对话预览、PDF 成品一致），避免外部 `ListParagraph` 样式造成字体或缩进偏移；新增 `buildStrictTextRuns` 支持换行符拆分为显式 `w:br` run 序列，并修正非严格有序列表引用唯一性及页脚分 run 字体绑定。
+- **测试覆盖**：在 [official-writing-format.test.js](tests/official-writing-format.test.js) 新增回归测试。
+
+#### 十大内置 PPT 模板全页背景贯通与双向明暗配色
+
+- **10 套模板封面与内容页背景色、纹样完全统一**（[themes/index.js](server/services/presentations/themes/index.js)、[tones.js](server/services/presentations/themes/tones.js)、[presentation-editorial-templates.js](server/services/presentations/presentation-editorial-templates.js)）：
+  - 采用 **8 套全深色贯通 + 2 套浅纸一体** 体系，全部实现 `heroBg === surface` 且纹样一致：曜石决策（`#07131D`）、政务蓝金（`#0E254A`）、青屿研习（`#0B3D35`）、石板智库（`#0E1519`）、极夜科技（`#040812`）、森翠永续（`#072113`）、陶金叙事（`#1E0C06`）、星蓝路演（`#050C21`），以及浅纸主题瑞士红黑（`#EDE8DF`）、油青研报（`#ECE7DC`）。
+  - 新增 `SMART_THEME_ALTERNATE_PALETTES` 双向明暗变体表，为全部 10 套模板补齐对应的另一明暗极性配色（8 套深底补浅色、2 套浅底补深色），并内建 WCAG >= 4.5 对比度守护。
+- **修复三套经典模板浅色模式装饰隐身问题**（[presentation-editorial-templates.js](server/services/presentations/presentation-editorial-templates.js)）：
+  - 政务蓝金浅色模式下封面外框与章节框由硬编码 `#EFE9DC` 改为 `heroRule`；
+  - 青屿研习浅色模式下封面与章节右侧玻璃卡、圆点与装饰线改用 `surfaceAlt` 与 `primary`；
+  - 曜石决策浅色模式下封面右侧面板与章节卡片改用 `tint` 显色，同时保留默认深色封面零改动以锁定视觉回归基线。
+
+#### 图表、表格、图示与高频版式跨格式质感升级
+
+- **去除图表/配图展示区空白大白板，统一深浅极性容器**（[presentation-catalog-preview.js](server/services/presentations/presentation-catalog-preview.js)、[presentation-renderer.js](server/services/presentations/presentation-renderer.js)、[presentation-design-content.js](server/services/presentations/presentation-design-content.js)）：
+  - 模板库预览不再使用纯白空占位框，改为渲染真实示例图表、表格、图示（区分 `timeline`/`process`/`roadmap`）及主题化配图示意区（`buildSampleVisual`），并补齐示例文案（消除通用「示例内容」占位）；
+  - 图表与图示底色增加明暗极性守卫并与母版 `surfaceAlt` / `rule` 容器保持一致。
+- **表格跨格式全面升级（SVG/PNG + PDF + PPTX）**（[presentation-renderer.js](server/services/presentations/presentation-renderer.js)）：
+  - 统一实现单元格垂直居中（SVG 精确行高计算、PDF `verticalAlign: 'middle'`、PPTX `valign: 'mid'`）、表头加粗（`font-weight="700"`）、舒展水平留白与斑马纹行底色。
+- **图表与图示微质感升级**（[presentation-graphics.js](client/chat/presentation-graphics.js)、[presentation-native-diagram.js](server/services/presentations/presentation-native-diagram.js)）：
+  - 柱状/条形图新增柔和单色光泽渐变（`<linearGradient>`）、微圆角（`rx="4"`）与加粗图表标题；
+  - 流程图与时间线节点连线新增起止锚点，深色图示卡片增加 `1px` 顶部微高光边线。
+- **高频版式精雕**（[cards.js](server/services/presentations/smart-layouts/cards.js)、[data.js](server/services/presentations/smart-layouts/data.js)、[diagrams.js](server/services/presentations/smart-layouts/diagrams.js)、[grid.js](server/services/presentations/smart-layouts/grid.js)、[hero.js](server/services/presentations/smart-layouts/hero.js)、[presentation-editorial-layout.js](server/services/presentations/presentation-editorial-layout.js)、[presentation-design-layout.js](server/services/presentations/presentation-design-layout.js)）：
+  - `summary` 升级为带 `01`/`02` 编号胶囊与标题分隔线的双栏结论卡；`executive-summary` / `two-column` / `comparison` / `risk-actions` 标题与正文间统一补齐水平分隔细线；
+  - `key-metrics`（经典模板）与 `kpi-chart-split`（Smart Layout）指标值与说明之间增加强调色短分隔条；
+  - `closing-cta` 增加对称双侧顶线与底部建筑感收束细线；
+  - `agenda`、`grid-cards`（`01–06` 编号徽章）、`icon-pillars`（分隔与底部锚条）、`matrix-2x2`（`Q1–Q4` 与十字参考线）、`pyramid-layers`/`funnel-cycle`（阶梯层次填充与 `01–04` 徽章）全面精修，并同步完善多卡片缩容装饰索引逻辑。
+
+#### `16:9` / `4:3` 布局溢出、折行与避头尾标点修复
+
+- **修复 `4:3` 模板库预览越界崩溃与双倍横向缩放**（[presentation-catalog-preview.js](server/services/presentations/presentation-catalog-preview.js)）：基于标准 `1280` 坐标解析版式后仅执行一次 `scaleX = content.width / 1280` 缩放，消除 222 页 `4:3` 越界崩溃与 `key-metrics` 偏移导致的对比度告警（`3.96`），并对窄卡大号数字（`>= 36px`）温和收敛字号。
+- **修复 `4:3` 封面胶囊标签单字折行**（[presentation-template-reflow.js](server/services/presentations/presentation-template-reflow.js)、[hero.js](server/services/presentations/smart-layouts/hero.js)）：`clampIntoCanvas` 在 `scaleX < 1` 时同步微缩大于 `12px` 的锁定装饰文字字号，星蓝路演封面胶囊宽度放宽至 `176`。
+- **修复政务蓝金 `4:3` 多要点页阻断级溢出**（[presentation-editorial-layout.js](server/services/presentations/presentation-editorial-layout.js)）：中文序号槽 `（1）` 由 `width: 58, fontSize: 20` 调整为 `x: 96, width: 68, fontSize: 18`。
+- **修复引用页孤立标点与极夜科技徽章重叠**（[presentation-text-metrics.js](server/services/presentations/presentation-text-metrics.js)、[hero.js](server/services/presentations/smart-layouts/hero.js)、[cards.js](server/services/presentations/smart-layouts/cards.js)）：`wrapByWidth` 补充禁则标点处理避免行首出现孤立 `」』\]`；居中引用页引号居中对齐且不越界；极夜科技 `title-content` 正文槽下移避让「核心解析」徽章。
+- **测试与基线同步**：更新 [presentation-template-catalog.test.js](tests/presentation-template-catalog.test.js)（新增 10 套模板 `4:3` 预览与对比度、封面胶囊字号、政务蓝金 `4:3` 零阻断编译、分隔线装饰及表格加粗回归断言），同步 [presentation-phase4-expansion.test.js](tests/presentation-phase4-expansion.test.js)、[presentation-workbench.test.js](tests/presentation-workbench.test.js) 与 [presentation-template-visual-baselines.json](tests/fixtures/presentation-template-visual-baselines.json)。
+
+#### 验证结果
+
+- **708 页全量巡检（`16:9` 236 页 + `4:3` 236 页 + 反向明暗切换 236 页）**：全部 **0 findings**（无溢出、越界、文字重叠、对比度不足或图表/表格极性异常），`4:3` 真实语义编译（10 套模板）**0 findings**；
+- **自动化测试**：
+  - 37 个纯单元 PPT 测试文件：**213 通过，0 失败**（34 个条件跳过）；
+  - 数据库集成 PPT 测试（`chat-presentation.test.js`、`presentation-task-tools.test.js`、`presentation-analysis-report.test.js`）：**16/16 通过**；
+  - `npm run verify:presentation:office`：**312/312 组合、12/12 整稿通过，0 issues**。
+- **静态门禁与代码检查**：ESLint（全部改动文件）、`check_architecture_boundaries.js`、`check_dead_exports.js`（`442/558`）、`check_text_integrity.js`、`check_chat_assets.js`、`check_development_standards.js` 均已通过。
+- **未检查范围**：未执行全仓非 PPT 模块的 `npm test`、未执行 Playwright 浏览器端到端测试、未在 Microsoft PowerPoint / WPS / LibreOffice GUI 中手动逐页核验导出的 PPTX/DOCX。
+
+## [v0.10.17] - 2026-12-26
+
+### 知识库全链路深度审计修复与四轮收敛优化
+
+完成知识库全功能与核心逻辑的四轮深度审查与彻底修复（覆盖 25 项原始审计发现及多轮复核检出的边界、门禁与一致性缺陷），重点加固密钥隔离、生命周期与账号删除级联、Wiki 历史追溯、图谱读写权限、外部数据源同步与评测幂等性。
+
+#### 安全、配置隔离与权限收敛
+
+- **修复个人 Embedding 地址回退泄露系统密钥及配置脑裂**（[rag-config.js](server/services/rag-config.js)、[settings.js](server/routes/settings.js)、[rag.js](server/routes/rag.js)）：
+  - 当用户自定义 `rag_embedding_api_url`（`urlSource === 'user'`）但未配置个人密钥时，严禁回退使用系统存储密钥或 `EMBEDDING_API_KEY`；
+  - 从 `userEmbeddingSettings` 移除 Embedding URL/Key/Model/Mode 覆盖入口；`POST /api/settings/embedding-models` 收紧为 `isSuperAdmin` 并挂载 `embeddingModelListLimiter`，仅在同源时复用系统密钥；`GET /api/settings` 同步暴露 `retrievalModelConfig` 与动态上传上限字段（`knowledgeMaxBytes` / `knowledgeMaxBatchFiles` / `knowledgeMaxBatchBytes`）；
+  - `test-embedding` 改为统一基于 `getSystemEmbeddingConfig()` 并在同源条件下复用系统密钥。
+- **收紧图谱超管跨用户读取与前端只读守卫**（[knowledge-graph.js](server/services/knowledge-graph.js)、[rag-graph-controller.js](client/chat/rag-graph-controller.js)、[rag-graph-render.js](client/chat/rag-graph-render.js)）：
+  - 图谱摘要 `doc`、实体、中心节点/邻接节点与关系均返回 `can_edit`；`findQueryEntities` 的 `mention_stats` 仅统计就绪的 `knowledge_docs`；
+  - 前端维护 `scopedDocCanEdit`，拦截无编辑权限时的全部修改操作并在列表渲染「只读」徽标；冷恢复且未命中缓存时，`canRebuildScopedDoc` 需等待 `loadGraphSummary` 确认 `can_edit` 后再展示重建按钮，避免闪现。
+
+#### 数据一致性、生命周期与账号删除级联
+
+- **统一活跃文档投影过滤**（[knowledge-access.js](server/services/knowledge-access.js)、[rag.js](server/routes/rag.js)、[knowledge.js](server/repositories/knowledge.js)、[rag-documents.js](server/services/rag-documents.js)、[rag-document-quality.js](server/services/rag-document-quality.js)、[knowledge-reindex-runs.js](server/services/knowledge-reindex-runs.js)、[knowledge-full-reindex.js](server/services/knowledge-full-reindex.js)）：新增共享 `buildActiveKnowledgeDocCondition`，统一排除已删、暂存（`source_staging`）、草稿（`draft`）与归档（`archived`）投影，并禁止直接启用草稿文档。
+- **版本替换图谱失效与同版本对比**（[knowledge-content.js](server/services/knowledge-content.js)、[knowledge-article-index.js](server/services/knowledge-article-index.js)、[knowledge-source-lifecycle.js](server/services/knowledge-source-lifecycle.js)）：
+  - `publishDocumentVersion`、`publishLegacyDocumentProjection` 与 `upgradePublishedArticleIndexes` 在替换旧投影时发出带 `supersededByLegacyDocId` 的 `source_archived` 事件；生命周期处理器仅失效旧版图谱与清理缓存，不再误撤当前文档记忆或重复标记 Wiki 失效；
+  - 版本对比支持 `fromId === toId` 返回空差异；`backfillKnowledgeProductProjections` 补齐 `index_stage_of IS NULL` 并排除 `'archived'`。
+- **抽离并补齐删除账号的知识库级联清理**（[knowledge-user-cleanup.js](server/repositories/knowledge-user-cleanup.js)、[admin-users.js](server/routes/admin-users.js)）：`DELETE /admin/users/:id` 在事务内级联软删 8 类知识库实体表、取消 4 类在途任务（并重置 `paused_at = NULL`）、将运行中同步置为 `failed`、批量写入 `source_deleted` 出站事件，同时清理用户 RAG 缓存与目录缓存。
+- **文章版本审核发布状态机修复**（[knowledge-content.js](server/services/knowledge-content.js)、[knowledge-product-versions.js](client/chat/knowledge-product-versions.js)）：`listProductDocumentVersions` 通过 `LEFT JOIN LATERAL` 返回 `latest_review_status`；前端补充「审核已通过」「审核已退回」徽标，仅在 `status === 'draft' && latest_review_status === 'approved'` 时开放发布按钮。
+
+#### 检索、向量回退、评测、实体消歧与手动向量恢复
+
+- **修复异构维度历史向量回退 SQL 报错**（[knowledge.js](server/repositories/knowledge.js)）：`listAccessibleChunkEmbeddings` 使用 `WITH legacy_candidates AS MATERIALIZED (...)` 先完成格式与维度过滤，再执行 `embedding::vector(N)` 转换，消除异构 2D/3D 历史分块导致的 cast 异常。
+- **语义核验中止不静默放行**（[knowledge-grounding.js](server/services/knowledge-grounding.js)）：当 `signal?.aborted` 为真时在 try/catch 内抛出中止异常，统一返回 `accepted: false, status: 'semantic_verification_unavailable'`。
+- **评测结果唯一约束与幂等写入**（[knowledge-eval-results-unique.js](server/db/migrations/knowledge-eval-results-unique.js)、[index.js](server/db/migrations/index.js)、[knowledge-evaluations.js](server/services/knowledge-evaluations.js)）：
+  - 新增幂等 PostgreSQL 迁移 `202612260002_knowledge_eval_results_unique`，去重并创建唯一索引 `idx_knowledge_eval_results_run_case_unique`；
+  - 写入时传入 `question: evaluationCase.query` 并使用 `ON CONFLICT (run_id, case_id) DO NOTHING`，查询使用 `DISTINCT ON (result.case_id)`。
+- **调试检索关键词兜底阈值收敛**（[rag-index/index.js](server/services/rag-index/index.js)）：移除死代码并在 `debugRetrieveContext` 中对关键词得分应用 `scoreThreshold` 硬截断。
+- **实体消歧降噪与合并证据计数维护**（[knowledge-entity-resolution.js](server/services/knowledge-entity-resolution.js)、[knowledge-graph-merge.js](server/services/knowledge-graph-merge.js)、[knowledge-graph-merge-snapshot.js](server/services/knowledge-graph-merge-snapshot.js)、[knowledge-graph.js](server/services/knowledge-graph.js)、[knowledge-graph-queries.js](server/repositories/knowledge-graph-queries.js)）：
+  - 同分块不同实体将语义相似度归零，纯语义匹配要求 `lexical >= 0.2`；
+  - 图谱合并重算 `evidence_count` / `last_evidence_at`，撤销时准确恢复；深分页超过 `GRAPH_ENTITY_CANDIDATE_MAX` 时启用 `skipLateral` 保护查询开销。
+- **手动向量恢复熔断与退避**（[knowledge-embedding-recovery.js](server/services/knowledge-embedding-recovery.js)、[knowledge-manual-embeddings.js](server/services/knowledge-manual-embeddings.js)）：导出 `computeNextRetryAt`，引入全局熔断、按文档退避、保留 `ready` 状态与准确的模型切换失败信息，遇到 `deferred` 及时中断并跳过 `skipped`。
+
+#### Wiki 历史追溯与外部数据源连接器加固
+
+- **Wiki 空间管理者历史追溯与防误发**（[knowledge-wiki.js](server/services/knowledge-wiki.js)、[knowledge-wiki-access.js](server/services/knowledge-wiki-access.js)、[knowledge-wiki.js](client/chat/knowledge-wiki.js)）：
+  - 允许空间管理者查看 `stale`/`superseded` 历史页（`historical: true`），来源采用 `LEFT JOIN` 并按所有者过滤、标注 `sourceAvailable`；前端展示历史提示与「来源已失效或已更新」徽标；
+  - `listWikiPageVersions` 与 `getWikiPageDiff` 在 `historical: true` 时跳过来源可用性过滤（仍限定 `space_id`、`slug`、`deleted_at IS NULL`），修复失效页无法查看版本历史与对比的问题，并兼容 `fromId === toId` 同版本对比；
+  - `publishWikiPage` 保留 `'superseded'` 前置检查，存在更新版本时返回 `409 KNOWLEDGE_WIKI_VERSION_SUPERSEDED`；`searchWikiPages` 转义 `ILIKE` 中的 `\`、`%`、`_`。
+- **HTTP 清单、网页爬虫与 WebDAV 细节修复**（[knowledge-sources.js](server/services/knowledge-sources.js)、[knowledge-web-crawler.js](server/services/knowledge-web-crawler.js)、[knowledge-webdav.js](server/services/knowledge-webdav.js)）：
+  - `credentialHeader` 经 `/^[A-Za-z0-9-]+$/` 校验；`credentialPrefix` 改为 `??` 保留显式空前缀（兼容无前缀 API Key）；
+  - 网页爬虫支持自定义鉴权头、省略空 `Cookie`、子页失败/重定向时跳过并累计 `skippedPages`（起始页失败仍抛错），并防护 `HEAD`/`204` 等空响应体（`response.data` / `response.headers`）；
+  - HTTP 清单仅在 `stats.failures.length === 0` 时保存 `ETag`，避免部分下载失败后下次 `304` 永久跳过重试；同源清单下载的 `allowExplicitLoopback` 统一为 `isAdmin(actor)`，与清单 GET 行为一致；
+  - WebDAV 状态行正则放宽为 `/(?:^|\s)2\d\d(?:\s|$)/`，兼容无原因短语的 `HTTP/1.1 200` / `HTTP/2 200`。
+
+#### 前端上传体验与门禁收敛
+
+- **补齐 `.ofd` 与图片格式提示及动态批量上限**（[knowledge.html](client/chat/partials/workspaces/knowledge.html)、[rag-documents.js](client/chat/rag-documents.js)、[ui.js](client/chat/ui.js)、[upload.js](server/upload.js)）：上传 `accept` 与服务端错误文案补齐 `ofd` 等格式；通过 `chat.ui.getUploadRuntimeLimits` 与 `rag.documents.setKnowledgeUploadRuntimeLimits` 模块 API 动态刷新 `#knowledge-upload-zone-hint`，保持 `window.Pivot.legacy` 别名预算 `276/276`。
+- **测试与基线同步**：新增回归测试 [knowledge-audit-fixes-20261226.test.js](tests/knowledge-audit-fixes-20261226.test.js)（含真实 PG 级联删号与异构维度向量回退用例），更新 [embedding-config.js](tests/security-rag/embedding-config.js)、[knowledge-audit-hardening.test.js](tests/knowledge-audit-hardening.test.js)、[knowledge-derived-governance.test.js](tests/knowledge-derived-governance.test.js)、[knowledge-graph-summary.test.js](tests/knowledge-graph-summary.test.js) 及 [raw_sql_review.json](scripts/raw_sql_review.json)。
+
+#### 验证结果
+
+- **ESLint**：全部改动文件 0 错误、0 警告；
+- **静态门禁**：`check:no-new-raw-sql`（请求路径 `3509/2162` + 已审核增量 `1565`）、`check:window-globals`（`276/276`）、`check:safe-html`、`check:architecture`、`check:pg-migrations`（275/275 `upPg`）、`check:pg-indexes`（271 声明、47 关键）、`check_chat_assets`、`check:large-files`、`check:text`、`check:dead-exports`、`check:env-example`、`check:config-registry` 均已通过（前三轮 + 本轮重跑复核）；
+- **自动化测试（`node scripts/run_node_tests.js`）**：
+  - 第四轮定向复核（6 个文件含真实 PG 与浏览器测试）：**54/54 通过**；
+  - 第三轮回归集合（10 个文件）：**192/192 通过**，以及补充验证（3 个文件）：**17/17 通过**。
+- **未检查范围**：未执行全仓完整 `npm test`，未联调真实外部 OCR、Embedding、Rerank、WebDAV、内网 HTTP 或网页爬虫服务。
+
+## [v0.10.16] - 2026-12-26
+
+### 受控文件交付与 OCR 监控目录安全下线、目录边界收敛及 Windows 10 桌面圆角优化
+
+#### 安全下线桌面端「受控文件交付目录」（保留本机报表目录与持久化连接器）
+
+- **抽离共享基础设施**（[device-identity.js](desktop/device-identity.js)、[session-client.js](desktop/session-client.js)、[local-output.js](desktop/local-output.js)）：
+  - 将设备密钥身份迁至 `desktop/device-identity.js`（兼容保留 `agent-delivery/device-identity.json` 路径，已配对设备免重配）；
+  - 从旧交付控制器抽离纯主进程会话客户端 `desktop/session-client.js` 供持久化本机 MCP 连接器复用；
+  - 将单次保存目录校验与原子落盘内聚到 `desktop/local-output.js` 供独立浏览器会话下载继续使用。
+- **移除桌面端受控交付模块与入口**（[main.js](desktop/main.js)、[preload.js](desktop/preload.js)、[application-menu.js](desktop/application-menu.js)、[desktop-menu.js](client/chat/desktop-menu.js)）：
+  - 删除 `desktop/delivery/`、`desktop/delivery-grant.*`、`desktop/delivery-status.*`；
+  - 清理受控交付菜单、相关 IPC 及常驻 15 秒后台轮询。
+- **清理前端「保存到本机」入口，统一保留下载能力**（[code-delivery.js](client/chat/code-delivery.js)、[render.js](client/chat/render.js)、[render-messages.js](client/chat/render-messages.js)、[render-mermaid.js](client/chat/render-mermaid.js)、[render-office.js](client/chat/render-office.js)、[chat-task-render.js](client/chat/chat-task-render.js)、[chat-task-actions.js](client/chat/chat-task-actions.js)、[agent-artifacts.js](client/chat/agent-artifacts.js)、[markdown.css](client/chat/styles/base/markdown.css)、[使用帮助.md](使用帮助.md)）：
+  - 移除代码块、Mermaid/SVG、Office 文稿、聊天任务卡与产物弹窗中的「保存到本机」按钮；Mermaid 源码改为直接浏览器下载 TXT，SVG 仅保留下载 SVG。
+- **服务端安全退役迁移与只读审计保留**（[controlled-delivery-retirement.js](server/db/migrations/controlled-delivery-retirement.js)、[agent-delivery.js](server/routes/agent-delivery.js)、[agent-artifact-delivery.js](server/services/agent-artifact-delivery.js)、[agent-local-devices.js](server/services/agent-local-devices.js)、[agent-governance-metrics.js](server/services/agent-governance-metrics.js)、[audit-catalog.js](server/services/audit-catalog.js)、[agent-prompt-registry.js](server/services/agent-prompt-registry.js)、[agent-tools-artifacts.js](server/services/agent-tools-artifacts.js)）：
+  - 新增幂等 PostgreSQL 迁移 `202612260001_controlled_delivery_retirement`，撤销残留的 `agent_local_output_grants` 并将未完成的 `pending`/`claimed` 交付意图置为 `cancelled`，保留历史表与审计事件只读可查；
+  - `output-grants` 与 `deliveries` 写路径统一返回 `410 Gone`（`CONTROLLED_DELIVERY_RETIRED`），保留 `GET /agents/deliveries`、`GET /agents/deliveries/trace`、`recordDeliveryEvent` 及 `agent_local_devices` 设备身份接口。
+
+#### 下线「OCR 监控目录」并清理历史死代码
+
+- **下线 `local_ocr_watch_dir`**（[local-authorizations.js](desktop/local-authorizations.js)、[main.js](desktop/main.js)、[preload.js](desktop/preload.js)、[apps-workbench-ocr.js](client/chat/apps-workbench-ocr.js)、[apps-workbench-ocr-actions.js](client/chat/apps-workbench-ocr-actions.js)）：删除 `desktop/ocr-watch-directory.js` 与 `tests/ocr-watch-directory.test.js`，移除「授权监控目录」「停止目录监听」按钮及 `ocr.watch.read` 工具；**完整保留 `local_report_dir` 本机报表目录授权**与桌面截图识别。
+- **清理已退役的旧内存本机桥接残留**（[chat-mcp-context.js](server/services/chat-mcp-context.js)、[chat-mcp-intent.js](server/services/chat-mcp-intent.js)、[mcp-workbench-local-auth.js](client/chat/mcp-workbench-local-auth.js)、[engine-local-mcp-bridge.js](client/chat/engine-local-mcp-bridge.js)、[local-device-mcp.js](server/services/local-device-mcp.js)）：删除 `server/services/local-device-bridge.js` 与残留的 `workspace.` 分支。
+
+#### 服务端受控监听目录边界收敛与校验修补
+
+- **修补工作流文件触发器更新漏检**（[agent-triggers.js](server/services/agent-triggers.js)）：`updateWorkflowTrigger` 补齐 `assertDirectoryWithinReportRoots` 校验，并导出 `listAuthorizedReportRoots`。
+- **统一持续目标受控目录来源**（[agent-goal-sources.js](server/services/agent-goal-sources.js)、[agent-goals.js](server/services/agent-goals.js)）：优先复用工具库已授权服务器报表目录，同时兼容 `AGENT_GOAL_FILE_ROOTS` / `AGENT_REPORT_ROOTS` 环境变量回退。
+
+#### 桌面客户端圆角优化（Windows 10 平滑圆角外壳与弹窗统一）
+
+- **Windows 10 主窗口透明圆角外壳**（[window-appearance.js](desktop/window-appearance.js)、[main.js](desktop/main.js)、[preload.js](desktop/preload.js)）：仅在 Windows 10 及更早版本（`win32` 且 Build < 22000）启用无边框透明圆角模式（`clip-path: inset(0 round 12px)` 与深浅色自适应 1px 细描边），右上角注入最小化 / 最大化（还原）/ 关闭矢量图标按钮并支持双击顶栏最大化/还原；最大化或全屏自动切回直角并隐藏外描边。Windows 11（Build ≥ 22000）、macOS 与 Linux 继续使用原生 `titleBarStyle: 'hidden'` + `titleBarOverlay`。
+- **「服务器连接配置」弹窗统一透明圆角**（[server-config-controller.js](desktop/server-config-controller.js)、[server-config.html](desktop/server-config.html)）：改为与「关于 Pivot」一致的 `14px` 透明圆角与柔和投影，预留透明投影边距避免圆角与阴影被裁切。
+
+#### 验证结果
+
+- `npm run check`、`npm run lint`（0 错误）、`npm run typecheck`（0 错误）：全部通过；
+- **Node + PostgreSQL 回归测试（16 个文件，137/137 通过）**：含新增 [controlled-directory-retirement.test.js](tests/controlled-directory-retirement.test.js) 及更新后的 [agent-delivery-control-plane.test.js](tests/agent-delivery-control-plane.test.js)、[desktop-delivery.test.js](tests/desktop-delivery.test.js)、[desktop-delivery-request.test.js](tests/desktop-delivery-request.test.js)、[local-authorizations.test.js](tests/local-authorizations.test.js)、[code-delivery-client.test.js](tests/code-delivery-client.test.js) 等；
+- **Chromium 浏览器回归测试（3 个文件，53/53 通过）**：[ocr-browser.test.js](tests/ocr-browser.test.js)（14/14）、[code-preview-browser.test.js](tests/code-preview-browser.test.js) 与 [mermaid-preview-browser.test.js](tests/mermaid-preview-browser.test.js)（39/39）；
+- **桌面圆角测试与实机探针**：[desktop-window-appearance.test.js](tests/desktop-window-appearance.test.js)、[desktop-server-config.test.js](tests/desktop-server-config.test.js)、[desktop-archive-check.test.js](tests/desktop-archive-check.test.js)（13/13），本机 Windows 10 Electron 43 实测探针验证通过。
+- **未检查范围**：未执行全仓完整 `npm run test:all`、全量 `npm run test:e2e`，未重新打包 NSIS 安装包或在真实 Windows 11 主机上目视复核。
+
 ## [v0.10.15] - 2026-12-25
 
 ### 长期记忆入口精简、PPT 文稿库直删与标签清理及表格列宽优化

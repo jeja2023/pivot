@@ -63,9 +63,8 @@
         const svg = language === 'svg';
         language = svg ? 'svg' : 'mermaid';
         const label = svg ? 'SVG 图形' : '流程图 · Mermaid';
-        const saveTitle = svg ? '将矢量图形及受支持的动画保存到本机授权目录' : '将 Mermaid 源码保存为 TXT 文件';
-        const saveLabel = svg ? '保存到本机' : '保存源码';
-        if (resultFiles) return `<details class="mermaid-card code-block mermaid-supplement" data-mermaid-card data-mermaid-source-only="true" data-code-language="${language}" aria-label="补充图形源码"><summary>补充图形源码</summary><div class="mermaid-toolbar"><span class="mermaid-label">图形预览、下载和保存请使用上方“结果文件”。</span><div class="mermaid-actions"><button type="button" class="btn-secondary mermaid-icon-btn" data-mermaid-action="copy-source" title="复制源码" aria-label="复制源码"><span class="sr-only">复制源码</span></button></div></div><div class="mermaid-source"><pre><code class="language-${language}">${escape(source)}</code></pre></div></details>`;
+        const sourceDownloadItem = svg ? '' : '<button type="button" class="btn-secondary code-more-item" role="menuitem" data-mermaid-action="save-source" title="下载 Mermaid 源码为 TXT 文件"><span>下载源码</span></button>';
+        if (resultFiles) return `<details class="mermaid-card code-block mermaid-supplement" data-mermaid-card data-mermaid-source-only="true" data-code-language="${language}" aria-label="补充图形源码"><summary>补充图形源码</summary><div class="mermaid-toolbar"><span class="mermaid-label">图形预览和下载请使用上方“结果文件”。</span><div class="mermaid-actions"><button type="button" class="btn-secondary mermaid-icon-btn" data-mermaid-action="copy-source" title="复制源码" aria-label="复制源码"><span class="sr-only">复制源码</span></button></div></div><div class="mermaid-source"><pre><code class="language-${language}">${escape(source)}</code></pre></div></details>`;
         return `<section class="mermaid-card code-block" data-mermaid-card data-code-language="${language}" data-mermaid-pending="${pending ? 'true' : 'false'}" aria-label="${label}">
             <div class="mermaid-toolbar"><strong class="mermaid-label">${label}</strong>
                 <div class="mermaid-controls">
@@ -73,7 +72,7 @@
                     <div class="mermaid-actions"><button type="button" class="btn-secondary mermaid-icon-btn" data-mermaid-action="expand" title="放大查看" aria-label="放大查看" disabled><span class="sr-only">放大查看</span></button><button type="button" class="btn-secondary mermaid-icon-btn" data-mermaid-action="copy-source" title="复制源码" aria-label="复制源码"><span class="sr-only">复制源码</span></button><button type="button" class="btn-secondary mermaid-icon-btn mermaid-more-btn" data-mermaid-more="1" title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false"><span class="sr-only">更多操作</span></button></div>
                 </div>
             </div>
-            <div class="mermaid-more-menu code-more-menu" role="menu" aria-label="更多图形操作" hidden><button type="button" class="btn-secondary code-more-item" role="menuitem" data-mermaid-action="download-svg" title="下载 SVG 矢量文件" disabled><span>下载 SVG</span></button><button type="button" class="btn-secondary code-more-item" role="menuitem" data-mermaid-action="save-source" title="${saveTitle}"><span>${saveLabel}</span></button></div>
+            <div class="mermaid-more-menu code-more-menu" role="menu" aria-label="更多图形操作" hidden><button type="button" class="btn-secondary code-more-item" role="menuitem" data-mermaid-action="download-svg" title="下载 SVG 矢量文件" disabled><span>下载 SVG</span></button>${sourceDownloadItem}</div>
             <div class="mermaid-preview" role="tabpanel" aria-label="图形预览"><p class="mermaid-status" role="status">${pending ? '正在接收图形源码，完整后显示预览。' : '正在准备图形预览…'}</p><img class="mermaid-image hidden" alt="${label}预览"><button type="button" class="btn-secondary btn-sm mermaid-retry hidden" data-mermaid-action="retry">重新渲染</button></div>
             <div class="mermaid-source hidden" role="tabpanel" aria-label="图形源码"><pre><code class="language-${language}">${escape(source)}</code></pre></div>
         </section>`;
@@ -249,7 +248,7 @@
         if (action === 'expand') openViewer(card, trigger);
         if (action === 'download-svg') download(card);
         if (action === 'copy-source') void copySource(card, trigger);
-        if (action === 'save-source') void window.Pivot.moduleApi('chat.codeDelivery').saveCodeBlockToDesktop(trigger);
+        if (action === 'save-source') void window.Pivot.moduleApi('chat.codeDelivery').downloadCodeBlock(trigger);
     });
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape' && activeMoreMenu) {

@@ -731,7 +731,7 @@ function ensureKnowledgeUploadModal() {
                 </div>
                 <button id="knowledge-upload-zone" class="knowledge-upload-zone" type="button">
                     <strong>拖拽文件到这里，或点击选择文件（支持多选/批量）</strong>
-                    <span>支持 PDF、Word、Excel、CSV、Markdown、网页文本。单次最多 ${KNOWLEDGE_MAX_BATCH_FILES} 个，累计不超过 ${knowledgeBatchLimitMb()}MB。</span>
+                    <span id="knowledge-upload-zone-hint">支持 PDF、OFD、Word、Excel、CSV、Markdown、网页文本。单次最多 ${knowledgeMaxBatchFiles} 个，累计不超过 ${knowledgeBatchLimitMb()}MB。</span>
                 </button>
                 <div id="knowledge-upload-list" class="knowledge-upload-list" hidden></div>
                 <div class="knowledge-upload-footer">
@@ -1134,9 +1134,30 @@ window.Pivot.legacy.retryFailedKnowledgeDocs = async (options = {}) => {
     return window.Pivot.getModule?.('knowledge.retrievalSummary')?.retryFailedKnowledgeDocs?.(options);
 };
 
-const KNOWLEDGE_MAX_BATCH_FILES = 20;
-const KNOWLEDGE_MAX_BATCH_BYTES = 500 * 1024 * 1024;
+let knowledgeMaxBatchFiles = 20;
+let knowledgeMaxBatchBytes = 500 * 1024 * 1024;
+let knowledgeMaxSingleFileBytes = 0;
 const KNOWLEDGE_UPLOAD_CONCURRENCY = 3;
+
+function setKnowledgeUploadRuntimeLimits(limits = {}) {
+    const files = Number.parseInt(limits?.knowledgeMaxBatchFiles, 10);
+    const batchBytes = Number.parseInt(limits?.knowledgeMaxBatchBytes, 10);
+    const singleBytes = Number.parseInt(limits?.knowledgeMaxBytes, 10);
+    if (Number.isSafeInteger(files) && files > 0) knowledgeMaxBatchFiles = files;
+    if (Number.isSafeInteger(batchBytes) && batchBytes > 0) knowledgeMaxBatchBytes = batchBytes;
+    if (Number.isSafeInteger(singleBytes) && singleBytes > 0) knowledgeMaxSingleFileBytes = singleBytes;
+    const zoneHint = document.getElementById('knowledge-upload-zone-hint');
+    if (zoneHint) {
+        const singleHint = knowledgeMaxSingleFileBytes > 0 ? `，单文件不超过 ${formatUploadSize(knowledgeMaxSingleFileBytes)}` : '';
+        zoneHint.textContent = `支持 PDF、OFD、Word、Excel、CSV、Markdown、网页文本。单次最多 ${knowledgeMaxBatchFiles} 个，累计不超过 ${knowledgeBatchLimitMb()}MB${singleHint}。`;
+    }
+    if (document.getElementById('knowledge-upload-summary')) renderKnowledgeUploadQueue();
+}
+window.Pivot?.exposeModule?.('rag.documents', { setKnowledgeUploadRuntimeLimits });
+const cachedUploadRuntimeLimits = window.Pivot.getModule?.('chat.ui')?.getUploadRuntimeLimits?.();
+if (cachedUploadRuntimeLimits) {
+    setKnowledgeUploadRuntimeLimits(cachedUploadRuntimeLimits);
+}
 
 async function runWithConcurrency(items, limit, worker) {
     const results = new Array(items.length);
@@ -1170,7 +1191,7 @@ function formatUploadSize(bytes) {
 }
 
 function knowledgeBatchLimitMb() {
-    return Math.round(KNOWLEDGE_MAX_BATCH_BYTES / 1024 / 1024);
+    return Math.round(knowledgeMaxBatchBytes / 1024 / 1024);
 }
 
 // 局部更新单个列表项的徽标与进度条（避免进度事件触发整列表重绘）。
@@ -1202,8 +1223,9 @@ function renderKnowledgeUploadQueue() {
     const clearBtn = document.getElementById('knowledge-upload-clear-btn');
     const count = knowledgeUploadQueue.length;
     const totalBytes = knowledgeUploadQueue.reduce((sum, entry) => sum + (entry.file.size || 0), 0);
-    const overCount = count > KNOWLEDGE_MAX_BATCH_FILES;
-    const overSize = totalBytes > KNOWLEDGE_MAX_BATCH_BYTES;
+    const overCount = count > knowledgeMaxBatchFiles;
+    const overSize = totalBytes > knowledgeMaxBatchBytes;
+    const overSingle = knowledgeMaxSingleFileBytes > 0 && knowledgeUploadQueue.some(entry => (entry.file.size || 0) > knowledgeMaxSingleFileBytes);
     const limitMb = knowledgeBatchLimitMb();
 
     if (listEl) {
@@ -1255,18 +1277,19 @@ function renderKnowledgeUploadQueue() {
 
     if (summaryEl) {
         if (!count) {
-            summaryEl.textContent = `未选择文件（单次最多 ${KNOWLEDGE_MAX_BATCH_FILES} 个、累计不超过 ${limitMb}MB）`;
+            summaryEl.textContent = `未选择文件（单次最多 ${knowledgeMaxBatchFiles} 个、累计不超过 ${limitMb}MB${knowledgeMaxSingleFileBytes > 0 ? `，单文件不超过 ${formatUploadSize(knowledgeMaxSingleFileBytes)}` : ''}）`;
         } else {
-            let text = `共 ${count} 个文件，约 ${formatUploadSize(totalBytes)}（上限 ${KNOWLEDGE_MAX_BATCH_FILES} 个 / ${limitMb}MB）`;
+            let text = `共 ${count} 个文件，约 ${formatUploadSize(totalBytes)}（上限 ${knowledgeMaxBatchFiles} 个 / ${limitMb}MB）`;
             if (overCount) text += '，已超出数量上限';
             else if (overSize) text += '，已超出总量上限';
+            else if (overSingle) text += `，有文件超出单文件上限 ${formatUploadSize(knowledgeMaxSingleFileBytes)}`;
             summaryEl.textContent = text;
         }
-        summaryEl.classList.toggle('is-over-limit', overCount || overSize);
+        summaryEl.classList.toggle('is-over-limit', overCount || overSize || overSingle);
     }
 
     if (submitBtn) {
-        submitBtn.disabled = knowledgeUploading || !count || overCount || overSize;
+        submitBtn.disabled = knowledgeUploading || !count || overCount || overSize || overSingle;
         submitBtn.textContent = knowledgeUploading ? '上传中…' : (count ? `开始上传（${count}）` : '开始上传');
     }
     if (clearBtn) {
@@ -1318,14 +1341,21 @@ window.Pivot.legacy.uploadKnowledgeDocs = async () => {
     const entries = knowledgeUploadQueue.slice();
     if (!entries.length) return;
 
-    if (entries.length > KNOWLEDGE_MAX_BATCH_FILES) {
-        showToast(`单次最多上传 ${KNOWLEDGE_MAX_BATCH_FILES} 个文件，请分批上传`, 'error');
+    if (entries.length > knowledgeMaxBatchFiles) {
+        showToast(`单次最多上传 ${knowledgeMaxBatchFiles} 个文件，请分批上传`, 'error');
         return;
     }
     const totalBytes = entries.reduce((sum, entry) => sum + (entry.file.size || 0), 0);
-    if (totalBytes > KNOWLEDGE_MAX_BATCH_BYTES) {
+    if (totalBytes > knowledgeMaxBatchBytes) {
         showToast(`本次文件总大小约 ${formatUploadSize(totalBytes)}，超过 ${knowledgeBatchLimitMb()}MB 上限，请减少文件或分批上传`, 'error');
         return;
+    }
+    if (knowledgeMaxSingleFileBytes > 0) {
+        const oversized = entries.find(entry => (entry.file.size || 0) > knowledgeMaxSingleFileBytes);
+        if (oversized) {
+            showToast(`文件「${oversized.file.name}」超过单文件上限 ${formatUploadSize(knowledgeMaxSingleFileBytes)}`, 'error');
+            return;
+        }
     }
 
     const selectedCollectionId = normalizeRagCollectionId(document.getElementById('knowledge-upload-collection')?.value);

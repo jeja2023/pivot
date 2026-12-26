@@ -218,6 +218,10 @@ async function publishDocumentVersion({ versionId, actor }) {
                 UPDATE knowledge_docs SET is_enabled = 0, lifecycle_status = 'archived', updated_at = ?
                 WHERE id = ? AND user_id = ?
             `, [timestamp, previousLegacyDocId, detail.document.owner_user_id]);
+            await enqueueKnowledgeSourceLifecycleEvent({
+                userId: detail.document.owner_user_id, documentId: null, legacyDocId: previousLegacyDocId,
+                eventType: 'source_archived', payload: { supersededByLegacyDocId: nextLegacyDocId, reason: 'version_replaced' }
+            }, { trx });
         }
         await trx.execute(`
             UPDATE knowledge_document_versions
@@ -458,6 +462,10 @@ async function publishLegacyDocumentProjection({ legacyDocId, userId, indexStatu
                 SET is_enabled = 0, lifecycle_status = 'archived', updated_at = ?
                 WHERE id = ? AND user_id = ? AND deleted_at IS NULL
             `, [timestamp, previousLegacyDocId, legacy.user_id]);
+            await enqueueKnowledgeSourceLifecycleEvent({
+                userId: legacy.user_id, documentId: null, legacyDocId: previousLegacyDocId,
+                eventType: 'source_archived', payload: { supersededByLegacyDocId: Number(legacy.id), reason: 'version_replaced' }
+            }, { trx });
         }
         await trx.execute(`
             UPDATE knowledge_document_versions
@@ -609,10 +617,17 @@ async function listProductDocumentVersions(documentId, user) {
     const document = await getProductDocumentForUser(documentId, user);
     if (!document) return null;
     const rows = await query(`
-        SELECT id, version_no, source_hash, source_size, embedding_profile, status, change_summary,
-               submitted_at, reviewed_at, reviewed_by, published_at, published_by, created_at, updated_at
-        FROM knowledge_document_versions
-        WHERE document_id = ? ORDER BY version_no DESC
+        SELECT v.id, v.version_no, v.source_hash, v.source_size, v.embedding_profile, v.status, v.change_summary,
+               v.submitted_at, v.reviewed_at, v.reviewed_by, v.published_at, v.published_by, v.created_at, v.updated_at,
+               lr.status AS latest_review_status
+        FROM knowledge_document_versions v
+        LEFT JOIN LATERAL (
+            SELECT status FROM knowledge_reviews r
+            WHERE r.version_id = v.id
+            ORDER BY r.id DESC
+            LIMIT 1
+        ) lr ON TRUE
+        WHERE v.document_id = ? ORDER BY v.version_no DESC
     `, [document.id]);
     return { document, versions: rows };
 }
@@ -809,7 +824,9 @@ async function backfillKnowledgeProductProjections({ limit = 100 } = {}) {
         FROM knowledge_docs d
         LEFT JOIN knowledge_documents product ON product.id = d.product_document_id AND product.deleted_at IS NULL
         WHERE d.deleted_at IS NULL
+          AND d.index_stage_of IS NULL
           AND d.status IN ('ready', 'lexical_ready')
+          AND COALESCE(d.lifecycle_status, 'published') <> 'archived'
           AND COALESCE(d.chunk_count, 0) > 0
           AND product.id IS NULL
         ORDER BY d.id ASC
@@ -837,6 +854,21 @@ async function getDocumentVersionDiff({ documentId, fromVersionId, toVersionId, 
     const fromId = normalizeId(fromVersionId);
     const toId = normalizeId(toVersionId);
     if (!document || !fromId || !toId) return null;
+    if (fromId === toId) {
+        const single = await queryOne(`
+            SELECT id FROM knowledge_document_versions
+            WHERE document_id = ? AND id = ?
+        `, [document.id, fromId]);
+        if (!single) return null;
+        return {
+            documentId: Number(document.id),
+            fromVersionId: fromId,
+            toVersionId: toId,
+            changed: 0,
+            truncated: false,
+            changes: []
+        };
+    }
     const versions = await query(`
         SELECT id, version_no, article_markdown FROM knowledge_document_versions
         WHERE document_id = ? AND id IN (?, ?)

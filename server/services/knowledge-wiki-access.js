@@ -69,14 +69,15 @@ async function searchWikiPages({ user, queryText, spaceId = null, limit = 5, sco
     if (!terms.length) return [];
     const lexicalMatch = terms.map(() => 'txt.body ILIKE ?').join(' OR ');
     const lexicalParams = terms.map(term => `%${term.replace(/[\\%_]/g, '\\$&')}%`);
+    const exactMatchParam = `%${safeText.replace(/[\\%_]/g, '\\$&')}%`;
     const rankTermExpression = terms.map(() => 'CASE WHEN txt.body ILIKE ? THEN 0.25 ELSE 0 END').join(' + ');
     const access = buildWikiPageEligibility(user, scope);
     if (safeSpaceId && !await helpers.getWikiSpaceForUser(safeSpaceId, user, deps)) return [];
     const rows = await (deps.query || query)(`
         SELECT page.*, space.owner_user_id, space.collection_id,
-                (CASE WHEN page.title ILIKE '%' || ? || '%' THEN 3
-                      WHEN page.summary ILIKE '%' || ? || '%' THEN 2
-                      WHEN page.content_markdown ILIKE '%' || ? || '%' THEN 1 ELSE 0 END
+                (CASE WHEN page.title ILIKE ? THEN 3
+                      WHEN page.summary ILIKE ? THEN 2
+                      WHEN page.content_markdown ILIKE ? THEN 1 ELSE 0 END
                  + ts_rank_cd(vec.tsv, q.tsq)
                  + (${rankTermExpression})) AS rank
         FROM knowledge_wiki_pages page
@@ -89,7 +90,7 @@ async function searchWikiPages({ user, queryText, spaceId = null, limit = 5, sco
           AND ${access.sql}
           AND ((${lexicalMatch}) OR vec.tsv @@ q.tsq)
         ORDER BY rank DESC, page.updated_at DESC, page.id DESC LIMIT ?
-    `, [safeText, safeText, safeText, ...lexicalParams, safeText, ...(safeSpaceId ? [safeSpaceId] : []), ...access.params, ...lexicalParams, safeLimit]);
+    `, [exactMatchParam, exactMatchParam, exactMatchParam, ...lexicalParams, safeText, ...(safeSpaceId ? [safeSpaceId] : []), ...access.params, ...lexicalParams, safeLimit]);
     return rows
         .filter(row => Number(row.rank || 0) > 0)
         .map(row => ({ ...helpers.publicPage(row), rank: Number(row.rank || 0) }));

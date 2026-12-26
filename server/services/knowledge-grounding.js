@@ -153,7 +153,7 @@ async function verifyKnowledgeAnswerSemantics({
         };
     }
     try {
-        if (signal?.aborted) return deterministic;
+        if (signal?.aborted) signal.throwIfAborted();
         const completion = await callModel({
             modelCfg,
             user,

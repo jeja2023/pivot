@@ -1,5 +1,5 @@
 /** 持久化本机 MCP 连接器，运行在 Electron 主进程，不把设备私钥交给网页。 */
-const defaultIdentity = require('./delivery/device-identity');
+const defaultIdentity = require('./device-identity');
 
 const HEARTBEAT_INTERVAL_MS = 45000;
 const ACTIVE_POLL_INTERVAL_MS = 5000;

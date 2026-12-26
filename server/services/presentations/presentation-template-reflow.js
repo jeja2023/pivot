@@ -95,8 +95,13 @@ function templateLayerElements(template, layout, slideIndex, presentation = {}) 
         const scaledW = scaleX === 1 ? rawW : (rawW <= 6 ? rawW : rawW * scaleX);
         const width = Math.max(1, Math.min(scaledW, canvas.width));
         const height = Math.max(1, Math.min(Number(element.height) || 1, canvas.height));
+        const rawFs = Number(element.style?.fontSize);
+        const scaledStyle = scaleX < 1 && element.type === 'text' && Number.isFinite(rawFs) && rawFs > 12
+            ? { ...element.style, fontSize: Math.max(11, Math.round(rawFs * Math.min(1, scaleX + 0.1))) }
+            : element.style;
         return {
             ...element,
+            ...(scaledStyle ? { style: scaledStyle } : {}),
             x: Math.round(Math.max(0, Math.min(scaledX, canvas.width - width)) * 100) / 100,
             y: Math.round(Math.max(0, Math.min(Number(element.y) || 0, canvas.height - height)) * 100) / 100,
             width: Math.round(width * 100) / 100,
@@ -644,14 +649,35 @@ function applySlideEmphasis(slide, { background, templateLayers, elements, defin
     const masterFill = background?.fill || theme.colors?.background || '#FFFFFF';
     const isAlreadyDark = colors.contrast(masterFill, '#FFFFFF') >= 4.5;
     const tintFill = layout.editorial?.tint || themeSpec?.palette?.tint || masterFill;
-    const darkFill = heroMaster?.background?.fill || themeSpec?.palette?.heroBg || '#0D1F2D';
+    const candidateHero = heroMaster?.background?.fill || themeSpec?.palette?.heroBg;
+    const resolveDarkFill = () => {
+        if (candidateHero && colors.contrast(candidateHero, '#FFFFFF') >= 4.5) return candidateHero;
+        const darkVariant = require('./presentation-editorial-templates').adaptEditorialTemplateForTone(template, 'dark');
+        const darkMasters = darkVariant?.definition?.masters || darkVariant?.masters || [];
+        const darkHero = darkMasters.find(item => item.id === 'editorial_dark' || item.id === 'master_hero')?.background?.fill;
+        if (darkHero && colors.contrast(darkHero, '#FFFFFF') >= 4.5) return darkHero;
+        return '#121820';
+    };
+    const darkFill = emphasis === 'dark' ? resolveDarkFill() : (candidateHero || '#0D1F2D');
     const heroInk = themeSpec?.palette?.heroInk || '#F8FAFC';
     const heroMuted = themeSpec?.palette?.heroMuted || '#CBD5E1';
     const darkRule = themeSpec?.palette?.heroRule || mixHex(darkFill, '#FFFFFF', 0.24);
     const accentColor = themeSpec?.palette?.accent || theme.colors?.accent || '#D99B43';
 
     if (emphasis === 'tint') {
-        const nextBg = { ...background, fill: tintFill };
+        const nextFill = isAlreadyDark ? mixHex(masterFill, tintFill, 0.35) : tintFill;
+        const nextBg = { ...background, fill: nextFill };
+        if (isAlreadyDark) {
+            const liftedCard = mixHex(nextFill, '#FFFFFF', 0.08);
+            const cardOrig = String(themeSpec?.palette?.surfaceAlt || '').toUpperCase();
+            for (const el of templateLayers) {
+                if (el.type !== 'shape' || !el.style) continue;
+                const fill = String(el.style.fill || '').toUpperCase();
+                if (cardOrig && fill === cardOrig) {
+                    el.style = { ...el.style, fill: liftedCard };
+                }
+            }
+        }
         const combined = [...templateLayers, ...elements];
         for (const el of combined) {
             if (el.type !== 'text' || !el.style) continue;
@@ -723,6 +749,60 @@ function applySlideEmphasis(slide, { background, templateLayers, elements, defin
     return nextBg;
 }
 
+function rethemeVisualElements(elements, { background, templateLayers, template, theme, forcePalette = false }) {
+    const slideBg = background?.fill || theme?.colors?.background || '#FFFFFF';
+    const isDark = colors.contrast(slideBg, '#FFFFFF') >= 4.5;
+    const baseTheme = require('./themes').getTheme(template?.id);
+    const tonedPalette = baseTheme ? require('./themes/tones').resolveThemePaletteForTone(baseTheme, isDark ? 'dark' : 'light') : null;
+    const stageDec = (templateLayers || []).find(item => item.type === 'shape' && /(?:visual_stage_bg|kc_chart_bg)$/i.test(String(item.id || '')));
+    const cardSurface = stageDec?.style?.fill || tonedPalette?.surfaceAlt || (isDark ? mixHex(slideBg, '#FFFFFF', 0.08) : '#FFFFFF');
+    const cardBorder = stageDec?.style?.stroke || tonedPalette?.rule || (isDark ? mixHex(slideBg, '#FFFFFF', 0.22) : '#CBD5E1');
+    const primary = theme?.colors?.primary || tonedPalette?.primary || '#1769AA';
+    const headerText = colors.readable(primary, tonedPalette?.onPrimary || '#FFFFFF');
+    const cellText = colors.readable(cardSurface, theme?.colors?.text || tonedPalette?.ink || (isDark ? '#F1F5F9' : '#16202A'));
+    const diagText = colors.readable(slideBg, theme?.colors?.text || tonedPalette?.ink || (isDark ? '#F1F5F9' : '#16202A'));
+    const chartColors = Array.isArray(theme?.chartPalette) && theme.chartPalette.length
+        ? theme.chartPalette
+        : (Array.isArray(tonedPalette?.chartPalette) && tonedPalette.chartPalette.length ? tonedPalette.chartPalette : null);
+
+    for (const element of elements) {
+        if (element.type === 'chart') {
+            const curBg = element.options?.background;
+            const wrongPolarity = !curBg || (colors.contrast(curBg, '#FFFFFF') >= 4.5) !== isDark;
+            const hasColors = Array.isArray(element.options?.colors) && element.options.colors.length > 0;
+            element.options = {
+                ...(element.options || {}),
+                ...(forcePalette || wrongPolarity ? { background: cardSurface, textColor: cellText, gridColor: cardBorder } : {}),
+                ...(chartColors && (forcePalette || !hasColors) ? { colors: chartColors } : {})
+            };
+        } else if (element.type === 'table') {
+            const curFill = element.style?.cellFill;
+            const wrongPolarity = !curFill || (colors.contrast(curFill, '#FFFFFF') >= 4.5) !== isDark;
+            if (forcePalette || wrongPolarity) {
+                element.style = {
+                    ...(element.style || {}),
+                    headerFill: primary,
+                    headerColor: headerText,
+                    cellFill: cardSurface,
+                    cellColor: cellText,
+                    borderColor: cardBorder
+                };
+            }
+        } else if (element.type === 'diagram') {
+            const curFill = element.style?.fill;
+            const wrongPolarity = !curFill || (colors.contrast(curFill, '#FFFFFF') >= 4.5) !== isDark;
+            if (forcePalette || wrongPolarity) {
+                element.style = {
+                    ...(element.style || {}),
+                    fill: slideBg,
+                    stroke: primary,
+                    textColor: diagText
+                };
+            }
+        }
+    }
+}
+
 function applyTemplateLayoutLayers(content, template, { reflow = false, recolor = false, templateChanged = false, slideNumberOffset = 0, normalizePresentation } = {}) {
     const definition = template?.definition || template || {};
     if (!Array.isArray(definition.masters) || !definition.masters.length) return content;
@@ -754,6 +834,9 @@ function applyTemplateLayoutLayers(content, template, { reflow = false, recolor 
             ...(master.background.pattern ? { pattern: master.background.pattern } : {})
         } : slide.background;
         const templateLayers = templateLayerElements(template, layout, slideIndex + slideNumberOffset, content);
+        if (shouldOverrideBackground && !background?.imageAssetRef) {
+            rethemeVisualElements(elements, { background, templateLayers, template, theme, forcePalette: Boolean(recolor || templateChanged) });
+        }
         if ((shouldOverrideBackground || (slide.emphasis === 'dark' && colors.contrast(background?.fill || '#FFFFFF', '#FFFFFF') >= 4.5)) && slide.emphasis) {
             background = applySlideEmphasis(slide, { background, templateLayers, elements, definition, template, layout, master, theme });
         }

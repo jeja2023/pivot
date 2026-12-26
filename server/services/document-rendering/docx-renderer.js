@@ -24,7 +24,7 @@ const officialLayout = require('./official-layout');
 const { deriveDeterministicTimestamp, repackDeterministic } = require('./docx-package');
 
 /** 渲染器语义版本：参与 rendition 去重键，改版式必须升版本，否则历史交付不可复现。 */
-const RENDERER_VERSION = 'docx-2.0.3';
+const RENDERER_VERSION = 'docx-2.0.4';
 
 /** DOCX 的 MIME 类型。 */
 const MIME_TYPE = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
@@ -70,17 +70,33 @@ function borderOf(border) {
     return { style: border.style, color: border.color, size: border.size, space: border.space };
 }
 
+/** CT_PPrBase 中排在 autoSpaceDE/autoSpaceDN/adjustRightInd/snapToGrid 之后的元素。 */
+const STRICT_PPR_FOLLOWERS = Object.freeze([
+    'w:bidi',
+    'w:spacing',
+    'w:ind',
+    'w:contextualSpacing',
+    'w:jc',
+    'w:outlineLvl',
+    'w:rPr'
+]);
+
 /**
- * 解析字体绑定：中文写 w:eastAsia，西文与数字写 w:ascii / w:hAnsi。
+ * 解析字体绑定：中文写 w:eastAsia，西文与数字写 w:ascii。
+ * 严格公文模式同时将 w:hAnsi 指向中文字体并声明 w:hint="eastAsia"，避免以数字/英文开头的
+ * 段落或中文标点（如引号、破折号、间隔号）在 Word/WPS 中回退为系统默认宋体。
  * OOXML 的 w:rFonts 每个槽位只能放一个字体名，因此 IR 的 font.family_chain 字体族链
  * 按「第一项→中文、第二项→西文、第三项→复杂文种」降解，其余项无处安放只能忽略。
  */
-function resolveFont(baseFont, irFont) {
+function resolveFont(baseFont, irFont, strict = false) {
     const chain = Array.isArray(irFont?.family_chain)
         ? irFont.family_chain.map(name => String(name).trim()).filter(Boolean)
         : [];
     const eastAsia = String(irFont?.eastAsia || chain[0] || baseFont?.eastAsia || styleConstants.FONT_FAMILY.SONG);
     const ascii = String(irFont?.ascii || chain[1] || baseFont?.ascii || styleConstants.ASCII_FALLBACK_FONT);
+    if (strict) {
+        return { ascii, eastAsia, hAnsi: eastAsia, cs: chain[2] || ascii, hint: 'eastAsia' };
+    }
     const font = { ascii, eastAsia, hAnsi: ascii };
     if (chain[2]) font.cs = chain[2];
     return font;
@@ -103,7 +119,7 @@ function resolveSpec(spec, irStyle) {
         lineHeight: !strict && irStyle?.line_height !== undefined ? Number(irStyle.line_height) : undefined,
         spaceAfterPt: strict ? Number(spec.space_after_pt || 0) : Number(irStyle?.space_after_pt ?? spec.space_after_pt ?? 0),
         spaceBeforePt: Number(spec.space_before_pt || 0),
-        font: resolveFont(spec.font, irFont)
+        font: resolveFont(spec.font, irFont, strict)
     };
 }
 
@@ -150,11 +166,30 @@ function buildParagraph(resolved, children, extra = {}) {
         firstLine: Math.round(resolved.indentChars * screenshot.CHAR_PITCH_PT * 20) };
     const paragraph = new docx.Paragraph(options);
     if (resolved.strict) {
-        const index = paragraph.properties.root.findIndex(child => child.rootKey === 'w:spacing');
-        paragraph.properties.root.splice(index >= 0 ? index : 0, 0, new docx.OnOffElement('w:adjustRightInd', true), new docx.OnOffElement('w:snapToGrid', true),
-            new docx.OnOffElement('w:autoSpaceDE', false), new docx.OnOffElement('w:autoSpaceDN', false));
+        // 严格遵守 ECMA-376 CT_PPrBase 子元素顺序：autoSpaceDE/autoSpaceDN 必须在 adjustRightInd/snapToGrid 之前。
+        const index = paragraph.properties.root.findIndex(child => STRICT_PPR_FOLLOWERS.includes(child.rootKey));
+        paragraph.properties.root.splice(
+            index >= 0 ? index : paragraph.properties.root.length,
+            0,
+            new docx.OnOffElement('w:autoSpaceDE', false),
+            new docx.OnOffElement('w:autoSpaceDN', false),
+            new docx.OnOffElement('w:adjustRightInd', true),
+            new docx.OnOffElement('w:snapToGrid', true)
+        );
     }
     return paragraph;
+}
+
+/** 按换行符拆分公文段落文本为带显式 w:br 的 run 序列。 */
+function buildStrictTextRuns(text, resolved, runOverride = null) {
+    const value = String(text ?? '');
+    if (!value.includes('\n')) return [buildTextRun(value, resolved, runOverride)];
+    const runs = [];
+    value.split('\n').forEach((part, index) => {
+        if (index) runs.push(new docx.TextRun({ break: 1 }));
+        if (part) runs.push(buildTextRun(part, resolved, runOverride ? { ...runOverride, text: part } : null));
+    });
+    return runs.length ? runs : [buildTextRun('', resolved, runOverride)];
 }
 
 /** 单行文本段落：版式元素（大标题、主送机关、落款等）的通用出口。 */
@@ -201,10 +236,7 @@ function buildParagraphBlock(block, profile) {
     let runs = [];
     for (const run of (block.runs || [])) {
         if (profile.strict && typeof run.text === 'string' && run.text.includes('\n')) {
-            run.text.split('\n').forEach((part, index) => {
-                if (index) runs.push(new docx.TextRun({ break: 1 }));
-                if (part) runs.push(buildTextRun(part, resolved, { ...run, text: part }));
-            });
+            runs.push(...buildStrictTextRuns(run.text, resolved, run));
         } else {
             runs.push(buildTextRun(run.text, resolved, run));
         }
@@ -313,10 +345,19 @@ function buildTableBlock(block, profile, metrics) {
 function buildListBlock(block, blockIndex, profile, numberingConfigs) {
     const resolved = resolveSpec(profile.list_item, block.style);
     const items = Array.isArray(block.items) ? block.items : [];
+    if (profile.strict) {
+        // 公文版式列表与对话预览、PDF 成品保持一致：首行缩进两字符、行内编号/圆点、回行顶格，
+        // 避免使用依赖外部 Normal/ListParagraph 样式的悬挂缩进编号导致 Word/WPS 字体或缩进偏移。
+        resolved.indentChars = 2;
+        return items.map((item, index) => {
+            const prefix = block.ordered ? `${index + 1}. ` : '· ';
+            return buildParagraph(resolved, buildStrictTextRuns(`${prefix}${String(item ?? '')}`, resolved));
+        });
+    }
     if (!block.ordered) {
         return items.map(item => buildParagraph(resolved, [buildTextRun(item, resolved, null)], { bullet: { level: 0 } }));
     }
-    const reference = `pivot-ordered-list-${blockIndex}`;
+    const reference = `pivot-ordered-list-${numberingConfigs.length + 1}-${blockIndex}`;
     const indentLeft = styleConstants.indentCharsToTwip(2, resolved.size);
     const hanging = styleConstants.indentCharsToTwip(1, resolved.size);
     numberingConfigs.push({
@@ -326,7 +367,10 @@ function buildListBlock(block, blockIndex, profile, numberingConfigs) {
             format: docx.LevelFormat.DECIMAL,
             text: '%1.',
             alignment: docx.AlignmentType.LEFT,
-            style: { paragraph: { indent: { left: indentLeft, hanging } } }
+            style: {
+                paragraph: { indent: { left: indentLeft, hanging } },
+                run: { size: resolved.size, font: resolved.font }
+            }
         }]
     });
     return items.map(item => buildParagraph(resolved, [buildTextRun(item, resolved, null)], {
@@ -526,33 +570,41 @@ function buildDocumentFooter(ir, profile) {
     }
     const resolved = resolveSpec(profile.footer, null);
     const segments = format.split('{page}');
-    const children = [];
+    const runs = [];
     let hasPageField = false;
     segments.forEach((segment, index) => {
-        if (segment) children.push(segment);
+        if (segment) runs.push(new docx.TextRun({ text: segment, size: resolved.size, font: resolved.font }));
         if (index < segments.length - 1) {
-            children.push(docx.PageNumber.CURRENT);
+            runs.push(new docx.TextRun({ children: [docx.PageNumber.CURRENT], size: resolved.size, font: resolved.font }));
             hasPageField = true;
         }
     });
     // 格式里没有 {page} 占位时补一个页码域，保证开启页码后页脚一定含 PAGE 域。
-    if (!hasPageField) children.push(docx.PageNumber.CURRENT);
-    const run = new docx.TextRun({ children, size: resolved.size, font: resolved.font });
-    return new docx.Footer({ children: [buildParagraph(resolved, [run])] });
+    if (!hasPageField) runs.push(new docx.TextRun({ children: [docx.PageNumber.CURRENT], size: resolved.size, font: resolved.font }));
+    return new docx.Footer({ children: [buildParagraph(resolved, runs)] });
 }
 
 /**
- * styles.xml 的文档级默认值：把正文字号与中文字体绑定写进 docDefaults，
- * 使任何未显式设置字体的内容也落在中文字体上，而不是回退到阅读器默认西文字体。
+ * styles.xml 的文档级默认值与 Normal 基础样式：把正文字号、中文字体和中文语言写进 docDefaults 与 Normal，
+ * 避免 Word/WPS 因缺少 Normal 定义回退到本地 Normal.dotm（默认宋体/等线）。
  */
 function buildStylesOptions(profile) {
     const resolved = resolveSpec(profile.body, null);
+    const defaultRun = {
+        size: resolved.size,
+        font: resolved.font,
+        language: { value: 'en-US', eastAsia: 'zh-CN' }
+    };
     return {
         default: {
-            document: {
-                run: { size: resolved.size, font: resolved.font }
-            }
-        }
+            document: { run: defaultRun }
+        },
+        paragraphStyles: [{
+            id: 'Normal',
+            name: 'Normal',
+            quickFormat: true,
+            run: defaultRun
+        }]
     };
 }
 
@@ -618,8 +670,8 @@ async function renderDocx(ir, options = {}) {
         lastModifiedBy: DOCUMENT_CREATOR,
         title: String(ir.meta?.title || ''),
         revision: 1,
-        // 让阅读器打开时刷新域，页码域才会显示实际页码。
-        features: { updateFields: true },
+        // 页脚 PAGE 域由 Word/WPS 分页时自动计算，不写入 w:updateFields，
+        // 避免 Microsoft Word 每次打开都弹出「该文档包含的域可能引用了其他文件」警告。
         styles: buildStylesOptions(profile),
         sections: [section]
     };

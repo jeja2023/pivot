@@ -201,54 +201,6 @@ test('admin tool policy routes manage only global tool packages', async () => {
     }
 });
 
-test('本机桥接执行错误会按路径错误归一化状态码', async () => {
-    const {
-        completeLocalBridgeTask,
-        executeBridgeLocalDeviceMcpTool,
-        registerLocalBridgeDevice,
-        resetLocalBridgeForTests
-    } = require('../../server/services/local-device-bridge');
-    const user = { id: 1, username: 'admin', role: 'admin', unit: 'HQ' };
-    const deviceId = `bridge-error-${Date.now()}`;
-    resetLocalBridgeForTests();
-    try {
-        registerLocalBridgeDevice(user, {
-            deviceId,
-            deviceName: '测试电脑',
-            provider: 'desktop',
-            mode: 'remote',
-            grants: {
-                local_report_dir: {
-                    authorized: true,
-                    resourceKind: 'report_directory',
-                    label: '法律',
-                    pathHint: '法律'
-                }
-            }
-        });
-        const pending = executeBridgeLocalDeviceMcpTool('reports.list_files', { limit: 80, deviceId }, user);
-        const task = await require('../../server/services/local-device-bridge').pollLocalBridgeTask(user, deviceId, 1000);
-        assert.equal(task.status, 'claimed');
-        assert.equal(task.task.toolName, 'reports.list_files');
-        completeLocalBridgeTask(user, task.task.id, {
-            deviceId,
-            success: false,
-            error: {
-                message: '本机报表目录中存在无法按目录读取的路径，或当前授权目标不是有效目录；请重新授权一个真实文件夹后再试。',
-                code: 'ENOTDIR'
-            }
-        });
-        await assert.rejects(pending, err => {
-            assert.equal(err.status, 400);
-            assert.equal(err.code, 'ENOTDIR');
-            assert.match(err.message, /有效目录|目录读取/);
-            return true;
-        });
-    } finally {
-        resetLocalBridgeForTests();
-    }
-});
-
 test('Agent 工具目录将数据库 MCP 工具归并为通用操作', () => {
     const generic = buildGenericDatabaseTools([
         {

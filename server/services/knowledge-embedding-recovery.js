@@ -295,6 +295,7 @@ function createKnowledgeEmbeddingRecoveryRunner({
 }
 
 module.exports = {
+    computeNextRetryAt,
     isEmbeddingRecoveryPaused,
     noteEmbeddingRecoveryResult,
     createEmbeddingProfileScan,

@@ -77,4 +77,88 @@ function buildSlideLayoutVariants(slide = {}, { aspectRatio = '16:9' } = {}) {
     ];
 }
 
-module.exports = { buildSlideLayoutVariants };
+function buildTemplateLayoutVariants(slide = {}, { template = null, presentation = null, aspectRatio = '16:9' } = {}) {
+    const definition = template?.definition || template;
+    const layouts = Array.isArray(definition?.layouts) ? definition.layouts : [];
+    const hasDesign = layouts.some(layout => String(layout?.id || '').startsWith('design-'));
+    if (!hasDesign || presentation?.metadata?.creationMode === 'blank_canvas') {
+        return buildSlideLayoutVariants(slide, { aspectRatio });
+    }
+    const { adaptEditorialTemplateForTone } = require('./presentation-editorial-templates');
+    const { applyTemplateLayoutLayers } = require('./presentation-template-reflow');
+    const { normalizePresentation } = require('./presentation-schema');
+    const toned = adaptEditorialTemplateForTone(template, presentation?.metadata?.productionProfile?.colorTone);
+    const tonedLayouts = (toned?.definition || toned)?.layouts || layouts;
+    const editable = (slide.elements || []).filter(el => el && !el.locked && el.visible !== false);
+    const hasChart = editable.some(el => el.type === 'chart');
+    const hasTable = editable.some(el => el.type === 'table');
+    const hasImage = editable.some(el => el.type === 'image');
+    const hasDiagram = editable.some(el => el.type === 'diagram');
+    const currentKind = String(slide.layoutId || '').replace(/^design-/, '');
+
+    const preferredKinds = hasChart
+        ? ['chart', 'kpi-chart-split', 'title-content']
+        : hasTable
+            ? ['table', 'title-content']
+            : hasImage
+                ? ['image-focus', 'two-column', 'title-content']
+                : hasDiagram
+                    ? ['process', 'timeline', 'roadmap']
+                    : ['two-column', 'executive-summary', 'three-card', 'comparison', 'title-content', 'summary'];
+
+    const descriptions = {
+        'two-column': '按当前模板双栏结构并列呈现，保留主题卡片与分隔层次。',
+        'executive-summary': '左侧核心结论、右侧支撑依据，适配当前模板决策版式。',
+        'three-card': '按当前模板三栏卡片网格展开要点，视觉节奏更清晰。',
+        comparison: '按当前模板对比双栏呈现方案差异或前后对照。',
+        'title-content': '回归当前模板标准正文版式，留白舒展且适合长段要点。',
+        summary: '按当前模板总结行动页结构收束核心结论与下一步安排。',
+        chart: '按当前模板数据图表页突出图表主舞台与核心解读栏。',
+        'kpi-chart-split': '按当前模板左侧关键指标卡与右侧图表分栏组合呈现。',
+        table: '按当前模板数据表格页展示结构化明细与右侧解读。',
+        'image-focus': '按当前模板大图重点页突出画面与右侧图文解读。',
+        process: '按当前模板流程版式展示阶段推进步骤。',
+        timeline: '按当前模板时间线版式呈现里程碑节点。',
+        roadmap: '按当前模板路线图版式呈现阶段演进规划。'
+    };
+
+    const orderedKinds = [
+        ...preferredKinds.filter(kind => kind !== currentKind),
+        ...preferredKinds.filter(kind => kind === currentKind)
+    ];
+    const basePresentation = presentation || {
+        title: '演示文稿',
+        aspectRatio,
+        width: aspectRatio === '4:3' ? 960 : 1280,
+        height: 720,
+        theme: (toned?.definition || toned)?.theme || {},
+        slides: [slide]
+    };
+
+    const variants = [];
+    for (const kind of orderedKinds) {
+        if (variants.length >= 3) break;
+        const target = tonedLayouts.find(item => item.id === `design-${kind}` || item.legacyLayoutId === kind);
+        if (!target) continue;
+        try {
+            const reflowed = applyTemplateLayoutLayers(
+                { ...basePresentation, slides: [{ ...clone(slide), layoutId: target.id }] },
+                toned,
+                { reflow: true, recolor: true, slideNumberOffset: Number(slide.index) || 0, normalizePresentation }
+            );
+            const nextSlide = reflowed?.slides?.[0];
+            if (!nextSlide) continue;
+            variants.push({
+                id: `template-${kind}`,
+                name: target.name || kind,
+                description: descriptions[kind] || `按当前模板「${target.name || kind}」版式重新排布并同步装饰层。`,
+                slide: nextSlide
+            });
+        } catch (_) {
+            // 个别不兼容目标版式跳过，继续尝试其余候选
+        }
+    }
+    return variants.length ? variants : buildSlideLayoutVariants(slide, { aspectRatio });
+}
+
+module.exports = { buildSlideLayoutVariants, buildTemplateLayoutVariants };

@@ -83,7 +83,7 @@ async function listWebdavFiles(input, user, deps = {}) {
         if (!target.pathname.startsWith(current.url.pathname)) { incomplete = true; continue; }
         const rest = target.pathname.slice(current.url.pathname.length);
         const status = [...entry.getElementsByTagNameNS('DAV:', 'status')].map(node => node.textContent || '');
-        if (!status.some(value => /\s2\d\d\s/.test(value))) { incomplete = true; continue; }
+        if (!status.some(value => /(?:^|\s)2\d\d(?:\s|$)/.test(value))) { incomplete = true; continue; }
         const isDirectory = entry.getElementsByTagNameNS('DAV:', 'collection').length > 0;
         if (isDirectory) {
             if (!rest || rest.replace(/\/$/, '').includes('/')) { incomplete = true; continue; }

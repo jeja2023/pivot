@@ -10,9 +10,27 @@ function unavailable(message) {
     return Object.assign(new Error(message), { status: 400, code: 'GOAL_SOURCE_UNAVAILABLE' });
 }
 
-async function goalDirectory(directory) {
-    const roots = (process.env.AGENT_GOAL_FILE_ROOTS || process.env.AGENT_REPORT_ROOTS || '').split(',').map(item => item.trim()).filter(Boolean);
-    if (!roots.length) throw unavailable('请先配置可监听的服务器目录。');
+async function resolveGoalFileRoots(user) {
+    const envRoots = (process.env.AGENT_GOAL_FILE_ROOTS || process.env.AGENT_REPORT_ROOTS || '')
+        .split(',')
+        .map(item => item.trim())
+        .filter(Boolean)
+        .map(root => path.resolve(root));
+    let reportRoots = [];
+    if (user?.id) {
+        try {
+            reportRoots = await require('./agent-triggers').listAuthorizedReportRoots(user.id);
+        } catch (_err) {
+            reportRoots = [];
+        }
+    }
+    // 统一复用工具库已授权服务器报表目录，并保留环境变量目录作为兼容来源。
+    return [...new Set([...reportRoots, ...envRoots])];
+}
+
+async function goalDirectory(directory, user = null) {
+    const roots = await resolveGoalFileRoots(user);
+    if (!roots.length) throw unavailable('请先在工具库配置服务器报表目录或配置可监听的服务器目录。');
     const matches = new Set();
     for (const root of roots) {
         const target = path.resolve(root, directory);
@@ -40,7 +58,7 @@ async function databaseTools(connectionId, user) {
 }
 
 async function assertGoalSource(trigger, user, resolveTools = databaseTools) {
-    if (trigger.type === 'file') await goalDirectory(trigger.directory);
+    if (trigger.type === 'file') await goalDirectory(trigger.directory, user);
     if (trigger.type === 'database') {
         if (!trigger.connectionId.trim()) throw unavailable('请选择可用的数据库连接。');
         await resolveTools(trigger.connectionId, user);

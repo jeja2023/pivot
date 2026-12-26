@@ -393,7 +393,7 @@
         node.classList.add('presentation-attachment-element'); node.textContent = '附件: ' + (element.filename || '受控资源');
     }
     function renderTableElement(node, element) { return presenter()?.renderTableElement?.(node, element, state.zoom); }
-    function renderChartElement(node, element) { return presenter()?.renderChartElement?.(node, element); }
+    function renderChartElement(node, element) { return presenter()?.renderChartElement?.(node, element, state, activeSlide()); }
     function populateLayoutSelect(slide) { return presenter()?.populateLayoutSelect?.(slide, state, templateById); }
     function applyLayoutToSlide(layoutId) { return presenter()?.applyLayoutToSlide?.(layoutId, state); }
     function renderProperties() {
@@ -461,12 +461,55 @@
     function updateElementFromForm() { return elementOpsApi()?.updateElementFromForm?.(byId); }
     function addText() {
         const slide = activeSlide(); if (!slide) return;
-        const id = `text_${Date.now()}`; slide.elements.push(textElement(id, 120, 260, 600, 80, '双击或在右侧编辑文字')); state.selectedElementId = id; recordHistory(); renderEditor();
+        const cw = Number(state.active?.content?.width || 1280);
+        const surface = templatePresenter()?.resolveSlideThemeSurface?.(state, slide);
+        const fb = window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
+        const id = `text_${Date.now()}`;
+        slide.elements.push(textElement(id, 120, 260, Math.min(600, cw - 200), 80, '双击或在右侧编辑文字', {
+            fontFamily: surface?.bodyFont || 'Microsoft YaHei',
+            color: surface?.textColor || fb.darkText
+        }));
+        state.selectedElementId = id; recordHistory(); renderEditor();
     }
-    function addShape() { const s = activeSlide(); if (!s) return; const t = templateById(state.active.template?.id); const id = `shape_${Date.now()}`; s.elements.push({ id, type: 'shape', x: 180, y: 260, width: 300, height: 150, rotation: 0, zIndex: 5, locked: false, visible: true, sourceRefs: [], shapeType: 'roundRect', style: { fill: t?.definition?.theme?.colors?.secondary || '#5B8FF9', stroke: t?.definition?.theme?.colors?.primary || '#1769AA', strokeWidth: 1, opacity: 1, radius: 16 } }); state.selectedElementId = id; recordHistory(); renderEditor(); }
-    function addTable() { const s = activeSlide(); if (!s) return; const id = `table_${Date.now()}`; s.elements.push({ id, type: 'table', x: 120, y: 250, width: 760, height: 260, rotation: 0, zIndex: 7, locked: false, visible: true, sourceRefs: [], columns: ['指标', '当前值', '说明'], rows: [['目标', '请填写', '待补充'], ['进度', '请填写', '待补充']], style: { headerFill: '#1769AA', headerColor: '#FFFFFF', cellFill: '#FFFFFF', cellColor: '#1F2937', borderColor: '#CBD5E1', fontSize: 14 } }); state.selectedElementId = id; recordHistory(); renderEditor(); }
-    function addChart() { const s = activeSlide(); if (!s) return; const id = `chart_${Date.now()}`; s.elements.push({ id, type: 'chart', x: 180, y: 210, width: 720, height: 360, rotation: 0, zIndex: 7, locked: false, visible: true, sourceRefs: [], chartType: 'bar', title: '示例趋势', data: { columns: ['阶段', '数值'], rows: [['第一阶段', 35], ['第二阶段', 62], ['第三阶段', 85]] }, options: { showLegend: false, showLabels: true, colors: ['#1769AA', '#5B8FF9', '#61DDAA'] } }); state.selectedElementId = id; recordHistory(); renderEditor(); }
-    function addDiagram() { const s = activeSlide(); if (!s) return; const id = 'diagram_' + Date.now(); const t = templateById(state.active?.template?.id); const c = t?.definition?.theme?.colors || {}; s.elements.push({ id, type: 'diagram', x: 120, y: 240, width: 920, height: 180, rotation: 0, zIndex: 9, locked: false, visible: true, sourceRefs: [], diagramType: 'process', items: ['规划', '执行', '复盘'], style: { fill: c.background || '#EFF6FF', stroke: c.primary || '#2563EB', textColor: c.text || '#1E3A8A', fontSize: 16 } }); state.selectedElementId = id; recordHistory(); renderEditor(); }
+    function addShape() {
+        const s = activeSlide(); if (!s) return;
+        const cw = Number(state.active?.content?.width || 1280);
+        const surface = templatePresenter()?.resolveSlideThemeSurface?.(state, s);
+        const fb = window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
+        const id = `shape_${Date.now()}`;
+        s.elements.push({ id, type: 'shape', x: Math.min(180, cw - 320), y: 260, width: Math.min(300, cw - 200), height: 150, rotation: 0, zIndex: 5, locked: false, visible: true, sourceRefs: [], shapeType: 'roundRect', style: { fill: surface?.cardSurface || fb.secondaryLight, stroke: surface?.primary || fb.primaryLight, strokeWidth: 1.5, opacity: 1, radius: 12 } });
+        state.selectedElementId = id; recordHistory(); renderEditor();
+    }
+    function addTable() {
+        const s = activeSlide(); if (!s) return;
+        const cw = Number(state.active?.content?.width || 1280);
+        const surface = templatePresenter()?.resolveSlideThemeSurface?.(state, s);
+        const fb = window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
+        const w = Math.min(760, cw - 160);
+        const id = `table_${Date.now()}`;
+        s.elements.push({ id, type: 'table', x: Math.round((cw - w) / 2), y: 240, width: w, height: 260, rotation: 0, zIndex: 7, locked: false, visible: true, sourceRefs: [], columns: ['指标', '当前值', '说明'], rows: [['目标', '请填写', '待补充'], ['进度', '请填写', '待补充']], style: { headerFill: surface?.primary || fb.primaryLight, headerColor: surface?.headerColor || fb.white, cellFill: surface?.cardSurface || fb.white, cellColor: surface?.cardTextColor || fb.darkText, borderColor: surface?.cardBorder || fb.lightMuted, fontSize: 16 } });
+        state.selectedElementId = id; recordHistory(); renderEditor();
+    }
+    function addChart() {
+        const s = activeSlide(); if (!s) return;
+        const cw = Number(state.active?.content?.width || 1280);
+        const surface = templatePresenter()?.resolveSlideThemeSurface?.(state, s);
+        const fb = window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
+        const w = Math.min(720, cw - 160);
+        const id = `chart_${Date.now()}`;
+        s.elements.push({ id, type: 'chart', x: Math.round((cw - w) / 2), y: 210, width: w, height: 360, rotation: 0, zIndex: 7, locked: false, visible: true, sourceRefs: [], chartType: 'bar', title: '示例趋势', data: { columns: ['阶段', '数值'], rows: [['第一阶段', 35], ['第二阶段', 62], ['第三阶段', 85]] }, options: { showLegend: false, showLabels: true, colors: surface?.chartPalette || [fb.primaryLight, fb.secondaryLight, fb.teal], background: surface?.cardSurface || fb.white, textColor: surface?.cardTextColor || fb.darkText, gridColor: surface?.cardBorder || fb.lightMuted } });
+        state.selectedElementId = id; recordHistory(); renderEditor();
+    }
+    function addDiagram() {
+        const s = activeSlide(); if (!s) return;
+        const cw = Number(state.active?.content?.width || 1280);
+        const surface = templatePresenter()?.resolveSlideThemeSurface?.(state, s);
+        const fb = window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
+        const w = Math.min(820, cw - 140);
+        const id = 'diagram_' + Date.now();
+        s.elements.push({ id, type: 'diagram', x: Math.round((cw - w) / 2), y: 240, width: w, height: 180, rotation: 0, zIndex: 9, locked: false, visible: true, sourceRefs: [], diagramType: 'process', items: ['规划', '执行', '复盘'], style: { fill: surface?.slideBg || fb.diagramFill, stroke: surface?.primary || fb.diagramStroke, textColor: surface?.textColor || fb.diagramText, fontSize: 18 } });
+        state.selectedElementId = id; recordHistory(); renderEditor();
+    }
     async function uploadImage(file) { return editing.uploadImage(file); }
     async function loadChartDatasetFields() { return presenter()?.loadChartDatasetFields?.(); }
     async function openDataChartModal() { return presenter()?.openDataChartModal?.(state, { toast, current: editing.editableTarget() }); }

@@ -30,7 +30,7 @@ const { getNetSession: getUpdaterNetSession } = require('electron-updater/out/el
 const { isTrustedExternalNavigation } = require('./external-navigation-policy');
 const { setupAutoUpdater } = require('./updater');
 const { isDesktopWorkerRuntimeAvailable, runDesktopWorker } = require('./agent-runtime/broker');
-const { createDesktopDeliveryController } = require('./delivery/controller');
+const { createDesktopSessionClient } = require('./session-client');
 const { createLazyLocalMcpController } = require('./local-mcp-controller');
 const { createLocalAuthorizationManager } = require('./local-authorizations');
 const { normalizeLocalMcpExecutionError } = require('./local-mcp-execution-error');
@@ -40,6 +40,7 @@ const { installRendererPermissionPolicy } = require('./renderer-permissions');
 const { normalizeSessionListViewport, shouldForwardSessionListWheel } = require('./session-list-wheel');
 const { createServerConfigController } = require('./server-config-controller');
 const { MAIN_WINDOW_TITLEBAR_HEIGHT, resolveMainWindowLayout, attachViewportFitZoom } = require('./window-bounds');
+const { CUSTOM_FRAME_ARG, resolveMainWindowFrameOptions, shouldUseCustomRoundedWindow } = require('./window-appearance');
 const {
     createWorkerApprovalStore,
     isSecureWorkerRendererUrl,
@@ -53,7 +54,8 @@ let currentTargetUrl = '';
 let lastLoadError = null;
 let updaterController = null;
 let aboutWindow = null;
-let deliveryController = null;
+let sessionClient = null;
+let customRoundedFrame = false;
 let hasManualZoomAdjustment = false;
 const sessionListViewports = new Map();
 const localAuthManager = createLocalAuthorizationManager({
@@ -67,9 +69,8 @@ const interactiveMenu = require('./local-interactive-menu').createInteractiveMen
     Menu, dialog, shell, getWindow: () => mainWindow, manager: localAuthManager
 });
 const getLocalMcpConnector = createLazyLocalMcpController({
-    request: options => getDeliveryController().request(options),
-    canPoll: () => getDeliveryController().canPoll(),
-    ensureRegistered: deviceId => getDeliveryController().ensureRegistered(deviceId),
+    request: options => getSessionClient().request(options),
+    canPoll: () => getSessionClient().canPoll(),
     getLocalAuthorizationStatus: () => localAuthManager.buildLocalAuthorizationStatus({ includeProjects: false }),
     closeSessions: () => {
         interactiveMenu.reset();
@@ -325,11 +326,16 @@ function runWindowAction(action) {
         case 'zoom-reset': hasManualZoomAdjustment = true; webContents.setZoomLevel(0); return true;
         case 'zoom-in': hasManualZoomAdjustment = true; webContents.setZoomLevel(Math.min(webContents.getZoomLevel() + 0.5, 6)); return true;
         case 'zoom-out': hasManualZoomAdjustment = true; webContents.setZoomLevel(Math.max(webContents.getZoomLevel() - 0.5, -6)); return true;
+        case 'minimize': mainWindow.minimize(); return true;
+        case 'toggle-maximize':
+            if (mainWindow.isFullScreen()) mainWindow.setFullScreen(false);
+            else if (mainWindow.isMaximized()) mainWindow.unmaximize();
+            else mainWindow.maximize();
+            return true;
+        case 'close': mainWindow.close(); return true;
         case 'toggle-fullscreen': mainWindow.setFullScreen(!mainWindow.isFullScreen()); return true;
         case 'about': showAboutDialog(); return true;
         case 'server-config': showServerConfigDialog(); return true;
-        case 'configure-delivery': void getDeliveryController().configureDirectoryFromMenu(); return true;
-        case 'delivery-status': void getDeliveryController().showStatusFromMenu(); return true;
         case 'interactive-menu': interactiveMenu.show(); return true;
         case 'external-editors': {
             const editors = Menu.getApplicationMenu()?.getMenuItemById('external-editors')?.submenu;
@@ -539,11 +545,29 @@ function attachStealthHeaderInterceptor(targetSession) {
     } catch (_) { return false; }
 }
 
+function buildMainWindowState() {
+    return {
+        customRounded: customRoundedFrame,
+        isMaximized: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isMaximized()),
+        isFullScreen: Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isFullScreen())
+    };
+}
+
+function pushMainWindowState() {
+    if (!mainWindow || mainWindow.isDestroyed()) return;
+    mainWindow.webContents.send('pivot-desktop:window-state', buildMainWindowState());
+}
+
 function createMainWindow(config) {
     const workArea = typeof screen?.getPrimaryDisplay === 'function'
         ? screen.getPrimaryDisplay()?.workArea
         : null;
     const windowLayout = resolveMainWindowLayout(workArea);
+    customRoundedFrame = shouldUseCustomRoundedWindow();
+    const frameOptions = resolveMainWindowFrameOptions({
+        customRounded: customRoundedFrame,
+        titlebarHeight: MAIN_WINDOW_TITLEBAR_HEIGHT
+    });
     hasManualZoomAdjustment = false;
     let initialZoomApplied = false;
 
@@ -557,13 +581,7 @@ function createMainWindow(config) {
         useContentSize: true,
         show: false,
         title: 'Pivot 智枢',
-        titleBarStyle: 'hidden',
-        titleBarOverlay: {
-            color: 'rgba(0, 0, 0, 0)',
-            symbolColor: '#334155',
-            height: MAIN_WINDOW_TITLEBAR_HEIGHT
-        },
-        backgroundColor: '#ffffff',
+        ...frameOptions,
         icon: path.join(__dirname, 'icon.ico'),
         webPreferences: {
             contextIsolation: true,
@@ -571,13 +589,15 @@ function createMainWindow(config) {
             sandbox: config.sandbox !== false,
             preload: path.join(__dirname, 'preload.js'),
             partition: config.partition,
-            zoomFactor: windowLayout.zoomFactor
+            zoomFactor: windowLayout.zoomFactor,
+            ...(customRoundedFrame ? { additionalArguments: [CUSTOM_FRAME_ARG] } : {})
         }
     });
 
     const applyFitZoom = attachViewportFitZoom(mainWindow, windowLayout.zoomFactor, () => hasManualZoomAdjustment);
 
     mainWindow.webContents.on('dom-ready', () => {
+        pushMainWindowState();
         if (!shuttingDown && isTrustedMainRendererUrl(mainWindow.webContents.getURL())) getLocalMcpConnector().start();
         if (!mainWindow || mainWindow.isDestroyed() || initialZoomApplied || hasManualZoomAdjustment) return;
         const loadedUrl = mainWindow.webContents.getURL();
@@ -590,6 +610,11 @@ function createMainWindow(config) {
             initialZoomApplied = true;
         }
     });
+
+    mainWindow.on('maximize', pushMainWindowState);
+    mainWindow.on('unmaximize', pushMainWindowState);
+    mainWindow.on('enter-full-screen', pushMainWindowState);
+    mainWindow.on('leave-full-screen', pushMainWindowState);
 
     let showTimer = setTimeout(() => {
         if (mainWindow && !mainWindow.isDestroyed() && !mainWindow.isVisible()) {
@@ -668,9 +693,9 @@ async function loadTarget() {
     }
 }
 
-function getDeliveryController() {
-    if (deliveryController) return deliveryController;
-    deliveryController = createDesktopDeliveryController({
+function getSessionClient() {
+    if (sessionClient) return sessionClient;
+    sessionClient = createDesktopSessionClient({
         getTargetUrl: () => currentTargetUrl || runtimeConfig?.remoteUrl || '',
         getSession: () => mainWindow?.webContents?.session || session.defaultSession,
         getStealthSecret: targetUrl => resolveStealthSecret(runtimeConfig, targetUrl),
@@ -685,16 +710,9 @@ function getDeliveryController() {
             } catch (_) {
                 return false;
             }
-        },
-        showDirectoryPicker: async () => {
-            const result = await localAuthManager.showLocalAuthorizationDialog({ title: '选择 Pivot 文件输出目录', properties: ['openDirectory', 'createDirectory'] });
-            return result?.canceled || !result?.filePaths?.[0] ? { canceled: true } : { directory: result.filePaths[0] };
-        },
-        showMessageBox: (parent, config) => dialog.showMessageBox(parent, config),
-        getParentWindow: () => mainWindow || undefined,
-        logger: console
+        }
     });
-    return deliveryController;
+    return sessionClient;
 }
 
 async function shutdownServer() {
@@ -742,36 +760,6 @@ ipcMain.handle('pivot-local-connector:status', async (event) => {
 });
 
 ipcMain.handle('pivot-local-connector:sync', async event => { assertTrustedIpcSender(event); return getLocalMcpConnector().sync(); });
-
-ipcMain.handle('pivot-delivery:status', async (event) => {
-    assertTrustedIpcSender(event);
-    return getDeliveryController().status();
-});
-
-ipcMain.handle('pivot-delivery:start', async (event) => {
-    assertTrustedIpcSender(event);
-    return getDeliveryController().start();
-});
-
-ipcMain.handle('pivot-delivery:prepare', async (event) => {
-    assertTrustedIpcSender(event);
-    return await getDeliveryController().prepare();
-});
-
-ipcMain.handle('pivot-delivery:stop', async (event) => {
-    assertTrustedIpcSender(event);
-    return getDeliveryController().stop();
-});
-
-ipcMain.handle('pivot-delivery:authorize-directory', async (event, options = {}) => {
-    assertTrustedIpcSender(event);
-    return getDeliveryController().authorizeDirectory(options || {});
-});
-
-ipcMain.handle('pivot-delivery:revoke-directory', async (event, grantId) => {
-    assertTrustedIpcSender(event);
-    return getDeliveryController().revokeDirectory(grantId);
-});
 ipcMain.handle('pivot-agent:request-approval', async (event, payload = {}) => {
     assertSecureWorkerIpcSender(event);
     if (!isDesktopWorkerRuntimeAvailable()) {
@@ -826,6 +814,11 @@ ipcMain.handle('pivot-desktop:reload', async (event, options = {}) => {
 ipcMain.handle('pivot-desktop:window-action', async (event, action) => {
     assertTrustedIpcSender(event);
     return runWindowAction(String(action || ''));
+});
+
+ipcMain.handle('pivot-desktop:window-state', async (event) => {
+    assertTrustedIpcSender(event);
+    return buildMainWindowState();
 });
 
 ipcMain.handle('pivot-desktop:quit', async (event) => {
@@ -901,8 +894,6 @@ if (!gotLock) {
             reloadDesktop,
             clearCacheAndReloadDesktop,
             showServerConfigDialog,
-            configureDeliveryDirectory: () => getDeliveryController().configureDirectoryFromMenu(),
-            showDeliveryStatus: () => getDeliveryController().showStatusFromMenu(),
             showInteractiveMenu: interactiveMenu.show,
             checkForUpdates: () => updaterController?.checkForUpdates?.(true),
             showAboutDialog,
@@ -918,7 +909,6 @@ if (!gotLock) {
             attachStealthHeaderInterceptor(session.defaultSession);
             attachStealthHeaderInterceptor(getUpdaterNetSession());
             createMainWindow(runtimeConfig);
-            localAuthManager.ensureOcrWatchDirectory();
             updaterController = setupAutoUpdater({
                 app,
                 mainWindow,
@@ -926,7 +916,6 @@ if (!gotLock) {
                 authorizeIpc: assertTrustedIpcSender
             });
             await loadTarget();
-            getDeliveryController().start();
             getLocalMcpConnector().start();
         } catch (err) {
             dialog.showErrorBox('Pivot 启动失败', err && err.stack ? err.stack : String(err));
@@ -940,7 +929,7 @@ if (!gotLock) {
         shuttingDown = true;
         desktopVoice.stop();
         try { require('../server/services/agent-capability-worker').shutdownCapabilityWorkers?.(); } catch (_) {}
-        try { updaterController?.destroy?.(); deliveryController?.stop?.(); } catch (_) {}
+        try { updaterController?.destroy?.(); } catch (_) {}
         const deadline = setTimeout(() => app.exit(0), 6000);
         Promise.allSettled([getLocalMcpConnector().stopAndDrain(), shutdownServer()]).finally(() => {
             clearTimeout(deadline);

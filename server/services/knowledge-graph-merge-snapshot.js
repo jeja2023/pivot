@@ -61,7 +61,8 @@ async function restoreGraphMergeState(trx, userId, before, current) {
     }
     // 实体保留原主键，逐一恢复合并实际修改的字段，外部边与标签引用保持有效。
     await trx.execute(`UPDATE knowledge_entities entity SET aliases = original.aliases, origin = original.origin,
-        frozen = original.frozen, deleted_at = original.deleted_at, updated_at = original.updated_at
+        frozen = original.frozen, evidence_count = original.evidence_count, last_evidence_at = original.last_evidence_at,
+        deleted_at = original.deleted_at, updated_at = original.updated_at
         FROM jsonb_populate_recordset(NULL::knowledge_entities, ?::jsonb) original
         WHERE entity.user_id = ? AND entity.id = original.id`, [JSON.stringify(before.entities), userId]);
     for (const [key, table] of Object.entries(CHILD_TABLES)) {

@@ -23,10 +23,10 @@ async function resolveChatPresentation(user, body, signal) {
         || (rawTemplateId !== undefined && (typeof rawTemplateId !== 'string' || !/^[a-z0-9][a-z0-9_-]{0,63}$/iu.test(rawTemplateId)))) {
         throw presentationError('对话文稿参数无效，请重新打开原回复。');
     }
-    const requestedTemplateId = rawTemplateId || 'executive-clean';
     const { raw, target, reply, message } = await readChatDocumentSource(user, body, 'pivot-ppt', unavailable);
     let data;
     try { data = parseChatDeck(raw); } catch (error) { throw presentationError(error.message); }
+    const requestedTemplateId = rawTemplateId || data.templateId || 'executive-clean';
     const id = 'chatppt_' + createHash('sha256').update(JSON.stringify([user.id, sessionId, messageId, raw])).digest('hex').slice(0, 40);
     const readLinkedDocument = async () => {
         const item = await service.getPresentation(user, id);

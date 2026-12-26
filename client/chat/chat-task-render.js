@@ -190,9 +190,8 @@
         const format = String(rendition?.format || '').toUpperCase();
         const bytes = rendition?.byteSize || 0;
         const size = bytes >= 1048576 ? `${(bytes / 1048576).toFixed(1)} MB` : bytes ? `${Math.max(1, Math.round(bytes / 1024))} KB` : '';
-        const saved = artifact.delivery?.state === 'delivered';
-        const delivery = artifact.delivery ? ({ delivered: '已保存到授权本机目录', confirmed: '已保存到授权本机目录',
-            pending: '已加入本机保存队列', claimed: '正在保存到本机', failed: '本机保存失败，可查看详情', expired: '本机保存请求已过期', cancelled: '本机保存已取消' })[artifact.delivery.state] : '';
+        const delivery = artifact.delivery ? ({ delivered: '已保存到历史本机目录', confirmed: '已保存到历史本机目录',
+            pending: '历史本机保存已停用', claimed: '历史本机保存已停用', failed: '历史本机保存失败', expired: '历史本机保存已过期', cancelled: '历史本机保存已取消' })[artifact.delivery.state] : '';
         const selector = `data-task-artifact="${attr(artifact.id)}" data-task-rendition="${attr(rendition?.id || '')}"`;
         const openOriginal = artifact.presentationId && format === 'PPTX' ? ['open-presentation', '在 PPT 应用中打开', '在 PPT 应用中打开源稿']
             : artifact.officialDocumentId ? ['open-official', '在公文写作中打开', '打开可编辑公文初稿']
@@ -211,7 +210,6 @@
                 ${openOriginal ? button(...openOriginal, 'btn-secondary', selector) : ''}
                 ${!openOriginal || artifact.type === 'mindmap' || (['PPTX', 'DOCX', 'XLSX'].includes(format) && rendition?.ready) ? button('preview', '预览', '查看结果内容与版本', 'btn-secondary', selector) : ''}
                 ${rendition?.ready ? button('download', '下载', '下载已生成的结果文件', 'btn-secondary', selector) : ''}
-                ${rendition?.ready && window.pivotDesktop?.getDeliveryStatus && !saved ? button('save-local', '保存到本机', '选择授权目录保存结果文件', 'btn-secondary', selector) : ''}
             </div>
         </li>`;
     }

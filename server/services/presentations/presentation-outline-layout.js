@@ -32,7 +32,6 @@ const STRUCTURED_HINTS = new Set([
     'matrix-2x2', 'pyramid-layers', 'funnel-cycle', 'executive-summary',
     'comparison', 'risk-actions', 'timeline', 'process', 'roadmap', 'agenda'
 ]);
-const HERO_KINDS = new Set(['cover', 'section', 'summary', 'closing-cta']);
 
 function charLen(value) {
     return Array.from(String(value || '').trim()).length;
@@ -101,14 +100,9 @@ function metricParts(point) {
     return match && { label: match[1], value: match[2] };
 }
 
-function emphasisForPage(plan, page, index, kind) {
-    if (['light', 'tint', 'dark'].includes(String(page.emphasis || ''))) return String(page.emphasis);
-    const total = Array.isArray(plan.pages) ? plan.pages.length : 0;
-    if (HERO_KINDS.has(kind) || page.chart || total < 5) return '';
-    if (index <= 0 || index >= total - 1) return '';
-    const mid = Math.floor(total / 2);
-    if (total >= 6 && index === mid) return 'dark';
-    if (index > 1 && index % 3 === 2 && index !== mid) return 'tint';
+function emphasisForPage(_plan, page) {
+    // 仅在用户或上游显式指定强调模式时透传，默认保持全稿与封面背景风格一致。
+    if (['light', 'tint', 'dark'].includes(String(page?.emphasis || ''))) return String(page.emphasis);
     return '';
 }
 

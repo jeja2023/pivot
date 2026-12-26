@@ -75,7 +75,11 @@ test('图谱概览批量统计关系两端，按归属、文档及有效证据�
             const denied = await getGraphSummary(outsider, { docId: doc.id });
             assert.deepEqual([denied.doc, denied.entities, denied.relations, denied.mentions, denied.topTypes], [null, 0, 0, 0, []]);
             const admin = { id: 1, username: 'admin', role: 'admin' };
-            assert.deepEqual(await getGraphSummary(admin, { docId: doc.id }), scoped);
+            assert.equal(scoped.doc.can_edit, true);
+            assert.deepEqual(await getGraphSummary(admin, { docId: doc.id }), {
+                ...scoped,
+                doc: { ...scoped.doc, can_edit: false }
+            });
             await execute('UPDATE knowledge_docs SET is_enabled = 0 WHERE id = ?', [doc.id]);
             const disabled = await getGraphSummary(admin, { docId: doc.id });
             assert.deepEqual([disabled.entities, disabled.mentions, disabled.relations, disabled.quality.sourceLessRelations], [0, 0, 0, 3]);

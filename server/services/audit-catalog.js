@@ -114,14 +114,4 @@ function describeEvent(route, method) {
     return {};
 }
 
-function deliveryReceipt(intent, reused) {
-    const state = intent.state;
-    const [action, result] = {
-        delivered: ['确认文件交付', 'success'], failed: ['文件交付失败', 'failed'],
-        pending: ['文件交付等待重试', 'pending'], cancelled: ['取消文件交付', 'cancelled']
-    }[state] || ['记录文件交付回执', 'unknown'];
-    return { action, details: '交付编号 ' + intent.id + (reused ? '（复用已有回执）' : ''),
-        options: { objectType: 'delivery', objectId: intent.id, runId: intent.run_id, actorType: 'device', result } };
-}
-
-module.exports = { describeEvent, deliveryReceipt };
+module.exports = { describeEvent };

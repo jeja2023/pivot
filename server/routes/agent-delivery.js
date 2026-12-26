@@ -8,7 +8,6 @@
  * 3. 本机写入必须同时满足「用户意图 + 设备身份 + 目录授权 + 一次性令牌」四条件，缺一即拒。
  */
 const express = require('express');
-const { deliveryReceipt } = require('../services/audit-catalog');
 const { asyncHandler } = require('../http');
 const { createStandaloneArtifact, getAgentArtifactForUser } = require('../services/agent-artifacts');
 const { createCodeRendition, normalizeCodeFile } = require('../services/agent-code-renditions');
@@ -23,29 +22,26 @@ const {
 } = require('../services/agent-artifact-renditions');
 const { listRendererStatus } = require('../services/document-rendering');
 const {
-    assertDeviceSignature,
     attestLocalDevice,
     issueDeviceChallenge,
     listLocalDevices,
-    listOutputGrants,
     registerLocalDevice,
-    registerOutputGrant,
-    revokeLocalDevice,
-    revokeOutputGrant
+    revokeLocalDevice
 } = require('../services/agent-local-devices');
 const {
-    buildDeliveryAckSignaturePayload,
-    buildDeliveryDownloadSignaturePayload,
-    cancelDeliveryIntent,
-    claimDeliveryIntent,
-    confirmDelivery,
-    createDeliveryIntent,
-    failDelivery,
     listDeliveryIntents,
-    reclaimDeliveryIntents,
     traceDeliveryChain
 } = require('../services/agent-artifact-delivery');
 const { buildDeliveryFilename } = require('../services/agent-path-safety');
+
+const CONTROLLED_DELIVERY_RETIRED_PAYLOAD = Object.freeze({
+    error: '受控文件交付目录功能已下线，请直接使用下载功能。',
+    code: 'CONTROLLED_DELIVERY_RETIRED'
+});
+
+function retiredControlledDelivery(_req, res) {
+    return res.status(410).json(CONTROLLED_DELIVERY_RETIRED_PAYLOAD);
+}
 
 function isAdmin(user) {
     return ['admin', 'root'].includes(String(user?.role || '').toLowerCase());
@@ -214,21 +210,8 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
     router.get('/agents/renditions/:id/download', authMiddleware, asyncHandler(async (req, res) => {
         const token = String(req.query.token || '').trim();
         if (!token) return res.status(400).json({ error: '缺少下载令牌。' });
-        const deviceId = req.query.deviceId ? String(req.query.deviceId).trim() : '';
-        // 桌面端下载令牌兑换也必须有设备私钥证明；Web 下载沿用户会话鉴权即可。
-        if (deviceId) {
-            const nonce = String(req.query.nonce || '').trim();
-            const signature = String(req.query.signature || '').trim();
-            if (!nonce || !signature) return res.status(403).json({ error: '设备下载必须携带 nonce 与签名。', code: 'AGENT_DEVICE_ATTESTATION_REQUIRED' });
-            await assertDeviceSignature(req.user, {
-                deviceId,
-                purpose: 'download',
-                nonce,
-                signature,
-                payload: buildDeliveryDownloadSignaturePayload({ nonce, deviceId, renditionId: req.params.id, token })
-            });
-        }
-        const rendition = await consumeDownloadToken(req.user, token, { deviceId: deviceId || null });
+        if (req.query.deviceId) return retiredControlledDelivery(req, res);
+        const rendition = await consumeDownloadToken(req.user, token, { deviceId: null });
         if (!rendition) return res.status(404).json({ error: '文件已不可访问，请刷新结果后重试。' });
         require('../services/tool-chain-observation').trackArtifactResponse(res, rendition, req.user, 'download');
         if (String(rendition.id) !== String(req.params.id)) {
@@ -286,24 +269,11 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
         res.json({ success: true, device });
     }));
 
-    router.get('/agents/local-devices/:deviceId/output-grants', authMiddleware, asyncHandler(async (req, res) => {
-        res.json({ data: await listOutputGrants(req.user, { deviceId: req.params.deviceId }) });
-    }));
+    router.get('/agents/local-devices/:deviceId/output-grants', authMiddleware, retiredControlledDelivery);
+    router.post('/agents/local-devices/:deviceId/output-grants', authMiddleware, retiredControlledDelivery);
+    router.delete('/agents/output-grants/:grantId', authMiddleware, retiredControlledDelivery);
 
-    router.post('/agents/local-devices/:deviceId/output-grants', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
-        const grant = await registerOutputGrant(req.user, { ...(req.body || {}), deviceId: req.params.deviceId });
-        writeLog(req, '登记本机写入目录授权', `设备: ${req.params.deviceId}，目录提示: ${grant.path_hint}`);
-        res.status(201).json({ success: true, grant });
-    }));
-
-    router.delete('/agents/output-grants/:grantId', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
-        const grant = await revokeOutputGrant(req.user, req.params.grantId);
-        if (!grant) return res.status(404).json({ error: '写入授权不存在或无权操作。' });
-        writeLog(req, '撤销本机写入目录授权', `授权ID: ${req.params.grantId}`);
-        res.json({ success: true, grant });
-    }));
-
-    // ── 交付意图 ────────────────────────────────────────────────────────────
+    // ── 交付审计只读反查与已下线写路径 ─────────────────────────────────────
     router.get('/agents/deliveries', authMiddleware, asyncHandler(async (req, res) => {
         res.json({ data: await listDeliveryIntents(req.user, { limit: req.query.limit }) });
     }));
@@ -320,80 +290,12 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
         res.json({ data: rows });
     }));
 
-    router.post('/agents/deliveries', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
-        const result = await createDeliveryIntent(req.user, req.body || {});
-        const existingResult = { delivered: 'success', failed: 'failed', expired: 'failed', cancelled: 'cancelled', claimed: 'pending' };
-        writeLog(req, result.reused ? '复用产物交付意图' : '创建产物交付意图',
-            `渲染产物ID: ${result.intent.rendition_id}，通道: ${result.intent.channel}`,
-            { objectType: 'delivery', objectId: result.intent.id, result: existingResult[result.intent.state] || 'accepted' });
-        res.status(result.reused ? 200 : 201).json({ success: true, intent: result.intent, reused: result.reused });
-    }));
-
-    router.post('/agents/deliveries/claim', authMiddleware, asyncHandler(async (req, res) => {
-        // 领取必须先完成设备身份证明（nonce 签名），再进入意图状态机。
-        await assertDeviceSignature(req.user, {
-            deviceId: req.body?.deviceId,
-            purpose: 'claim',
-            nonce: req.body?.nonce,
-            signature: req.body?.signature
-        });
-        const result = await claimDeliveryIntent(req.user, req.body || {});
-        if (req.operationAudit && result.status === 'idle' && !result.intent) req.operationAudit.idlePoll = true;
-        if (result.intent) writeLog(req, '领取交付任务', '交付编号 ' + result.intent.id, {
-            objectType: 'delivery', objectId: result.intent.id, actorType: 'device', result: 'pending'
-        });
-        res.json({ success: true, ...result });
-    }));
-
-    router.post('/agents/deliveries/reclaim', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
-        if (!isAdmin(req.user)) return res.status(403).json({ error: '只有管理员可以手动回收交付租约。' });
-        res.json({ success: true, ...(await reclaimDeliveryIntents()) });
-    }));
-
-    router.post('/agents/deliveries/:id/confirm', authMiddleware, asyncHandler(async (req, res) => {
-        const body = req.body || {};
-        const deviceId = String(body.deviceId || '').trim();
-        const nonce = String(body.nonce || '').trim();
-        const signature = String(body.signature || '').trim();
-        if (!deviceId || !nonce || !signature) return res.status(403).json({ error: '交付回执必须携带设备身份签名。', code: 'AGENT_DEVICE_ATTESTATION_REQUIRED' });
-        await assertDeviceSignature(req.user, {
-            deviceId,
-            purpose: 'ack',
-            nonce,
-            signature,
-            payload: buildDeliveryAckSignaturePayload({ nonce, deviceId, intentId: req.params.id, claimToken: body.claimToken })
-        });
-        const result = await confirmDelivery(req.user, { ...body, deviceId, intentId: req.params.id });
-        const receipt = deliveryReceipt(result.intent, result.reused);
-        writeLog(req, receipt.action, receipt.details, receipt.options);
-        res.json({ success: true, intent: result.intent, reused: result.reused });
-    }));
-
-    router.post('/agents/deliveries/:id/fail', authMiddleware, asyncHandler(async (req, res) => {
-        const body = req.body || {};
-        const deviceId = String(body.deviceId || '').trim();
-        const nonce = String(body.nonce || '').trim();
-        const signature = String(body.signature || '').trim();
-        if (!deviceId || !nonce || !signature) return res.status(403).json({ error: '交付失败回执必须携带设备身份签名。', code: 'AGENT_DEVICE_ATTESTATION_REQUIRED' });
-        await assertDeviceSignature(req.user, {
-            deviceId,
-            purpose: 'ack',
-            nonce,
-            signature,
-            payload: buildDeliveryAckSignaturePayload({ nonce, deviceId, intentId: req.params.id, claimToken: body.claimToken })
-        });
-        const result = await failDelivery(req.user, { ...body, deviceId, intentId: req.params.id });
-        const receipt = deliveryReceipt(result.intent, result.reused);
-        writeLog(req, receipt.action, receipt.details, receipt.options);
-        res.json({ success: true, intent: result.intent, reused: result.reused });
-    }));
-
-    router.delete('/agents/deliveries/:id', authMiddleware, automationGuard, asyncHandler(async (req, res) => {
-        const intent = await cancelDeliveryIntent(req.user, req.params.id);
-        if (!intent) return res.status(404).json({ error: '交付意图不存在或已完成。' });
-        writeLog(req, '取消产物交付意图', `意图ID: ${req.params.id}`, { objectType: 'delivery', result: 'cancelled' });
-        res.json({ success: true, intent });
-    }));
+    router.post('/agents/deliveries', authMiddleware, retiredControlledDelivery);
+    router.post('/agents/deliveries/claim', authMiddleware, retiredControlledDelivery);
+    router.post('/agents/deliveries/reclaim', authMiddleware, retiredControlledDelivery);
+    router.post('/agents/deliveries/:id/confirm', authMiddleware, retiredControlledDelivery);
+    router.post('/agents/deliveries/:id/fail', authMiddleware, retiredControlledDelivery);
+    router.delete('/agents/deliveries/:id', authMiddleware, retiredControlledDelivery);
 
     return router;
 }

@@ -365,7 +365,7 @@ const renderGraphCanvas = (graph = {}, { overview = false, total = 0, totalCappe
         PivotSafeHtml.setHtml(el, html);
         return;
     }
-    editEntityBtn?.classList.toggle('hidden', !ragGraphState.selectedEntity);
+    editEntityBtn?.classList.toggle('hidden', !ragGraphState.selectedEntity || ragGraphState.selectedEntity.can_edit === false);
     PivotSafeHtml.setHtml(el, html);
     disconnectGraphNetwork = window.Pivot.ragGraphUi.observeGraphNetwork(el, edges);
     resetGraphMapView();
@@ -426,6 +426,10 @@ const loadGraphSummary = async () => {
     if (data.doc?.name && docId) {
         const title = document.getElementById('rag-graph-modal-title');
         if (title) title.textContent = `知识图谱 · ${data.doc.name}`;
+    }
+    if (docId) {
+        ragGraphState.scopedDocCanEdit = data.doc?.can_edit !== false;
+        document.getElementById('rag-graph-rebuild-doc-btn')?.classList.toggle('hidden', data.doc?.can_edit === false);
     }
     renderGraphSummary(data);
     if (data.partial === true) addRetry();
@@ -635,7 +639,9 @@ window.Pivot.legacy.openKnowledgeGraph = async (docId = null) => {
     ragGraphState.selectedEntityId = null;
     ragGraphState.selectedEntity = null;
     setKnowledgeGraphRestoreState(true, scopedDocId || '');
-    document.getElementById('rag-graph-rebuild-doc-btn')?.classList.toggle('hidden', !scopedDocId);
+    const canRebuildScopedDoc = Boolean(scopedDoc) && scopedDoc.can_edit !== false && scopedDoc.read_only !== true;
+    ragGraphState.scopedDocCanEdit = canRebuildScopedDoc;
+    document.getElementById('rag-graph-rebuild-doc-btn')?.classList.toggle('hidden', !canRebuildScopedDoc);
     const view = ++ragGraphViewSequence;
     ragGraphEntitySelectSequence += 1;
     window.Pivot.legacy.setKnowledgeModalVisibility?.(modal, true, { focusSelector: '#rag-graph-close-btn' });
@@ -698,7 +704,7 @@ window.Pivot.legacy.selectKnowledgeGraphEntity = async (entityId) => {
 };
 
 window.Pivot.legacy.showKnowledgeGraphEntityEditor = (entity) => {
-    if (!entity) return;
+    if (!entity || entity.can_edit === false) return showToast('仅实体所有者可校准该实体', 'info');
     const modal = ensureRagGraphEditorModal();
     const title = modal.querySelector('#rag-graph-editor-title');
     const subtitle = modal.querySelector('#rag-graph-editor-subtitle');
@@ -731,6 +737,9 @@ window.Pivot.legacy.showKnowledgeGraphEntityEditor = (entity) => {
 
 window.Pivot.legacy.saveKnowledgeGraphEntity = async (entityId) => {
     const view = ragGraphViewSequence;
+    if (ragGraphState.selectedEntity && Number(ragGraphState.selectedEntity.id) === Number(entityId) && ragGraphState.selectedEntity.can_edit === false) {
+        return showToast('仅实体所有者可校准该实体', 'info');
+    }
     const payload = {
         name: document.getElementById('rag-graph-edit-name')?.value,
         type: document.getElementById('rag-graph-edit-type')?.value,
@@ -755,6 +764,9 @@ window.Pivot.legacy.saveKnowledgeGraphEntity = async (entityId) => {
 
 window.Pivot.legacy.mergeKnowledgeGraphEntity = async (sourceEntityId) => {
     const view = ragGraphViewSequence;
+    if (ragGraphState.selectedEntity && Number(ragGraphState.selectedEntity.id) === Number(sourceEntityId) && ragGraphState.selectedEntity.can_edit === false) {
+        return showToast('仅实体所有者可合并该实体', 'info');
+    }
     const targetEntityId = Number(document.getElementById('rag-graph-merge-target')?.value || 0);
     if (!targetEntityId || Number(targetEntityId) === Number(sourceEntityId)) return showToast('请输入有效的目标实体 ID', 'error');
     const confirmed = await ragConfirm('合并知识图谱实体', `确定将实体 ${sourceEntityId} 合并到 ${targetEntityId} 吗？`);
@@ -777,6 +789,7 @@ window.Pivot.legacy.mergeKnowledgeGraphEntity = async (sourceEntityId) => {
 window.Pivot.legacy.editKnowledgeGraphRelation = async (relationId) => {
     const relation = ragGraphState.relations.find(item => Number(item.id) === Number(relationId));
     if (!relation) return;
+    if (relation.can_edit === false) return showToast('仅关系所有者可校准该关系', 'info');
     window.Pivot.legacy.showKnowledgeGraphRelationEditor(relation);
 };
 
@@ -811,6 +824,7 @@ window.Pivot.legacy.saveKnowledgeGraphRelation = async (relationId) => {
     const view = ragGraphViewSequence;
     const relation = ragGraphState.relations.find(item => Number(item.id) === Number(relationId));
     if (!relation) return;
+    if (relation.can_edit === false) return showToast('仅关系所有者可校准该关系', 'info');
     const relationType = document.getElementById('rag-graph-edit-relation-type')?.value || relation.relation_type || 'related_to';
     const description = document.getElementById('rag-graph-edit-relation-description')?.value ?? relation.description;
     const stance = document.getElementById('rag-graph-edit-relation-stance')?.value || 'supports';
@@ -832,6 +846,8 @@ window.Pivot.legacy.saveKnowledgeGraphRelation = async (relationId) => {
 
 window.Pivot.legacy.confirmKnowledgeGraphRelation = async (relationId) => {
     const view = ragGraphViewSequence;
+    const relation = ragGraphState.relations.find(item => Number(item.id) === Number(relationId));
+    if (relation?.can_edit === false) return showToast('仅关系所有者可确认该关系', 'info');
     const res = await apiFetch(`${API_BASE}/rag/graph/relations/${relationId}/confirm`, { method: 'POST', headers: authHeaders() });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) throw new Error(data.error || '关系确认失败');
@@ -844,6 +860,8 @@ window.Pivot.legacy.confirmKnowledgeGraphRelation = async (relationId) => {
 
 window.Pivot.legacy.deleteKnowledgeGraphRelation = async (relationId) => {
     const view = ragGraphViewSequence;
+    const relation = ragGraphState.relations.find(item => Number(item.id) === Number(relationId));
+    if (relation?.can_edit === false) return showToast('仅关系所有者可删除该关系', 'info');
     const confirmed = await ragConfirm('删除知识图谱关系', '确定删除该关系吗？');
     if (!confirmed || !isGraphViewCurrent(view)) return;
     const res = await apiFetch(`${API_BASE}/rag/graph/relations/${relationId}`, { method: 'DELETE', headers: authHeaders() });
@@ -869,6 +887,7 @@ window.Pivot.legacy.rebuildKnowledgeGraphForDoc = async () => {
     const view = ragGraphViewSequence;
     const docId = document.getElementById('rag-graph-modal')?.dataset?.docId;
     if (!docId) return;
+    if (ragGraphState.scopedDocCanEdit === false) return showToast('仅文档所有者可重建本文档图谱', 'info');
     const res = await apiFetch(`${API_BASE}/rag/graph/docs/${docId}/rebuild`, { method: 'POST', headers: authHeaders() });
     const data = await res.json().catch(() => ({}));
     if (!res.ok || data.error) throw new Error(data.error || '图谱重建失败');

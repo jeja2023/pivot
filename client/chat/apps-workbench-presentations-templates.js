@@ -293,6 +293,95 @@
             .replace(/\{\{slideCount\}\}/g, String(total));
     }
 
+    function fallbackColors() {
+        return window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
+    }
+
+    function mixHex(hexA, hexB, ratio) {
+        const api = window.Pivot?.moduleApi?.('apps.presentations.colors');
+        if (api?.mixHex) return api.mixHex(hexA, hexB, ratio);
+        const fb = fallbackColors();
+        const parseHex = hex => {
+            const raw = String(hex || fb.slate || '').trim().replace(/^#/, '');
+            const norm = raw.length === 3 ? raw.split('').map(ch => ch + ch).join('') : raw.padEnd(6, '0').slice(0, 6);
+            return [0, 2, 4].map(offset => Number.parseInt(norm.slice(offset, offset + 2), 16) || 0);
+        };
+        const a = parseHex(hexA);
+        const b = parseHex(hexB);
+        const t = Math.max(0, Math.min(1, Number(ratio) || 0));
+        return '#' + [0, 1, 2].map(i => Math.round(a[i] + (b[i] - a[i]) * t).toString(16).padStart(2, '0')).join('').toUpperCase();
+    }
+
+    function isValidHex(value) {
+        return /^#[0-9a-fA-F]{6}$/.test(String(value || '').trim());
+    }
+
+    function resolveSlideThemeSurface(state = {}, slide = null) {
+        const colorsApi = window.Pivot?.moduleApi?.('apps.presentations.colors');
+        const fb = colorsApi?.FALLBACK_COLORS || {};
+        const template = state.active?.templateDefinition
+            ? { ...state.active.template, definition: state.active.templateDefinition }
+            : state.templates?.find(item => item.id === (state.active?.content?.template?.id || state.active?.template?.id));
+        const theme = state.active?.content?.theme || template?.definition?.theme || {};
+        const tColors = theme?.colors || {};
+        const slideBg = isValidHex(slide?.background?.fill)
+            ? slide.background.fill
+            : (isValidHex(tColors.background) ? tColors.background : fb.white);
+        const contrastFn = (a, b) => colorsApi?.contrast ? colorsApi.contrast(a, b) : (parseInt(String(a || fb.white).slice(1, 3), 16) < 120 ? 12 : 1);
+        const readableFn = (bg, preferred) => colorsApi?.readable ? colorsApi.readable(bg, preferred) : (contrastFn(bg, fb.white) >= 4.5 ? fb.lightInk : fb.darkInk);
+        const isDark = contrastFn(slideBg, fb.white) >= 4.5;
+        const stageDec = (slide?.elements || []).find(el => el?.type === 'shape' && /(?:visual_stage_bg|kc_chart_bg)$/i.test(String(el.id || '')) && isValidHex(el.style?.fill));
+        const cardSurface = stageDec?.style?.fill || (isDark ? mixHex(slideBg, fb.white, 0.08) : fb.white);
+        const cardTint = isDark ? mixHex(slideBg, fb.white, 0.13) : mixHex(slideBg, fb.black, 0.05);
+        const cardBorder = (stageDec && isValidHex(stageDec.style?.stroke) ? stageDec.style.stroke : '') || (isDark ? mixHex(slideBg, fb.white, 0.22) : mixHex(slideBg, fb.black, 0.15));
+        const primary = isValidHex(tColors.primary) ? tColors.primary : (isDark ? fb.primaryDark : fb.primaryLight);
+        const secondary = isValidHex(tColors.secondary) ? tColors.secondary : (isDark ? fb.secondaryDark : fb.secondaryLight);
+        const accent = isValidHex(tColors.accent) ? tColors.accent : fb.accent;
+        const textColor = readableFn(slideBg, isValidHex(tColors.text) ? tColors.text : (isDark ? fb.lightText : fb.darkInk));
+        const cardTextColor = readableFn(cardSurface, isValidHex(tColors.text) ? tColors.text : (isDark ? fb.lightText : fb.darkInk));
+        const headerColor = readableFn(primary, fb.white);
+        const chartPalette = Array.isArray(theme.chartPalette) && theme.chartPalette.length
+            ? theme.chartPalette.filter(isValidHex)
+            : [primary, secondary, accent, fb.teal, fb.amber];
+        return {
+            isDark,
+            slideBg,
+            cardSurface,
+            cardTint,
+            cardBorder,
+            primary,
+            secondary,
+            accent,
+            textColor,
+            cardTextColor,
+            headerColor,
+            chartPalette: chartPalette.length ? chartPalette : [primary, secondary, accent],
+            headingFont: theme?.fonts?.heading || 'Microsoft YaHei',
+            bodyFont: theme?.fonts?.body || 'Microsoft YaHei'
+        };
+    }
+
+    function scaleLayoutGeometry(item, scaleX, canvasW, canvasH, { isDecoration = false } = {}) {
+        const rawX = Number(item.x) || 0;
+        const rawW = Number(item.width) || 1;
+        const scaledX = scaleX === 1 ? rawX : rawX * scaleX;
+        const scaledW = scaleX === 1 ? rawW : (isDecoration && rawW <= 6 ? rawW : rawW * scaleX);
+        const width = Math.max(1, Math.min(Math.round(scaledW * 100) / 100, canvasW));
+        const height = Math.max(1, Math.min(Math.round((Number(item.height) || 1) * 100) / 100, canvasH));
+        const x = Math.round(Math.max(0, Math.min(scaledX, canvasW - width)) * 100) / 100;
+        const y = Math.round(Math.max(0, Math.min(Number(item.y) || 0, canvasH - height)) * 100) / 100;
+        const rawFs = Number(item.style?.fontSize);
+        let style = item.style ? { ...item.style } : item.style;
+        if (scaleX < 1 && Number.isFinite(rawFs)) {
+            if (isDecoration && item.type === 'text' && rawFs > 12) {
+                style = { ...style, fontSize: Math.max(11, Math.round(rawFs * Math.min(1, scaleX + 0.1))) };
+            } else if (!isDecoration && rawFs >= 36) {
+                style = { ...style, fontSize: Math.max(24, Math.round(rawFs * Math.min(1, scaleX + 0.12))) };
+            }
+        }
+        return { x, y, width, height, ...(style ? { style } : {}) };
+    }
+
     function placeholderTextForRole(role) {
         const key = String(role || '');
         if (key === 'title') return '新页面标题';
@@ -307,12 +396,21 @@
         if (key === 'attribution') return '—— 引述来源或负责人';
         if (key === 'summary') return '总结与成果回顾';
         if (key === 'nextSteps') return '下一步推进规划';
+        if (key === 'cta') return '立即确认下阶段重点目标与行动';
         const cardMatch = /^card(\d+)$/.exec(key);
         if (cardMatch) return `核心卡片 ${cardMatch[1]}`;
         const stepMatch = /^step(\d+)$/.exec(key);
         if (stepMatch) return `第 ${stepMatch[1]} 项要点说明`;
+        const itemMatch = /^item(\d+)$/.exec(key);
+        if (itemMatch) return `清单要点 ${itemMatch[1]}：请补充具体说明`;
+        const pillarMatch = /^pillar(\d+)$/.exec(key);
+        if (pillarMatch) return `核心支柱 ${pillarMatch[1]}\n请补充对应支撑举措`;
+        const quadMatch = /^quad(\d+)$/.exec(key);
+        if (quadMatch) return `象限 ${quadMatch[1]}\n请补充分类特征与应对策略`;
+        const layerMatch = /^layer(\d+)$/.exec(key);
+        if (layerMatch) return `第 ${layerMatch[1]} 层级：请补充核心职责与内容`;
         const valMatch = /^value(\d+)$/.exec(key);
-        if (valMatch) return ['92.4%', '+18.6%', '98.5分'][Number(valMatch[1]) - 1] || '100%';
+        if (valMatch) return ['92.4%', '+18.6%', '98.5分', '14天'][Number(valMatch[1]) - 1] || '100%';
         const lblMatch = /^label(\d+)$/.exec(key);
         if (lblMatch) return `关键指标说明 ${lblMatch[1]}`;
         return '在此输入页面内容';
@@ -378,66 +476,81 @@
         const masters = template?.definition?.masters || [];
         const master = masters.find(item => item.id === layout?.masterId) || null;
         const slideId = `slide_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
+        const cw = Number(state.active?.content?.width || 1280);
+        const ch = Number(state.active?.content?.height || 720);
+        const scaleX = String(layout?.id || '').startsWith('design-') && cw !== 1280 ? cw / 1280 : 1;
+        const fb = fallbackColors();
+        const background = master?.background
+            ? { fill: master.background.fill || colors.background || fb.white, imageAssetRef: master.background.imageAssetRef || "", opacity: master.background.opacity ?? 1, ...(master.background.pattern ? { pattern: master.background.pattern } : {}) }
+            : { fill: colors.background || fb.white, imageAssetRef: "", opacity: 1 };
         const placeholders = layout?.placeholders || [];
         const layers = [...(master?.decorations || []), ...(layout?.decorations || [])].map((item, itemIndex) => {
             const cloned = deepClone(item);
             if (cloned.content?.text) { cloned.content.text = formatTemplateDecorationText(cloned.content.text, state, index); }
+            const scaled = scaleLayoutGeometry(cloned, scaleX, cw, ch, { isDecoration: true });
             return {
                 ...cloned,
+                ...scaled,
                 id: `pivotTemplate_${layout?.id || "default"}_${index + 1}_${itemIndex + 1}`,
                 zIndex: Number(item.zIndex) || 1,
                 locked: item.locked !== false,
                 sourceRefs: []
             };
         });
+        const surface = resolveSlideThemeSurface(state, { background, elements: layers });
         const editableElements = [];
         if (placeholders.length) {
             placeholders.forEach((slot, slotIndex) => {
+                const scaledSlot = scaleLayoutGeometry(slot, scaleX, cw, ch, { isDecoration: false });
                 if (slot.kind === "text") {
                     const isTitle = slot.role === "title";
                     const defaultText = placeholderTextForRole(slot.role);
+                    const slotStyle = scaledSlot.style || slot.style || {};
                     editableElements.push({
                         ...textElement(
-                            isTitle ? "title" : `text_${slot.role || slotIndex}`,
-                            slot.x,
-                            slot.y,
-                            slot.width,
-                            slot.height,
+                            isTitle ? "title" : (slot.role || `text_${slotIndex}`),
+                            scaledSlot.x,
+                            scaledSlot.y,
+                            scaledSlot.width,
+                            scaledSlot.height,
                             defaultText,
                             {
-                                fontFamily: isTitle ? (theme?.fonts?.heading || "Microsoft YaHei") : (theme?.fonts?.body || "Microsoft YaHei"),
-                                fontSize: slot.style?.fontSize || (isTitle ? 32 : 18),
-                                fontWeight: slot.style?.fontWeight || (isTitle ? 700 : 400),
-                                color: slot.style?.color || colors.text || "var(--text, #1F2937)",
-                                align: slot.style?.align || "left",
-                                verticalAlign: slot.style?.verticalAlign || "top",
-                                lineHeight: slot.style?.lineHeight || 1.4,
-                                ...(slot.style || {})
+                                fontFamily: isTitle ? surface.headingFont : surface.bodyFont,
+                                fontSize: slotStyle.fontSize || (isTitle ? 32 : 18),
+                                fontWeight: slotStyle.fontWeight || (isTitle ? 700 : 400),
+                                color: isValidHex(slotStyle.color) ? slotStyle.color : surface.textColor,
+                                align: slotStyle.align || "left",
+                                verticalAlign: slotStyle.verticalAlign || "top",
+                                lineHeight: slotStyle.lineHeight || 1.4,
+                                ...slotStyle
                             }
                         ),
                         zIndex: 10,
                         animation: deepClone(layout?.slotAnimations?.[slot.role] || { type: "none", durationMs: 0, delayMs: 0, direction: "" })
                     });
-                } else if (['image', 'chart', 'table'].includes(slot.kind)) {
-                    const kindLabel = slot.kind === 'chart' ? '图表占位区（点击工具栏插入图表）' : slot.kind === 'table' ? '表格占位区（点击工具栏插入表格）' : '图片占位区（点击工具栏插入图片）';
+                } else if (['image', 'chart', 'table', 'diagram'].includes(slot.kind)) {
+                    const kindLabel = slot.kind === 'chart' ? '图表占位区（点击工具栏插入图表）'
+                        : slot.kind === 'table' ? '表格占位区（点击工具栏插入表格）'
+                            : slot.kind === 'diagram' ? '图示占位区（点击工具栏插入图示）'
+                                : '图片占位区（点击工具栏插入图片）';
                     editableElements.push({
                         id: `placeholder_${slot.role || slot.kind}_${slotIndex}`,
                         type: 'shape',
                         shapeType: 'roundRect',
-                        x: slot.x,
-                        y: slot.y,
-                        width: slot.width,
-                        height: slot.height,
+                        x: scaledSlot.x,
+                        y: scaledSlot.y,
+                        width: scaledSlot.width,
+                        height: scaledSlot.height,
                         rotation: slot.rotation || 0,
                         zIndex: 9,
                         locked: false,
                         visible: true,
                         sourceRefs: [],
-                        style: { fill: 'transparent', stroke: colors.secondary || colors.primary || 'var(--border)', strokeWidth: 1.5, opacity: 0.75, radius: 8 }
+                        style: { fill: surface.cardSurface, stroke: surface.cardBorder, strokeWidth: 1.5, opacity: 0.92, radius: 8 }
                     });
                     editableElements.push({
-                        ...textElement(`placeholder_label_${slot.role || slot.kind}_${slotIndex}`, slot.x + 16, slot.y + Math.max(0, Math.floor((slot.height - 36) / 2)), Math.max(80, slot.width - 32), 36, kindLabel, {
-                            fontFamily: theme?.fonts?.body || 'Noto Sans SC', fontSize: 16, fontWeight: 500, color: colors.secondary || colors.text || 'var(--text-muted)', align: 'center', verticalAlign: 'middle', lineHeight: 1.3
+                        ...textElement(`placeholder_label_${slot.role || slot.kind}_${slotIndex}`, scaledSlot.x + 16, scaledSlot.y + Math.max(0, Math.floor((scaledSlot.height - 36) / 2)), Math.max(80, scaledSlot.width - 32), 36, kindLabel, {
+                            fontFamily: surface.bodyFont, fontSize: 16, fontWeight: 500, color: surface.cardTextColor, align: 'center', verticalAlign: 'middle', lineHeight: 1.3
                         }),
                         zIndex: 10,
                         animation: { type: 'none', durationMs: 0, delayMs: 0, direction: '' }
@@ -445,12 +558,11 @@
                 }
             });
         } else {
-            const cw = Number(state.active?.content?.width || 1280);
             const padX = Math.round(cw * 0.0625);
             const bodyW = cw - padX * 2;
             editableElements.push(
-                { ...textElement("title", padX, 50, bodyW, 56, "新页面标题", { fontFamily: theme?.fonts?.heading || "Microsoft YaHei", fontSize: 32, fontWeight: 700, color: colors.text || "" }), zIndex: 10, animation: { type: "none", durationMs: 0, delayMs: 0, direction: "" } },
-                { ...textElement("body", padX + 8, 165, bodyW - 16, 445, "在此输入页面内容", { fontFamily: theme?.fonts?.body || "Microsoft YaHei", fontSize: 20, color: colors.text || "" }), zIndex: 10, animation: { type: "none", durationMs: 0, delayMs: 0, direction: "" } }
+                { ...textElement("title", padX, 50, bodyW, 56, "新页面标题", { fontFamily: surface.headingFont, fontSize: 32, fontWeight: 700, color: surface.textColor }), zIndex: 10, animation: { type: "none", durationMs: 0, delayMs: 0, direction: "" } },
+                { ...textElement("body", padX + 8, 165, bodyW - 16, 445, "在此输入页面内容", { fontFamily: surface.bodyFont, fontSize: 20, color: surface.textColor }), zIndex: 10, animation: { type: "none", durationMs: 0, delayMs: 0, direction: "" } }
             );
         }
         return {
@@ -459,7 +571,7 @@
             type: layoutKind === "cover" ? "cover" : layoutKind === "section" ? "section" : "content",
             layoutId: layout?.id || "title-content",
             sectionId: "",
-            background: master?.background ? { fill: master.background.fill || colors.background || "", imageAssetRef: master.background.imageAssetRef || "", opacity: master.background.opacity ?? 1, ...(master.background.pattern ? { pattern: master.background.pattern } : {}) } : { fill: colors.background || "", imageAssetRef: "", opacity: 1 },
+            background,
             transition: layout?.defaultTransition?.type && layout.defaultTransition.type !== "none" ? deepClone(layout.defaultTransition) : { type: "none", durationMs: 0, direction: "" },
             elements: [...layers, ...editableElements],
             speakerNotes: "",
@@ -489,7 +601,10 @@
 
             const theme = template?.definition?.theme || state.active?.content?.theme || {};
             const colors = theme?.colors || {};
-            const placeholders = importedLayout.placeholders;
+            const cw = Number(state.active?.content?.width || 1280);
+            const ch = Number(state.active?.content?.height || 720);
+            const scaleX = String(importedLayout.id || '').startsWith('design-') && cw !== 1280 ? cw / 1280 : 1;
+            const placeholders = importedLayout.placeholders.map(slot => ({ ...slot, ...scaleLayoutGeometry(slot, scaleX, cw, ch, { isDecoration: false }) }));
             const used = new Set();
             const placed = new Set();
 
@@ -725,7 +840,8 @@
 
             remaining.forEach(el => {
                 if (placed.has(el)) return;
-                const slot = placeholders.find(item => !used.has(item.id) && item.kind === el.type && item.role !== 'title');
+                const exact = placeholders.find(item => !used.has(item.id) && item.kind === el.type && (item.role === el.id || item.role === el.role));
+                const slot = exact || placeholders.find(item => !used.has(item.id) && item.kind === el.type && item.role !== 'title');
                 if (!slot) return;
                 used.add(slot.id); placed.add(el);
                 el.x = slot.x; el.y = slot.y; el.width = slot.width; el.height = slot.height; el.rotation = slot.rotation || 0;
@@ -734,12 +850,38 @@
             });
 
             // 仅在插槽未分配内容元素时插入占位符
-            importedLayout.placeholders.forEach(slot => {
+            const masters = template?.definition?.masters || [];
+            const master = masters.find(item => item.id === importedLayout.masterId) || null;
+            const slideIndex = Math.max(0, state.active?.content?.slides?.indexOf(slide) ?? 0);
+            const layers = [...(master?.decorations || []), ...(importedLayout.decorations || [])].map((item, itemIndex) => {
+                const cloned = JSON.parse(JSON.stringify(item));
+                if (cloned.content?.text) { cloned.content.text = formatTemplateDecorationText(cloned.content.text, state, slideIndex); }
+                const scaled = scaleLayoutGeometry(cloned, scaleX, cw, ch, { isDecoration: true });
+                return {
+                    ...cloned,
+                    ...scaled,
+                    id: `pivotTemplate_${importedLayout.id || 'default'}_${slideIndex + 1}_${itemIndex + 1}`,
+                    zIndex: Number(item.zIndex) || 1,
+                    locked: item.locked !== false,
+                    sourceRefs: []
+                };
+            });
+            const fb = fallbackColors();
+            const nextBg = master?.background ? {
+                fill: master.background.fill || slide.background?.fill || theme?.colors?.background || fb.white,
+                imageAssetRef: master.background.imageAssetRef || '',
+                opacity: master.background.opacity ?? 1,
+                ...(master.background.pattern ? { pattern: master.background.pattern } : {})
+            } : slide.background;
+            const surface = resolveSlideThemeSurface(state, { background: nextBg, elements: layers });
+
+            placeholders.forEach(slot => {
                 if (used.has(slot.id)) return;
                 if (slot.kind === 'text') {
                     const placeholderText = placeholderTextForRole(slot.role);
+                    const slotStyle = slot.style || {};
                     const newElem = {
-                        id: `text_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+                        id: slot.role && !editable.some(item => item.id === slot.role) ? slot.role : `text_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
                         type: 'text',
                         x: slot.x,
                         y: slot.y,
@@ -752,18 +894,18 @@
                         sourceRefs: [],
                         content: { text: placeholderText },
                         style: {
-                            fontFamily: theme?.fonts?.body || 'Microsoft YaHei',
-                            fontSize: slot.style?.fontSize || 18,
-                            fontWeight: slot.style?.fontWeight || 400,
-                            color: slot.style?.color || colors.text || 'var(--text, #1F2937)',
-                            align: slot.style?.align || 'left',
-                            verticalAlign: slot.style?.verticalAlign || 'top',
-                            lineHeight: slot.style?.lineHeight || 1.5,
+                            fontFamily: slot.role === 'title' ? surface.headingFont : surface.bodyFont,
+                            fontSize: slotStyle.fontSize || 18,
+                            fontWeight: slotStyle.fontWeight || 400,
+                            color: isValidHex(slotStyle.color) ? slotStyle.color : surface.textColor,
+                            align: slotStyle.align || 'left',
+                            verticalAlign: slotStyle.verticalAlign || 'top',
+                            lineHeight: slotStyle.lineHeight || 1.5,
                             italic: false,
                             underline: false,
                             bullet: false,
                             padding: 0,
-                            ...(slot.style || {})
+                            ...slotStyle
                         },
                         animation: { type: 'none', durationMs: 0, delayMs: 0, direction: '' }
                     };
@@ -771,27 +913,8 @@
                     editable.push(newElem);
                 }
             });
-            const masters = template?.definition?.masters || [];
-            const master = masters.find(item => item.id === importedLayout.masterId) || null;
-            const slideIndex = Math.max(0, state.active?.content?.slides?.indexOf(slide) ?? 0);
-            const layers = [...(master?.decorations || []), ...(importedLayout.decorations || [])].map((item, itemIndex) => {
-                const cloned = JSON.parse(JSON.stringify(item));
-                if (cloned.content?.text) { cloned.content.text = formatTemplateDecorationText(cloned.content.text, state, slideIndex); }
-                return {
-                    ...cloned,
-                    id: `pivotTemplate_${importedLayout.id || 'default'}_${slideIndex + 1}_${itemIndex + 1}`,
-                    zIndex: Number(item.zIndex) || 1,
-                    locked: item.locked !== false,
-                    sourceRefs: []
-                };
-            });
             if (master?.background) {
-                slide.background = {
-                    fill: master.background.fill || slide.background?.fill || theme?.colors?.background || 'var(--bg-canvas, #FFFFFF)',
-                    imageAssetRef: master.background.imageAssetRef || '',
-                    opacity: master.background.opacity ?? 1,
-                    ...(master.background.pattern ? { pattern: master.background.pattern } : {})
-                };
+                slide.background = nextBg;
             }
             slide.elements = [...layers, ...editable];
             slide.type = layoutKind === 'cover' ? 'cover' : layoutKind === 'section' ? 'section' : 'content';
@@ -859,6 +982,7 @@
     window.Pivot?.exposeModule?.('apps.presentations.templates', {
         PRESENTATION_LAYOUT_LABELS,
         localizeLayoutDisplayName,
+        resolveSlideThemeSurface,
         applyLayoutToSlide,
         buildEmptySlide,
         presentationLayoutLabel,

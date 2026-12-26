@@ -17,20 +17,14 @@ const { registerExecutionGrant } = require('../server/services/agent-execution-g
 const { putBuffer, readBuffer, buildCasRef, incrementRefCount, deleteIfUnreferenced, openReadStream } = require('../server/services/agent-artifact-cas');
 const { createRendition, issueDownloadToken, consumeDownloadToken, getRenditionForUser } = require('../server/services/agent-artifact-renditions');
 const {
-    claimDeliveryIntent,
-    confirmDelivery,
-    createDeliveryIntent,
-    failDelivery,
-    reclaimDeliveryIntents,
+    listDeliveryIntents,
+    recordDeliveryEvent,
     traceDeliveryChain
 } = require('../server/services/agent-artifact-delivery');
 const {
     attestLocalDevice,
     issueDeviceChallenge,
-    registerLocalDevice,
-    registerOutputGrant,
-    revokeLocalDevice,
-    revokeOutputGrant
+    registerLocalDevice
 } = require('../server/services/agent-local-devices');
 
 function pool() {
@@ -631,7 +625,7 @@ test('并发设备轮询只共享在途租约回收，各自查询任务，下�
         await query('DELETE FROM agent_local_devices WHERE device_id=ANY($1::text[])', [devices]);
     });
     for (const device of devices) await registerTestDevice(user, device);
-    for (const [claim, table] of [[claimConnectorTask, 'agent_local_connector_tasks'], [claimDeliveryIntent, 'agent_artifact_delivery_intents']]) {
+    for (const [claim, table] of [[claimConnectorTask, 'agent_local_connector_tasks']]) {
         let updates = 0, checks = 0, release;
         const bothChecked = new Promise(resolve => { release = resolve; });
         const lookups = [];
@@ -951,200 +945,84 @@ test('原生桌面控制通过签名连接器发现、领取和回执', skipWith
     }
 });
 
-test('本机交付四条件缺一即拒，领取回执与摘要不一致处置符合状态机', skipWithoutDatabase, async t => {
+test('受控文件交付下线迁移撤销历史写入授权与在途意图，写接口返回 410 且保留历史只读审计反查', skipWithoutDatabase, async () => {
+    const express = require('express');
+    const http = require('node:http');
+    const retirement = require('../server/db/migrations/controlled-delivery-retirement');
+    const { createAgentDeliveryRouter } = require('../server/routes/agent-delivery');
     const tenantId = await ensureTenant(`pivot-tenant-a-${suffix}`);
     const user = { ...(await ensureUser(`pivot_delivery_${suffix}`)), tenant_id: tenantId };
     const { runId, artifactId } = await createRunAndArtifact(user);
     const deviceId = `device-${suffix}-delivery`;
+    const grantId = `grant_${suffix}_${crypto.randomBytes(6).toString('hex')}`;
+    let server;
     try {
-        const { sign } = await registerTestDevice(user, deviceId);
+        await registerTestDevice(user, deviceId);
         const rendered = await createRendition({ user, artifactId, runId, toolCallId: `${runId}:1`, ir: documentIr(), format: 'docx' });
         const renditionId = rendered.rendition.id;
 
-        // 缺目录授权：拒绝。
-        await assert.rejects(
-            () => createDeliveryIntent(user, { renditionId, channel: 'local_device', deviceId }),
-            error => error.code === 'ARTIFACT_DELIVERY_GRANT_REQUIRED'
-        );
-        // 缺设备：拒绝。
-        await assert.rejects(
-            () => createDeliveryIntent(user, { renditionId, channel: 'local_device' }),
-            error => error.code === 'AGENT_DEVICE_ID_INVALID'
-        );
-        // Agent 不得创建交付意图。
-        await assert.rejects(
-            () => createDeliveryIntent(user, { renditionId, channel: 'web_download', actorType: 'agent' }),
-            error => error.code === 'ARTIFACT_DELIVERY_ACTOR_FORBIDDEN'
-        );
-
-        const grantChallenge = await issueDeviceChallenge(user, { purpose: 'grant', deviceId });
-        const pathHint = '交付测试目录';
-        const grant = await registerOutputGrant(user, {
-            deviceId,
-            pathHint,
-            allowedFormats: ['docx'],
-            nonce: grantChallenge.nonce,
-            signature: sign(`grant:${grantChallenge.nonce}:${deviceId}:${pathHint}`)
+        // 模拟下线前遗留的目录授权与在途交付意图
+        await pool().query(`
+            INSERT INTO agent_local_output_grants
+                (id, device_id, tenant_id, user_id, path_hint, allowed_formats, max_bytes, daily_quota_bytes, expires_at, created_at)
+            VALUES ($1, $2, $3, $4, '历史目录', '["docx"]', 1048576, 10485760, NOW() + INTERVAL '1 day', NOW())
+        `, [grantId, deviceId, tenantId, user.id]);
+        await pool().query(`
+            INSERT INTO agent_artifact_delivery_intents
+                (tenant_id, rendition_id, run_id, requested_by, channel, device_id, target_dir_grant, target_filename,
+                 allow_overwrite, idempotency_key, state, expires_at, created_at, updated_at)
+            VALUES ($1, $2, $3, $4, 'local_device', $5, $6, '通知.docx', false, $7, 'pending', NOW() + INTERVAL '1 hour', NOW(), NOW())
+        `, [tenantId, renditionId, runId, user.id, deviceId, grantId, `idem_${suffix}`]);
+        await recordDeliveryEvent({
+            tenantId, renditionId, runId, actorType: 'user', actorId: String(user.id),
+            eventType: 'download', channel: 'web_download', pathHint: '通知.docx', contentDigest: rendered.rendition.content_digest
         });
-        assert.ok(grant.id);
 
-        const created = await createDeliveryIntent(user, {
-            renditionId,
-            channel: 'local_device',
-            deviceId,
-            targetDirGrant: grant.id,
-            targetFilename: '年度核查通知'
-        });
-        assert.equal(created.reused, false);
-        assert.equal(created.intent.state, 'pending');
-        assert.equal(created.intent.target_filename, '年度核查通知.docx');
-        const duplicated = await createDeliveryIntent(user, {
-            renditionId,
-            channel: 'local_device',
-            deviceId,
-            targetDirGrant: grant.id,
-            targetFilename: '年度核查通知'
-        });
-        assert.equal(duplicated.reused, true, '服务端唯一键必须使重复创建返回既有意图');
-        assert.equal(duplicated.intent.id, created.intent.id);
+        // 运行退役迁移：撤销残留授权并取消在途意图
+        const client = await pool().connect();
+        try {
+            await retirement.upPg(client);
+            assert.equal(await retirement.checkPg(client), true);
+        } finally {
+            client.release();
+        }
+        const grantRow = (await pool().query('SELECT revoked_at FROM agent_local_output_grants WHERE id = $1', [grantId])).rows[0];
+        assert.ok(grantRow.revoked_at, '退役迁移必须撤销历史写入授权');
+        const intentRow = (await pool().query('SELECT state, failure_code FROM agent_artifact_delivery_intents WHERE idempotency_key = $1', [`idem_${suffix}`])).rows[0];
+        assert.equal(intentRow.state, 'cancelled');
+        assert.equal(intentRow.failure_code, 'controlled_delivery_retired');
 
-        const claimed = await claimDeliveryIntent(user, { deviceId, workerId: 'integration-worker' });
-        assert.equal(claimed.status, 'claimed');
-        assert.equal(claimed.intent.id, created.intent.id);
-        assert.match(claimed.claimToken, /^[0-9a-f]{64}$/);
-        assert.equal(claimed.rendition.contentDigest, rendered.rendition.content_digest);
-        assert.ok(claimed.downloadToken, '领取时必须签发一次性下载令牌');
+        // 只读查询与审计反查继续可用
+        const intents = await listDeliveryIntents(user);
+        assert.ok(intents.some(item => item.run_id === runId));
+        const chain = await traceDeliveryChain(user, { runId });
+        assert.ok(chain.some(item => item.event_type === 'download'));
 
-        // 旧 claim token 之外的凭据不能确认交付。
-        await assert.rejects(
-            () => confirmDelivery(user, { intentId: created.intent.id, claimToken: 'f'.repeat(64), confirmedDigest: rendered.rendition.content_digest }),
-            error => error.code === 'ARTIFACT_DELIVERY_CLAIM_INVALID'
-        );
-        // 摘要不一致：记 failed 且不重试。
-        await assert.rejects(
-            () => confirmDelivery(user, { intentId: created.intent.id, claimToken: claimed.claimToken, confirmedDigest: 'a'.repeat(64) }),
-            error => error.code === 'ARTIFACT_DELIVERY_DIGEST_MISMATCH'
-        );
-        const afterMismatch = await pool().query('SELECT state, failure_code FROM agent_artifact_delivery_intents WHERE id = $1', [created.intent.id]);
-        assert.equal(afterMismatch.rows[0].state, 'failed');
-        assert.equal(afterMismatch.rows[0].failure_code, 'digest_mismatch');
-
-        // 重新发起一条意图完成正向交付。
-        const second = await createDeliveryIntent(user, {
-            renditionId,
-            channel: 'local_device',
-            deviceId,
-            targetDirGrant: grant.id,
-            targetFilename: '年度核查通知-第二次'
-        });
-        const secondClaim = await claimDeliveryIntent(user, { deviceId, workerId: 'integration-worker' });
-        assert.equal(secondClaim.intent.id, second.intent.id);
-        const express = require('express');
-        const { auditRequests, logAction } = require('../server/services/operation-audit');
+        // HTTP 写路径全部返回 410 Gone
         const app = express();
-        app.use(express.json(), require('../server/services/critical-write-response').criticalWriteResponse, auditRequests);
-        app.use('/api', require('../server/routes/agent-delivery').createAgentDeliveryRouter({
-            logAction, authMiddleware(req, _res, next) { req.user = user; next(); }
-        }));
-        const server = app.listen(0,'127.0.0.1');
-        await require('node:events').once(server,'listening');
-        t.after(() => new Promise(resolve => server.close(resolve)));
-        const sendReceipt = async (claim, action, extra = {}) => {
-            const { nonce } = await issueDeviceChallenge(user, { deviceId, purpose:'ack' });
-            const { intent, claimToken } = claim;
-            const signature = sign(`ack:${nonce}:${deviceId}:${intent.id}:${claimToken}`);
-            const response = await fetch(`http://127.0.0.1:${server.address().port}/api/agents/deliveries/${intent.id}/${action}`, {
-                method:'POST', headers:{'Content-Type':'application/json'},
-                body:JSON.stringify({ ...extra, deviceId, claimToken, nonce, signature })
-            });
-            assert.equal(response.status,200);
-            await require('../server/services/db-write-queue').flushAllWrites();
-            return response.json();
-        };
-        const confirmed = await sendReceipt(secondClaim, 'confirm', {
-            confirmedDigest: rendered.rendition.content_digest,
-            pathHint: '年度核查通知-第二次.docx'
-        });
-        assert.equal(confirmed.intent.state, 'delivered');
-        // 已 delivered 的意图再次回执直接返回既有结果，不重复写文件。
-        const replay = await confirmDelivery(user, { intentId: second.intent.id, claimToken: secondClaim.claimToken, confirmedDigest: rendered.rendition.content_digest });
-        assert.equal(replay.reused, true);
-
-        // 回执对应的交付结果要与通用审计和跨来源事件一致。
-        const retry = await createDeliveryIntent(user, {
-            renditionId, channel: 'local_device', deviceId, targetDirGrant: grant.id, targetFilename: '交付重试'
-        });
-        const firstTry = await claimDeliveryIntent(user, { deviceId });
-        const retrying = await sendReceipt(firstTry, 'fail');
-        assert.equal(retrying.intent.state, 'pending');
-        const lastTry = await claimDeliveryIntent(user, { deviceId });
-        await pool().query('UPDATE agent_artifact_delivery_intents SET attempt_count = 10 WHERE id=$1', [retry.intent.id]);
-        const failed = await sendReceipt(lastTry, 'fail');
-        assert.equal(failed.intent.state, 'failed');
-        const { listAuditRecords } = require('../server/repositories/audit-records');
-        const inspector = { role:'admin', username:require('../server/permissions').SUPER_ADMIN_USERNAME };
-        const filter = { objectType:'delivery', objectId:String(retry.intent.id) };
-        const confirmations = await listAuditRecords(inspector,{...filter,objectId:String(second.intent.id),action:'确认文件交付'});
-        assert.equal(confirmations.data[0].audit_meta.result,'success');
-        const receipts = (await listAuditRecords(inspector,{...filter,source:'web'})).data;
-        assert.deepEqual(receipts.map(row=>row.audit_meta.result),['failed','pending']);
-        const events = (await listAuditRecords(inspector, { ...filter, dataset:'delivery' })).data;
-        assert.ok(events.some(row => row.details === 'retry_wait' && row.audit_meta.result === 'pending'));
-        assert.ok(events.some(row => row.details === 'failed' && row.audit_meta.result === 'failed'));
-        assert.ok((await listAuditRecords(inspector,filter)).data.some(row =>
-            row.audit_meta.code === 'agent_artifact_delivery_intents.retry_wait' && row.audit_meta.result === 'pending'));
-
-        // 租约到期回收：把租约时间改到过去后回收，意图回到 pending 且 attempt_count 增加。
-        const third = await createDeliveryIntent(user, {
-            renditionId, channel: 'local_device', deviceId, targetDirGrant: grant.id, targetFilename: '年度核查通知-第三次'
-        });
-        const thirdClaim = await claimDeliveryIntent(user, { deviceId, workerId: 'integration-worker' });
-        assert.equal(thirdClaim.intent.id, third.intent.id);
-        await pool().query("UPDATE agent_artifact_delivery_intents SET lease_expires_at = NOW() - INTERVAL '1 hour' WHERE id = $1", [third.intent.id]);
-        const reclaimed = await reclaimDeliveryIntents();
-        assert.ok(reclaimed.reclaimed >= 1);
-        const afterReclaim = await pool().query('SELECT state, attempt_count FROM agent_artifact_delivery_intents WHERE id = $1', [third.intent.id]);
-        assert.equal(afterReclaim.rows[0].state, 'pending');
-        assert.ok(Number(afterReclaim.rows[0].attempt_count) >= 2);
-        // 旧 claim token 在重新回到 pending 后必须失效。
-        await assert.rejects(
-            () => failDelivery(user, { intentId: third.intent.id, claimToken: thirdClaim.claimToken, failureCode: 'stale' }),
-            error => error.code === 'ARTIFACT_DELIVERY_STATE_CONFLICT'
-        );
-
-        // 撤销目录授权：该授权下的 pending 意图立即 cancelled。
-        await revokeOutputGrant(user, grant.id);
-        const afterGrantRevoke = await pool().query('SELECT state, failure_code FROM agent_artifact_delivery_intents WHERE id = $1', [third.intent.id]);
-        assert.equal(afterGrantRevoke.rows[0].state, 'cancelled');
-        assert.equal(afterGrantRevoke.rows[0].failure_code, 'grant_revoked');
-
-        // 审计链可按摘要反查到 rendition 与格式。
-        const admin = { ...user, role: 'admin' };
-        const trace = await traceDeliveryChain(admin, { contentDigest: rendered.rendition.content_digest });
-        assert.ok(trace.length >= 2);
-        assert.ok(trace.some(item => item.event_type === 'delivered'));
-        assert.ok(trace.every(item => !String(item.path_hint || '').includes(':')), '审计事件不得保存终端完整绝对路径');
-
-        // 撤销设备：其名下在途意图立即 cancelled。
-        const fourthGrantChallenge = await issueDeviceChallenge(user, { purpose: 'grant', deviceId });
-        const secondGrant = await registerOutputGrant(user, {
-            deviceId, pathHint: pathHint, allowedFormats: ['docx'],
-            nonce: fourthGrantChallenge.nonce,
-            signature: sign(`grant:${fourthGrantChallenge.nonce}:${deviceId}:${pathHint}`)
-        });
-        const fourth = await createDeliveryIntent(user, {
-            renditionId, channel: 'local_device', deviceId, targetDirGrant: secondGrant.id, targetFilename: '年度核查通知-第四次'
-        });
-        await revokeLocalDevice(user, deviceId);
-        const afterDeviceRevoke = await pool().query('SELECT state, failure_code FROM agent_artifact_delivery_intents WHERE id = $1', [fourth.intent.id]);
-        assert.equal(afterDeviceRevoke.rows[0].state, 'cancelled');
-        assert.equal(afterDeviceRevoke.rows[0].failure_code, 'device_revoked');
-        // 设备撤销后不能再领取。
-        await assert.rejects(
-            () => claimDeliveryIntent(user, { deviceId }),
-            error => error.code === 'AGENT_DEVICE_NOT_REGISTERED'
-        );
+        app.use(express.json());
+        app.use('/api', createAgentDeliveryRouter({ authMiddleware: (req, _res, next) => { req.user = user; next(); } }));
+        server = http.createServer(app);
+        await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+        const base = `http://127.0.0.1:${server.address().port}/api`;
+        for (const [method, urlPath] of [
+            ['GET', `/agents/local-devices/${deviceId}/output-grants`],
+            ['POST', `/agents/local-devices/${deviceId}/output-grants`],
+            ['DELETE', `/agents/output-grants/${grantId}`],
+            ['POST', '/agents/deliveries'],
+            ['POST', '/agents/deliveries/claim'],
+            ['POST', '/agents/deliveries/reclaim'],
+            ['POST', '/agents/deliveries/1/confirm'],
+            ['POST', '/agents/deliveries/1/fail'],
+            ['DELETE', '/agents/deliveries/1']
+        ]) {
+            const res = await fetch(`${base}${urlPath}`, { method, headers: { 'Content-Type': 'application/json' }, body: method === 'GET' || method === 'DELETE' ? undefined : '{}' });
+            assert.equal(res.status, 410, `${method} ${urlPath} 应返回 410`);
+            const body = await res.json();
+            assert.equal(body.code, 'CONTROLLED_DELIVERY_RETIRED');
+        }
     } finally {
+        if (server) await new Promise(resolve => server.close(resolve));
         await pool().query('DELETE FROM agent_artifact_delivery_events WHERE run_id = $1', [runId]);
         await pool().query('DELETE FROM agent_artifact_delivery_intents WHERE run_id = $1', [runId]);
         await pool().query('DELETE FROM agent_artifact_renditions WHERE run_id = $1', [runId]);

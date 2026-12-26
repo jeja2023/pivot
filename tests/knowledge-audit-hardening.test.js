@@ -132,8 +132,8 @@ test('实体消歧按候选实体读取最新一条有效向量，正确输出�
         query: async sql => {
             capturedSql = sql;
             return [
-                { entity_id: 1, embedding: '[1,0]' },
-                { entity_id: 2, embedding: '[0.99,0.1]' }
+                { entity_id: 1, chunk_id: 101, embedding: '[1,0]' },
+                { entity_id: 2, chunk_id: 102, embedding: '[0.99,0.1]' }
             ];
         }
     });

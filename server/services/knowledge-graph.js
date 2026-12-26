@@ -495,7 +495,7 @@ async function getGraphSummaryAsync(userOrId, scope = {}) {
     if (normalizedScope.docIds.length === 1) {
         const documentAccess = buildGraphDocumentAccessFilter(userOrId, 'd');
         [scopedDoc] = await graphQueries.query(`
-            SELECT d.id, d.name
+            SELECT d.id, d.name, d.user_id
             FROM knowledge_docs d
             WHERE d.id = ? AND d.deleted_at IS NULL AND ${documentAccess.sql}
         `, [normalizedScope.docIds[0], ...documentAccess.params]);
@@ -507,7 +507,7 @@ async function getGraphSummaryAsync(userOrId, scope = {}) {
         mentions: mentionCount, topTypes: counts.top_types || [], quality,
         ...(partialPhase ? { partial: true, capped: counts.capped || {} } : {}),
         suggestions: quality?.recommendations || [], duplicateSuggestions,
-        doc: scopedDoc ? { id: scopedDoc.id, name: scopedDoc.name } : null
+        doc: scopedDoc ? { id: scopedDoc.id, name: scopedDoc.name, can_edit: Number(scopedDoc.user_id) === Number(normalizedUser.id) } : null
     };
 }
 
@@ -542,18 +542,27 @@ async function listEntities({ userId, user = null, query: queryText = '', type =
     const whereSql = where.join(' AND ');
     const relationAccess1 = buildGraphRelationAccessFilter(user || userId, 'r1'), relationAccess2 = buildGraphRelationAccessFilter(user || userId, 'r2');
     const pageEnd = safeOffset + safeLimit;
-    const candidateLimit = Math.max(pageEnd, Math.min(Math.max(pageEnd * 3, GRAPH_ENTITY_CANDIDATE_MIN), GRAPH_ENTITY_CANDIDATE_MAX));
+    const actorUser = normalizeKnowledgeUser(user || userId);
+    const overCandidateCap = pageEnd > GRAPH_ENTITY_CANDIDATE_MAX;
+    const candidateLimit = overCandidateCap
+        ? 0
+        : Math.min(Math.max(pageEnd * 3, GRAPH_ENTITY_CANDIDATE_MIN), GRAPH_ENTITY_CANDIDATE_MAX);
     const { rows, ...counted } = await knowledgeRepository.listGraphEntityCandidates({
         whereSql, params, candidateLimit, degreeCap: GRAPH_ENTITY_DEGREE_CAP, limit: safeLimit, offset: safeOffset,
+        skipLateral: overCandidateCap,
         mentionScope, relationAccess1, relationScope1, relationAccess2, relationScope2,
         relationEvidenceReady1: graphRelationEvidenceReadySql('r1'),
         relationEvidenceReady2: graphRelationEvidenceReadySql('r2')
     });
-    if (counted.partial) return { data: rows, ...counted, limit: safeLimit, offset: safeOffset };
+    if (counted.partial) return {
+        data: (rows || []).map(row => ({ ...row, can_edit: Number(row.user_id) === Number(actorUser.id) })),
+        ...counted, limit: safeLimit, offset: safeOffset
+    };
     const ranked = (rows || []).map(({ source_relation_count: sourceCount, target_relation_count: targetCount, ...row }) => {
         const source = Number(sourceCount || 0), target = Number(targetCount || 0), mentions = Number(row.mention_count || 0);
         return {
             ...row,
+            can_edit: Number(row.user_id) === Number(actorUser.id),
             mention_count: mentions,
             mention_count_capped: mentions >= GRAPH_ENTITY_DEGREE_CAP,
             relation_count: source + target,
@@ -617,13 +626,15 @@ async function getEntityGraph({ userId, user = null, entityId, depth = 1, limit 
         }
         frontier = [...next];
     }
-    const relations = [...relationMap.values()];
-    const nodeMap = new Map([[entity.id, entity]]);
+    const actorUser = normalizeKnowledgeUser(user || userId);
+    const relations = [...relationMap.values()].map(row => ({ ...row, can_edit: Number(row.user_id) === Number(actorUser.id) }));
+    const center = { ...entity, can_edit: Number(entity.user_id) === Number(actorUser.id) };
+    const nodeMap = new Map([[center.id, center]]);
     (relations || []).forEach(row => {
-        nodeMap.set(row.source_entity_id, { id: row.source_entity_id, name: row.source_name, type: row.source_type });
-        nodeMap.set(row.target_entity_id, { id: row.target_entity_id, name: row.target_name, type: row.target_type });
+        if (!nodeMap.has(row.source_entity_id)) nodeMap.set(row.source_entity_id, { id: row.source_entity_id, name: row.source_name, type: row.source_type, can_edit: row.can_edit });
+        if (!nodeMap.has(row.target_entity_id)) nodeMap.set(row.target_entity_id, { id: row.target_entity_id, name: row.target_name, type: row.target_type, can_edit: row.can_edit });
     });
-    return { center: entity, depth: partial ? 1 : safeDepth, partial, nodes: Array.from(nodeMap.values()), relations };
+    return { center, depth: partial ? 1 : safeDepth, partial, nodes: Array.from(nodeMap.values()), relations };
 }
 
 function normalizeRelationStatusFilter(status = 'active') {
@@ -667,7 +678,9 @@ async function listRelations({ userId, user = null, entityId = null, relationTyp
         WHERE ${whereSql}
     `, params, { known: data.length ? safeOffset + data.length : 0,
         complete: data.length < safeLimit && (safeOffset === 0 || data.length > 0), phase: 'relation_total' });
-    return { data: data || [], ...counted, limit: safeLimit, offset: safeOffset };
+    const actorUser = normalizeKnowledgeUser(user || userId);
+    const annotated = (data || []).map(row => ({ ...row, can_edit: Number(row.user_id) === Number(actorUser.id) }));
+    return { data: annotated, ...counted, limit: safeLimit, offset: safeOffset };
 }
 
 async function suggestDuplicateEntities(userId, limit = 20) {
@@ -722,7 +735,9 @@ async function findQueryEntities(userId, queryText, limit = GRAPH_CONTEXT_ENTITY
         FROM candidates hit JOIN knowledge_entities e ON e.id = hit.id
         CROSS JOIN LATERAL (
             SELECT COUNT(*) AS mention_count FROM knowledge_entity_mentions m
+            JOIN knowledge_docs md ON md.id = m.doc_id
             WHERE m.entity_id = e.id AND COALESCE(m.source_state, 'active') = 'active'
+              AND ${graphDocumentReadySql('md')}
         ) mention_stats
         CROSS JOIN LATERAL (
             SELECT STRING_AGG(DISTINCT alias.alias, ' ') AS matched_aliases FROM knowledge_entity_aliases alias

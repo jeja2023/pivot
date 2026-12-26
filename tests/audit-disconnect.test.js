@@ -21,16 +21,13 @@ test('登录和设备轮询在响应前断开时按服务端结果审计，空�
     t.mock.method(connector, 'heartbeatConnector', async () => ({ grantsChanged: changed }));
     t.mock.method(connector, 'claimConnectorTask', async () => claimed
         ? { status: 'claimed', task: { id: 1 } } : { status: 'idle', task: null });
-    t.mock.method(require('../server/services/agent-artifact-delivery'), 'claimDeliveryIntent', async () => claimed
-        ? { status: 'claimed', intent: { id: 73 } } : { status: 'idle', intent: null });
     const pass = (_req, _res, next) => next();
     const dependencies = { authMiddleware: pass, loginLimiter: pass, isPublicRegistrationEnabled: () => false, logAction };
     const authRoutes = require('../server/routes/auth').createAuthRouter(dependencies);
-    const delivery = require('../server/routes/agent-delivery').createAgentDeliveryRouter(dependencies);
     const local = express.Router();
     require('../server/routes/mcp/local-connector').mountLocalConnectorRoutes(local, pass);
     const login = '/auth/login', heartbeat = '/mcp/local-device/connector/heartbeat';
-    const claim = '/mcp/local-device/connector/tasks/claim', file = '/agents/deliveries/claim';
+    const claim = '/mcp/local-device/connector/tasks/claim';
 
     function request(path) {
         const req = { headers: {}, method: 'POST', route: { path }, baseUrl: '/api',
@@ -79,7 +76,7 @@ test('登录和设备轮询在响应前断开时按服务端结果审计，空�
     assert.equal(writes[0].auditMeta.result, 'denied');
     assert.equal(writes[0].auditMeta.httpStatus, 401);
 
-    for (const [router, path] of [[local, heartbeat], [local, claim], [delivery, file]]) {
+    for (const [router, path] of [[local, heartbeat], [local, claim]]) {
         await run(router, path);
         assert.equal(writes.length, 0);
     }
@@ -88,9 +85,6 @@ test('登录和设备轮询在响应前断开时按服务端结果审计，空�
     assert.equal(writes[0].auditMeta.code, 'device.grants.changed');
     await run(local, claim);
     assert.equal(writes[0].action, '领取本机连接器任务');
-    assert.equal(writes[0].auditMeta.result, 'interrupted');
-    await run(delivery, file);
-    assert.equal(writes[0].auditMeta.objectId, '73');
     assert.equal(writes[0].auditMeta.result, 'interrupted');
 
     writes.length = 0;

@@ -95,21 +95,6 @@ function recordFontSelfcheckFailure() {
     state.renderFontSelfcheckFailed += 1;
 }
 
-/** 记录交付意图漏斗。channel 为 web_download/local_device，state 为意图状态。 */
-function recordDeliveryIntentState({ channel = 'unknown', state: intentState = 'unknown' } = {}) {
-    bump(state.deliveryIntentTotal, `${normalizeLabel(channel)}|${normalizeLabel(intentState)}`);
-}
-
-/** 交付端回报摘要与 rendition 摘要不一致：传输或篡改信号，不重试。 */
-function recordDeliveryDigestMismatch() {
-    state.deliveryDigestMismatchTotal += 1;
-}
-
-/** 记录一次显式授权的覆盖写入。 */
-function recordDeliveryOverwrite() {
-    state.deliveryOverwriteTotal += 1;
-}
-
 /** 记录沙箱资源限制命中。kind 为 memory/process/timeout 等。 */
 function recordSandboxLimitHit(kind = 'unknown') {
     bump(state.sandboxLimitHitTotal, kind);
@@ -194,9 +179,6 @@ function resetAgentGovernanceMetrics() {
 
 module.exports = {
     getAgentGovernanceMetricsSnapshot,
-    recordDeliveryDigestMismatch,
-    recordDeliveryIntentState,
-    recordDeliveryOverwrite,
     recordDagCacheResult,
     recordDagNodeResult,
     recordFontSelfcheckFailure,

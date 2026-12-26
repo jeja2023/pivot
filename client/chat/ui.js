@@ -158,13 +158,16 @@ function isSelectableModelForCurrentUser(model) {
 }
 
 
+let _uploadRuntimeLimits = null;
 function applyUploadRuntimeLimits(limits = {}) {
+    _uploadRuntimeLimits = { ...(_uploadRuntimeLimits || {}), ...(limits || {}) };
     const maxAttachments = limits?.maxAttachmentsPerMessage;
     if (maxAttachments !== undefined && typeof window.Pivot.legacy.setMaxPendingAttachments === 'function') {
         window.Pivot.legacy.setMaxPendingAttachments(maxAttachments);
     } else if (maxAttachments !== undefined) {
         window.Pivot.legacy.MAX_PENDING_ATTACHMENTS = maxAttachments;
     }
+    window.Pivot.getModule?.('rag.documents')?.setKnowledgeUploadRuntimeLimits?.(_uploadRuntimeLimits);
 };
 
 async function loadSelectableModels() {
@@ -668,6 +671,7 @@ window.Pivot.exposeModule('chat.ui', {
     compactCurrentSessionContext,
     describeSelectorModel,
     getContextUsageMeta: () => (_lastContextUsageMeta ? { ..._lastContextUsageMeta } : null),
+    getUploadRuntimeLimits: () => (_uploadRuntimeLimits ? { ..._uploadRuntimeLimits } : null),
     isSelectableModelForCurrentUser,
     loadSelectableModels,
     refreshModelSelector,

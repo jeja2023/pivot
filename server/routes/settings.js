@@ -1,7 +1,8 @@
 /* 系统设置路由 */
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const { queryOne, execute, transaction } = require('../db/client');
-const { asyncHandler } = require('../http');
+const { asyncHandler, getClientIp } = require('../http');
 const { settingsAudit } = require('../services/settings-audit');
 const { saveSettings } = require('../repositories/settings-updates');
 const { clearAllRagCache } = require('../services/rag-cache');
@@ -17,7 +18,7 @@ const {
     getPublicEmbeddingConfig,
     getPublicEmbeddingConfigAsync,
     getPublicRerankConfig,
-    getEmbeddingConfigAsync,
+    getSystemEmbeddingConfig,
     getRagConfig,
     getRagConfigAsync,
     toRagSettingValue
@@ -112,12 +113,26 @@ const userEmbeddingSettings = new Set([
     RAG_CONFIG_KEYS.topK,
     RAG_CONFIG_KEYS.candidateLimit,
     RAG_CONFIG_KEYS.chunkSize,
-    RAG_CONFIG_KEYS.chunkOverlap,
-    RAG_CONFIG_KEYS.embeddingMode,
-    RAG_CONFIG_KEYS.embeddingApiUrl,
-    RAG_CONFIG_KEYS.embeddingApiKey,
-    RAG_CONFIG_KEYS.embeddingModel
+    RAG_CONFIG_KEYS.chunkOverlap
 ]);
+
+const embeddingModelListLimiter = rateLimit({
+    store: require('../services/rate-limit-store').createRateLimitStore('settings:embedding-models'),
+    keyGenerator: req => req.user?.id ? `user_${req.user.id}` : getClientIp(req),
+    windowMs: 60 * 1000,
+    limit: 15,
+    standardHeaders: true,
+    legacyHeaders: false,
+    message: { success: false, error: '获取向量模型列表请求过于频繁，请稍后再试' }
+});
+
+function isSameUrlOrigin(left, right) {
+    try {
+        return Boolean(left && right && new URL(left).origin === new URL(right).origin);
+    } catch (_) {
+        return false;
+    }
+}
 
 function buildEmbeddingModelListUrls(url) {
     const rawUrl = String(url || '').trim().replace(/\/+$/, '');
@@ -248,7 +263,10 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
             },
             uploadLimits: {
                 maxAttachmentsPerMessage: uploadRuntimeConfig.maxAttachmentsPerMessage,
-                maxImagesPerMessage: uploadRuntimeConfig.maxImagesPerMessage
+                maxImagesPerMessage: uploadRuntimeConfig.maxImagesPerMessage,
+                knowledgeMaxBytes: uploadRuntimeConfig.knowledgeMaxBytes,
+                knowledgeMaxBatchFiles: 20,
+                knowledgeMaxBatchBytes: 500 * 1024 * 1024
             },
             defaultModelId: settings.default_model_id?.value || null,
             personalDefaultModelId: req.user?.default_model_id || null,
@@ -340,23 +358,29 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
         });
     }));
 
-    router.post('/settings/embedding-models', authMiddleware, asyncHandler(async (req, res) => {
+    router.post('/settings/embedding-models', authMiddleware, embeddingModelListLimiter, asyncHandler(async (req, res) => {
+        if (!isSuperAdmin(req.user)) {
+            return res.status(403).json({ success: false, error: '只有系统管理员可拉取向量服务模型列表' });
+        }
         let { apiUrl, apiKey } = req.body || {};
         if (!apiUrl) return res.status(400).json({ success: false, error: '请先填写 Embedding Base URL' });
 
         apiUrl = String(apiUrl || '').trim();
         apiKey = String(apiKey || '').trim();
 
-        // 如果用户没填密钥（输入框为空），尝试使用已保存的密钥
-        if (!apiKey) {
-            const savedConfig = (await getEmbeddingConfigAsync(req.user.id)).http;
-            apiKey = savedConfig.apiKey || '';
-        }
         try {
             await assertSafeOutboundUrl(apiUrl, req.user);
         } catch (e) {
             logAction(req, '向量模型列表拉取拦截', e.message);
             return res.json({ success: false, error: e.message });
+        }
+
+        // 仅当目标地址与已保存系统地址同源时才复用已保存密钥，防止跨站带走凭据。
+        if (!apiKey) {
+            const savedConfig = getSystemEmbeddingConfig().http;
+            if (isSameUrlOrigin(apiUrl, savedConfig.url)) {
+                apiKey = savedConfig.apiKey || '';
+            }
         }
 
         const candidates = buildEmbeddingModelListUrls(apiUrl);
@@ -389,24 +413,25 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
 
     router.put('/settings/embedding', authMiddleware, asyncHandler(async (req, res) => {
         const entries = await prepareSettingUpdates(req, userEmbeddingSettings);
-        const saved = await saveSettings(entries, req.user.id, settingsAudit(req, logAction, '修改个人向量模型配置'), true);
+        const saved = await saveSettings(entries, req.user.id, settingsAudit(req, logAction, '修改个人检索参数'), true);
         if (saved.length) {
             await refreshUserSettingsCacheForUser(req.user.id);
             clearAllRagCache();
         }
         const isSuper = isSuperAdmin(req.user);
-        const userEmbedding = await getPublicEmbeddingConfigAsync(req.user?.id);
+        const retrievalCfg = getPublicEmbeddingConfig();
+        const maskedRetrieval = (!isSuper && retrievalCfg?.apiUrl)
+            ? { ...retrievalCfg, apiUrl: '********' }
+            : retrievalCfg;
         const rerankCfg = getPublicRerankConfig();
-        const maskedUserEmbedding = (!isSuper && userEmbedding?.apiUrl && !(userEmbedding.isPersonal && userEmbedding.source?.url === 'user'))
-            ? { ...userEmbedding, apiUrl: '********' }
-            : userEmbedding;
         const maskedRerank = (!isSuper && rerankCfg?.apiUrl)
             ? { ...rerankCfg, apiUrl: '********' }
             : rerankCfg;
         res.json({
             success: true,
             ragConfig: await getRagConfigAsync({}, req.user?.id),
-            embeddingConfig: maskedUserEmbedding,
+            retrievalModelConfig: maskedRetrieval,
+            embeddingConfig: maskedRetrieval,
             rerankConfig: maskedRerank
         });
     }));

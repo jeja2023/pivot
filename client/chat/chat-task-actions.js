@@ -183,8 +183,7 @@
         }
         if (!artifact.rendition?.ready) throw new Error('文件尚未就绪或已经过期。');
         const delivery = window.Pivot.moduleApi('chat.codeDelivery');
-        if (action === 'download') return delivery.downloadRendition(artifact.rendition, artifact.title);
-        return delivery.queueRenditionToDesktop(artifact.rendition, artifact.title);
+        return delivery.downloadRendition(artifact.rendition, artifact.title);
     }
 
     async function jobAction(entry, action, button) {
@@ -427,7 +426,7 @@
             }
             if (['open-presentation', 'open-mindmap', 'open-official'].includes(action)) return await artifactAction(entry, action, button);
             if (['open-app-job', 'download-job-file', 'cancel-app-job'].includes(action)) return await jobAction(entry, action, button);
-            if (['preview', 'download', 'save-local'].includes(action)) {
+            if (['preview', 'download'].includes(action)) {
                 await artifactAction(entry, action, button);
                 return await tasks.refresh(entry);
             }

@@ -14,9 +14,8 @@ const crypto = require('crypto');
 const { query, queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { assertTenantContext } = require('./agent-tenant-context');
-const { DELIVERY_EXTENSION_BY_FORMAT, LEGACY_DEFAULT_DELIVERY_FORMATS } = require('./agent-path-safety');
 
-const NONCE_PURPOSES = Object.freeze(['register', 'attest', 'claim', 'grant', 'download', 'ack', 'connector']);
+const NONCE_PURPOSES = Object.freeze(['register', 'attest', 'connector']);
 const NONCE_TTL_SECONDS = 120;
 const DEVICE_ONLINE_WINDOW_MS = 90 * 1000;
 
@@ -263,7 +262,7 @@ function isDeviceOnline(device, now = Date.now()) {
     return now - lastSeen <= DEVICE_ONLINE_WINDOW_MS;
 }
 
-/** 撤销设备：级联撤销其写入授权，并把在途交付意图置为 cancelled。 */
+/** 撤销设备：更新设备状态并级联清理历史目录授权与在途意图。 */
 async function revokeLocalDevice(user, deviceId) {
     const safeDeviceId = normalizeDeviceId(deviceId);
     const device = await getLocalDeviceForUser(user, safeDeviceId);
@@ -279,106 +278,6 @@ async function revokeLocalDevice(user, deviceId) {
     return await getLocalDeviceForUser(user, safeDeviceId);
 }
 
-function normalizeAllowedFormats(value) {
-    const source = Array.isArray(value) ? value : [];
-    const allowed = source
-        .map(item => String(item || '').trim().toLowerCase())
-        .filter(item => Object.prototype.hasOwnProperty.call(DELIVERY_EXTENSION_BY_FORMAT, item));
-    // 旧版本桌面端没有代码格式。旧授权没有“格式选择”界面，保存的完整旧集合
-    // 实际语义就是“默认全部格式”；升级后自动扩展，避免用户必须重新选择同一目录。
-    const legacyDefault = allowed.length === LEGACY_DEFAULT_DELIVERY_FORMATS.length
-        && LEGACY_DEFAULT_DELIVERY_FORMATS.every(format => allowed.includes(format));
-    if (legacyDefault) return Object.keys(DELIVERY_EXTENSION_BY_FORMAT);
-    return [...new Set(allowed.length ? allowed : Object.keys(DELIVERY_EXTENSION_BY_FORMAT))];
-}
-
-function grantMaxDays(env = process.env) {
-    return Math.max(1, Math.min(Number.parseInt(env.PIVOT_LOCAL_OUTPUT_GRANT_MAX_DAYS, 10) || 30, 365));
-}
-
-function grantMaxBytes(env = process.env) {
-    return Math.max(1024, Number.parseInt(env.PIVOT_LOCAL_OUTPUT_MAX_BYTES, 10) || 64 * 1024 * 1024);
-}
-
-function grantDailyQuota(env = process.env) {
-    return Math.max(0, Number.parseInt(env.PIVOT_LOCAL_OUTPUT_DAILY_QUOTA_BYTES, 10) || 1024 * 1024 * 1024);
-}
-
-/**
- * 登记写入目录授权。
- * 完整目录路径只保存在桌面端受保护的授权存储中，服务端只保留末级目录提示、
- * 授权 id、设备绑定与有效期（§7.6）。授权 id 由服务端生成，客户端不得自报。
- */
-async function registerOutputGrant(user, input = {}) {
-    const tenant = await assertTenantContext(user);
-    const deviceId = normalizeDeviceId(input.deviceId);
-    const pathHint = String(input.pathHint || input.path_hint || '').trim().slice(0, 255);
-    if (!pathHint) throw deviceError('写入授权必须提供目录提示。', 'AGENT_OUTPUT_GRANT_INVALID', 400);
-    await assertDeviceSignature(user, {
-        deviceId,
-        purpose: 'grant',
-        nonce: input.nonce,
-        signature: input.signature,
-        payload: `grant:${input.nonce}:${deviceId}:${pathHint}`
-    });
-    const days = Math.min(Math.max(Number.parseInt(input.expiresInDays, 10) || grantMaxDays(), 1), grantMaxDays());
-    const grantId = crypto.randomBytes(24).toString('hex');
-    const now = getBeijingTimestamp();
-    await execute(`
-        INSERT INTO agent_local_output_grants
-            (id, device_id, tenant_id, user_id, path_hint, allowed_formats, max_bytes, daily_quota_bytes, expires_at, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [
-        grantId, deviceId, tenant.tenantId, user.id, pathHint,
-        JSON.stringify(normalizeAllowedFormats(input.allowedFormats || input.allowed_formats)),
-        grantMaxBytes(), grantDailyQuota(),
-        getBeijingTimestamp(new Date(Date.now() + days * 24 * 60 * 60 * 1000)), now
-    ]);
-    return await queryOne('SELECT * FROM agent_local_output_grants WHERE id = ?', [grantId]);
-}
-
-async function listOutputGrants(user, options = {}) {
-    const deviceId = options.deviceId ? normalizeDeviceId(options.deviceId) : null;
-    const params = [user.id];
-    let clause = '';
-    if (deviceId) {
-        clause = ' AND device_id = ?';
-        params.push(deviceId);
-    }
-    return await query(`
-        SELECT id, device_id, path_hint, allowed_formats, max_bytes, daily_quota_bytes, expires_at, revoked_at, created_at
-        FROM agent_local_output_grants
-        WHERE user_id = ?${clause}
-        ORDER BY created_at DESC
-        LIMIT 200
-    `, params);
-}
-
-/** 读取有效授权：未撤销、未过期、归属当前用户与租户、绑定指定设备。 */
-async function getActiveOutputGrant({ grantId, deviceId, userId, tenantId } = {}) {
-    const now = getBeijingTimestamp();
-    return await queryOne(`
-        SELECT * FROM agent_local_output_grants
-        WHERE id = ? AND device_id = ? AND user_id = ? AND tenant_id = ?
-          AND revoked_at IS NULL AND expires_at > ?
-    `, [String(grantId || ''), String(deviceId || ''), userId, tenantId, now]);
-}
-
-/** 撤销写入授权：该授权下所有 pending / claimed 意图立即 cancelled（§7.7 第 6 条）。 */
-async function revokeOutputGrant(user, grantId) {
-    const safeId = String(grantId || '').trim();
-    const grant = await queryOne('SELECT * FROM agent_local_output_grants WHERE id = ? AND user_id = ?', [safeId, user.id]);
-    if (!grant) return null;
-    const now = getBeijingTimestamp();
-    await execute('UPDATE agent_local_output_grants SET revoked_at = ? WHERE id = ? AND revoked_at IS NULL', [now, safeId]);
-    await execute(`
-        UPDATE agent_artifact_delivery_intents
-        SET state = 'cancelled', failure_code = 'grant_revoked', failure_reason = '目标目录授权已被撤销。', updated_at = ?
-        WHERE target_dir_grant = ? AND state IN ('pending', 'claimed')
-    `, [now, safeId]);
-    return await queryOne('SELECT * FROM agent_local_output_grants WHERE id = ?', [safeId]);
-}
-
 module.exports = {
     DEVICE_ONLINE_WINDOW_MS,
     NONCE_PURPOSES,
@@ -388,20 +287,13 @@ module.exports = {
     computeKeyFingerprint,
     consumeDeviceNonce,
     deviceError,
-    getActiveOutputGrant,
     getLocalDeviceForUser,
-    grantDailyQuota,
-    grantMaxBytes,
     isDeviceOnline,
     issueDeviceChallenge,
     listLocalDevices,
-    listOutputGrants,
     loadActiveDevice,
-    normalizeAllowedFormats,
     normalizeDeviceId,
     registerLocalDevice,
-    registerOutputGrant,
     revokeLocalDevice,
-    revokeOutputGrant,
     verifySignatureWithPublicKey
 };

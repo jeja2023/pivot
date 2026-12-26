@@ -194,7 +194,9 @@ function resolveEditorialLayout(layout, slide) {
                     shape(`item_card_${index}`, x, 212, width, 388, cardFillRight, 1, 16, 0, { stroke: rule, strokeWidth: 1 }),
                     shape(`item_rule_${index}`, x + 22, 230, 56, 6, index % 2 === 0 ? primary : (accent || secondary || primary), 1, 3, 1)
                 );
-                if (kind !== 'key-metrics') {
+                if (kind === 'key-metrics') {
+                    next.decorations.push(shape(`item_kpi_div_${index}`, x + 22, 392, 44, 3, index % 2 === 0 ? primary : (accent || secondary || primary), 0.9, 2, 1));
+                } else {
                     next.decorations.push(
                         shape(`item_badge_${index}`, x + 22, 250, 54, 34, primary, 1, 17, 1),
                         label(`item_number_${index}`, String(index + 1).padStart(2, '0'), x + 22, 250, 54, badgeInk, 18, 'center', 34)
@@ -206,6 +208,7 @@ function resolveEditorialLayout(layout, slide) {
                     next.decorations.push(
                         shape(`item_card_${index}`, x, 220, width, 368, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
                         shape(`item_rule_${index}`, x, 220, width, 5, primary, 1, 0, 1),
+                        shape(`item_kpi_div_${index}`, Math.round(x + (width - 44) / 2), 408, 44, 3, accent || primary, 0.9, 0, 1),
                         shape(`item_bottom_${index}`, x, 584, width, 3, accent || rule, 1, 0, 1)
                     );
                 } else {
@@ -222,7 +225,8 @@ function resolveEditorialLayout(layout, slide) {
                     next.decorations.push(
                         shape(`item_card_${index}`, x, 224, width, 364, cardFillRight, 1, 0, 0, { stroke: rule, strokeWidth: 1 }),
                         shape(`item_spine_${index}`, x, 224, 5, 364, index % 2 === 0 ? primary : (accent || primary), 1, 0, 1),
-                        shape(`item_rule_${index}`, x, 224, width, 1, rule, 1, 0, 1)
+                        shape(`item_rule_${index}`, x, 224, width, 1, rule, 1, 0, 1),
+                        shape(`item_kpi_div_${index}`, x + 22, 390, 44, 3, index % 2 === 0 ? primary : (accent || primary), 0.9, 0, 1)
                     );
                 } else if (['process', 'timeline'].includes(kind)) {
                     next.decorations.push(
@@ -288,7 +292,7 @@ function resolveEditorialLayout(layout, slide) {
                     );
                 } else if (isFormal) {
                     next.decorations.push(
-                        label(`body_number_${idx}`, `（${idx + 1}）`, 100, yPos + 2, 58, primary, 20),
+                        label(`body_number_${idx}`, `（${idx + 1}）`, 96, yPos + 2, 68, primary, 18),
                         ...(idx > 0 ? [shape(`body_sep_${idx}`, 108, yPos - Math.floor(gap / 2), 1064, 1, rule)] : [])
                     );
                 } else {

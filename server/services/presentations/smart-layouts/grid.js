@@ -106,6 +106,22 @@ function styleOf(palette) {
     return palette?.layoutStyle || 'default';
 }
 
+function isDarkFill(hex) {
+    return colors.contrast(hex || '#FFFFFF', '#FFFFFF') >= 4.5;
+}
+
+function mixHex(hexA, hexB, ratio) {
+    const parse = value => {
+        const raw = String(value || '#000000').trim().replace(/^#/, '');
+        const full = raw.length === 3 ? raw.split('').map(ch => ch + ch).join('') : raw.padEnd(6, '0').slice(0, 6);
+        return [0, 2, 4].map(offset => Number.parseInt(full.slice(offset, offset + 2), 16) || 0);
+    };
+    const a = parse(hexA);
+    const b = parse(hexB);
+    const t = Math.max(0, Math.min(1, Number(ratio) || 0));
+    return '#' + [0, 1, 2].map(i => Math.round(a[i] + (b[i] - a[i]) * t).toString(16).padStart(2, '0')).join('').toUpperCase();
+}
+
 function buildHeader(palette, grid) {
     const { canvas, padX, contentTop, contentW } = grid;
     const { primary, secondary, accent, ink, rule, tint, onPrimary } = palette;
@@ -149,8 +165,8 @@ function buildHeader(palette, grid) {
             title: makeSlot('title', padX + 20, 58, contentW - 118, 96, 38, ink, 700, 'left'),
             decorations: [
                 makeShape('hdr_esg_orb', canvas.width - 108, 22, 82, 82, tint, 0.85, 0, 0, { shapeType: 'ellipse' }),
-                makeShape('hdr_esg_dot', padX, 74, 10, 10, primary, 1, 0, 1, { shapeType: 'ellipse' }),
-                makeShape('hdr_esg_dot2', padX, 90, 10, 10, accent, 1, 0, 1, { shapeType: 'ellipse' }),
+                makeShape('hdr_esg_bar', padX, 66, 6, 40, primary, 1, 3, 1),
+                makeShape('hdr_esg_cap', padX, 66, 6, 12, accent, 1, 3, 2),
                 makeShape('hdr_esg_rule', padX, contentTop - 16, contentW, 1, rule, 0.9)
             ]
         };
@@ -227,7 +243,7 @@ function cardSurface(id, x, y, w, h, palette, color, radius, opts = {}) {
     if (s === 'magazine') {
         return [
             makeShape(id, x, y, w, h, fill, 1, radius, 0, { stroke: rule, strokeWidth: 1 }),
-            makeShape(`${id}_bar`, x + 22, y + 18, 42, 3, color, 1, 1, 1)
+            makeShape(`${id}_bar`, x + 22, y, 48, 3, color, 1, 1, 1)
         ];
     }
     if (s === 'pitch') {
@@ -258,4 +274,4 @@ function accentOn(bg, preferred, fallback) {
     return colors.readable(bg || '#FFFFFF', fallback || preferred || '#16202A');
 }
 
-module.exports = { canvasFor, createGrid, makeSlot, makeShape, makeLabel, readableOn, accentOn, styleOf, buildHeader, cardSurface };
+module.exports = { canvasFor, createGrid, makeSlot, makeShape, makeLabel, readableOn, accentOn, isDarkFill, mixHex, styleOf, buildHeader, cardSurface };

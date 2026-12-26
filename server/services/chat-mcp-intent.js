@@ -14,7 +14,6 @@ function createMcpIntentHelpers(deps = {}) {
     const {
         cleanCapabilityDisplayName,
         detectBrowserVisitIntent,
-        getLocalBridgeStatus,
         isDataResultMcpTool,
         isLocalBrowserMcpTool
     } = deps;
@@ -359,7 +358,7 @@ function createMcpIntentHelpers(deps = {}) {
         });
     }
 
-    function localBridgeReportMissingReason(tools = [], user = null, userPrompt = '', localMcpBridgeDebug = null) {
+    function localBridgeReportMissingReason(tools = [], _user = null, userPrompt = '', localMcpBridgeDebug = null) {
         if (!detectLocalReportFileInventoryIntent(userPrompt)) {
             return '当前没有可用于列出报表目录文件的 reports.list_files 工具。';
         }
@@ -370,41 +369,30 @@ function createMcpIntentHelpers(deps = {}) {
         if (reportNames.length) {
             return '本机报表目录工具存在，但 reports.list_files 没有进入本轮候选，请检查工具治理或工具名称。';
         }
-        let status = null;
-        try {
-            status = getLocalBridgeStatus(user);
-        } catch (_err) {
-            status = null;
+        const debug = localMcpBridgeDebug && typeof localMcpBridgeDebug === 'object' ? localMcpBridgeDebug : null;
+        const reason = String(debug?.reason || '').trim();
+        if (debug?.hasDesktopBridge === false) {
+            return reason || '聊天页没有检测到桌面端桥；请确认当前页面是在 Pivot 桌面客户端中打开，而不是普通浏览器。';
         }
-        const devices = Array.isArray(status?.devices) ? status.devices : [];
-        if (!devices.length) {
-            const debug = localMcpBridgeDebug && typeof localMcpBridgeDebug === 'object' ? localMcpBridgeDebug : null;
-            const reason = String(debug?.reason || '').trim();
-            if (debug?.hasDesktopBridge === false) {
-                return reason || '聊天页没有检测到桌面端桥；请确认当前页面是在 Pivot 桌面客户端中打开，而不是普通浏览器。';
-            }
-            if (debug?.hasStatusBridge === false) {
-                return reason || '当前桌面客户端缺少本机授权状态接口；请重新打包或安装包含本机授权中心的新版本。';
-            }
-            if (debug?.hasExecuteBridge === false) {
-                return reason || '当前桌面客户端缺少本机只读执行接口；请重新打包或安装包含本机执行器的新版本。';
-            }
-            if (debug?.status === 'authorization_unavailable') {
-                return reason || '聊天页已检测到桌面端，但没有读到可用的本机授权；请重新授权本机文件目录后再发送。';
-            }
-            if (debug?.status === 'heartbeat_failed') {
-                return `聊天页已检测到桌面端本机执行器，但心跳注册失败：${reason || '请检查登录状态和服务端接口。'}`;
-            }
-            if (debug?.statusAvailable === true && debug?.grants?.local_report_dir !== true) {
-                return '聊天页已读取桌面端本机授权状态，但没有文件目录授权；请在“我的电脑/管理本机资源授权”里授权文件目录。';
-            }
-            return '没有收到桌面端本机执行器心跳；请确认使用桌面客户端打开、工具库已开启，并重新发送消息。';
+        if (debug?.hasStatusBridge === false) {
+            return reason || '当前桌面客户端缺少本机授权状态接口；请重新打包或安装包含本机授权中心的新版本。';
         }
-        const hasReportGrant = devices.some(device => device?.grants?.local_report_dir?.authorized === true);
-        if (!hasReportGrant) {
-            return '桌面端本机执行器在线，但本轮没有收到本机文件目录授权；请在“我的电脑/管理本机资源授权”里授权文件目录。';
+        if (debug?.hasExecuteBridge === false) {
+            return reason || '当前桌面客户端缺少本机只读执行接口；请重新打包或安装包含本机执行器的新版本。';
         }
-        return '已收到本机文件目录授权，但 mcp.0.reports.list_files 没有进入治理后的工具列表，请检查该工具是否被禁用。';
+        if (debug?.status === 'authorization_unavailable') {
+            return reason || '聊天页已检测到桌面端，但没有读到可用的本机授权；请重新授权本机文件目录后再发送。';
+        }
+        if (debug?.status === 'persistent_connector_sync_failed' || debug?.status === 'heartbeat_failed') {
+            return `聊天页已检测到桌面端本机连接器，但同步失败：${reason || '请检查登录状态和服务端接口。'}`;
+        }
+        if (debug?.statusAvailable === true && debug?.grants?.local_report_dir !== true) {
+            return '聊天页已读取桌面端本机授权状态，但没有文件目录授权；请在“我的电脑/管理本机资源授权”里授权文件目录。';
+        }
+        if (debug?.statusAvailable === true && debug?.grants?.local_report_dir === true) {
+            return '已收到本机文件目录授权，但 mcp.0.reports.list_files 没有进入治理后的工具列表，请检查该工具是否被禁用或连接器是否在线。';
+        }
+        return '没有收到桌面端本机连接器在线状态；请确认使用桌面客户端打开、工具库已开启，并重新发送消息。';
     }
 
     function filterMcpToolsForChatIntent(tools, userPrompt = '', selectedNames = []) {

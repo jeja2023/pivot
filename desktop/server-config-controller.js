@@ -28,19 +28,22 @@ function createServerConfigController(options = {}) {
         }
         const mainWindow = typeof getMainWindow === 'function' ? getMainWindow() : null;
         const hasVisibleParent = Boolean(mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible());
+        // 预留透明投影边距（上 14 / 左右 16 / 下 20），使 14px 圆角与柔和阴影完整呈现不被裁切
         serverConfigWindow = new BrowserWindow({
-            width: 520,
-            height: 560,
+            width: 552,
+            height: 594,
             resizable: false,
             maximizable: false,
             minimizable: false,
             fullscreenable: false,
             show: false,
             frame: false,
+            transparent: true,
+            hasShadow: false,
             modal: hasVisibleParent,
             parent: hasVisibleParent ? mainWindow : undefined,
             title: '服务器连接配置',
-            backgroundColor: '#ffffff',
+            backgroundColor: '#00000000',
             autoHideMenuBar: true,
             webPreferences: {
                 contextIsolation: true,

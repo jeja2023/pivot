@@ -28,21 +28,28 @@
         const r = (n >> 16) & 255, g = (n >> 8) & 255, b = n & 255;
         return (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255;
     };
+    const colorsMod = () => scope.Pivot?.moduleApi?.('apps.presentations.colors');
+    const mixHex = (hexA, hexB, ratio) => {
+        const mod = colorsMod();
+        if (mod?.mixHex) return mod.mixHex(hexA, hexB, ratio);
+        return hexA;
+    };
     function cssPalette(root) {
         const style = getComputedStyle(root || document.documentElement);
         const v = key => style.getPropertyValue('--' + key).trim();
-        const bg = v('surface-subtle') || v('surface');
-        const dark = luminanceOf(bg) < 0.35;
+        const fb = colorsMod()?.FALLBACK_COLORS || {};
+        const bg = v('surface-subtle') || v('surface') || fb.darkBg;
+        const dark = luminanceOf(bg) < 0.45;
         return {
             bg,
-            hero: v('text-main'),
-            primary: v('primary'),
-            accent: v('warning') || v('primary'),
-            ink: v('text-main'),
-            muted: v('text-muted'),
-            card: v('surface'),
-            border: v('border'),
-            heroText: v('pwa-update-action-text') || v('surface'),
+            hero: dark ? bg : (v('text-main') || fb.darkBg),
+            primary: v('primary') || fb.primaryDark,
+            accent: v('warning') || v('primary') || fb.accentGold,
+            ink: dark ? fb.lightText : (v('text-main') || fb.darkInk),
+            muted: dark ? fb.lightMuted : (v('text-muted') || fb.darkMuted),
+            card: dark ? mixHex(bg, fb.white, 0.08) : fb.white,
+            border: dark ? mixHex(bg, fb.white, 0.22) : (v('border') || fb.lightMuted),
+            heroText: fb.lightInk,
             dark
         };
     }
@@ -57,22 +64,27 @@
         paletteLoadPromise = apiFetch(endpoint + '/templates', { cache: 'no-store' })
             .then(res => (res.ok ? res.json() : null))
             .then(payload => {
+                const fb = colorsMod()?.FALLBACK_COLORS || {};
                 for (const tpl of payload?.templates || []) {
                     const colors = tpl?.theme?.colors || tpl?.definition?.theme?.colors;
                     if (!tpl?.id || !colors) continue;
                     const masters = tpl?.masters || tpl?.definition?.masters || [];
-                    const hero = masters.find(m => /hero|dark|cover/i.test(m.id || ''))?.background?.fill || colors.primary;
-                    const bg = colors.background;
+                    const bg = colors.background || fb.darkBg;
+                    const hero = masters.find(m => /hero|dark|cover/i.test(m.id || ''))?.background?.fill || bg;
+                    const bgDark = luminanceOf(bg) < 0.45;
+                    const heroDark = luminanceOf(hero) < 0.45;
+                    const baseInk = colors.text || (bgDark ? fb.lightText : fb.darkInk);
                     remotePalettes.set(tpl.id, {
                         bg,
                         hero,
-                        primary: colors.primary,
-                        accent: colors.accent || colors.secondary || colors.primary,
-                        ink: colors.text,
-                        muted: colors.text,
-                        card: luminanceOf(bg) < 0.35 ? hero : bg,
-                        border: colors.secondary || colors.primary,
-                        dark: luminanceOf(bg) < 0.35
+                        primary: colors.primary || (bgDark ? fb.primaryDark : fb.navy),
+                        accent: colors.accent || colors.secondary || colors.primary || fb.accentGold,
+                        ink: baseInk,
+                        muted: mixHex(baseInk, bg, 0.32),
+                        card: bgDark ? mixHex(bg, fb.white, 0.09) : fb.white,
+                        border: bgDark ? mixHex(bg, fb.white, 0.22) : mixHex(bg, fb.black, 0.16),
+                        heroText: heroDark ? fb.lightInk : fb.darkHeroText,
+                        dark: bgDark
                     });
                 }
             })
@@ -243,8 +255,17 @@
             const areaTop = dividerY + 30;
             const areaBottom = 626;
             const areaHeight = areaBottom - areaTop;
-            const points = slide.points;
-            const useTwoCol = slide.layout === 'two-column' || points.length === 4 || points.length >= 5;
+            const slidePoints = Array.isArray(slide.points) && slide.points.length
+                ? slide.points
+                : [
+                    ...(Array.isArray(slide.left) ? slide.left : []),
+                    ...(Array.isArray(slide.right) ? slide.right : []),
+                    ...(Array.isArray(slide.metrics) ? slide.metrics.map(m => `${m.value}  ${m.label}`) : []),
+                    ...(slide.table ? [slide.table.columns.join(' | '), ...slide.table.rows.slice(0, 4).map(r => r.join(' | '))] : []),
+                    ...(slide.chart ? [`图表：${slide.chart.columns.join(' / ')}`, ...slide.chart.rows.slice(0, 4).map(r => r.join('：'))] : [])
+                ];
+            const points = slidePoints.length ? slidePoints : [slide.title];
+            const useTwoCol = ['two-column', 'comparison', 'risk-actions', 'executive-summary', 'summary'].includes(slide.layout) || points.length === 4 || points.length >= 5;
             const cols = useTwoCol ? 2 : 1;
             const rowsCount = Math.ceil(Math.max(1, points.length) / cols);
             const gapX = 24, gapY = 20;
@@ -329,9 +350,17 @@
             ctx.textBaseline = 'top';
             return clipped ? '文字较多，请展开逐页文字查看完整内容。' : '';
         }
+        const slideSummaryText = s => {
+            if (Array.isArray(s.points) && s.points.length) return s.points.join('。');
+            if (Array.isArray(s.metrics) && s.metrics.length) return s.metrics.map(m => `${m.value} ${m.label}`).join('；');
+            if (s.left?.length || s.right?.length) return [...(s.left || []), ...(s.right || [])].join('。');
+            if (s.table?.columns?.length) return `表格（${s.table.columns.join('、')}，共 ${s.table.rows?.length || 0} 行）`;
+            if (s.chart?.columns?.length) return `图表（${s.chart.columns.join('、')}，共 ${s.chart.rows?.length || 0} 项）`;
+            return s.title || '';
+        };
         const slides = pages && Array.isArray(previewSlides) && previewSlides.length === pages.length
             ? previewSlides
-            : data.slides.map(s => ({ ...s, description: s.points.join('。') }));
+            : data.slides.map(s => ({ ...s, description: slideSummaryText(s) }));
         return { title: data.title, badge: '文稿草稿', slides, draw };
     }
 
@@ -378,7 +407,7 @@
             && card.querySelector('code')?.textContent === source);
         const { actions, signal, notice, valid } = view;
         const id = () => Number(card.closest('.message-content[data-message-id],.message[data-message-id]')?.dataset.messageId);
-        let doc, busy = false, editor, linked = 0, templateVersion, selectedTemplateId = 'executive-clean', lastPages = null, lastPreviewSlides = null;
+        let doc, busy = false, editor, linked = 0, templateVersion, selectedTemplateId = data.templateId || 'executive-clean', lastPages = null, lastPreviewSlides = null;
         let visible = !scope.IntersectionObserver;
         const tplWrap = node('label', 'chat-ppt-template-wrap');
         tplWrap.append(node('span', 'chat-ppt-template-label', '模板'));

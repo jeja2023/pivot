@@ -592,9 +592,8 @@ async function debugRetrieveContext(userId, query, {
                 ftsRank: null,
                 entry: null
             })), fallbackFeedbackSignals);
-        gated = scored.filter(item => item.denseScore > config.scoreThreshold);
         scored = rerankHybridCandidates(scored, normalizedQuery, { scoreThreshold: config.scoreThreshold });
-        gated = await applyExternalRerank(scored.filter(item => item.denseScore > config.scoreThreshold), normalizedQuery, 'knowledge_debug_keyword');
+        gated = await applyExternalRerank(scored, normalizedQuery, 'knowledge_debug_keyword');
         const confidenceGate = rejectLowConfidenceResults(gated, {
             scoreThreshold: config.scoreThreshold,
             minRerankScore: config.rerankThreshold,

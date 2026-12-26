@@ -1,14 +1,9 @@
 /**
- * desktop/delivery/device-identity.js
- * 桌面端交付设备身份（落地方案 v1.2 §7.6 第 0 步、§7.7、阶段 3.2）
+ * desktop/device-identity.js
+ * 桌面端设备身份（Ed25519 / RSA 公私钥对 + Electron safeStorage 加密落盘）。
  *
- * 设计要点：
- * 1. 设备密钥对在本机生成，优先 Ed25519；私钥必须先经 Electron safeStorage 加密再落盘，
- *    safeStorage 不可用时直接拒绝启用交付能力，绝不退化为明文保存私钥；
- * 2. 身份文件位于 app.getPath('userData') 下，目录权限 0o700、文件权限 0o600；
- * 3. 服务端只保存公钥与设备状态，签名载荷按「用途:挑战值:设备标识」冒号拼接，
- *    与 server/services/agent-local-devices.js 的校验实现一一对应；
- * 4. safeStorage、userData 目录均为可注入依赖，便于在纯 node 环境下做逻辑校验。
+ * 供持久化本机 MCP 连接器完成设备注册、心跳与任务签名认证；
+ * 兼容沿用 `agent-delivery/device-identity.json` 持久化路径，升级后已配对设备无需重新配对。
  */
 const crypto = require('crypto');
 const fs = require('fs');
@@ -44,7 +39,7 @@ function resolveDeps() {
     const electron = require('electron');
     const safeStorage = (injectedDeps && injectedDeps.safeStorage) || electron.safeStorage;
     const userDataDir = (injectedDeps && injectedDeps.userDataDir) || electron.app.getPath('userData');
-    if (!safeStorage || !userDataDir) throw identityError('无法定位桌面端安全存储与用户数据目录，交付能力不可用。');
+    if (!safeStorage || !userDataDir) throw identityError('无法定位桌面端安全存储与用户数据目录，本机设备身份不可用。');
     return { safeStorage, userDataDir };
 }
 
@@ -68,12 +63,12 @@ function assertEncryptionAvailable(safeStorage) {
         : false;
     if (!available) {
         throw identityError(
-            '当前系统未提供可用的凭据加密服务（safeStorage 不可用），受控交付已停用：设备私钥不允许明文保存。',
+            '当前系统未提供可用的凭据加密服务（safeStorage 不可用），本机连接器已停用：设备私钥不允许明文保存。',
             'DELIVERY_SAFE_STORAGE_UNAVAILABLE'
         );
     }
     if (typeof safeStorage.encryptString !== 'function' || typeof safeStorage.decryptString !== 'function') {
-        throw identityError('安全存储接口不完整，无法加密保存设备私钥，受控交付已停用。', 'DELIVERY_SAFE_STORAGE_UNAVAILABLE');
+        throw identityError('安全存储接口不完整，无法加密保存设备私钥，本机连接器已停用。', 'DELIVERY_SAFE_STORAGE_UNAVAILABLE');
     }
 }
 
@@ -192,7 +187,7 @@ function signPayload(payload) {
     return crypto.sign(algorithm, data, identity.privateKey).toString('base64');
 }
 
-/** 交付能力可用性自检：不抛错，供状态查询与界面提示使用。 */
+/** 设备身份可用性自检：不抛错，供状态查询与界面提示使用。 */
 function getIdentityStatus() {
     try {
         const identity = loadIdentity();

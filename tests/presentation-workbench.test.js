@@ -55,14 +55,14 @@ test('纯空白画布保留所选模板身份但不预置封面、模板图层�
     assert.deepEqual(presentation.slides[0].elements, []);
 });
 
-test('咨询式简报模板具备深海曜石封面、页脚和琥珀金结构装饰', () => {
+test('曜石决策模板具备全深色贯通底板、页脚和琥珀金结构装饰', () => {
     const template = getBuiltInTemplate('executive-clean');
-    assert.equal(template.theme.colors.background, '#EAF0F6');
+    assert.equal(template.theme.colors.background, '#07131D');
     const contentMaster = template.masters.find(master => master.id === 'editorial_light');
     assert.equal(contentMaster.decorations.find(item => item.id === 'master_footer_title').content.text, '{{presentationTitle}}');
     const cover = template.layouts.find(layout => layout.id === 'design-cover');
     const coverMaster = template.masters.find(master => master.id === cover.masterId);
-    assert.equal(coverMaster.background.fill, '#0D1F2D');
+    assert.equal(coverMaster.background.fill, '#07131D');
     assert.ok(cover.decorations.some(item => item.id === 'cover_right_panel'));
 });
 

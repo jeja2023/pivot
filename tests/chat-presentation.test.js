@@ -28,6 +28,21 @@ test('对话文稿区分正式制作、交互演示与资料中的请求，拒�
         assert.equal(chatPresentationIntent(question), '', question);
     }
     assert.equal(parse(source).slides.length, 3);
+    const rich = parse(JSON.stringify({
+        title: '季度深度复盘',
+        templateId: 'dark-tech',
+        slides: [
+            { title: '季度深度复盘', layout: 'cover', points: ['2026 Q4'] },
+            { title: '核心指标', layout: 'key-metrics', metrics: [{ value: '92.4%', label: '准时交付率' }, { value: '+18.6%', label: '运营效率' }] },
+            { title: '季度趋势', layout: 'chart', chart: { type: 'column', columns: ['季度', '达成'], rows: [['Q1', 72], ['Q2', 85]] }, points: ['持续提升'] },
+            { title: '重点明细', layout: 'table', table: { columns: ['项目', '状态'], rows: [['模块A', '完成'], ['模块B', '推进中']] } },
+            { title: '行动总结', layout: 'summary', points: ['巩固成果', '推进二期'] }
+        ]
+    }));
+    assert.equal(rich.templateId, 'dark-tech');
+    assert.equal(rich.slides[2].chart.type, 'bar');
+    assert.equal(rich.slides[3].table.rows.length, 2);
+    assert.throws(() => parse(JSON.stringify({ title: '非法模板', templateId: 'not-built-in', slides })));
     for (const invalid of ['{}', '[]', '{', JSON.stringify({ title: '旧稿', slides, id: '不能选取其他文稿' }),
         JSON.stringify({ title: '稿件', slides: Array(41).fill(slides[0]) }), JSON.stringify({ title: '示例', slides: [{ title: '页面', points: [{ text: '类型错误' }] }] })]) {
         assert.throws(() => parse(invalid));

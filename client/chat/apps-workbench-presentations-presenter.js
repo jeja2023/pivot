@@ -132,7 +132,9 @@
             node.style.objectFit = element.fit === 'contain' ? 'contain' : element.fit === 'stretch' ? 'fill' : 'cover';
         } else if (['chart', 'diagram'].includes(element.type) && window.Pivot?.presentationGraphics) {
             const graphics = window.Pivot.presentationGraphics;
-            graphics.mountSvg(node, element.type === 'chart' ? graphics.chartSvg(element) : graphics.diagramSvg(element), element.title || element.items?.join('，') || '数据图表');
+            const slide = state.active?.content?.slides?.[state.presenterIndex] || null;
+            const themedChart = element.type === 'chart' ? themedChartForStage(element, state, slide) : element;
+            graphics.mountSvg(node, element.type === 'chart' ? graphics.chartSvg(themedChart) : graphics.diagramSvg(element), element.title || element.items?.join('，') || '数据图表');
         } else if (element.type === 'table') {
             renderTableElement(node, element, scale);
         } else {
@@ -176,6 +178,7 @@
             const transitionType = slide.transition?.type && slide.transition.type !== 'none' ? slide.transition.type : 'fade';
             canvas.className = `presentation-presenter-canvas presentation-transition-${transitionType}`;
             canvas.style.background = slide.background?.fill || '#FFFFFF';
+            window.Pivot?.moduleApi?.('apps.presentations.canvas')?.applyStagePattern?.(canvas, slide, content.theme);
             canvas.style.aspectRatio = (content.width || 1280) + ' / ' + (content.height || 720);
             preview.appendChild(canvas);
             const canvasW = Number(content.width || 1280);
@@ -518,18 +521,37 @@
             }
             const slide = content?.slides?.find(s => s.id === state.selectedSlideId) || content?.slides?.[0];
             if (slide) {
-                slide.elements.push({ id, ...chart, x: 180, y: 185, width: 720, height: 315, rotation: 0, zIndex: 7, locked: false, visible: true, sourceRefs: [sourceId] });
+                const cw = Number(content?.width || 1280);
+                const surface = window.Pivot?.moduleApi?.('apps.presentations.templates')?.resolveSlideThemeSurface?.(state, slide);
+                const fb = window.Pivot?.moduleApi?.('apps.presentations.colors')?.FALLBACK_COLORS || {};
+                const chartW = Math.min(720, cw - 160);
+                const chartX = Math.round((cw - chartW) / 2);
+                const themedOptions = {
+                    ...(chart.options || {}),
+                    background: surface?.cardSurface || fb.white,
+                    textColor: surface?.cardTextColor || fb.darkText,
+                    gridColor: surface?.cardBorder || fb.lightMuted,
+                    ...(surface?.chartPalette?.length ? { colors: surface.chartPalette } : {})
+                };
+                slide.elements.push({ id, ...chart, options: themedOptions, x: chartX, y: 185, width: chartW, height: 315, rotation: 0, zIndex: 7, locked: false, visible: true, sourceRefs: [sourceId] });
                 if (byId('presentation-chart-insert-narrative')?.checked !== false && chart.narrative?.annotation) {
-                    slide.elements.push({ id: `chart_note_${Date.now()}`, type: 'text', x: 180, y: 525, width: 720, height: 66, rotation: 0, zIndex: 8, locked: false, visible: true, sourceRefs: [sourceId], content: { text: chart.narrative.annotation }, style: { fontFamily: content.theme?.fonts?.body || 'Microsoft YaHei', fontSize: 17, fontWeight: 400, color: content.theme?.colors?.text, align: 'left', verticalAlign: 'middle', lineHeight: 1.3, italic: false, underline: false, bullet: false, padding: 0 } });
+                    slide.elements.push({ id: `chart_note_${Date.now()}`, type: 'text', x: chartX, y: 525, width: chartW, height: 66, rotation: 0, zIndex: 8, locked: false, visible: true, sourceRefs: [sourceId], content: { text: chart.narrative.annotation }, style: { fontFamily: surface?.bodyFont || content.theme?.fonts?.body || 'Microsoft YaHei', fontSize: 17, fontWeight: 400, color: surface?.textColor || content.theme?.colors?.text, align: 'left', verticalAlign: 'middle', lineHeight: 1.3, italic: false, underline: false, bullet: false, padding: 0 } });
                     slide.speakerNotes = [slide.speakerNotes, chart.narrative.headline, `数据口径：${chart.binding?.queryDigest || '见数据来源引用'}`].filter(Boolean).join('\n');
                 }
                 if (byId('presentation-chart-create-backup')?.checked && chart.narrative?.backupRows?.length) {
                     const index = content.slides.findIndex(item => item.id === slide.id);
                     const backupId = `slide_backup_${Date.now()}`;
-                    content.slides.splice(index + 1, 0, { id: backupId, index: index + 1, type: 'appendix', layoutId: 'table', sectionId: slide.sectionId || '', background: { fill: content.theme?.colors?.background, imageAssetRef: '', opacity: 1 }, elements: [
-                        { id: 'title', type: 'text', x: 80, y: 58, width: 1120, height: 72, rotation: 0, zIndex: 10, locked: false, visible: true, sourceRefs: [sourceId], content: { text: `${chart.title || '数据图表'} 数据明细` }, style: { fontFamily: content.theme?.fonts?.heading || 'Microsoft YaHei', fontSize: 30, fontWeight: 700, color: content.theme?.colors?.text, align: 'left', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } },
-                        { id: 'data_table', type: 'table', x: 80, y: 160, width: 1120, height: 420, rotation: 0, zIndex: 8, locked: false, visible: true, sourceRefs: [sourceId], columns: chart.data.columns, rows: chart.narrative.backupRows, style: { headerFill: content.theme?.colors?.primary, cellColor: content.theme?.colors?.text, fontSize: 15 } }
-                    ], speakerNotes: `本页为“${chart.title || '数据图表'}”的数据明细与口径备份。`, sourceRefs: [sourceId], review: { status: 'draft', approvedAt: '', approvedBy: '' }, transition: { type: 'none', durationMs: 0, direction: '' } });
+                    const padX = Math.round(cw * 0.0625);
+                    const innerW = cw - padX * 2;
+                    content.slides.splice(index + 1, 0, {
+                        id: backupId, index: index + 1, type: 'appendix', layoutId: 'table', sectionId: slide.sectionId || '',
+                        background: { fill: surface?.slideBg || content.theme?.colors?.background || fb.white, imageAssetRef: '', opacity: 1, ...(slide.background?.pattern ? { pattern: slide.background.pattern } : {}) },
+                        elements: [
+                            { id: 'title', type: 'text', x: padX, y: 58, width: innerW, height: 72, rotation: 0, zIndex: 10, locked: false, visible: true, sourceRefs: [sourceId], content: { text: `${chart.title || '数据图表'} 数据明细` }, style: { fontFamily: surface?.headingFont || content.theme?.fonts?.heading || 'Microsoft YaHei', fontSize: 30, fontWeight: 700, color: surface?.textColor || content.theme?.colors?.text, align: 'left', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } },
+                            { id: 'data_table', type: 'table', x: padX, y: 160, width: innerW, height: 420, rotation: 0, zIndex: 8, locked: false, visible: true, sourceRefs: [sourceId], columns: chart.data.columns, rows: chart.narrative.backupRows, style: { headerFill: surface?.primary || content.theme?.colors?.primary || fb.primaryLight, headerColor: surface?.headerColor || fb.white, cellFill: surface?.cardSurface || fb.white, cellColor: surface?.cardTextColor || content.theme?.colors?.text || fb.darkText, borderColor: surface?.cardBorder || fb.lightMuted, fontSize: 15 } }
+                        ],
+                        speakerNotes: `本页为“${chart.title || '数据图表'}”的数据明细与口径备份。`, sourceRefs: [sourceId], review: { status: 'draft', approvedAt: '', approvedBy: '' }, transition: { type: 'none', durationMs: 0, direction: '' }
+                    });
                     content.slides.forEach((item, slideIndex) => { item.index = slideIndex; });
                 }
             }
@@ -737,25 +759,64 @@
     // ==========================================
     // 11. 表格与图表渲染
     // ==========================================
+    function mixHex(hexA, hexB, ratio) {
+        const colorsApi = window.Pivot?.moduleApi?.('apps.presentations.colors');
+        if (colorsApi?.mixHex) return colorsApi.mixHex(hexA, hexB, ratio);
+        return hexA;
+    }
+
+    function themedChartForStage(element, state, slide) {
+        if (!state || !element) return element;
+        const surface = window.Pivot?.moduleApi?.('apps.presentations.templates')?.resolveSlideThemeSurface?.(state, slide);
+        if (!surface) return element;
+        const colorsApi = window.Pivot?.moduleApi?.('apps.presentations.colors');
+        const fb = colorsApi?.FALLBACK_COLORS || {};
+        const curBg = element.options?.background;
+        const curIsDark = curBg && colorsApi?.contrast ? colorsApi.contrast(curBg, fb.white) >= 4.5 : false;
+        const mismatch = !curBg || curIsDark !== surface.isDark;
+        const hasColors = Array.isArray(element.options?.colors) && element.options.colors.length > 0;
+        if (!mismatch && hasColors) return element;
+        return {
+            ...element,
+            options: {
+                ...(element.options || {}),
+                ...(mismatch ? { background: surface.cardSurface, textColor: surface.cardTextColor, gridColor: surface.cardBorder } : {}),
+                ...(!hasColors ? { colors: surface.chartPalette } : {})
+            }
+        };
+    }
+
     function renderTableElement(node, element, zoom = 0.65) {
         const table = document.createElement('table');
         const head = document.createElement('thead'); const body = document.createElement('tbody');
-        const makeRow = (cells, header) => { const row = document.createElement('tr'); cells.forEach(cell => { const item = document.createElement(header ? 'th' : 'td'); item.textContent = cell; row.appendChild(item); }); return row; };
-        head.appendChild(makeRow(element.columns || [], true));
-        (element.rows || []).forEach(row => body.appendChild(makeRow(row, false)));
+        const makeRow = (cells, header, rowIdx) => {
+            const row = document.createElement('tr');
+            if (!header && rowIdx % 2 === 1) row.className = 'is-zebra-row';
+            cells.forEach(cell => { const item = document.createElement(header ? 'th' : 'td'); item.textContent = cell; row.appendChild(item); });
+            return row;
+        };
+        head.appendChild(makeRow(element.columns || [], true, 0));
+        (element.rows || []).forEach((row, rowIdx) => body.appendChild(makeRow(row, false, rowIdx)));
         table.append(head, body);
-        table.style.setProperty('--presentation-header-fill', element.style?.headerFill || '#1769AA');
-        table.style.setProperty('--presentation-header-color', element.style?.headerColor || '#FFFFFF');
-        table.style.setProperty('--presentation-cell-fill', element.style?.cellFill || '#FFFFFF');
-        table.style.setProperty('--presentation-cell-color', element.style?.cellColor || '#1F2937');
-        table.style.setProperty('--presentation-border-color', element.style?.borderColor || '#CBD5E1');
+        const colorsApi = window.Pivot?.moduleApi?.('apps.presentations.colors');
+        const fb = colorsApi?.FALLBACK_COLORS || {};
+        const cellFill = element.style?.cellFill || fb.white;
+        const darkCell = colorsApi?.contrast ? colorsApi.contrast(cellFill, fb.white) >= 4.5 : false;
+        const zebraFill = mixHex(cellFill, darkCell ? fb.white : fb.black, darkCell ? 0.045 : 0.03);
+        table.style.setProperty('--presentation-header-fill', element.style?.headerFill || fb.primaryLight);
+        table.style.setProperty('--presentation-header-color', element.style?.headerColor || fb.white);
+        table.style.setProperty('--presentation-cell-fill', cellFill);
+        table.style.setProperty('--presentation-cell-alt-fill', zebraFill);
+        table.style.setProperty('--presentation-cell-color', element.style?.cellColor || fb.darkText);
+        table.style.setProperty('--presentation-border-color', element.style?.borderColor || fb.lightMuted);
         table.style.fontSize = `${Number(element.style?.fontSize || 14) * zoom}px`;
         node.appendChild(table);
     }
 
-    function renderChartElement(node, element) {
+    function renderChartElement(node, element, state = null, slide = null) {
         const graphics = window.Pivot.presentationGraphics;
-        graphics.mountSvg(node, graphics.chartSvg(element), element.title || '数据图表');
+        const prepared = state ? themedChartForStage(element, state, slide) : element;
+        graphics.mountSvg(node, graphics.chartSvg(prepared), prepared.title || '数据图表');
     }
 
     // ==========================================

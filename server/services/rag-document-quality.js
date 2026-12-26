@@ -8,7 +8,7 @@ async function listDuplicateKnowledgeDocuments(userId, { limit = 20 } = {}) {
     }
     const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 20, 1), 50);
     // 统计和明细共用一份有效资料范围。每组仅返回预览，组内总数仍为真实数量。
-    const eligible = "user_id = ? AND deleted_at IS NULL AND index_stage_of IS NULL AND status = 'ready'";
+    const eligible = "user_id = ? AND deleted_at IS NULL AND index_stage_of IS NULL AND status = 'ready' AND COALESCE(lifecycle_status, 'published') <> 'archived'";
     const rows = await query(`
         WITH duplicates AS (
             SELECT source_hash, COUNT(*) AS count

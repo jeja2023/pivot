@@ -16,6 +16,9 @@ const { settingsAudit, compareFields } = require('../services/settings-audit');
 const { listUserRecords } = require('../repositories/admin-user-records');
 const { exportUserRecordsCsv } = require('../services/admin-user-records');
 const { archiveDeletedUsernameAsync } = require('../services/user-identity');
+const { cleanupDeletedUserKnowledgeData } = require('../repositories/knowledge-user-cleanup');
+const { clearRagCacheForUser } = require('../services/rag-cache');
+const { invalidateCollection: invalidateKnowledgeCatalogCollection } = require('../services/knowledge-catalog-index');
 const { hashPasswordsOffThread, hashPasswordOffThread } = require('../services/password-hasher');
 const {
     getPublicRegistrationSetting,
@@ -552,6 +555,7 @@ function createAdminUsersRouter({
         }
 
         const now = getBeijingTimestamp();
+        let deletedCollectionIds = [];
         await transaction(async trx => {
             await revokeUserAutomation(targetUserId, now, trx);
             await trx.execute('DELETE FROM refresh_tokens WHERE user_id = ?', [targetUserId]);
@@ -559,12 +563,16 @@ function createAdminUsersRouter({
             await trx.execute('UPDATE sessions SET deleted_at = ?, deleted_by_user = 0 WHERE user_id = ? AND deleted_at IS NULL', [now, targetUserId]);
             await trx.execute('UPDATE messages SET deleted_at = ?, deleted_by_user = 0 WHERE user_id = ? AND deleted_at IS NULL', [now, targetUserId]);
             await trx.execute('UPDATE attachments SET deleted_at = ?, deleted_by_user = 0 WHERE user_id = ? AND deleted_at IS NULL', [now, targetUserId]);
-            await trx.execute('UPDATE knowledge_docs SET deleted_at = ?, deleted_by_user = 0, is_enabled = 0, updated_at = ? WHERE user_id = ? AND deleted_at IS NULL', [now, now, targetUserId]);
+            deletedCollectionIds = await cleanupDeletedUserKnowledgeData(trx, targetUserId, now);
             await trx.execute("UPDATE users SET status = 'disabled', token_version = COALESCE(token_version, 0) + 1, deleted_at = ?, deleted_by_admin = ? WHERE id = ? AND deleted_at IS NULL", [now, req.user.id, targetUserId]);
             await archiveDeletedUsernameAsync(targetUserId, trx);
             await logAction.inTransaction?.(trx, req, '删除用户', `用户ID: ${targetUserId}`);
         });
 
+        clearRagCacheForUser(targetUserId);
+        for (const collectionId of deletedCollectionIds) {
+            try { invalidateKnowledgeCatalogCollection(collectionId); } catch (_) {}
+        }
         require('../services/realtime-session').revokeRealtimeSessions(targetUserId);
         if (!logAction.inTransaction) logAction(req, '删除用户', `删除账号: ${targetUser.username} (ID: ${targetUserId})`);
         res.json({ success: true });

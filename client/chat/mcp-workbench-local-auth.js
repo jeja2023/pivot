@@ -36,28 +36,6 @@ const MCP_LOCAL_AUTH_TYPES = [
 
 let mcpLocalAuthorizationStatusCache = null;
 let mcpLocalAuthorizationActiveType = 'local_database';
-const MCP_LOCAL_EXECUTION_HEARTBEAT_MS = 60000;
-let mcpLocalExecutionLastHeartbeatAt = 0;
-
-
-function mcpLocalExecutionBridge() {
-    // v2 连接器在 Electron 主进程保存私钥并直接轮询持久化任务；
-    // 网页端不再执行旧 Map 桥接的心跳和任务领取。
-    return null;
-}
-
-function mcpLocalExecutionDeviceId() {
-    const key = 'pivot_local_execution_device_id';
-    try {
-        const existing = localStorage.getItem(key);
-        if (existing) return existing;
-        const next = globalThis.crypto?.randomUUID?.() || `desktop-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-        localStorage.setItem(key, next);
-        return next;
-    } catch (_err) {
-        return `desktop-${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    }
-}
 
 function mcpLocalExecutionHasGrant(status) {
     return MCP_LOCAL_AUTH_TYPES.some(item => mcpLocalGrant(status, item.type).authorized);
@@ -65,36 +43,11 @@ function mcpLocalExecutionHasGrant(status) {
 
 async function registerMcpLocalExecutionBridge(options = {}) {
     const desktop = window.pivotDesktop;
-    if (typeof desktop?.syncLocalMcpConnector === 'function') {
-        const status = options.status || await getMcpLocalAuthorizationStatus({ refresh: true, silent: true });
-        const result = await desktop.syncLocalMcpConnector();
-        document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
-        return { ...result, status, active: mcpLocalExecutionHasGrant(status) };
-    }
-    const bridge = mcpLocalExecutionBridge();
-    if (!bridge) return null;
-    const now = Date.now();
-    if (!options.force && now - mcpLocalExecutionLastHeartbeatAt < MCP_LOCAL_EXECUTION_HEARTBEAT_MS) {
-        return { skipped: true };
-    }
+    if (typeof desktop?.syncLocalMcpConnector !== 'function') return null;
     const status = options.status || await getMcpLocalAuthorizationStatus({ refresh: true, silent: true });
-    if (!status?.available) return null;
-    const payload = {
-        deviceId: mcpLocalExecutionDeviceId(),
-        deviceName: status.deviceName || '我的电脑',
-        provider: status.provider || 'desktop',
-        mode: status.mode || 'remote',
-        grants: status.grants || {}
-    };
-    const response = await apiFetch(`${API_BASE}/mcp/local-device/heartbeat`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-    });
-    if (!response.ok) throw new Error(await response.text() || '本机执行器心跳失败。');
-    mcpLocalExecutionLastHeartbeatAt = now;
-    const data = await response.json();
-    return { ...data, status, active: mcpLocalExecutionHasGrant(status) };
+    const result = await desktop.syncLocalMcpConnector();
+    document.dispatchEvent(new globalThis.Event('pivot:local-connector-changed'));
+    return { ...result, status, active: mcpLocalExecutionHasGrant(status) };
 }
 
 async function syncMcpLocalExecutionBridge(options = {}) {

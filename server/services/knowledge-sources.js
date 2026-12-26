@@ -153,13 +153,16 @@ function normalizeSourceConfig(kind, config = {}, options = {}) {
         const manifestPath = String(config.manifestPath || config.manifest_path || '').trim().slice(0, 240);
         resolveManifestUrl({ url, manifestPath });
         const credentialRef = String(config.credentialRef || config.credential_ref || '').trim().slice(0, 64);
+        const rawHeader = String(config.credentialHeader || config.credential_header || 'Authorization').trim().slice(0, 80);
+        const credentialHeader = /^[A-Za-z0-9-]+$/.test(rawHeader) ? rawHeader : 'Authorization';
+        const credentialPrefix = String(config.credentialPrefix ?? config.credential_prefix ?? 'Bearer').trim().slice(0, 80);
         return {
             url,
-            ...(config.crawl ? { crawl: require('./knowledge-web-crawler').normalizeCrawlConfig({ ...config.crawl, url, credentialRef }) } : {}),
+            ...(config.crawl ? { crawl: require('./knowledge-web-crawler').normalizeCrawlConfig({ ...config.crawl, url, credentialRef, credentialHeader, credentialPrefix }) } : {}),
             manifestPath,
             credentialRef,
-            credentialHeader: String(config.credentialHeader || config.credential_header || 'Authorization').trim().slice(0, 80),
-            credentialPrefix: String(config.credentialPrefix || config.credential_prefix || 'Bearer').trim().slice(0, 80),
+            credentialHeader,
+            credentialPrefix,
             syncDeletes: normalizeBool(config.syncDeletes ?? config.sync_deletes, false)
         };
     }
@@ -675,7 +678,7 @@ async function syncHttpManifestSource(source, actor, deps = {}, approvalId = nul
         && response.data?.truncated !== true && response.data?.complete !== false;
     const existing = new Map((await listSourceDocuments(source.id)).map(document => [String(document.canonical_uri || ''), document]));
     const seen = new Set();
-    const stats = { kind: source.kind, scanned: items.length, created: 0, changed: 0, skipped: 0, queued: 0, archived: 0, failures: [] };
+    const stats = { kind: source.kind, scanned: items.length, created: 0, changed: 0, skipped: 0, queued: 0, archived: 0, skippedPages: Number(response.data?.skippedPages || 0), failures: [] };
     for (const item of items) {
         deps.signal?.throwIfAborted();
         if (seen.has(item.canonicalUri)) { stats.failures.push({ error: '来源清单存在重复标识。' }); continue; }
@@ -685,7 +688,11 @@ async function syncHttpManifestSource(source, actor, deps = {}, approvalId = nul
             const downloadItem = (!item.content && item.downloadUrl && Object.keys(authHeaders).length)
                 ? { ...item, headers: { ...authHeaders, ...(item.headers || {}) } }
                 : item;
-            const remote = await stageRemoteFile(downloadItem, actor, { ...deps, expectedOrigin: sourceOrigin, allowExplicitLoopback: false });
+            const remote = await stageRemoteFile(downloadItem, actor, {
+                ...deps,
+                expectedOrigin: sourceOrigin,
+                allowExplicitLoopback: isAdmin(actor)
+            });
             staged = remote.staged;
             if (!item.content && !await verifyUploadedMagic(staged)) throw new Error('内网下载文件格式与内容不匹配。');
             const result = await importSourceItem({ source, actor, canonicalUri: item.canonicalUri, sourceHash: remote.hash, staged, existing: existing.get(item.canonicalUri), deps });
@@ -710,7 +717,7 @@ async function syncHttpManifestSource(source, actor, deps = {}, approvalId = nul
     stats.deletionBlocked = !config.crawl && normalizeBool(config.syncDeletes, false) && !deletionAllowed;
     stats.archived = await archiveMissingSourceDocuments(source, seen, { enabled: deletionAllowed, expectedDocuments: [...existing.values()], lease: deps.syncLease });
     if (decision.approved && stats.archived !== decision.preview.count) stats.deletionBlocked = true;
-    stats.cursor = JSON.stringify({ syncedAt: getBeijingTimestamp(), items: items.length, etag: String(response.headers?.etag || '').slice(0, 500), target: sourceOrigin });
+    stats.cursor = JSON.stringify({ syncedAt: getBeijingTimestamp(), items: items.length, etag: stats.failures.length === 0 ? String(response.headers?.etag || '').slice(0, 500) : '', target: sourceOrigin });
     return stats;
 }
 

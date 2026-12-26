@@ -345,7 +345,7 @@ async function runEvaluationCase(evaluationCase, { user, config, answerModel, si
         }))?.content || '').trim() : '知识库中未找到足够依据。';
         if (!text) throw new Error('评测模型未生成回答。');
         const verified = await (deps.verifyKnowledgeAnswerSemantics || verifyKnowledgeAnswerSemantics)({
-            answer: text, ragContext: current.context, modelCfg: answerModel, user, callModel, signal
+            answer: text, question: evaluationCase.query, ragContext: current.context, modelCfg: answerModel, user, callModel, signal
         });
         grounding = verified.grounding;
         answer = verified.answer || '';
@@ -432,7 +432,7 @@ async function executeKnowledgeEvaluationRun(runId = null, deps = {}) {
             await withLease(trx => trx.execute(`INSERT INTO knowledge_eval_results
                 (run_id, case_id, status, retrieved_document_ids, retrieved_chunk_ids, citation_keys, answer, metrics_json,
                     error_message, case_snapshot, created_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, NOW()) ON CONFLICT DO NOTHING`, [
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?::jsonb, NOW()) ON CONFLICT (run_id, case_id) DO NOTHING`, [
                 id, evaluationCase.id, result.error ? 'failed' : 'completed', JSON.stringify(result.retrievedDocumentIds || []),
                 JSON.stringify(result.retrievedChunkIds || []), JSON.stringify(result.citationKeys || []), result.answer || '',
                 JSON.stringify(result.metrics || {}), result.error || '', JSON.stringify(evaluationCase)
@@ -503,11 +503,16 @@ async function getKnowledgeEvaluationRun(userId, runId, { includeAnswers = true 
     const run = id ? await queryOne('SELECT * FROM knowledge_eval_runs WHERE id = ? AND user_id = ?', [id, userId]) : null;
     if (!run) return null;
     const results = await query(`
-        SELECT result.*, COALESCE(result.case_snapshot->>'name', evaluation.name) AS name,
-               COALESCE(result.case_snapshot->>'query', evaluation.query) AS query
-        FROM knowledge_eval_results result
-        JOIN knowledge_eval_cases evaluation ON evaluation.id = result.case_id
-        WHERE result.run_id = ? ORDER BY result.id ASC
+        SELECT * FROM (
+            SELECT DISTINCT ON (result.case_id)
+                   result.*, COALESCE(result.case_snapshot->>'name', evaluation.name) AS name,
+                   COALESCE(result.case_snapshot->>'query', evaluation.query) AS query
+            FROM knowledge_eval_results result
+            JOIN knowledge_eval_cases evaluation ON evaluation.id = result.case_id
+            WHERE result.run_id = ?
+            ORDER BY result.case_id, result.id ASC
+        ) deduped
+        ORDER BY deduped.id ASC
     `, [id]);
     const validKeySet = includeAnswers ? await filterValidEvaluationCitationKeys(results, userId) : new Set();
     return {

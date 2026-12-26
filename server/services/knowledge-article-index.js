@@ -70,6 +70,8 @@ async function upgradePublishedArticleIndexes(limit = 4) {
                 await trx.execute("UPDATE knowledge_docs SET is_enabled = 0, lifecycle_status = 'archived', updated_at = ? WHERE id = ?", [timestamp, previous.legacy_doc_id]);
                 await trx.execute(`UPDATE knowledge_documents SET current_version_id = ?, legacy_doc_id = ?, updated_at = ? WHERE id = ?`,
                     [version.id, index.legacyId, timestamp, document.id]);
+                await enqueueKnowledgeSourceLifecycleEvent({ userId: document.owner_user_id, documentId: null, legacyDocId: previous.legacy_doc_id,
+                    eventType: 'source_archived', payload: { supersededByLegacyDocId: index.legacyId, reason: 'article_index_upgraded' } }, { trx });
                 await enqueueKnowledgeSourceLifecycleEvent({ userId: document.owner_user_id, documentId: document.id, legacyDocId: index.legacyId,
                     eventType: 'manual_version_published', payload: { versionId: version.id, sourceHash: previous.source_hash } }, { trx });
             }, { statementTimeoutMs: 120_000 });

@@ -90,8 +90,8 @@ function createSyncTextMetrics(presentation = {}) {
 function wrapByWidth(text, width, measure, { office = false } = {}) {
     const lines = [];
     const tokenPattern = office
-        ? /(?:[A-Za-z0-9]+(?:[.,/+-][A-Za-z0-9]+)*(?:\+\+|#|(?<=\d)[ \t]*(?:万元|亿元|元|万|亿|%|年|月|日|周|人|项|个|路|台|套))?|.)[，。！？、；：）】》”’.,!?;:]*/gu
-        : /(?:\d+(?:[.,]\d+)*(?:万元|亿元|元|万|亿|%|年|月|日|周|人|项|个|路|台|套)?|[a-zA-Z]+|.)[，。！？、；：）】》”’.,!?;:]*/gu;
+        ? /(?:[A-Za-z0-9]+(?:[.,/+-][A-Za-z0-9]+)*(?:\+\+|#|(?<=\d)[ \t]*(?:万元|亿元|元|万|亿|%|年|月|日|周|人|项|个|路|台|套))?|.)[，。！？、；：）」』】》”’.,!?;:\]]*/gu
+        : /(?:\d+(?:[.,]\d+)*(?:万元|亿元|元|万|亿|%|年|月|日|周|人|项|个|路|台|套)?|[a-zA-Z]+|.)[，。！？、；：）」』】》”’.,!?;:\]]*/gu;
     for (const paragraph of String(text || '').replace(/\r\n/g, '\n').split('\n')) {
         let line = '';
         const tokens = paragraph.match(tokenPattern) || [];

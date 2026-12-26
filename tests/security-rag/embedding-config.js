@@ -140,6 +140,14 @@ test('RAG 嵌入配置优先使用用户设置并回退到系统默认值', asyn
         assert.equal(personal.http.model, 'user-model');
         assert.equal(personal.source.url, 'user');
 
+        // 个人自定义地址未配置个人密钥时，严禁回退读取系统或环境变量密钥。
+        db.prepare('DELETE FROM user_settings WHERE user_id = ? AND key = ?').run(userInfo.lastInsertRowid, RAG_CONFIG_KEYS.embeddingApiKey);
+        await refreshUserSettingsCacheForUser(userInfo.lastInsertRowid);
+        const personalNoKey = await getEmbeddingConfigAsync(userInfo.lastInsertRowid);
+        assert.equal(personalNoKey.http.url, 'https://user.example/v1');
+        assert.equal(personalNoKey.http.apiKey, '');
+        assert.equal(personalNoKey.source.apiKey, 'empty');
+
         const system = getSystemEmbeddingConfig();
         assert.equal(system.http.url, 'https://system.example/v1');
         assert.equal(system.http.apiKey, 'system-key');
@@ -148,7 +156,7 @@ test('RAG 嵌入配置优先使用用户设置并回退到系统默认值', asyn
 
         const publicPersonal = await getPublicEmbeddingConfigAsync(userInfo.lastInsertRowid);
         assert.equal(publicPersonal.isPersonal, true);
-        assert.equal(publicPersonal.hasApiKey, true);
+        assert.equal(publicPersonal.hasApiKey, false);
         assert.equal(Object.prototype.hasOwnProperty.call(publicPersonal, 'apiKey'), false);
 
         db.prepare('DELETE FROM user_settings WHERE user_id = ?').run(userInfo.lastInsertRowid);
@@ -181,7 +189,7 @@ test('RAG 嵌入配置优先使用用户设置并回退到系统默认值', asyn
     }
 });
 
-test('非 root 管理员会把嵌入配置保存为个人设置', async () => {
+test('非 root 管理员只能保存个人检索调参，不能覆盖向量服务地址或密钥', async () => {
     const suffix = Date.now().toString(36);
     const userInfo = db.prepare(`
         INSERT INTO users (username, password_hash, nickname, unit, role, status, created_at)
@@ -202,9 +210,11 @@ test('非 root 管理员会把嵌入配置保存为个人设置', async () => {
         logAction: () => {}
     });
     const embeddingRoute = router.stack.find(layer => layer.route?.path === '/settings/embedding' && layer.route?.methods?.put);
+    const modelsRoute = router.stack.find(layer => layer.route?.path === '/settings/embedding-models' && layer.route?.methods?.post);
     const adminSettingsRoute = router.stack.find(layer => layer.route?.path === '/admin/settings' && layer.route?.methods?.put);
     const req = {
         body: {
+            rag_top_k: 5,
             rag_embedding_mode: 'http',
             rag_embedding_api_url: 'https://192.0.2.30/v1',
             rag_embedding_model: 'personal-admin-model'
@@ -221,9 +231,20 @@ test('非 root 管理员会把嵌入配置保存为个人设置', async () => {
     try {
         await runExpressHandlers(embeddingRoute.route.stack.map(layer => layer.handle), req, res);
         assert.equal(res.statusCode, 200);
-        assert.equal((await getEmbeddingConfigAsync(adminUser.id)).http.url, 'https://192.0.2.30/v1');
-        assert.equal((await getEmbeddingConfigAsync(adminUser.id)).http.model, 'personal-admin-model');
+        assert.equal(jsonBodies[0]?.ragConfig?.topK, 5);
+        assert.notEqual((await getEmbeddingConfigAsync(adminUser.id)).http.url, 'https://192.0.2.30/v1');
+        assert.notEqual((await getEmbeddingConfigAsync(adminUser.id)).http.model, 'personal-admin-model');
         assert.equal(db.prepare('SELECT value FROM app_settings WHERE key = ?').get(RAG_CONFIG_KEYS.embeddingApiUrl)?.value === 'https://192.0.2.30/v1', false);
+
+        const modelsDeniedReq = { body: { apiUrl: 'https://attacker.example/v1' }, user: adminUser, headers: {} };
+        const modelsDeniedRes = {
+            statusCode: 200,
+            setHeader() {},
+            status(code) { this.statusCode = code; return this; },
+            json(body) { this.body = body; return this; }
+        };
+        await runExpressHandlers(modelsRoute.route.stack.map(layer => layer.handle), modelsDeniedReq, modelsDeniedRes);
+        assert.equal(modelsDeniedRes.statusCode, 403);
 
         const deniedReq = { body: { rag_embedding_api_url: 'https://192.0.2.31/v1' }, user: adminUser };
         const deniedRes = {

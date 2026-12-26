@@ -251,7 +251,9 @@ const migrationModules = [
     require('./modeling-3d-scenes'),
     require('./modeling-3d-jobs-stage'),
     require('./modeling-3d-retirement'),
-    require('./code-workspace-retirement')
+    require('./code-workspace-retirement'),
+    require('./controlled-delivery-retirement'),
+    require('./knowledge-eval-results-unique')
 ];
 
 module.exports = migrationModules

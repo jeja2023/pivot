@@ -2,10 +2,10 @@
 
 const { isDeepStrictEqual } = require('node:util');
 const { isAdmin } = require('../../permissions');
-const { getPresentation, resolvePresentationAssets } = require('../../services/presentations/presentation-service');
+const { getPresentation, resolvePresentationAssets, resolveTemplateVersionForUser } = require('../../services/presentations/presentation-service');
 const { buildLayoutVariantsMessages, parseLayoutVariantsProposal } = require('../../services/presentations/presentation-ai');
 const { mergeLockedElements } = require('../../services/presentations/presentation-change-impact');
-const { buildSlideLayoutVariants } = require('../../services/presentations/presentation-layout-variants');
+const { buildSlideLayoutVariants, buildTemplateLayoutVariants } = require('../../services/presentations/presentation-layout-variants');
 const { generateFreeLayout } = require('../../services/presentations/presentation-free-layout');
 
 function registerPresentationLayoutRoutes(router, { authMiddleware, asyncHandler, writeLog, runAiRequest }) {
@@ -13,8 +13,10 @@ function registerPresentationLayoutRoutes(router, { authMiddleware, asyncHandler
         const body = req.body || {};
         if (!body.slide || typeof body.slide !== 'object') return res.status(400).json({ error: '请提供需要排版的页面。', code: 'PRESENTATION_SLIDE_REQUIRED' });
         let slide = body.slide;
+        let current = null;
+        let activeTemplate = null;
         if (body.presentationId) {
-            const current = await getPresentation(req.user, body.presentationId);
+            current = await getPresentation(req.user, body.presentationId);
             const stored = current?.content?.slides?.find(item => item.id === body.slide.id);
             if (!stored) return res.status(404).json({ error: '页面不存在或无权访问。', code: 'PRESENTATION_SLIDE_NOT_FOUND' });
             if (stored.review?.status === 'approved') return res.status(409).json({ error: '当前页面已批准。请先解除批准，再生成版式方案。', code: 'PRESENTATION_SLIDE_APPROVED' });
@@ -32,14 +34,20 @@ function registerPresentationLayoutRoutes(router, { authMiddleware, asyncHandler
                     } });
             }
             slide = body.slide || stored;
+            if (current?.template?.id) {
+                activeTemplate = await resolveTemplateVersionForUser(req.user, current.template.id, current.template.version, { historical: true }).catch(() => null);
+            }
         }
+        const fallbackVariants = () => activeTemplate
+            ? buildTemplateLayoutVariants(slide, { template: activeTemplate, presentation: current?.content, aspectRatio: body.aspectRatio || current?.content?.aspectRatio })
+            : buildSlideLayoutVariants(slide, { aspectRatio: body.aspectRatio });
         if (body.freeLayout === true) return res.status(400).json({ error: '请先保存需要排版的演示文稿。', code: 'PRESENTATION_FREE_LAYOUT_DOCUMENT_REQUIRED' });
         if (body.model) {
             try {
                 const messages = buildLayoutVariantsMessages({
                     slide,
                     instruction: body.instruction,
-                    aspectRatio: body.aspectRatio
+                    aspectRatio: body.aspectRatio || current?.content?.aspectRatio
                 });
                 return await runAiRequest(req, res, body, messages, {
                     source: 'presentation_layout_variants',
@@ -47,7 +55,7 @@ function registerPresentationLayoutRoutes(router, { authMiddleware, asyncHandler
                     maxTokens: 3500,
                     retryMalformedJson: true,
                     parse: async result => {
-                        const parsed = parseLayoutVariantsProposal(result.content, slide, { aspectRatio: body.aspectRatio });
+                        const parsed = parseLayoutVariantsProposal(result.content, slide, { aspectRatio: body.aspectRatio || current?.content?.aspectRatio });
                         const variants = parsed.variants.map(variant => ({
                             ...variant,
                             slide: mergeLockedElements(slide, variant.slide)
@@ -59,12 +67,12 @@ function registerPresentationLayoutRoutes(router, { authMiddleware, asyncHandler
                 if (error.code === 'PRESENTATION_AI_CANCELLED' || req.aborted) throw error;
                 writeLog(req, 'PPT AI版式生成降级', `AI 版式生成失败，降级为规则排版: ${error.message}`);
                 return res.json({
-                    variants: buildSlideLayoutVariants(slide, { aspectRatio: body.aspectRatio }),
+                    variants: fallbackVariants(),
                     fallback: true
                 });
             }
         }
-        return res.json({ variants: buildSlideLayoutVariants(slide, { aspectRatio: body.aspectRatio }) });
+        return res.json({ variants: fallbackVariants() });
     }));
 }
 

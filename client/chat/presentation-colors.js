@@ -28,5 +28,41 @@
             && item.x + item.width >= text.x + text.width && item.y + item.height >= text.y + text.height).sort((a, b) => b.zIndex - a.zIndex)[0];
         return behind?.style?.fill || slide.background?.fill || '#FFFFFF';
     }
-    return { contrast, readable, textBackground };
+    const FALLBACK_COLORS = Object.freeze({
+        white: '#FFFFFF',
+        black: '#000000',
+        darkBg: '#07131D',
+        lightInk: '#F8FAFC',
+        lightText: '#F1F5F9',
+        lightMuted: '#CBD5E1',
+        darkInk: '#16202A',
+        darkText: '#1F2937',
+        darkMuted: '#475569',
+        darkHeroText: '#141820',
+        primaryDark: '#52C1EE',
+        primaryLight: '#1769AA',
+        secondaryDark: '#38BDF8',
+        secondaryLight: '#3B82F6',
+        accent: '#D99B43',
+        accentGold: '#E8AE52',
+        teal: '#0F766E',
+        amber: '#D97706',
+        diagramFill: '#EFF6FF',
+        diagramStroke: '#2563EB',
+        diagramText: '#1E3A8A',
+        navy: '#14366B',
+        slate: '#0D1F2D'
+    });
+    function mixHex(hexA, hexB, ratio) {
+        const a = normalizeHex(hexA, FALLBACK_COLORS.slate);
+        const b = normalizeHex(hexB, FALLBACK_COLORS.white);
+        const t = Math.max(0, Math.min(1, Number(ratio) || 0));
+        const channels = [0, 2, 4].map(offset => {
+            const ca = Number.parseInt(a.slice(offset, offset + 2), 16) || 0;
+            const cb = Number.parseInt(b.slice(offset, offset + 2), 16) || 0;
+            return Math.round(ca + (cb - ca) * t).toString(16).padStart(2, '0');
+        });
+        return '#' + channels.join('').toUpperCase();
+    }
+    return { contrast, readable, textBackground, mixHex, FALLBACK_COLORS };
 });

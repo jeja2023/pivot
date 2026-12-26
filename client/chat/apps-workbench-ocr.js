@@ -27,7 +27,6 @@
         regionSelection: null,
         regionCandidate: null,
         regionDrag: null,
-        ocrWatchUnsubscribe: null,
         detailRequestId: 0,
         timer: null
     };
@@ -196,7 +195,6 @@
                         <div class="doc-tool-actions">
                             <button id="ocr-submit-btn" class="btn-primary" type="submit" title="创建文字识别任务">创建任务</button>
                             ${window.pivotDesktop?.executeLocalMcpTool ? '<button id="ocr-desktop-screenshot-btn" class="btn-secondary" type="button" title="截取已授权窗口">截取已授权窗口</button>' : ''}
-                            ${window.pivotDesktop?.requestLocalAuthorization ? '<button id="ocr-authorize-watch-btn" class="btn-secondary" type="button" title="授权监控目录">授权监控目录</button><button id="ocr-revoke-watch-btn" class="btn-secondary" type="button" title="停止目录监听">停止目录监听</button>' : ''}
                         </div>
                     </form>
 
@@ -822,14 +820,6 @@
                 ocrActions.captureDesktopScreenshot().catch(error => toast(error.message || '本机截图识别失败', 'error'));
                 return;
             }
-            if (event.target.closest('#ocr-authorize-watch-btn')) {
-                ocrActions.authorizeWatchDirectory().catch(error => toast(error.message || '授权监控目录失败', 'error'));
-                return;
-            }
-            if (event.target.closest('#ocr-revoke-watch-btn')) {
-                ocrActions.revokeWatchDirectory().catch(error => toast(error.message || '停止目录监听失败', 'error'));
-                return;
-            }
             if (event.target.closest('#ocr-open-settings-btn')) {
                 window.Pivot?.moduleApi?.('workspaces.navigation')?.openAdminPanel?.({ restore: false, tab: 'models' });
                 return;
@@ -946,7 +936,6 @@
         document.getElementById('apps-back-btn')?.classList.remove('hidden');
         if (typeof setAppsTitle === 'function') setAppsTitle('文字识别', '上传图片或 PDF，复核识别结果并导出文本、Markdown、JSON 或可检索 PDF。');
         render();
-        ocrActions.bindWatchEvents();
         startPolling();
         const loaders = [loadJobs({ keepActive: true }), loadCapabilities()];
         if (canViewOcrEngineConfig()) loaders.push(loadEngines());

@@ -156,22 +156,26 @@ async function queryRankedCandidates({
 }
 
 async function listGraphEntityCandidates(options) {
-    const { whereSql, params, candidateLimit, limit, offset } = options;
-    try {
-        const rows = await queryRankedCandidates(options);
-        const counted = await countGraphRowsBounded(`FROM knowledge_entities e WHERE ${whereSql}`, params,
-            { known: rows.length, complete: rows.length < candidateLimit, phase: 'entity_total' });
-        return { rows, ...counted };
-    } catch (error) {
-        if (!isPgStatementTimeout(error)) throw error;
+    const { whereSql, params, candidateLimit, limit, offset, skipLateral = false } = options;
+    if (!skipLateral && candidateLimit > 0) {
+        try {
+            const rows = await queryRankedCandidates(options);
+            const counted = await countGraphRowsBounded(`FROM knowledge_entities e WHERE ${whereSql}`, params,
+                { known: rows.length, complete: rows.length < candidateLimit, phase: 'entity_total' });
+            return { rows, ...counted };
+        } catch (error) {
+            if (!isPgStatementTimeout(error)) throw error;
+        }
     }
-    // 复用同一权限、来源和筛选条件，仅略过逐实体的提及及双向关系统计。
+    // 深分页或统计超时时跳过逐实体 LATERAL 计数，避免大 offset 放大候选扫描窗口。
     const page = await query(`
         SELECT e.* FROM knowledge_entities e WHERE ${whereSql}
         ORDER BY e.evidence_count DESC, e.updated_at DESC, e.id DESC LIMIT ? OFFSET ?
     `, [...params, limit + 1, offset], 3000);
     const rows = page.slice(0, limit).map(row => ({ ...row, mention_count: null, relation_count: null, countsUnavailable: true }));
-    logger.warn({ requestId: getRequestId(), phase: 'entity_counts', code: '57014' }, '图谱实体统计超时，已按证据数返回实体');
+    if (!skipLateral) {
+        logger.warn({ requestId: getRequestId(), phase: 'entity_counts', code: '57014' }, '图谱实体统计超时，已按证据数返回实体');
+    }
     const known = rows.length ? offset + rows.length : 0;
     return { rows, partial: true, total: Math.min(known, GRAPH_LIST_TOTAL_CAP),
         totalCapped: page.length > limit || known > GRAPH_LIST_TOTAL_CAP || (!rows.length && offset > 0) };

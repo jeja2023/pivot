@@ -277,31 +277,13 @@ test('失败页显示错误，切换清空区域，受派用户确认后退出�
     } finally { await browser.close(); }
 });
 
-test('同一账号切回文字识别后补收目录事件，同名事件合并，撤销后不再上传', { timeout: 60000 }, async () => {
+test('文字识别工作区不再渲染已下线的监控目录按钮，仍保留桌面截图识别入口', { timeout: 60000 }, async () => {
     const browser = await chromium.launch({ headless: true });
     try {
-        const page = await createOcrPage(browser, { desktopSupportedTypes: ['local_ocr_watch_dir'] });
-        await page.evaluate(async () => {
-            window.Pivot.legacy.currentUser = { id: 1 };
-            window.pivotDesktop.onOcrWatchFile = fn => { window.watch = fn; return () => {}; };
-            window.pivotDesktop.executeLocalMcpTool = async () => ({ file: { dataBase64: 'eA==', originalName: 'scan.png', mimeType: 'image/png' } });
-            await window.Pivot.legacy.showOcrApp();
-            window.activeOcrApp = 'pdf-tools';
-            await window.watch({ fileName: 'scan.png' });
-            await window.watch({ fileName: 'scan.png' });
-        });
-        const count = () => page.evaluate(() => window.ocrCalls.filter(([url, method]) => url.endsWith('/jobs') && method === 'POST').length);
-        assert.equal(await count(), 0);
-        await page.evaluate(() => window.Pivot.legacy.showOcrApp());
-        await expect.poll(count).toBe(1);
-        await page.evaluate(async () => {
-            window.activeOcrApp = 'pdf-tools';
-            await window.watch({ fileName: 'new.png' });
-            document.getElementById('ocr-revoke-watch-btn').click();
-        });
-        await expect.poll(() => page.evaluate(() => window.ocrToasts.map(item => item.message).join('\n'))).toContain('已停止');
-        await page.evaluate(() => window.Pivot.legacy.showOcrApp());
-        assert.equal(await count(), 1);
+        const page = await createOcrPage(browser, { desktopSupportedTypes: ['local_database', 'local_report_dir', 'local_desktop_control'] });
+        assert.equal(await page.locator('#ocr-authorize-watch-btn').count(), 0);
+        assert.equal(await page.locator('#ocr-revoke-watch-btn').count(), 0);
+        assert.equal(await page.locator('#ocr-desktop-screenshot-btn').count(), 1);
     } finally { await browser.close(); }
 });
 
@@ -395,12 +377,10 @@ test('旧桌面客户端缺少本机能力时提示升级，不调用不支持�
     const browser = await chromium.launch({ headless: true });
     try {
         const page = await createOcrPage(browser, { desktopSupportedTypes: ['local_database', 'local_report_dir'] });
-        await page.locator('#ocr-authorize-watch-btn').click();
+        await page.locator('#ocr-desktop-screenshot-btn').click();
         await expect.poll(async () => page.evaluate(() => window.ocrToasts?.at(-1)?.message || '')).toContain('请升级至 Pivot v0.2.23');
         const grantCalls = await page.evaluate(() => window.ocrCalls.filter(([url]) => url.includes('pivot-local-auth:grant')));
         assert.equal(grantCalls.length, 0);
-        await page.locator('#ocr-desktop-screenshot-btn').click();
-        await expect.poll(async () => page.evaluate(() => window.ocrToasts?.at(-1)?.message || '')).toContain('请升级至 Pivot v0.2.23');
         await page.close();
     } finally {
         await browser.close();

@@ -66,7 +66,8 @@ function getEmbeddingConfig(userId = null, { allowUserSettings = true, userSetti
     const useUserSettings = allowUserSettings && Boolean(userId);
     if (useUserSettings && !userSettings) throw new Error('个人向量配置必须异步加载');
     const userMode = useUserSettings ? userSetting(userSettings, RAG_CONFIG_KEYS.embeddingMode) : undefined;
-    const userUrl = useUserSettings ? userSetting(userSettings, RAG_CONFIG_KEYS.embeddingApiUrl) : undefined;
+    const rawUserUrl = useUserSettings ? userSetting(userSettings, RAG_CONFIG_KEYS.embeddingApiUrl) : undefined;
+    const userUrl = rawUserUrl === undefined || rawUserUrl === null ? undefined : String(rawUserUrl).trim();
     const userKey = useUserSettings ? userSetting(userSettings, RAG_CONFIG_KEYS.embeddingApiKey) : undefined;
     const userModel = useUserSettings ? userSetting(userSettings, RAG_CONFIG_KEYS.embeddingModel) : undefined;
     const storedMode = getSettingValue(RAG_CONFIG_KEYS.embeddingMode);
@@ -74,6 +75,7 @@ function getEmbeddingConfig(userId = null, { allowUserSettings = true, userSetti
     const storedKey = getSettingValue(RAG_CONFIG_KEYS.embeddingApiKey);
     const storedModel = getSettingValue(RAG_CONFIG_KEYS.embeddingModel);
     const mode = normalizeEmbeddingMode(userMode || storedMode || process.env.EMBEDDING_MODE || 'http');
+    const urlSource = userUrl ? 'user' : (storedUrl ? 'settings' : (process.env.EMBEDDING_API_URL ? 'env' : 'empty'));
     const http = {
         url: userUrl || storedUrl || process.env.EMBEDDING_API_URL || '',
         apiKey: '',
@@ -81,9 +83,13 @@ function getEmbeddingConfig(userId = null, { allowUserSettings = true, userSetti
     };
     let apiKey = '';
     try {
-        apiKey = userKey ? decryptSecret(userKey, 'rag.embedding_api_key')
-            : storedKey ? decryptSecret(storedKey, 'rag.embedding_api_key')
-            : (process.env.EMBEDDING_API_KEY || '');
+        if (userKey) {
+            apiKey = decryptSecret(userKey, 'rag.embedding_api_key');
+        } else if (urlSource !== 'user') {
+            // 仅非个人自定义 URL 才允许沿用系统或环境变量密钥，防止个人 URL 外泄系统凭据。
+            apiKey = storedKey ? decryptSecret(storedKey, 'rag.embedding_api_key')
+                : (process.env.EMBEDDING_API_KEY || '');
+        }
     } catch (_) {
         apiKey = '';
     }
@@ -95,8 +101,8 @@ function getEmbeddingConfig(userId = null, { allowUserSettings = true, userSetti
         cloud: http,
         source: {
             mode: userMode ? 'user' : (storedMode ? 'settings' : 'env'),
-            url: userUrl ? 'user' : (storedUrl ? 'settings' : (process.env.EMBEDDING_API_URL ? 'env' : 'empty')),
-            apiKey: userKey ? 'user' : (storedKey ? 'settings' : (process.env.EMBEDDING_API_KEY ? 'env' : 'empty')),
+            url: urlSource,
+            apiKey: userKey ? 'user' : (urlSource === 'user' ? 'empty' : (storedKey ? 'settings' : (process.env.EMBEDDING_API_KEY ? 'env' : 'empty'))),
             model: userModel ? 'user' : (storedModel ? 'settings' : (process.env.EMBEDDING_MODEL ? 'env' : 'default'))
         }
     };

@@ -244,39 +244,80 @@ async function listWikiPages({ spaceId, user, status = '', limit = 100, cursor =
     const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 100, 200));
     const after = decodeKnowledgeCursor(cursor);
     const access = buildWikiPageEligibility(user);
+    const canViewHistorical = canManageSpace(space, user);
+    // 已发布/待审核页严格要求全部来源现行有效；已失效或已被替代页允许空间管理者查看以便排查与追溯。
+    const visibilitySql = canViewHistorical
+        ? `(${access.sql} OR page.status IN ('stale', 'superseded'))`
+        : access.sql;
     const rows = await (deps.query || query)(`
         SELECT page.*, page.updated_at::text AS cursor_updated_at
         FROM knowledge_wiki_pages page JOIN knowledge_wiki_spaces space ON space.id = page.space_id
         WHERE space.id = ? AND space.deleted_at IS NULL AND page.deleted_at IS NULL ${safeStatus ? 'AND page.status = ?' : ''}
-          ${after ? 'AND (page.updated_at, page.id) < (?::timestamptz, ?)' : ''} AND ${access.sql}
+          ${after ? 'AND (page.updated_at, page.id) < (?::timestamptz, ?)' : ''} AND ${visibilitySql}
         ORDER BY page.updated_at DESC, page.id DESC LIMIT ?
     `, [space.id, ...(safeStatus ? [safeStatus] : []), ...(after || []), ...access.params, safeLimit + 1]);
     const visible = rows.slice(0, safeLimit);
     return { data: visible.map(publicPage), nextCursor: rows.length > safeLimit ? encodeKnowledgeCursor(visible.at(-1)) : null };
 }
 
-async function getWikiPage({ pageId, user, scope = {} } = {}, deps = {}) {
+async function getWikiPage({ pageId, user, scope = {}, includeHistorical = true } = {}, deps = {}) {
     const id = normalizeId(pageId);
     if (!id || !user?.id) return null;
     const access = buildWikiPageEligibility(user, scope);
-    const row = await (deps.queryOne || queryOne)(`
+    let row = await (deps.queryOne || queryOne)(`
         SELECT page.*, space.owner_user_id, space.collection_id
         FROM knowledge_wiki_pages page JOIN knowledge_wiki_spaces space ON space.id = page.space_id
         WHERE page.id = ? AND page.deleted_at IS NULL AND space.deleted_at IS NULL AND ${access.sql}
     `, [id, ...access.params]);
+    let historicalView = false;
+    if (!row && includeHistorical !== false) {
+        const candidate = await (deps.queryOne || queryOne)(`
+            SELECT page.*, space.owner_user_id, space.collection_id
+            FROM knowledge_wiki_pages page JOIN knowledge_wiki_spaces space ON space.id = page.space_id
+            WHERE page.id = ? AND page.deleted_at IS NULL AND space.deleted_at IS NULL
+              AND page.status IN ('stale', 'superseded')
+        `, [id]);
+        if (candidate && canManageSpace(candidate, user)) {
+            row = candidate;
+            historicalView = true;
+        }
+    }
     if (!row || !await getWikiSpaceForUser(row.space_id, user, deps)) return null;
-    const sources = await (deps.query || query)(`
-        SELECT source.*, document.title AS document_title, version.version_no, block.heading_path,
-               citation.citation_key
-        FROM knowledge_wiki_page_sources source
-        JOIN knowledge_documents document ON document.id = source.document_id
-        JOIN knowledge_document_versions version ON version.id = source.version_id AND version.document_id = document.id
-        LEFT JOIN knowledge_blocks block ON block.id = source.block_id AND block.version_id = version.id
-        LEFT JOIN LATERAL (SELECT citation_key FROM knowledge_citations WHERE document_id = source.document_id
-          AND version_id = source.version_id AND block_id = source.block_id ORDER BY id DESC LIMIT 1) citation ON TRUE
-        WHERE source.wiki_page_id = ? ORDER BY source.id ASC
-    `, [id]);
-    if (!sources.length) return null;
+    const sourceOwnerFilter = isSuperAdmin(user) ? '' : 'AND document.owner_user_id = ?';
+    const sources = historicalView
+        ? await (deps.query || query)(`
+            SELECT source.*, document.title AS document_title, version.version_no, block.heading_path,
+                   citation.citation_key,
+                   (document.id IS NOT NULL AND document.deleted_at IS NULL
+                     AND document.current_version_id = source.version_id
+                     AND document.collection_id = ?
+                     AND document.lifecycle_status = 'published'
+                     AND document.verified_status <> 'expired'
+                     AND legacy.id IS NOT NULL AND legacy.deleted_at IS NULL
+                     AND legacy.status IN ('ready', 'lexical_ready')
+                     AND COALESCE(legacy.is_enabled, 1) = 1
+                     AND source.verified_status <> 'invalid') AS source_available
+            FROM knowledge_wiki_page_sources source
+            LEFT JOIN knowledge_documents document ON document.id = source.document_id
+            LEFT JOIN knowledge_docs legacy ON legacy.id = document.legacy_doc_id
+            LEFT JOIN knowledge_document_versions version ON version.id = source.version_id AND version.document_id = document.id
+            LEFT JOIN knowledge_blocks block ON block.id = source.block_id AND block.version_id = version.id
+            LEFT JOIN LATERAL (SELECT citation_key FROM knowledge_citations WHERE document_id = source.document_id
+              AND version_id = source.version_id AND block_id = source.block_id ORDER BY id DESC LIMIT 1) citation ON TRUE
+            WHERE source.wiki_page_id = ? ${sourceOwnerFilter} ORDER BY source.id ASC
+        `, [row.collection_id, id, ...(sourceOwnerFilter ? [user.id] : [])])
+        : await (deps.query || query)(`
+            SELECT source.*, document.title AS document_title, version.version_no, block.heading_path,
+                   citation.citation_key, TRUE AS source_available
+            FROM knowledge_wiki_page_sources source
+            JOIN knowledge_documents document ON document.id = source.document_id
+            JOIN knowledge_document_versions version ON version.id = source.version_id AND version.document_id = document.id
+            LEFT JOIN knowledge_blocks block ON block.id = source.block_id AND block.version_id = version.id
+            LEFT JOIN LATERAL (SELECT citation_key FROM knowledge_citations WHERE document_id = source.document_id
+              AND version_id = source.version_id AND block_id = source.block_id ORDER BY id DESC LIMIT 1) citation ON TRUE
+            WHERE source.wiki_page_id = ? ORDER BY source.id ASC
+        `, [id]);
+    if (!historicalView && !sources.length) return null;
     const linkAccess = buildWikiPageEligibility(user, scope, { pageAlias: 'target' });
     const links = await (deps.query || query)(`
         SELECT link.relation_type, link.anchor, target.id, target.slug, target.title, target.status
@@ -286,12 +327,13 @@ async function getWikiPage({ pageId, user, scope = {} } = {}, deps = {}) {
         ORDER BY target.title ASC
     `, [id, row.space_id, ...linkAccess.params]);
     return {
-        page: publicPage(row),
+        page: { ...publicPage(row), ...(historicalView ? { historical: true } : {}) },
         sources: sources.map(source => ({
             documentId: Number(source.document_id), versionId: Number(source.version_id), blockId: normalizeId(source.block_id),
-            chunkId: normalizeId(source.legacy_chunk_id), title: source.document_title, versionNo: Number(source.version_no || 0),
+            chunkId: normalizeId(source.legacy_chunk_id), title: source.document_title || '', versionNo: Number(source.version_no || 0),
             headingPath: source.heading_path || '', sectionAnchor: source.wiki_section_anchor || '', supportType: source.support_type,
-            verifiedStatus: source.verified_status, locator: parseJson(source.source_locator_json, {}), citationKey: source.citation_key || ''
+            verifiedStatus: source.verified_status, sourceAvailable: source.source_available === true,
+            locator: parseJson(source.source_locator_json, {}), citationKey: source.citation_key || ''
         })),
         links: links.map(link => ({ pageId: Number(link.id), slug: link.slug, title: link.title, status: link.status, relationType: link.relation_type, anchor: link.anchor || '' }))
     };
@@ -300,7 +342,10 @@ async function listWikiPageVersions({ pageId, user, limit = 50 } = {}, deps = {}
     const detail = await getWikiPage({ pageId, user }, deps);
     if (!detail) return null;
     const safeLimit = Math.max(1, Math.min(Number.parseInt(limit, 10) || 50, 200));
-    const access = buildWikiPageEligibility(user, {}, { historical: true });
+    // getWikiPage 仅在空间管理者校验通过后才会将失效/替代页标记为 historical。
+    const access = detail.page.historical
+        ? { sql: 'TRUE', params: [] }
+        : buildWikiPageEligibility(user, {}, { historical: true });
     const rows = await (deps.query || query)(`
         SELECT page.* FROM knowledge_wiki_pages page JOIN knowledge_wiki_spaces space ON space.id = page.space_id
         WHERE page.space_id = ? AND page.slug = ? AND page.deleted_at IS NULL AND ${access.sql}
@@ -314,12 +359,15 @@ async function getWikiPageDiff({ pageId, fromPageId, toPageId, user } = {}, deps
     const fromId = normalizeId(fromPageId);
     const toId = normalizeId(toPageId) || normalizeId(pageId);
     if (!current || !fromId || !toId) return null;
-    const access = buildWikiPageEligibility(user, {}, { historical: true });
+    const access = current.page.historical
+        ? { sql: 'TRUE', params: [] }
+        : buildWikiPageEligibility(user, {}, { historical: true });
     const rows = await (deps.query || query)(`
         SELECT page.id, page.content_markdown FROM knowledge_wiki_pages page JOIN knowledge_wiki_spaces space ON space.id = page.space_id
         WHERE page.id IN (?, ?) AND page.space_id = ? AND page.slug = ? AND page.deleted_at IS NULL AND ${access.sql}
     `, [fromId, toId, current.page.spaceId, current.page.slug, ...access.params]);
-    if (rows.length !== 2) return null;
+    const expectedCount = fromId === toId ? 1 : 2;
+    if (rows.length !== expectedCount) return null;
     const before = rows.find(row => Number(row.id) === fromId);
     const after = rows.find(row => Number(row.id) === toId);
     return { spaceId: current.page.spaceId, slug: current.page.slug, fromPageId: fromId, toPageId: toId, ...diffWikiMarkdown(before.content_markdown, after.content_markdown) };
@@ -704,6 +752,7 @@ function createKnowledgeWikiCompileWorker({
 
 async function publishWikiPage({ pageId, user } = {}, deps = {}) {
     const page = await getWikiPage({ pageId, user }, deps);
+    // 允许已替代页进入事务以统一触发 409 KNOWLEDGE_WIKI_VERSION_SUPERSEDED；事务内仍严格禁止发布非草稿/待审核状态。
     if (!page || !['review', 'draft', 'superseded'].includes(page.page.status)) return null;
     const space = await getWikiSpaceForUser(page.page.spaceId, user, deps);
     if (!canManageSpace(space, user)) return null;

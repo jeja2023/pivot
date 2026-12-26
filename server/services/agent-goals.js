@@ -568,7 +568,7 @@ async function previewAgentGoal(user, body = {}) {
 
 async function pollFileGoal(row, user) {
     const trigger = parseJson(row.trigger_spec, {});
-    const directory = await goalDirectory(trigger.directory);
+    const directory = await goalDirectory(trigger.directory, user);
     const entries = await scanFileBatch(directory, { cursor: trigger.watermark, extensions: trigger.extensions, limit: 100 });
     const created = [];
     let cursor = '';

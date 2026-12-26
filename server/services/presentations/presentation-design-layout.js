@@ -13,8 +13,11 @@ function resolveDesignLayout(layout, slide, aspectRatio = '16:9') {
     }
     if (layout.editorial?.templateId) return require('./presentation-editorial-layout').resolveEditorialLayout(layout, slide);
     const kind = layout.id.slice(7);
+    if (kind === 'title-content') {
+        return require('./smart-layouts/cards').resolveSmartTitleContent(layout, slide, grid);
+    }
     const decIndex = id => {
-        const m = String(id || '').match(/^(card_bg_|card_num_|kpi_card_|pillar_bg_|pillar_badge_|pillar_num_|nlist_num_bg_|nlist_num_|nlist_rule_|gcard_bg_|gcard_dot_)(\d+)(?:_|$)/);
+        const m = String(id || '').match(/^(card_bg_|card_num_|kpi_card_|kpi_div_|pillar_bg_|pillar_badge_|pillar_num_|pillar_div_|pillar_foot_|nlist_num_bg_|nlist_num_|nlist_rule_|gcard_bg_|gcard_dot_|gcard_badge_|gcard_num_|gcard_div_)(\d+)(?:_|$)/);
         return m ? Number(m[2]) : null;
     };
     if (kind === 'grid-cards') {
@@ -30,7 +33,7 @@ function resolveDesignLayout(layout, slide, aspectRatio = '16:9') {
             if (!/^card\d+$/.test(slot.role)) return slot;
             const i = Number(slot.role.slice(4)) - 1;
             const col = i % cols, row = Math.floor(i / cols);
-            return { ...slot, x: grid.colX(col, cols) + 20, y: grid.contentTop + 8 + row * (rowH + grid.gutter) + 40, width: Math.max(1, w - 40), height: Math.max(40, rowH - 54) };
+            return { ...slot, x: grid.colX(col, cols) + 20, y: grid.contentTop + 8 + row * (rowH + grid.gutter) + 62, width: Math.max(1, w - 40), height: Math.max(40, rowH - 80) };
         });
         const decorations = (layout.decorations || []).filter(el => {
             const idx = decIndex(el.id);
@@ -44,10 +47,11 @@ function resolveDesignLayout(layout, slide, aspectRatio = '16:9') {
             const col = i % cols, row = Math.floor(i / cols);
             const newX = grid.colX(col, cols), newY = grid.contentTop + 8 + row * (rowH + grid.gutter);
             const isFullWidth = el.type === 'shape' && el.width >= origW - 4;
+            const isInnerRule = el.id.startsWith('gcard_div_');
             const isFullHeight = el.type === 'shape' && el.height >= origRowH - 4;
             const fromRight = el.x - origX > origW / 2;
             const nextX = isFullWidth ? newX : fromRight ? (newX + w - (origX + origW - el.x)) : (newX + (el.x - origX));
-            return { ...el, x: Math.round(nextX), y: Math.round(newY + (el.y - origY)), width: isFullWidth ? w : el.width, height: isFullHeight ? rowH : el.height };
+            return { ...el, x: Math.round(nextX), y: Math.round(newY + (el.y - origY)), width: isFullWidth ? w : isInnerRule ? Math.max(1, w - 40) : el.width, height: isFullHeight ? rowH : el.height };
         });
         return { ...layout, placeholders, decorations };
     }
@@ -82,7 +86,7 @@ function resolveDesignLayout(layout, slide, aspectRatio = '16:9') {
     const count = Math.max(1, Math.min(origCount, activeElements || origCount));
     const width = grid.colWidth(count);
     const origW = grid.colWidth(origCount);
-    const pad = kind === 'key-metrics' ? 18 : 22;
+    const pad = kind === 'key-metrics' ? 20 : 22;
     const placeholders = layout.placeholders.filter(slot => !/\d+$/.test(slot.role) || Number(slot.role.match(/\d+$/)[0]) <= count).map(slot => {
         const number = slot.role.match(/\d+$/);
         if (!number) return slot;
@@ -102,9 +106,10 @@ function resolveDesignLayout(layout, slide, aspectRatio = '16:9') {
         const origX = grid.colX(i, origCount);
         const newX = grid.colX(i, count);
         const isFullWidth = element.type === 'shape' && element.width >= origW - 4;
+        const isInnerRule = element.id.startsWith('pillar_div_');
         const fromRight = element.x - origX > origW / 2;
         const nextX = isFullWidth ? newX : fromRight ? (newX + width - (origX + origW - element.x)) : (newX + (element.x - origX));
-        return { ...element, x: Math.round(nextX), width: isFullWidth ? width : element.width };
+        return { ...element, x: Math.round(nextX), width: isFullWidth ? width : isInnerRule ? Math.max(1, width - 40) : element.width };
     });
     return { ...layout, placeholders, decorations };
 }
@@ -150,7 +155,7 @@ function spatialMatchedSlot(element, candidates, groups) {
 
 function reflowDesignElements(elements, layout, presentation = {}) {
     const usedIds = new Set(elements.map(element => element.id));
-    if (layout.editorial) elements = elements.flatMap(element => {
+    if (layout.editorial || layout.id === 'design-title-content') elements = elements.flatMap(element => {
         if (element.locked || element.type !== 'text' || !['body', 'evidence', 'left', 'right'].includes(element.id)) return [element];
         const paragraphs = String(element.content?.text || '').split('\n\n');
         let suffix = 2;

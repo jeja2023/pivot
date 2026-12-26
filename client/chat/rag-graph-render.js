@@ -365,9 +365,11 @@
                     ${row.description ? `<span>${escapeHtml(row.description)}</span>` : ''}
                 </p>
                 <div class="rag-graph-actions">
+                    ${row.can_edit === false ? '<span class="status-badge">只读</span>' : `
                     ${status === 'pending' ? `<button class="btn-secondary rag-graph-confirm-relation-btn" data-relation-id="${row.id}">${escapeHtml(confirmLabel)}</button>` : ''}
                     <button class="btn-secondary rag-graph-edit-relation-btn" data-relation-id="${row.id}">${escapeHtml(editLabel)}</button>
                     <button class="btn-danger rag-graph-delete-relation-btn" data-relation-id="${row.id}">${escapeHtml(deleteLabel)}</button>
+                    `}
                 </div>
             </div>
             ${sourceSnippet ? `<p class="rag-graph-source-snippet">${escapeHtml(sourceSnippet)}</p>` : ''}

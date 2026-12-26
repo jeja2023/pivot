@@ -130,7 +130,7 @@
                 buttons.forEach(item => { item.disabled = false; });
             }
         }
-        async function deliver(local) {
+        async function deliver() {
             if (!valid() || busy) return;
             const messageId = id();
             if (!sessionId || !messageId) {
@@ -144,9 +144,8 @@
             try {
                 await view.exit();
                 if (!current()) return;
-                const action = local ? '保存到本机' : '下载';
-                if (!await legacy.showConfirm('导出 ' + name + ' 文件', '由本站生成《' + data.title + '》并' + action + '？',
-                    null, { confirmVariant: 'primary', confirmText: action })) {
+                if (!await legacy.showConfirm('导出 ' + name + ' 文件', '由本站生成《' + data.title + '》并下载？',
+                    null, { confirmVariant: 'primary', confirmText: '下载' })) {
                     notice.textContent = '已取消导出。';
                     return;
                 }
@@ -155,8 +154,8 @@
                 const rendition = await ensureRendition(current);
                 if (!rendition || !current()) return;
                 const delivery = api('chat.codeDelivery');
-                const submitted = await (local ? delivery.queueRenditionToDesktop : delivery.downloadRendition)(rendition, title, current);
-                if (current()) notice.textContent = submitted ? (local ? '已提交本机保存请求。' : '已提交下载请求。') : '未提交文件，请重试。';
+                const submitted = await delivery.downloadRendition(rendition, title, current);
+                if (current()) notice.textContent = submitted ? '已提交下载请求。' : '未提交文件，请重试。';
             } catch (error) {
                 if (current()) notice.textContent = error.message || '导出未完成，请检查网络和文件权限后重试。';
             } finally {
@@ -168,8 +167,7 @@
             previewPdfBtn = button('预览成品 PDF', () => void togglePdfPreview());
             actions.append(previewPdfBtn);
         }
-        if (scope.pivotDesktop?.getDeliveryStatus) actions.append(button('保存到本机', () => deliver(true)));
-        actions.append(button('下载 ' + name, () => deliver(false), true));
+        actions.append(button('下载 ' + name, () => deliver(), true));
         notice.textContent = format === 'docx'
             ? '公文标准排版 · 下载后按二号方正小标宋标题、三号方正仿宋/黑体/楷体、22行×28字及固定28磅行距输出（本机未装方正字体时以相近字体显示）。'
             : format === 'pdf'

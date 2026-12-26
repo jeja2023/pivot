@@ -116,7 +116,7 @@ async function clickCodeMoreItem(page, selector) {
     await page.locator(`.code-more-menu.is-open ${selector}`).click();
 }
 
-test('HTML/HTM 静态预览隔离脚本、网络、表单和页面样式，保留原始源码下载及本机保存', { timeout: 60000 }, async () => fixture(async ({ page, calls }) => {
+test('HTML/HTM 静态预览隔离脚本、网络、表单和页面样式，保留原始源码下载', { timeout: 60000 }, async () => fixture(async ({ page }) => {
     const outbound = []; const errors = [];
     page.on('request', request => { if (!request.url().startsWith(new URL(page.url()).origin) && !request.url().startsWith('blob:')) outbound.push(request.url()); });
     page.on('pageerror', error => errors.push(error.message));
@@ -143,10 +143,7 @@ test('HTML/HTM 静态预览隔离脚本、网络、表单和页面样式，保�
     assert.equal(downloaded.suggestedFilename(), '页面.html');
     await filenameInput;
     assert.equal(await fs.readFile(await downloaded.path(), 'utf8'), source);
-    const saveInput = answerInputPrompt(page, '页面.htm');
-    const saved = page.waitForResponse(response => response.url().endsWith('/api/agents/deliveries')); await clickCodeMoreItem(page, '.code-save-local-btn'); await saved;
-    await saveInput;
-    assert.equal(calls.at(-1).body.targetFilename, '页面.html'); assert.equal(calls.at(-1).body.targetDirGrant, 'code-dir');
+    assert.equal(await page.locator('.code-save-local-btn').count(), 0);
     await page.locator('[data-code-view="preview"]').click();
     await fs.mkdir(path.resolve('output/code-preview'), { recursive: true });
     for (const width of [1280, 390]) {
@@ -180,7 +177,7 @@ test('CSV/TSV、配置和语言别名可原样下载，未知语言按 TXT 保�
     }
     await show(page, 'unknown', '原始源码');
     const before = calls.length; const invalidInput = answerInputPrompt(page, '危险.exe');
-    await clickCodeMoreItem(page, '.code-save-local-btn'); await invalidInput; await page.waitForFunction(() => !document.querySelector('.code-save-local-btn').disabled);
+    await clickCodeMoreItem(page, '.code-download-btn'); await invalidInput; await page.waitForFunction(() => !document.querySelector('.code-download-btn').disabled);
     assert.equal(calls.length, before); assert.match(await page.locator('#notice').textContent(), /扩展名/);
 }));
 
@@ -207,25 +204,15 @@ test('HTML 流式等待与超限反馈保留源码，移除节点、切换账号
     assert.equal(calls.filter(call => call.route === 'delivery').length, 0);
 }));
 
-test('代码保存输入弹窗支持取消、多个授权目录和账号变化，不使用原生 prompt', { timeout: 60000 }, async () => fixture(async ({ page, calls }) => {
+test('代码下载输入弹窗支持取消与账号变化，不使用原生 prompt', { timeout: 60000 }, async () => fixture(async ({ page, calls }) => {
     await show(page, 'txt', '需要保存的内容');
+    assert.equal(await page.locator('.code-save-local-btn').count(), 0);
     const canceled = answerInputPrompt(page, null);
-    await clickCodeMoreItem(page, '.code-save-local-btn'); await canceled;
-    await page.waitForFunction(() => !document.querySelector('.code-save-local-btn').disabled);
+    await clickCodeMoreItem(page, '.code-download-btn'); await canceled;
+    await page.waitForFunction(() => !document.querySelector('.code-download-btn').disabled);
     assert.deepEqual(calls, []);
-    await page.evaluate(() => {
-        window.pivotDesktop.getDeliveryStatus = async () => ({ available: true, deviceId: 'code-device', grants: [{ grantId: 'first', pathHint: '第一个目录', allowedFormats: ['txt'] }, { grantId: 'second', pathHint: '第二个目录', allowedFormats: ['txt'] }] });
-    });
-    const selected = (async () => {
-        await answerInputPrompt(page, '资料.txt', '代码.txt');
-        await answerInputPrompt(page, '2', '1');
-    })();
-    const saved = page.waitForResponse(response => response.url().endsWith('/api/agents/deliveries'));
-    await clickCodeMoreItem(page, '.code-save-local-btn'); await selected; await saved;
-    assert.equal(calls.at(-1).body.targetDirGrant, 'second');
-    await page.waitForFunction(() => !document.querySelector('.code-save-local-btn').disabled);
     const before = calls.length;
-    await clickCodeMoreItem(page, '.code-save-local-btn');
+    await clickCodeMoreItem(page, '.code-download-btn');
     await page.locator('#input-prompt-field').waitFor({ state: 'visible' });
     await page.setViewportSize({ width: 390, height: 844 });
     const bounds = await page.locator('#input-prompt-container .modal').boundingBox();
@@ -234,12 +221,7 @@ test('代码保存输入弹窗支持取消、多个授权目录和账号变化�
     await page.screenshot({ path: path.resolve('output/code-preview/save-modal-390.png'), fullPage: true });
     await page.evaluate(() => { window.Pivot.legacy.currentUser = { id: 2 }; });
     await page.locator('#modal-input-prompt-ok').click();
-    await page.waitForFunction(() => !document.querySelector('.code-save-local-btn').disabled);
-    assert.equal(calls.length, before);
-    await show(page, 'txt', '浏览器中的内容');
-    await page.evaluate(() => { delete window.pivotDesktop; });
-    await clickCodeMoreItem(page, '.code-save-local-btn');
-    assert.match(await page.locator('#notice').textContent(), /手机或浏览器.*下载/);
+    await page.waitForFunction(() => !document.querySelector('.code-download-btn').disabled);
     assert.equal(calls.length, before);
 }));
 
@@ -373,7 +355,7 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
     await openCodeMoreMenu(page);
     assert.equal(await page.getByRole('menuitem', { name: '下载源码' }).isVisible(), true);
     assert.equal(await page.getByRole('menuitem', { name: '下载离线版' }).isVisible(), true);
-    assert.equal(await page.getByRole('menuitem', { name: '保存到本机' }).isVisible(), true);
+    assert.equal(await page.getByRole('menuitem', { name: '保存到本机' }).count(), 0);
     await page.keyboard.press('Escape');
     for (const width of [390, 1280]) {
         await page.setViewportSize({ width, height: 844 });

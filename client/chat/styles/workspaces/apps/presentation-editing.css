@@ -79,6 +79,41 @@ body.dark-mode .presentation-object-selector select.form-input,
     overflow: visible !important;
     cursor: text;
 }
+.presentation-canvas-table table,
+.presentation-presenter-table table {
+    width: 100%;
+    height: 100%;
+    border-collapse: collapse;
+    table-layout: fixed;
+    background: var(--presentation-cell-fill, #FFFFFF);
+}
+.presentation-canvas-table th,
+.presentation-canvas-table td,
+.presentation-presenter-table th,
+.presentation-presenter-table td {
+    border: 1px solid var(--presentation-border-color, #CBD5E1);
+    padding: 0.45em 0.7em;
+    vertical-align: middle;
+    text-align: left;
+    line-height: 1.35;
+    overflow: hidden;
+    word-break: break-word;
+}
+.presentation-canvas-table th,
+.presentation-presenter-table th {
+    background: var(--presentation-header-fill, #1769AA);
+    color: var(--presentation-header-color, #FFFFFF);
+    font-weight: 700;
+}
+.presentation-canvas-table td,
+.presentation-presenter-table td {
+    background: var(--presentation-cell-fill, #FFFFFF);
+    color: var(--presentation-cell-color, #1F2937);
+}
+.presentation-canvas-table tbody tr.is-zebra-row td,
+.presentation-presenter-table tbody tr.is-zebra-row td {
+    background: var(--presentation-cell-alt-fill, var(--presentation-cell-fill, #FFFFFF));
+}
 .presentation-canvas-text.is-editing-text > *:not(.presentation-inline-text-editor) {
     visibility: hidden;
 }

@@ -931,13 +931,6 @@ document.addEventListener('click', async (e) => {
         await window.Pivot.moduleApi('chat.codeDelivery').downloadCodeBlock(downloadCodeButton);
         return;
     }
-    const saveCodeButton = target?.closest?.('.code-save-local-btn');
-    if (saveCodeButton) {
-        e.preventDefault();
-        closeCodeMoreMenu();
-        await window.Pivot.moduleApi('chat.codeDelivery').saveCodeBlockToDesktop(saveCodeButton);
-        return;
-    }
     const btn = target?.closest?.('.code-copy-btn');
     if (!btn) return;
 

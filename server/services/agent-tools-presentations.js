@@ -10,8 +10,8 @@ const points = { type: 'array', maxItems: 8, items: { type: 'string', maxLength:
 function presentationToolDefinitions() {
     return [
         { name: 'presentation.from_analysis', title: '从分析图表生成汇报PPT', capabilities: ['document.render'], idempotent: true, side_effect: true, concurrency: 'write', cancellable: true,
-            description: '用当前账号已生成的分析图表快照直接创建并导出可编辑汇报PPTX，保留图表数值、统计口径、来源版本和全部展示数据明细，无需重新抄写数值或调用模型生成页面。artifactId必须来自真实分析图表结果；数据或字段权限变化时需重新生成图表。支持柱形、折线、面积和饼图。版式阻断时返回源稿与具体缺口，不代表已交付。',
-            input_schema: schema({ artifactId: { type: 'string', pattern: '^art_[A-Za-z0-9_]{1,100}$' }, title: { type: 'string', maxLength: 90 } }, ['artifactId']) },
+            description: '用当前账号已生成的分析图表快照直接创建并导出可编辑汇报PPTX，保留图表数值、统计口径、来源版本和全部展示数据明细，无需重新抄写数值或调用模型生成页面。artifactId必须来自真实分析图表结果；数据或字段权限变化时需重新生成图表。支持柱形、折线、面积和饼图。可选 templateId 指定内置十套模板之一。版式阻断时返回源稿与具体缺口，不代表已交付。',
+            input_schema: schema({ artifactId: { type: 'string', pattern: '^art_[A-Za-z0-9_]{1,100}$' }, title: { type: 'string', maxLength: 90 }, templateId: { type: 'string', maxLength: 96, default: 'executive-clean' } }, ['artifactId']) },
         { name: 'presentation.review_deck', title: '整稿检查与排版优化任务', capabilities: ['document.render', 'model.invoke'], idempotent: true, side_effect: true, concurrency: 'write', cancellable: true,
             description: '启动整稿视觉复核、保留内容的排版优化或mode=production交付检查。production核对事实证据/计算、真实字体、素材和最终PPTX原生对象/嵌入工作簿，不调用模型。后台返回taskId后用operation=status查询，operation=cancel停止。layout只提出排版建议，visual_repair复核建议稿。原稿变化或所属Agent停止时终止。结构/原生检查不等于视觉或Office通过。',
             input_schema: schema({ presentationId: { type: 'string' }, operation: { type: 'string', enum: ['start', 'status', 'cancel'], default: 'start' },
@@ -32,7 +32,7 @@ function presentationToolDefinitions() {
                 sourceMessageId: { type: 'integer', minimum: 1, description: '仅使用当前任务已授权的用户来源消息编号；省略时读取创建任务的原始消息。' },
                 slides: { type: 'array', minItems: 1, maxItems: 60, items: schema({ title: { type: 'string', maxLength: 90 },
                     sourceRefs: semanticContract.sourceRefs, intent: semanticContract.intent, claims: semanticContract.claims, diagram: semanticContract.diagram,
-                    layout: { type: 'string', enum: ['cover', 'content', 'title-content', 'two-column', 'section', 'summary', 'table', 'chart', 'agenda', 'executive-summary', 'comparison', 'three-card', 'grid-cards', 'key-metrics', 'timeline', 'process', 'roadmap', 'risk-actions', 'image-focus', 'quote', 'closing-cta'] }, points, left: points, right: points,
+                    layout: { type: 'string', enum: ['cover', 'content', 'title-content', 'two-column', 'section', 'summary', 'table', 'chart', 'agenda', 'executive-summary', 'comparison', 'three-card', 'grid-cards', 'numbered-list', 'icon-pillars', 'key-metrics', 'kpi-chart-split', 'matrix-2x2', 'pyramid-layers', 'funnel-cycle', 'timeline', 'process', 'roadmap', 'risk-actions', 'image-focus', 'quote', 'closing-cta'] }, points, left: points, right: points,
                     metrics: { type: 'array', minItems: 1, maxItems: 4, items: schema({ value: { type: 'string', maxLength: 48 }, label: { type: 'string', maxLength: 160 } }, ['value', 'label']) },
                     image: schema({ assetRef: { type: 'string', pattern: '^artifact-cas://' }, caption: { type: 'string', maxLength: 500 }, scrim: { type: 'number', minimum: 0, maximum: 0.85 } }, ['assetRef']),
                     speakerNotes: { type: 'string', maxLength: 4000 }, table: schema({ columns: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 6 }, rows: { type: 'array', maxItems: 8, items: { type: 'array', items: { anyOf: [{ type: 'string' }, { type: 'number' }] } } } }, ['columns', 'rows']),

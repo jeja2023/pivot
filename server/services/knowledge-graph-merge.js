@@ -93,9 +93,30 @@ async function mergeKnowledgeGraphEntities({ userId, sourceEntityId, targetEntit
             WHERE id = ? AND user_id = ?
         `, [now, now, sourceId, userId]);
         await trx.execute(`
-            UPDATE knowledge_entities SET aliases = ?::jsonb, origin = 'manual', frozen = TRUE, updated_at = ?
-            WHERE id = ? AND user_id = ?
-        `, [JSON.stringify(mergedAliases), now, targetId, userId]);
+            WITH stats AS (
+                SELECT COUNT(document.id) AS ev_count,
+                       MAX(mention.updated_at) FILTER (WHERE document.id IS NOT NULL) AS last_at
+                FROM knowledge_entity_mentions mention
+                LEFT JOIN knowledge_docs document
+                  ON document.id = mention.doc_id
+                 AND document.index_stage_of IS NULL
+                 AND document.deleted_at IS NULL
+                 AND (document.is_enabled = 1 OR document.is_enabled IS NULL)
+                 AND document.status IN ('ready', 'lexical_ready')
+                 AND COALESCE(document.lifecycle_status, 'published') NOT IN ('expired', 'archived')
+                WHERE mention.entity_id = ? AND mention.user_id = ?
+                  AND COALESCE(mention.source_state, 'active') = 'active'
+            )
+            UPDATE knowledge_entities entity
+            SET aliases = ?::jsonb,
+                origin = 'manual',
+                frozen = TRUE,
+                evidence_count = CASE WHEN stats.last_at IS NULL THEN 0 ELSE COALESCE(stats.ev_count, 0) END,
+                last_evidence_at = stats.last_at,
+                updated_at = ?
+            FROM stats
+            WHERE entity.id = ? AND entity.user_id = ?
+        `, [targetId, userId, JSON.stringify(mergedAliases), now, targetId, userId]);
         await trx.execute('DELETE FROM knowledge_entity_aliases WHERE user_id = ? AND entity_id = ?', [userId, sourceId]);
         await syncKnowledgeEntityAliases({
             ...target,

@@ -3,7 +3,7 @@
   "renderer": "presentation-renderer",
   "templates": {
     "executive-clean": {
-      "sha256": "786f0d1042425b931fff37f2050b448eb159fe03688bb3bcd6815153d27e200b",
+      "sha256": "b671b5e79e558da6a38aa4a2fe7484666ebd7f2356cdca8b0fdd910b6335efec",
       "width": 1280,
       "height": 720
     }

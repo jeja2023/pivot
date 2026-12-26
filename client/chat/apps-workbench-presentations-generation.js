@@ -91,14 +91,23 @@
             const button = byId('presentation-ai-continue-btn'); const controller = beginAiRequest();
             button?.setAttribute('disabled', ''); if (button) button.textContent = '正在生成…';
             try {
-                const data = await requestJson(API + '/ai/continue', aiJsonOptions({ title: content.title, topic: content.title, templateId: content.template?.id, model, presentation: content, additionalSlideCount, instruction, materials: content.sources || [] }, controller));
+                const data = await requestJson(API + '/ai/continue', aiJsonOptions({
+                    title: content.title, topic: content.title, templateId: content.template?.id, templateVersion: content.template?.version,
+                    aspectRatio: content.aspectRatio, productionProfile: content.metadata?.productionProfile,
+                    model, presentation: content, additionalSlideCount, instruction, materials: content.sources || []
+                }, controller));
                 if (!target() || controller.signal.aborted) return;
                 const generated = data.proposal?.presentation?.slides || [];
                 if (generated.length !== additionalSlideCount) throw new Error('AI 未返回请求数量的新增页面。');
                 const accepted = await window.Pivot.legacy.showConfirm?.('插入 AI 新增页面', '将把 ' + generated.length + ' 页插入当前页之后；可通过“撤销”恢复。');
                 if (!accepted || !target() || controller.signal.aborted) return;
                 const insertionIndex = content.slides.findIndex(item => item.id === current.id) + 1;
-                const inserted = generated.map((slide, slideIndex) => ({ ...slide, id: nextPresentationElementId('slide', slideIndex), index: insertionIndex + slideIndex, elements: (slide.elements || []).map((element, elementIndex) => ({ ...element, id: nextPresentationElementId('element', slideIndex + '_' + elementIndex) })) }));
+                const inserted = generated.map((slide, slideIndex) => ({
+                    ...slide,
+                    id: nextPresentationElementId('slide', slideIndex),
+                    index: insertionIndex + slideIndex,
+                    elements: (slide.elements || []).map(element => ({ ...element }))
+                }));
                 content.slides.splice(insertionIndex, 0, ...inserted); content.slides.forEach((slide, index) => { slide.index = index; });
                 state.selectedSlideId = inserted[0]?.id || state.selectedSlideId; state.selectedElementId = ''; state.selectedElementIds = []; recordHistory(); renderEditor(); toast('已插入 ' + inserted.length + ' 页 AI 内容。');
             } catch (error) {

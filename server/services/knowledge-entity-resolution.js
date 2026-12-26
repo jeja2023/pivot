@@ -126,12 +126,13 @@ async function scoreKnowledgeEntityResolutionCandidates(rows = [], { limit = 20 
     if (data.length < 2) return [];
     const ids = data.map(row => Number(row.id)).filter(Number.isSafeInteger).slice(0, 250);
     const embeddings = new Map();
+    const latestChunkIds = new Map();
     if (ids.length) {
         const vectors = await (deps.query || query)(`
-            SELECT candidate.entity_id, latest.embedding::text AS embedding
+            SELECT candidate.entity_id, latest.chunk_id, latest.embedding::text AS embedding
             FROM unnest(?::bigint[]) AS candidate(entity_id)
             CROSS JOIN LATERAL (
-                SELECT chunk.embedding
+                SELECT mention.chunk_id, chunk.embedding
                 FROM knowledge_entity_mentions mention
                 JOIN knowledge_chunks chunk ON chunk.id = mention.chunk_id
                 WHERE mention.entity_id = candidate.entity_id
@@ -144,9 +145,13 @@ async function scoreKnowledgeEntityResolutionCandidates(rows = [], { limit = 20 
             return [];
         });
         for (const row of vectors) {
-            if (embeddings.has(Number(row.entity_id))) continue;
+            const entityId = Number(row.entity_id);
+            if (embeddings.has(entityId)) continue;
             const vector = normalizeVector(row.embedding);
-            if (vector) embeddings.set(Number(row.entity_id), vector);
+            if (vector) {
+                embeddings.set(entityId, vector);
+                if (row.chunk_id != null) latestChunkIds.set(entityId, Number(row.chunk_id));
+            }
         }
     }
     const prepared = data.map(row => ({
@@ -160,6 +165,7 @@ async function scoreKnowledgeEntityResolutionCandidates(rows = [], { limit = 20 
         const leftItem = prepared[leftIndex];
         const left = leftItem.row;
         const leftEmbedding = embeddings.get(leftItem.id);
+        const leftChunkId = latestChunkIds.get(leftItem.id);
         for (let rightIndex = leftIndex + 1; rightIndex < prepared.length; rightIndex += 1) {
             const rightItem = prepared[rightIndex];
             if (leftItem.type !== rightItem.type) continue;
@@ -171,13 +177,18 @@ async function scoreKnowledgeEntityResolutionCandidates(rows = [], { limit = 20 
                     if (sim > lexical) lexical = sim;
                 }
             }
-            const semantic = cosineSimilarity(leftEmbedding, embeddings.get(rightItem.id));
-            if (lexical < 0.6 && semantic < 0.86) continue;
+            const rightChunkId = latestChunkIds.get(rightItem.id);
+            // 同一分块内的不同实体共享同一份分块向量，余弦相似度恒为 1.0，不得据此判定重复。
+            const sameLatestChunk = Boolean(leftChunkId && rightChunkId && leftChunkId === rightChunkId);
+            const rawSemantic = cosineSimilarity(leftEmbedding, embeddings.get(rightItem.id));
+            const semantic = sameLatestChunk ? 0 : rawSemantic;
+            const semanticMatch = !sameLatestChunk && semantic >= 0.86 && lexical >= 0.2;
+            if (lexical < 0.6 && !semanticMatch) continue;
             const score = Math.min(1, lexical * 0.45 + semantic * 0.55);
             candidates.push({
                 entities: [left, right], lexicalSimilarity: Number(lexical.toFixed(3)), semanticSimilarity: Number(semantic.toFixed(3)),
                 similarity: Number(score.toFixed(3)),
-                reason: semantic >= 0.86 ? '名称/别名与来源分块向量均相近' : '名称或别名 n-gram 相似度较高',
+                reason: semanticMatch ? '名称/别名与来源分块向量均相近' : '名称或别名 n-gram 相似度较高',
                 suggestedTargetId: [left, right].sort((a, b) => Number(b.confidence || 0) - Number(a.confidence || 0))[0].id
             });
         }

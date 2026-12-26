@@ -6,24 +6,29 @@ const test = require('node:test');
 
 const { createLocalAuthorizationManager } = require('../desktop/local-authorizations');
 
-test('OCR 目录授权在桌面端可授予、撤销且不会落入旧类型白名单', async () => {
+test('本机报表目录授权可授予与撤销，已下线的 OCR 监控目录授权被拒绝', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'pivot-local-auth-'));
-    const watchedDirectory = path.join(root, 'watch');
-    fs.mkdirSync(watchedDirectory);
+    const reportDirectory = path.join(root, 'reports');
+    fs.mkdirSync(reportDirectory);
     const manager = createLocalAuthorizationManager({
         app: { getPath: () => root },
-        dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [watchedDirectory] }) },
+        dialog: { showOpenDialog: async () => ({ canceled: false, filePaths: [reportDirectory] }) },
         getMainWindow: () => null
     });
     try {
-        const granted = await manager.grantLocalAuthorization('local_ocr_watch_dir');
+        const granted = await manager.grantLocalAuthorization('local_report_dir');
         assert.equal(granted.canceled, false);
-        assert.equal(granted.status.grants.local_ocr_watch_dir.authorized, true);
-        assert.ok(granted.status.supportedTypes.includes('local_ocr_watch_dir'));
-        const status = manager.revokeLocalAuthorization('local_ocr_watch_dir');
-        assert.equal(status.grants.local_ocr_watch_dir.authorized, false);
+        assert.equal(granted.status.grants.local_report_dir.authorized, true);
+        assert.ok(granted.status.supportedTypes.includes('local_report_dir'));
+        assert.equal(granted.status.supportedTypes.includes('local_ocr_watch_dir'), false);
+        assert.equal(granted.status.grants.local_ocr_watch_dir, undefined);
+
+        const status = manager.revokeLocalAuthorization('local_report_dir');
+        assert.equal(status.grants.local_report_dir.authorized, false);
+
+        await assert.rejects(() => manager.grantLocalAuthorization('local_ocr_watch_dir'), /不支持的本机授权类型/);
+        await assert.rejects(() => manager.executeLocalMcpTool({ toolName: 'ocr.watch.read', input: { fileName: 'scan.png' } }), /不支持的本机 MCP 工具/);
     } finally {
-        manager.revokeLocalAuthorization('local_ocr_watch_dir');
         fs.rmSync(root, { recursive: true, force: true });
     }
 });

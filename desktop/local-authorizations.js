@@ -6,9 +6,8 @@ const os = require('os');
 const path = require('path');
 const { chooseLocalBrowserAuthorization, sanitizeLocalBrowserGrant } = require('./local-browser-authorization');
 const { writeJsonAtomic } = require('./atomic-json');
-const { readWatchFile, watchAuthorizedDirectory } = require('./ocr-watch-directory');
 
-const LOCAL_AUTH_TYPES = new Set(['local_database', 'local_report_dir', 'local_browser', 'local_desktop_control', 'local_ocr_watch_dir']);
+const LOCAL_AUTH_TYPES = new Set(['local_database', 'local_report_dir', 'local_browser', 'local_desktop_control']);
 
 function randomSecret() {
     return crypto.randomBytes(48).toString('hex');
@@ -74,7 +73,6 @@ function createLocalAuthorizationManager(options = {}) {
     const getMainWindow = typeof options.getMainWindow === 'function' ? options.getMainWindow : () => null;
     const onOutput = options.onLocalOutput;
     const getRuntimeConfig = typeof options.getRuntimeConfig === 'function' ? options.getRuntimeConfig : () => null;
-    let ocrWatchStop = null;
     let browserSessions;
     let desktopController;
     let browserController = new AbortController();
@@ -150,8 +148,7 @@ function createLocalAuthorizationManager(options = {}) {
                 local_database: sanitizeLocalGrant('local_database', store.grants.local_database),
                 local_report_dir: sanitizeLocalGrant('local_report_dir', store.grants.local_report_dir),
                 local_browser: sanitizeLocalGrant('local_browser', store.grants.local_browser),
-                local_desktop_control: sanitizeLocalGrant('local_desktop_control', store.grants.local_desktop_control),
-                local_ocr_watch_dir: sanitizeLocalGrant('local_ocr_watch_dir', store.grants.local_ocr_watch_dir)
+                local_desktop_control: sanitizeLocalGrant('local_desktop_control', store.grants.local_desktop_control)
             },
             message: '桌面客户端已就绪，本机授权信息仅保存在当前设备。'
         };
@@ -186,12 +183,6 @@ function createLocalAuthorizationManager(options = {}) {
                 label: String(chooseOptions.label || processName).slice(0, 160), windowTitle, processName,
                 provider: 'desktop', deviceName: os.hostname(), grantedAt: now, updatedAt: now
             };
-        }
-        if (type === 'local_ocr_watch_dir') {
-            const result = await showLocalAuthorizationDialog({ title: '选择文字识别监控目录', properties: ['openDirectory'] });
-            if (result.canceled || !result.filePaths?.[0]) return null;
-            const selectedPath = path.resolve(result.filePaths[0]);
-            return { resourceKind: 'ocr_watch_directory', label: path.basename(selectedPath) || '文字识别监控目录', path: selectedPath, provider: 'desktop', deviceName: os.hostname(), grantedAt: now, updatedAt: now };
         }
         if (type === 'local_database') {
             const result = await showLocalAuthorizationDialog({
@@ -236,7 +227,6 @@ function createLocalAuthorizationManager(options = {}) {
         writeLocalAuthorizations(store);
         if (type === 'local_browser') void endBrowsing();
         if (type === 'local_desktop_control') desktopController?.abort();
-        if (type === 'local_ocr_watch_dir') ensureOcrWatchDirectory();
         return { canceled: false, status: buildLocalAuthorizationStatus() };
     }
 
@@ -247,34 +237,12 @@ function createLocalAuthorizationManager(options = {}) {
         writeLocalAuthorizations(store);
         if (type === 'local_browser') void endBrowsing();
         if (type === 'local_desktop_control') desktopController?.abort();
-        if (type === 'local_ocr_watch_dir' && ocrWatchStop) {
-            ocrWatchStop();
-            ocrWatchStop = null;
-        }
         return buildLocalAuthorizationStatus();
-    }
-
-    function ensureOcrWatchDirectory() {
-        if (ocrWatchStop) return;
-        const grant = readLocalAuthorizations().grants.local_ocr_watch_dir;
-        if (!grant?.path) return;
-        try {
-            ocrWatchStop = watchAuthorizedDirectory(grant, fileName => {
-                const mainWindow = getMainWindow();
-                if (!mainWindow || mainWindow.isDestroyed()) return;
-                mainWindow.webContents.send('pivot-ocr-watch:file', { fileName: String(fileName).slice(0, 255), directoryName: path.basename(grant.path) });
-            });
-        } catch (_) { ocrWatchStop = null; }
     }
 
     async function executeLocalMcpTool(payload = {}, { connectorTask = false } = {}) {
         configureLocalAuthorizationEnvironment();
         const toolName = String(payload.toolName || payload.name || '').trim();
-        if (toolName === 'ocr.watch.read') {
-            const grant = readLocalAuthorizations().grants.local_ocr_watch_dir;
-            if (!grant?.path) throw new Error('尚未授权文字识别监控目录。');
-            return { action: toolName, file: await readWatchFile(grant, payload.input?.fileName) };
-        }
         if (/^browser\./.test(toolName)) {
             const type = 'local_browser';
             const grant = readLocalAuthorizations().grants[type];
@@ -410,7 +378,6 @@ function createLocalAuthorizationManager(options = {}) {
         localAuthorizationFilePath,
         readLocalAuthorizations,
         revokeLocalAuthorization,
-        ensureOcrWatchDirectory,
         showLocalAuthorizationDialog,
         writeLocalAuthorizations
     };

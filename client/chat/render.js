@@ -582,7 +582,6 @@ customRenderer.code = (code, infostring, _escaped) => {
                 <button type="button" class="btn-secondary code-more-item" role="menuitem" data-code-ux="wrap" aria-pressed="false"${preview?.markup ? ' hidden' : ''}><span>自动换行</span><small class="code-more-hint"></small></button>
                 <button type="button" class="btn-secondary code-more-item code-download-btn" role="menuitem" title="下载源码文件"><span>${preview?.markup ? '下载源码' : '下载文件'}</span></button>
                 ${preview?.markup ? '<button type="button" class="btn-secondary code-more-item code-download-offline-btn" role="menuitem" data-code-sandbox="download-offline" title="打包内置库并下载可离线运行的 HTML" hidden><span>下载离线版</span></button>' : ''}
-                <button type="button" class="btn-secondary code-more-item code-save-local-btn" role="menuitem" title="保存到本机授权目录"><span>保存到本机</span></button>
             </div>
             ${preview?.markup ? preview.markup(pending) : ''}
             <pre${preview?.markup ? ' class="code-preview-source hidden"' : ''}><code class="hljs ${language ? `language-${escapeAttrValue(language)}` : ''}">${codeHtml}</code></pre>

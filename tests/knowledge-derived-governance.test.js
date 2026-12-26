@@ -93,8 +93,8 @@ test('实体消歧同时使用别名字面相似与现有来源分块向量', as
         { id: 2, name: '经营洞察系统', type: 'system', aliases: '["销售平台"]', confidence: 0.8 }
     ], { limit: 5 }, {
         query: async () => [
-            { entity_id: 1, embedding: '[1,0,0]' },
-            { entity_id: 2, embedding: '[0.99,0.01,0]' }
+            { entity_id: 1, chunk_id: 201, embedding: '[1,0,0]' },
+            { entity_id: 2, chunk_id: 202, embedding: '[0.99,0.01,0]' }
         ]
     });
     assert.equal(candidates.length, 1);

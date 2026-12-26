@@ -790,6 +790,15 @@
             navBar.append(navLeft, navRight);
             detail.appendChild(navBar);
 
+            if (data.page.status === 'stale' || data.page.status === 'superseded') {
+                const notice = document.createElement('div');
+                notice.className = 'knowledge-wiki-diagnostic is-error';
+                notice.textContent = data.page.status === 'stale'
+                    ? '该综合页的原始资料已变更、停用、过期或删除，当前仅作历史追溯，不参与正式问答检索；请重新编译空间。'
+                    : '该综合页已被新版本替代，当前仅作历史追溯。';
+                detail.appendChild(notice);
+            }
+
             // 2. 页面摘要
             if (data.page.summary) {
                 const summaryBox = document.createElement('div');
@@ -876,13 +885,15 @@
                         const docTitle = source.title || `文档 #${source.documentId}`;
                         const headingText = source.headingPath || source.sectionAnchor || '正文区块';
                         const supportClass = source.supportType === 'supports' ? 'tag-success' : source.supportType === 'contradicts' ? 'tag-warning' : source.supportType === 'defines' ? 'tag-primary' : 'tag-neutral';
-                        const statusClass = ['verified', 'auto_checked', 'human_verified'].includes(source.verifiedStatus) ? 'tag-success' : ['conflict', 'invalid', 'expired'].includes(source.verifiedStatus) ? 'tag-warning' : 'tag-neutral';
+                        const unavailable = source.sourceAvailable === false;
+                        const statusClass = unavailable ? 'tag-warning' : ['verified', 'auto_checked', 'human_verified'].includes(source.verifiedStatus) ? 'tag-success' : ['conflict', 'invalid', 'expired'].includes(source.verifiedStatus) ? 'tag-warning' : 'tag-neutral';
+                        const statusText = unavailable ? '来源已失效或已更新' : wikiVerifiedStatusLabel(source.verifiedStatus);
                         addCell(tr, 'text-center', td => { td.textContent = String(startIdx + index + 1); });
                         addCell(tr, '', td => { td.textContent = docTitle; td.title = docTitle; });
                         addCell(tr, 'text-center', td => appendText(td, 'span', `v${source.versionNo || 1}`, 'wiki-tag tag-neutral'));
                         addCell(tr, '', td => { td.textContent = headingText; td.title = headingText; });
                         addCell(tr, 'text-center', td => appendText(td, 'span', wikiSupportTypeLabel(source.supportType), `wiki-tag ${supportClass}`));
-                        addCell(tr, 'text-center', td => appendText(td, 'span', wikiVerifiedStatusLabel(source.verifiedStatus), `wiki-tag ${statusClass}`));
+                        addCell(tr, 'text-center', td => appendText(td, 'span', statusText, `wiki-tag ${statusClass}`));
                         tbody.appendChild(tr);
                     });
                     if (sources.length > sourcesLimit) {

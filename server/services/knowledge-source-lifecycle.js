@@ -244,6 +244,11 @@ async function handleKnowledgeSourceLifecycleEvent(event, deps = {}) {
         const result = await graph.invalidateKnowledgeGraphSources({ userId: event.user_id, docId: legacyDocId, reason: eventType }, { ...deps, lifecycle: true });
         graphInvalidated = Number(result?.relations || 0) + Number(result?.mentions || 0);
     }
+    if (eventType === 'source_archived' && payload?.supersededByLegacyDocId) {
+        // 旧版投影被新版本替代时仅失效旧版图谱与缓存，避免误撤销仍有效文档的记忆或重复标脏 Wiki。
+        clearCache?.(event.user_id);
+        return { graphInvalidated, wikiResult: { stalePages: 0 }, memoryResult: { reviewed: 0, revoked: 0, skipped: true } };
+    }
     if (['source_enabled', 'manual_version_published'].includes(eventType) && legacyDocId) {
         const rebuilt = await graph.rebuildGraphForDocument({ userId: event.user_id, docId: legacyDocId, requireEnabled: true });
         graphInvalidated = Number(rebuilt?.entities || 0) + Number(rebuilt?.relations || 0);

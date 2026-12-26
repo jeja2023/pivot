@@ -98,8 +98,6 @@ test('聊天 MCP 上下文会为明确能力请求报告缺少匹配工具', asy
 });
 
 test('聊天 MCP 本机目录请求不会误用数据库工具', async () => {
-    const { resetLocalBridgeForTests } = require('../../server/services/local-device-bridge');
-    resetLocalBridgeForTests();
     const prompt = '查询本机法律目录下有哪些文件';
     const dbOnlyTools = [{
         fullName: 'mcp.0.db.run_readonly_query',
@@ -132,13 +130,11 @@ test('聊天 MCP 本机目录请求不会误用数据库工具', async () => {
     });
 
     assert.deepEqual(events.filter(event => event.type === 'mcp').map(event => event.status), ['skipped']);
-    assert.match(context, /本机报表目录|桌面端本机执行器/);
+    assert.match(context, /本机报表目录|桌面端本机连接器/);
     assert.doesNotMatch(context, /db\.run_readonly_query.*无法调用的原因：规划器未选择工具/s);
 });
 
 test('聊天 MCP 本机目录请求会报告桌面端桥接诊断', async () => {
-    const { resetLocalBridgeForTests } = require('../../server/services/local-device-bridge');
-    resetLocalBridgeForTests();
     const events = [];
     const context = await maybeBuildMcpChatContext({
         modelCfg: {
@@ -292,8 +288,6 @@ test('chat MCP result context is appended as final answer turn for reasoning mod
     assert.match(messages[3].content, /不得声称无法访问本机文件系统/);
 });
 test('聊天 MCP 本机目录确定性工具失败时不会继续等待规划模型', async () => {
-    const { resetLocalBridgeForTests } = require('../../server/services/local-device-bridge');
-    resetLocalBridgeForTests();
     const previousDesktop = process.env.PIVOT_DESKTOP;
     const previousHelper = process.env.PIVOT_LOCAL_HELPER;
     const previousAuthFile = process.env.PIVOT_LOCAL_AUTHORIZATIONS_FILE;
@@ -338,7 +332,6 @@ test('聊天 MCP 本机目录确定性工具失败时不会继续等待规划模
         else process.env.PIVOT_LOCAL_HELPER = previousHelper;
         if (previousAuthFile === undefined) delete process.env.PIVOT_LOCAL_AUTHORIZATIONS_FILE;
         else process.env.PIVOT_LOCAL_AUTHORIZATIONS_FILE = previousAuthFile;
-        resetLocalBridgeForTests();
     }
 });
 test('聊天 MCP 排队采用公共队列时限，模型限流时不会误报为工具执行失败', async t => {

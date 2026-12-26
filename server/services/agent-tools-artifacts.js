@@ -158,8 +158,8 @@ async function executeArtifactTool(name, input = {}, user, context = {}) {
         contentDigest: rendition.content_digest,
         irDigest: rendition.ir_digest,
         reused: result.reused === true,
-        deliveryHint: '文档渲染完成，已挂载为任务结果文件。用户可在对话界面中直接下载或一键保存到本地授权目录。',
-        text: `已生成 ${rendition.format.toUpperCase()} 文档（${Number(rendition.byte_size)} 字节，文件已挂载为任务结果文件，用户可直接下载或保存到本地）。`
+        deliveryHint: '文档渲染完成，已挂载为任务结果文件。用户可在对话界面中直接下载。',
+        text: `已生成 ${rendition.format.toUpperCase()} 文档（${Number(rendition.byte_size)} 字节，文件已挂载为任务结果文件，用户可直接下载）。`
     };
 }
 

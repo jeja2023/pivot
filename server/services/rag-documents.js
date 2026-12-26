@@ -20,6 +20,7 @@ const { markKnowledgeDocumentError, markKnowledgeDocumentRebuildError, markSuper
 const knowledgeOcrPages = require('../repositories/knowledge-ocr-pages');
 const { listDuplicateKnowledgeDocuments, buildKnowledgeQualitySignals } = require('./rag-document-quality');
 const {
+    buildActiveKnowledgeDocCondition,
     buildDocumentAccessFilter,
     buildKnowledgeStatusCondition,
     normalizeKnowledgeStatusFilter,
@@ -256,7 +257,7 @@ async function listKnowledgeTags(user, { collectionId = null } = {}) {
             FROM knowledge_doc_tags t
             JOIN knowledge_docs d ON d.id = t.doc_id AND d.user_id = t.user_id
             LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL
-            WHERE d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging' AND ${access.sql}
+            WHERE ${buildActiveKnowledgeDocCondition('d')} AND ${access.sql}
               AND d.collection_id = ?
             GROUP BY t.tag
             ORDER BY doc_count DESC, ${orderNocase('t.tag')} ASC
@@ -278,14 +279,14 @@ async function listKnowledgeTags(user, { collectionId = null } = {}) {
             FROM knowledge_doc_tags t
             JOIN knowledge_docs d ON d.id = t.doc_id AND d.user_id = t.user_id
             LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL
-            WHERE d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging' AND ${access.sql}
+            WHERE ${buildActiveKnowledgeDocCondition('d')} AND ${access.sql}
         ),
         tag_counts AS (
             SELECT t.tag, COUNT(DISTINCT t.doc_id) AS doc_count
             FROM knowledge_doc_tags t
             JOIN knowledge_docs d ON d.id = t.doc_id AND d.user_id = t.user_id
             LEFT JOIN knowledge_collections c ON c.id = d.collection_id AND c.deleted_at IS NULL
-            WHERE d.deleted_at IS NULL AND d.index_stage_of IS NULL AND d.status <> 'source_staging' AND ${access.sql}
+            WHERE ${buildActiveKnowledgeDocCondition('d')} AND ${access.sql}
             GROUP BY t.tag
         )
         SELECT tag_names.tag, COALESCE(tag_counts.doc_count, 0) AS doc_count
@@ -560,7 +561,7 @@ async function setKnowledgeDocumentEnabled({ docId, userId, enabled }) {
             UPDATE knowledge_docs
             SET is_enabled = ?, updated_at = ?
             WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-              AND (? = 0 OR COALESCE(lifecycle_status, 'published') NOT IN ('archived', 'expired'))
+              AND (? = 0 OR (status <> 'draft' AND COALESCE(lifecycle_status, 'published') NOT IN ('draft', 'archived', 'expired')))
         `, [enabled ? 1 : 0, getBeijingTimestamp(), normalizedDocId, userId, enabled ? 1 : 0]);
         if (Number(result || 0) <= 0) return false;
         await enqueueKnowledgeSourceLifecycleEvent({

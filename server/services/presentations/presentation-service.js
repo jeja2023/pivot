@@ -349,7 +349,8 @@ async function getPresentation(user, clientId) {
     const presentation = toPublicPresentation(row, { includeContent: true });
     const template = await resolveTemplateVersionForUser(user, presentation.template.id, presentation.template.version, { historical: true });
     if (template?.definition) {
-        presentation.templateDefinition = template.definition;
+        const toned = require('./presentation-editorial-templates').adaptEditorialTemplateForTone(template, presentation.content?.metadata?.productionProfile?.colorTone);
+        presentation.templateDefinition = toned?.definition || template.definition;
         presentation.templateSourceFormat = template.sourceFormat || template.definition?.importMetadata?.sourceFormat || 'pivot';
         presentation.templateImportReport = template.importReport || [];
     }
@@ -367,7 +368,7 @@ function presentationFromArtifactText({ title, template, text, artifactId }) {
         background: { fill: template.definition.theme.colors.background || '#FFFFFF', imageAssetRef: '', opacity: 1 },
         elements: index === 0 ? [
             { id: 'title', type: 'text', x: 100, y: 190, width: 1080, height: 110, rotation: 0, zIndex: 10, locked: false, visible: true, sourceRefs: ['artifact_source'], content: { text: title }, style: { fontFamily: template.definition.theme.fonts.heading, fontSize: 40, fontWeight: 700, color: template.definition.theme.colors.text, align: 'center', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } },
-            { id: 'body', type: 'text', x: 160, y: 350, width: 960, height: 180, rotation: 0, zIndex: 9, locked: false, visible: true, sourceRefs: ['artifact_source'], content: { text: chunk.slice(0, 500) }, style: { fontFamily: template.definition.theme.fonts.body, fontSize: 18, fontWeight: 400, color: template.definition.theme.colors.text, align: 'center', verticalAlign: 'middle', lineHeight: 1.35, italic: false, underline: false, bullet: false, padding: 0 } }
+            { id: 'subtitle', type: 'text', x: 160, y: 350, width: 960, height: 150, rotation: 0, zIndex: 9, locked: false, visible: true, sourceRefs: ['artifact_source'], content: { text: chunk.slice(0, 240) }, style: { fontFamily: template.definition.theme.fonts.body, fontSize: 18, fontWeight: 400, color: template.definition.theme.colors.text, align: 'center', verticalAlign: 'middle', lineHeight: 1.35, italic: false, underline: false, bullet: false, padding: 0 } }
         ] : [
             { id: 'title', type: 'text', x: 80, y: 58, width: 1120, height: 72, rotation: 0, zIndex: 10, locked: false, visible: true, sourceRefs: ['artifact_source'], content: { text: chunk.slice(0, 40) }, style: { fontFamily: template.definition.theme.fonts.heading, fontSize: 30, fontWeight: 700, color: template.definition.theme.colors.text, align: 'left', verticalAlign: 'middle', lineHeight: 1.2, italic: false, underline: false, bullet: false, padding: 0 } },
             { id: 'body', type: 'text', x: 100, y: 165, width: 1040, height: 430, rotation: 0, zIndex: 9, locked: false, visible: true, sourceRefs: ['artifact_source'], content: { text: chunk.slice(0, 2400) }, style: { fontFamily: template.definition.theme.fonts.body, fontSize: 20, fontWeight: 400, color: template.definition.theme.colors.text, align: 'left', verticalAlign: 'top', lineHeight: 1.35, italic: false, underline: false, bullet: false, padding: 0 } }
@@ -543,7 +544,8 @@ async function savePresentationContent(user, clientId, body = {}, options = {}) 
     function withViewerAccess(row) {
         const output = toPublicPresentation({ ...row, is_owner: current.is_owner, collaborator_role: current.collaborator_role }, { includeContent: true });
         if (activeTemplate?.definition) {
-            output.templateDefinition = activeTemplate.definition;
+            const toned = require('./presentation-editorial-templates').adaptEditorialTemplateForTone(activeTemplate, output.content?.metadata?.productionProfile?.colorTone);
+            output.templateDefinition = toned?.definition || activeTemplate.definition;
             output.templateSourceFormat = activeTemplate.sourceFormat || activeTemplate.definition?.importMetadata?.sourceFormat || 'pivot';
             output.templateImportReport = activeTemplate.importReport || [];
         }
