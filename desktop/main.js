@@ -337,12 +337,6 @@ function runWindowAction(action) {
         case 'about': showAboutDialog(); return true;
         case 'server-config': showServerConfigDialog(); return true;
         case 'interactive-menu': interactiveMenu.show(); return true;
-        case 'external-editors': {
-            const editors = Menu.getApplicationMenu()?.getMenuItemById('external-editors')?.submenu;
-            if (!editors) return false;
-            editors.popup({ window: mainWindow });
-            return true;
-        }
         default:
             return false;
     }

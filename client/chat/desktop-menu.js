@@ -17,8 +17,7 @@
             { label: '服务器连接配置', action: 'server-config', shortcut: 'Ctrl+,' },
             ...(desktopApi.localToolsMenu === true ? [
                 { separator: true },
-                { label: '浏览器会话与本机文件…', action: 'window:interactive-menu' },
-                { label: '外部编辑器…', action: 'window:external-editors' }
+                { label: '浏览器会话与本机文件…', action: 'window:interactive-menu' }
             ] : []),
             { separator: true },
             { label: '退出客户端', action: 'quit-client', shortcut: 'Ctrl+Q', danger: true }

@@ -1,3 +1,28 @@
+## [v0.10.20] - 2026-12-26
+
+### 桌面端菜单与弹窗精简、设备挑战旧用途兼容提示及 CI 门禁收敛
+
+#### 桌面端界面精简
+
+- **移除「服务器连接配置」弹窗右上角重复关闭按钮**（[server-config.html](desktop/server-config.html)）：移除 `#btn-close` 按钮、事件监听及 `.close-btn` 样式，保留底部「取消」按钮与 `Esc` 关闭操作。
+- **移除失效的「文件 → 外部编辑器…」菜单项**（[desktop-menu.js](client/chat/desktop-menu.js)、[main.js](desktop/main.js)、[local-interactive.spec.js](tests/e2e/local-interactive.spec.js)）：代码开发下线后原生菜单已不再注册 `external-editors` 子菜单，移除该死菜单及 `case 'external-editors':` 分支，保留「浏览器会话与本机文件…」用于桌面端浏览器本机助手会话管理与下载文件定位。
+
+#### 服务端设备挑战兼容提示
+
+- **旧版受控交付挑战用途返回 `410 Gone` 并记录排查日志**（[agent-local-devices.js](server/services/agent-local-devices.js)、[agent-delivery.js](server/routes/agent-delivery.js)、[agent-skill-governance.test.js](tests/agent-skill-governance.test.js)）：对已下线的 `claim`、`grant`、`download`、`ack` 四个挑战用途通过 `logger.warn` 记录 `userId`、`deviceId`、`purpose`、`userAgent`，返回 HTTP `410`（`AGENT_DEVICE_NONCE_PURPOSE_RETIRED`）并提示升级客户端。
+
+#### CI 门禁与单元测试收敛
+
+- **架构治理大文件指标收敛**（[apps-workbench-presentations-presenter.js](client/chat/apps-workbench-presentations-presenter.js)、[apps-workbench-presentations-templates.js](client/chat/apps-workbench-presentations-templates.js)、[apps-workbench-presentations.js](client/chat/apps-workbench-presentations.js)、[knowledge-content.js](server/services/knowledge-content.js)、[rag-documents.js](client/chat/rag-documents.js)、[governance_baseline.json](scripts/governance_baseline.json)）：将新增/超限文件全部降至阈值与基线以下，并同步收紧 `client/chat/rag-documents.js` 行数基线至 `1359`。
+- **修复异步调用静态检查误报**（[grid.js](server/services/presentations/smart-layouts/grid.js)）：将 `mixHex` 内局部同步颜色解析函数 `parse` 重命名为 `parseHexRgb`，避免与同名异步函数冲突。
+- **修复 4 项 CI 单元测试**（[agent-skill-governance.test.js](tests/agent-skill-governance.test.js)、[local-output.js](desktop/local-output.js)、[model-services-url-masking.test.js](tests/model-services-url-masking.test.js)、[local-device-mcp.js](server/services/local-device-mcp.js)）：移除已下线 `buildIdempotencyKey` 残留测试；`validateOutputDirectory` 先校验根目录/主目录/系统目录再检查可写性；对齐 `PUT /settings/embedding` 脱敏断言；补齐 `workspace.` 前缀映射。
+
+#### 验证结果
+
+- `node scripts/check_governance_metrics.js`、`npm run check:async_db_calls`、`node scripts/check_development_standards.js --changed`：全部通过。
+- `node --test tests/desktop-server-config.test.js tests/desktop-window-appearance.test.js tests/local-interactive-lifecycle.test.js`：`16/16` 通过。
+- `node --test tests/agent-skill-governance.test.js`：`18/18` 通过。
+
 ## [v0.10.19] - 2026-12-26
 
 ### 三大 PPT 制作链路（智能制作 / 手动制作 / 对话制作）模板一致性全面修复

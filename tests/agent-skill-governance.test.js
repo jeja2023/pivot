@@ -35,7 +35,7 @@ const { scanSkillPackageEntries } = require('../server/services/agent-skill-supp
 const { runDeclarativeSkillChecks } = require('../server/services/agent-releases');
 const { canonicalizeDocumentIr, computeIrDigest, validateDocumentIr } = require('../server/services/document-ir');
 const { listRendererStatus, renderDocumentIr } = require('../server/services/document-rendering');
-const { verifySignatureWithPublicKey, computeKeyFingerprint } = require('../server/services/agent-local-devices');
+const { issueDeviceChallenge, verifySignatureWithPublicKey, computeKeyFingerprint } = require('../server/services/agent-local-devices');
 const { getAgentGovernanceStatus } = require('../server/services/agent-governance-status');
 const { normalizeDefinition, runCapabilityWorker } = require('../server/services/agent-capability-worker');
 const { officialFontsOrSkip } = require('./helpers/official-writing-rendering');
@@ -404,6 +404,26 @@ test('设备签名校验同时支持 Ed25519 与 RSA，且换用其它密钥即�
     // 冒用他人已注册的公钥但不持有对应私钥时必须失败。
     assert.equal(verifySignatureWithPublicKey(rsaPublic, payload, edSignature), false);
     assert.match(computeKeyFingerprint(edPublic), /^[0-9a-f]{64}$/);
+});
+
+test('已下线的旧版设备挑战用途返回 410 并记录 purpose 与 userAgent', async () => {
+    const { logger } = require('../server/logger');
+    const warnings = [];
+    const originalWarn = logger.warn;
+    logger.warn = (meta, msg) => warnings.push({ meta, msg });
+    try {
+        for (const purpose of ['claim', 'grant', 'download', 'ack']) {
+            await assert.rejects(
+                () => issueDeviceChallenge({ id: 67, role: 'user' }, { purpose, deviceId: 'dev-12345', userAgent: 'PivotDesktop/0.10.14' }),
+                error => error.status === 410 && error.code === 'AGENT_DEVICE_NONCE_PURPOSE_RETIRED' && /升级/.test(error.message)
+            );
+        }
+        assert.equal(warnings.length, 4);
+        assert.deepEqual(warnings.map(item => item.meta.purpose), ['claim', 'grant', 'download', 'ack']);
+        assert.ok(warnings.every(item => item.meta.userAgent === 'PivotDesktop/0.10.14' && item.meta.userId === 67));
+    } finally {
+        logger.warn = originalWarn;
+    }
 });
 
 test('文本完整性门禁已扩展为检出中文上下文中的孤立 ASCII 问号', () => {

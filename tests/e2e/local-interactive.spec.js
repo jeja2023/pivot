@@ -58,13 +58,9 @@ test('完整桌面登录后用真实连接器打开单站点会话，在聊天�
             await menu.click();
             const popup = page.locator('.desktop-app-menu-popover');
             await expect(popup.getByText('浏览器会话与本机文件…')).toBeVisible();
-            await expect(popup.getByText('外部编辑器…')).toBeVisible();
+            await expect(popup.getByText('外部编辑器…')).toBeHidden();
             await page.keyboard.press('Escape');
             await expect(popup).toBeHidden();
-            const commands = await desktop.evaluate(({ Menu }) => Menu.getApplicationMenu().getMenuItemById('external-editors')
-                .submenu.items.map(item => item.label));
-            expect(commands).toContain('接收 VS Code 定位');
-            expect(commands).toContain('接收 Cursor 定位');
         }
         await desktop.evaluate(({ dialog }, executable) => {
             dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [executable] });

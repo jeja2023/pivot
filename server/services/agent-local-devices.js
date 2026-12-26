@@ -14,8 +14,10 @@ const crypto = require('crypto');
 const { query, queryOne, execute } = require('../db/client');
 const { getBeijingTimestamp } = require('../time');
 const { assertTenantContext } = require('./agent-tenant-context');
+const { logger } = require('../logger');
 
 const NONCE_PURPOSES = Object.freeze(['register', 'attest', 'connector']);
+const RETIRED_NONCE_PURPOSES = Object.freeze(['claim', 'grant', 'download', 'ack']);
 const NONCE_TTL_SECONDS = 120;
 const DEVICE_ONLINE_WINDOW_MS = 90 * 1000;
 
@@ -34,8 +36,17 @@ function normalizeDeviceId(value) {
     return text;
 }
 
-function normalizePurpose(value) {
+function normalizePurpose(value, context = {}) {
     const purpose = String(value || '').trim().toLowerCase();
+    if (RETIRED_NONCE_PURPOSES.includes(purpose)) {
+        logger.warn({
+            userId: context.userId || null,
+            deviceId: context.deviceId || null,
+            purpose,
+            userAgent: String(context.userAgent || '').slice(0, 240)
+        }, '收到已下线的旧版设备挑战用途请求');
+        throw deviceError('该设备挑战用途已下线，请升级至最新客户端。', 'AGENT_DEVICE_NONCE_PURPOSE_RETIRED', 410);
+    }
     if (!NONCE_PURPOSES.includes(purpose)) throw deviceError('不支持的设备挑战用途。', 'AGENT_DEVICE_NONCE_PURPOSE_INVALID', 400);
     return purpose;
 }
@@ -81,8 +92,12 @@ function verifySignatureWithPublicKey(publicKeyPem, payload, signatureBase64) {
 /** 签发一次性挑战 nonce。 */
 async function issueDeviceChallenge(user, input = {}) {
     const tenant = await assertTenantContext(user);
-    const purpose = normalizePurpose(input.purpose || 'attest');
     const deviceId = input.deviceId ? normalizeDeviceId(input.deviceId) : null;
+    const purpose = normalizePurpose(input.purpose || 'attest', {
+        userId: user?.id,
+        deviceId,
+        userAgent: input.userAgent
+    });
     const nonce = crypto.randomBytes(32).toString('hex');
     const expiresAt = beijingTimestampAfter(NONCE_TTL_SECONDS);
     await execute(`

@@ -237,7 +237,11 @@ function createAgentDeliveryRouter({ authMiddleware, logAction, automationLimite
 
     // ── 本机设备身份 ────────────────────────────────────────────────────────
     router.post('/agents/local-devices/challenge', authMiddleware, challengeGuard, asyncHandler(async (req, res) => {
-        const challenge = await issueDeviceChallenge(req.user, { purpose: req.body?.purpose, deviceId: req.body?.deviceId });
+        const challenge = await issueDeviceChallenge(req.user, {
+            purpose: req.body?.purpose,
+            deviceId: req.body?.deviceId,
+            userAgent: req.get?.('user-agent') || req.headers?.['user-agent'] || ''
+        });
         res.status(201).json({ success: true, ...challenge });
     }));
 
