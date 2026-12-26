@@ -111,13 +111,13 @@ function isDarkFill(hex) {
 }
 
 function mixHex(hexA, hexB, ratio) {
-    const parse = value => {
+    const parseHexRgb = value => {
         const raw = String(value || '#000000').trim().replace(/^#/, '');
         const full = raw.length === 3 ? raw.split('').map(ch => ch + ch).join('') : raw.padEnd(6, '0').slice(0, 6);
         return [0, 2, 4].map(offset => Number.parseInt(full.slice(offset, offset + 2), 16) || 0);
     };
-    const a = parse(hexA);
-    const b = parse(hexB);
+    const a = parseHexRgb(hexA);
+    const b = parseHexRgb(hexB);
     const t = Math.max(0, Math.min(1, Number(ratio) || 0));
     return '#' + [0, 1, 2].map(i => Math.round(a[i] + (b[i] - a[i]) * t).toString(16).padStart(2, '0')).join('').toUpperCase();
 }
