@@ -283,9 +283,12 @@ class ArtifactManager {
       throw Object.assign(new Error('产物不存在或无权分享。'), { status: 404 });
     }
     require('../policy-review/artifact-boundary').assertGenericAccess(artifact);
-    this.assertGenericMutationAllowed(artifact, 'share');
     await assertGenericArtifactAccess(artifact, normalizeArtifactUser(userId));
+    if (String(artifact.type || '').toLowerCase() === 'mindmap') {
+      this.assertGenericMutationAllowed(artifact, 'share');
+    }
     await assertGenericArtifactAccess(artifact, null, { shared: true });
+    this.assertGenericMutationAllowed(artifact, 'share');
     if (expiresIn !== undefined && (!Number.isSafeInteger(Number(expiresIn)) || Number(expiresIn) < 1 || Number(expiresIn) > 31536000)) throw Object.assign(new Error('分享有效期应为一秒至一年的整数秒。'), { status: 400 });
 
     const expiresAt = expiresIn
