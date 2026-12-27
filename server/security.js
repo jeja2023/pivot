@@ -466,10 +466,16 @@ function createSafeHttpAgentsForUser(user, options = {}) {
     return createSafeHttpAgents(getSafeOutboundOptionsForUser(user, options));
 }
 
-async function assertSafeOutboundUrl(rawUrl, user) {
+async function assertSafeOutboundUrl(rawUrl, user, options = {}) {
     const parsed = validateModelUrl(rawUrl, user);
     const allowPrivateForAdmin = process.env.ALLOW_PRIVATE_MODEL_URLS !== 'false' && isAdmin(user);
-    await assertSafeOutboundHost(parsed.hostname, { blockPrivate: !allowPrivateForAdmin });
+    const allowExplicitLoopback = options.allowExplicitLoopbackForAdmin === true
+        && allowPrivateForAdmin
+        && isLoopbackHost(parsed.hostname);
+    await assertSafeOutboundHost(parsed.hostname, {
+        blockPrivate: !allowPrivateForAdmin,
+        allowExplicitLoopback
+    });
     return parsed;
 }
 

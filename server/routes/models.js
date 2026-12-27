@@ -424,8 +424,12 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         if (agent.error) return res.status(400).json({ error: agent.error });
         const { name, url, api_key, model_name, temperature, max_input_tokens, max_tokens, context_window_tokens, monitor_url } = req.body;
         if (!name || !url) return res.status(400).json({ error: '模型名称和接口地址不能为空' });
-        await assertSafeOutboundUrl(url, req.user);
-        if (monitor_url) await assertSafeOutboundUrl(monitor_url, req.user);
+        try {
+            await assertSafeOutboundUrl(url, req.user, { allowExplicitLoopbackForAdmin: true });
+            if (monitor_url) await assertSafeOutboundUrl(monitor_url, req.user, { allowExplicitLoopbackForAdmin: true });
+        } catch (err) {
+            return res.status(400).json({ error: err.message });
+        }
 
         const targetUserId = isSuperAdmin(req.user) && req.body.scope === 'global'
             ? null
@@ -468,8 +472,12 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
     router.put('/models/:id', authMiddleware, asyncHandler(async (req, res) => {
         const { name, url, api_key, model_name, temperature, max_input_tokens, max_tokens, context_window_tokens, monitor_url } = req.body;
         if (!name || !url) return res.status(400).json({ error: '模型名称和接口地址不能为空' });
-        await assertSafeOutboundUrl(url, req.user);
-        if (monitor_url) await assertSafeOutboundUrl(monitor_url, req.user);
+        try {
+            await assertSafeOutboundUrl(url, req.user, { allowExplicitLoopbackForAdmin: true });
+            if (monitor_url) await assertSafeOutboundUrl(monitor_url, req.user, { allowExplicitLoopbackForAdmin: true });
+        } catch (err) {
+            return res.status(400).json({ error: err.message });
+        }
 
         const existing = await queryOne('SELECT * FROM models WHERE id = ?', [req.params.id]);
         if (!canManageModel(existing, req.user)) return res.status(403).json({ error: '无权操作或模型不存在' });

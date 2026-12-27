@@ -491,6 +491,18 @@ test('outbound URL guard blocks sensitive SSRF targets', async () => {
         assertSafeOutboundUrl('http://localhost:11434/v1', { role: 'admin' }),
         /sensitive local|metadata target|敏感的本地|云元数据/
     );
+    // 显式开启 allowExplicitLoopbackForAdmin 时：允许管理员配置本机回环模型端点，
+    // 但仍拦截云元数据地址、普通用户回环地址，以及 DNS 重绑定到回环的域名。
+    const allowedLoopback = await assertSafeOutboundUrl('http://127.0.0.1:11434/v1', { role: 'admin' }, { allowExplicitLoopbackForAdmin: true });
+    assert.equal(allowedLoopback.hostname, '127.0.0.1');
+    await assert.rejects(
+        assertSafeOutboundUrl('http://169.254.169.254/latest/meta-data', { role: 'admin' }, { allowExplicitLoopbackForAdmin: true }),
+        /sensitive local|metadata target|敏感的本地|云元数据/
+    );
+    await assert.rejects(
+        assertSafeOutboundUrl('http://127.0.0.1:11434/v1', { role: 'user' }, { allowExplicitLoopbackForAdmin: true }),
+        /非管理员|私有或本地/
+    );
 });
 
 test('getClientIp trusts forwarded headers only from configured proxies', () => {
