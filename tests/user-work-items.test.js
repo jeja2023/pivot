@@ -129,6 +129,8 @@ test('首页与任务搜索复核作业状态、本人归属、折叠和来源�
     await updateAppAvailability(admin, 'ocr', true);
     assert.deepEqual((await dashboard(owner)).shortcuts, ['ocr', 'data-modeling', 'transcription']);
 
+    // 清空已缓存的应用开关，确保下方模拟 app_settings 临时读取故障能真实触发降级分支。
+    await require('../server/services/app-settings').deleteAppSettingAsync('app_enabled:ocr');
     const pool = getPgPool(), previousQuery = pool.query;
     pool.query = function rejectTemporaryCatalog(sql, ...args) {
         if (String(sql).includes('SELECT key, value FROM app_settings WHERE key IN')) return Promise.reject(new Error('临时目录读取错误'));

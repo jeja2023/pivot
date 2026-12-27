@@ -98,7 +98,7 @@ test('设置 API 不把 app_settings 原始值直接交给浏览器', () => {
     const route = read('server/routes/settings.js');
     assert.match(route, /SENSITIVE_SETTING_KEY_RE/);
     assert.match(route, /private\|signing\|keyring/);
-    assert.match(route, /settings: getPublicSettings\(\)/);
+    assert.match(route, /settings: getPublicSettings\(\{ includeInternalUrls: isSuperAdmin\(req\.user\) \}\)/);
     assert.match(route, /redacted: true/);
     assert.match(route, /\/settings\/skill-signing/);
     assert.match(route, /isSuperAdmin\(req\.user\)/);

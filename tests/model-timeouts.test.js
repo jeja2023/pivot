@@ -45,7 +45,7 @@ async function setup(t, handler) {
     assert.match(process.env.PG_TEST_SCHEMA || '', /^pivot_test_/);
     const upstream = await startFakeUpstream({ handler });
     const fixture = createChatFixture({ prefix: 'model_wait', upstreamUrl: upstream.url, modelColumns: { max_concurrent: 1 } });
-    const model = { id: fixture.modelId, url: upstream.url, name: '推理测试', model_name: 'qwen3.8-flash', max_concurrent: 1 };
+    const model = { id: fixture.modelId, user_id: fixture.userId, url: upstream.url, name: '推理测试', model_name: 'qwen3.8-flash', max_concurrent: 1 };
     const status = () => getModelEndpointRuntimeStatus([model])[0];
     const app = express();
     const authMiddleware = (req, _res, next) => { req.user = fixture.user; next(); };
