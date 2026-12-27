@@ -6,7 +6,7 @@ const { MAX_TEXT, bounded, digest, invalid } = require('./contract');
 async function extract(user, file) {
     if (!file?.path || file.size > 8 * 1024 * 1024) throw invalid('请选择不超过8MB的待审材料。', 413);
     const title = String(file.originalname || '待审材料').replace(/[\\/]/g, '_').slice(0, 160);
-    const documentText = require('../../document-text');
+    const documentText = require('../document-processing/text-extraction');
     let text;
     if (path.extname(title).toLowerCase() === '.pdf') {
         const pages = await documentText.extractPdfTextByPage(file.path);

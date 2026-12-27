@@ -88,7 +88,14 @@ async function beginChatTurn({ req, res, state, modelCfg, writeSse, onStopReques
         writeSse('[DONE]');
         return { ...turn, handled: true };
     }
-    const timer = setInterval(() => { repository.renewTurn(turn).catch(error => req.log.warn({ code: error.code }, '聊天请求租约续期失败')); }, 30000);
+    let renewingTurn = false;
+    const timer = setInterval(() => {
+        if (renewingTurn || turn.releasing || turn.status !== 'processing') return;
+        renewingTurn = true;
+        Promise.resolve(repository.renewTurn(turn))
+            .catch(error => req.log.warn({ code: error.code }, '聊天请求租约续期失败'))
+            .finally(() => { renewingTurn = false; });
+    }, 30000);
     timer.unref?.();
     let checking = false;
     const stopTimer = turn.resumable ? setInterval(async () => {

@@ -110,3 +110,38 @@ test('同一数据集加载详情期间已生成的图表、查询及新设置�
     assert.equal(h.app.state.query.rows[0].total, 150);
     assert.equal(h.app.state.visualQuery.limit, 150);
 });
+
+test('后台透视可切回结果，切换数据集后不接收旧任务结果', async () => {
+    const h = harness();
+    const { app, state = app.state } = h;
+    state.activeId = 'a';
+    h.load('async-query.js');
+    h.load('pivot.js');
+    h.elements.set('data-analysis-pivot-row', { value: 'c_1' });
+    h.elements.set('data-analysis-pivot-aggregation', { value: 'count' });
+    app.guardButton = (_id, _title, task) => task();
+    app.toast = () => {};
+    const submit = app.runPivot(true);
+    assert.equal(JSON.parse(h.requests[0].options.body).background, true);
+    h.requests[0].resolve({ job: { id: 'id' } });
+    await submit;
+    const opened = [];
+    app.activateTab = name => opened.push(name);
+    let click;
+    app.bindAsyncQueryEvents({ dataset: {}, addEventListener: (_, handler) => { click = handler; } });
+    const event = { target: { closest: selector => selector === '[data-analysis-async-query-open]' ? { dataset: { analysisAsyncQueryOpen: 'id' } } : null } };
+    const result = { job: { status: 'succeeded', datasetId: 'a', kind: 'pivot',
+        pivot: { rowField: { key: 'c_2' }, display: {}, aggregation: 'count' } } };
+    const first = click(event);
+    state.activeId = 'b';
+    h.requests[1].resolve(result);
+    await first;
+    assert.equal(opened.length, 0);
+    state.activeId = 'a';
+    const second = click(event);
+    h.requests[2].resolve(result);
+    await second;
+    assert.deepEqual(opened, ['pivot']);
+    assert.equal(state.pivot.rowField.key, 'c_2');
+    assert.equal(h.elements.get('data-analysis-pivot-row').value, 'c_2');
+});

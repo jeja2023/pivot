@@ -514,6 +514,11 @@ function createAppsRouter({ authMiddleware, logAction, uploadLimiter, upload }) 
         res.json(result);
     }));
     router.post('/apps/data-analysis/datasets/:id/pivot', authMiddleware, asyncHandler(async (req, res) => {
+        if (req.body?.background === true) {
+            const job = await require('../../services/data-analysis/async-query-jobs').createPivotJob(req.user, req.params.id, req.body);
+            logAction(req, '数据分析-创建后台透视任务', `数据集: ${req.params.id}，任务: ${job.id}`);
+            return res.status(202).json({ success: true, job });
+        }
         const result = await runPivot(req.user.id, req.params.id, req.body || {});
         logAction(req, '数据分析-透视表', `数据集: ${req.params.id}`);
         res.json(result);

@@ -90,7 +90,9 @@ function buildSandboxRunnerCsp(host) {
         "frame-src 'none'",
         "object-src 'none'",
         "form-action 'none'",
-        "base-uri 'none'"
+        "base-uri 'none'",
+        "frame-ancestors 'self'",
+        'sandbox allow-scripts allow-forms allow-modals'
     ].join('; ');
 }
 
@@ -109,6 +111,7 @@ const SANDBOX_RUNNER_HTML = `<!doctype html>
     var loaded = false;
     window.addEventListener('message', function (event) {
         if (loaded || event.source !== window.parent) return;
+        if (!event.origin || event.origin === 'null' || !/^https?:\/\//i.test(event.origin)) return;
         var data = event.data;
         if (!data || data.type !== 'pivot-sandbox-load' || data.token !== token || typeof data.html !== 'string') return;
         loaded = true;

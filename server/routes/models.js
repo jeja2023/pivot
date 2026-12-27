@@ -1,14 +1,16 @@
 /* 模型管理路由 */
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const { auditChange } = require('../services/settings-audit');
 const crypto = require('crypto');
 const { query, queryOne, execute, transaction } = require('../db/client');
-const { asyncHandler } = require('../http');
+const { asyncHandler, getClientIp } = require('../http');
+const { createRateLimitStore } = require('../services/rate-limit-store');
+const { comparePasswordOffThread } = require('../services/password-hasher');
 const {
     assertSafeOutboundUrl,
     encryptSecret,
-    decryptSecret,
-    validateModelUrl
+    decryptSecret
 } = require('../security');
 const {
     normalizeTags,
@@ -422,8 +424,8 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         if (agent.error) return res.status(400).json({ error: agent.error });
         const { name, url, api_key, model_name, temperature, max_input_tokens, max_tokens, context_window_tokens, monitor_url } = req.body;
         if (!name || !url) return res.status(400).json({ error: '模型名称和接口地址不能为空' });
-        validateModelUrl(url, req.user);
-        if (monitor_url) validateModelUrl(monitor_url, req.user);
+        await assertSafeOutboundUrl(url, req.user);
+        if (monitor_url) await assertSafeOutboundUrl(monitor_url, req.user);
 
         const targetUserId = isSuperAdmin(req.user) && req.body.scope === 'global'
             ? null
@@ -466,8 +468,8 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
     router.put('/models/:id', authMiddleware, asyncHandler(async (req, res) => {
         const { name, url, api_key, model_name, temperature, max_input_tokens, max_tokens, context_window_tokens, monitor_url } = req.body;
         if (!name || !url) return res.status(400).json({ error: '模型名称和接口地址不能为空' });
-        validateModelUrl(url, req.user);
-        if (monitor_url) validateModelUrl(monitor_url, req.user);
+        await assertSafeOutboundUrl(url, req.user);
+        if (monitor_url) await assertSafeOutboundUrl(monitor_url, req.user);
 
         const existing = await queryOne('SELECT * FROM models WHERE id = ?', [req.params.id]);
         if (!canManageModel(existing, req.user)) return res.status(403).json({ error: '无权操作或模型不存在' });
@@ -475,7 +477,18 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         const agent = normalizeModelUserAgent(req.body.user_agent);
         if (agent.error) return res.status(400).json({ error: agent.error });
         const userAgent = agent.value ?? existing.user_agent;
-        const nextApiKey = (api_key === undefined || api_key === '********')
+        const reusingApiKey = api_key === undefined || api_key === '********';
+        if (reusingApiKey && existing.api_key) {
+            try {
+                if (new URL(url).origin !== new URL(existing.url).origin) {
+                    logAction(req, '拦截模型密钥复用', `模型接口地址跨源变更，拒绝复用已保存 API Key，模型ID: ${existing.id}`, { result: 'denied' });
+                    return res.status(400).json({ error: '模型接口地址的主机或端口已变更，请重新输入 API Key 后再保存' });
+                }
+            } catch (_) {
+                return res.status(400).json({ error: '模型接口地址格式无效，请重新输入 API Key 后再保存' });
+            }
+        }
+        const nextApiKey = reusingApiKey
             ? require('../security').preserveEncryptedSecret(existing.api_key, 'models.api_key')
             : encryptSecret(api_key, 'models.api_key');
         const requestedScope = req.body.scope;
@@ -688,9 +701,19 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         }
     }));
 
-    router.post('/models/:id/key', authMiddleware, asyncHandler(async (req, res) => {
-        const { password } = req.body;
-        if (!password) return res.status(400).json({ error: '需要输入密码进行二次验证' });
+    const modelKeyVerifyLimiter = rateLimit({
+        store: createRateLimitStore('models:key-verify'),
+        windowMs: 15 * 60 * 1000,
+        max: 15,
+        keyGenerator: req => `${req.user?.id ? `user_${req.user.id}` : 'anonymous'}:${getClientIp(req)}`,
+        standardHeaders: false,
+        legacyHeaders: false,
+        message: { error: '密码验证过于频繁，请 15 分钟后再试。' }
+    });
+
+    router.post('/models/:id/key', authMiddleware, modelKeyVerifyLimiter, asyncHandler(async (req, res) => {
+        const { password } = req.body || {};
+        if (typeof password !== 'string' || !password) return res.status(400).json({ error: '需要输入密码进行二次验证' });
 
         let model = await getAccessibleModelAsync(req.params.id, req.user);
         if (!model) {
@@ -709,9 +732,8 @@ function createModelsRouter({ authMiddleware, logAction, normalizePage, normaliz
         }
         if (!canUseStoredModelSecret(model, req.user)) return res.status(403).json({ error: '无权查看该模型密钥' });
 
-        const bcrypt = require('bcryptjs');
         const user = await queryOne('SELECT password_hash FROM users WHERE id = ?', [req.user.id]);
-        if (!await bcrypt.compare(password, user.password_hash)) {
+        if (!user?.password_hash || !await comparePasswordOffThread(password, user.password_hash)) {
             logAction(req, '模型密钥查看失败', `密码验证失败，模型ID: ${req.params.id}`);
             return res.status(401).json({ error: '密码错误' });
         }

@@ -606,7 +606,7 @@ async function processTextExtraction({ job, file, filePath, config }) {
 
     if (isPdfExtension(file.file_ext)) {
         const pages = await ocrProcessor.preparePagesForJob({ job, file, filePath, config });
-        if (job.job_type === JOB_TYPES.OCR) {
+        if (job.job_type === JOB_TYPES.OCR || (job.job_type === JOB_TYPES.AUTO && config.disableAutoOcr !== true)) {
             const recognized = await ocrProcessor.recognizePages({ job, file, pages, config });
             const finalPages = await getPages(job.id);
             const blocks = await getBlocks(job.id);
@@ -729,12 +729,16 @@ async function processJob(jobId) {
             } else if (job.job_type === JOB_TYPES.OCR && isTextExtractableExtension(file.file_ext)) {
                 outcome = await processTextExtraction({ job, file, filePath, config });
             } else if (job.job_type === JOB_TYPES.AUTO && isImageExtension(file.file_ext)) {
-                const pages = await ocrProcessor.preparePagesForJob({ job, file, filePath, config });
-                outcome = {
-                    status: JOB_STATUSES.NEEDS_REVIEW,
-                    progress: 100,
-                    result: { requiresOcr: true, renderedPages: pages.length, message: '图片文件已登记并生成预览，等待 OCR 识别或人工确认。' }
-                };
+                if (config.disableAutoOcr !== true) {
+                    outcome = await ocrProcessor.processImageOcr({ job, file, filePath, config });
+                } else {
+                    const pages = await ocrProcessor.preparePagesForJob({ job, file, filePath, config });
+                    outcome = {
+                        status: JOB_STATUSES.NEEDS_REVIEW,
+                        progress: 100,
+                        result: { requiresOcr: true, renderedPages: pages.length, message: '图片文件已登记并生成预览，等待 OCR 识别或人工确认。' }
+                    };
+                }
             } else if (isTextExtractableExtension(file.file_ext)) {
                 outcome = await processTextExtraction({ job, file, filePath, config });
             } else {

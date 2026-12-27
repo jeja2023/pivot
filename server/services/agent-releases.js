@@ -117,6 +117,25 @@ async function resolvePublishedSkillMemorySource(skillId, user) {
  * 3. 签名一律服务端校验并落成签名信封，input.signatureVerified 不再被读取（旁路关闭）。
  */
 async function createSkillVersion(user, input = {}) {
+    return persistSkillVersion(user, input);
+}
+
+async function createSkillVersionFromPackage(user, filename, options) {
+    // 复用安装器本次解包、签名校验和落盘复核的结果，不从请求体接收校验结论。
+    const installed = await require('./agent-skill-packages').installSkillPackage(filename, options);
+    const { manifest } = installed.manifest;
+    const { instructions, signature, digest, bytes } = installed.package;
+    const version = await persistSkillVersion(user, {
+        manifest, instructions, packageRoot: installed.installDir,
+        allowedPermissions: options.allowedPermissions, requireSignature: options.requireSignature,
+        publicKey: options.publicKey, keyId: manifest.keyId || 'default',
+        packageSignature: installed.signatureForm === 'detached' ? signature : '',
+        packageDigest: digest
+    }, installed.supplyChain);
+    return { version, package: { digest, bytes, installDir: installed.installDir } };
+}
+
+async function persistSkillVersion(user, input, verifiedSupplyChain = null) {
     if (input.ownerKey !== undefined || input.owner_key !== undefined) {
         throw invalid('ownerKey 由服务端依据发布范围与发布者身份推导，不接受外部传入。', 403, 'SKILL_OWNER_KEY_FORBIDDEN');
     }
@@ -130,7 +149,7 @@ async function createSkillVersion(user, input = {}) {
     if (!checked.valid) throw invalid(`Skill Manifest 校验失败：${checked.errors.join('；')}`, 422, 'SKILL_MANIFEST_INVALID');
     const tenant = await assertTenantContext(user);
     const packageRoot = String(input.packageRoot || '').trim();
-    const supplyChain = scanInstalledPackage(packageRoot, manifest);
+    const supplyChain = verifiedSupplyChain || await scanInstalledPackage(packageRoot, manifest);
     if (!supplyChain.passed) throw invalid(supplyChain.errors.join('；'), 422, 'SKILL_SUPPLY_CHAIN_INVALID');
     // 签名信封：detached 优先（包签名），否则使用 manifest 内嵌签名。两者都走同一校验实现。
     const detachedSignature = String(input.packageSignature || input.package_signature || '').trim();
@@ -196,7 +215,7 @@ async function validateSkillVersion(id, user, options = {}) {
         strictSpec: options.strictSpec === true
     });
     const signature = await verifyEnvelopeForVersion(version, { ...options, manifest: checked.manifest, requireFullContent: options.requireSignature === true });
-    const supplyChain = scanInstalledPackage(version.package_path, manifest);
+    const supplyChain = await scanInstalledPackage(version.package_path, manifest);
     const dependencies = {
         passed: supplyChain.passed,
         dependencies: supplyChain.dependencies || {},
@@ -927,6 +946,7 @@ async function rollbackSkillReleaseBySystem(release, reason = '') {
 module.exports = {
     RELEASE_SCOPES,
     createSkillVersion,
+    createSkillVersionFromPackage,
     approveSkillVersionForSharing,
     getSkillReleaseForUser,
     getSkillVersion,

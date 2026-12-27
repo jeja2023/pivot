@@ -33,9 +33,10 @@ async function removeDocumentChunks(trx, docId, signal) {
     return claims.map(row => row.claim_id);
 }
 
-async function createKnowledgeIndexStage({ doc, userId }) {
+async function createKnowledgeIndexStage({ doc, userId, deps = {} }) {
     const now = getBeijingTimestamp();
-    return await queryOne(`
+    const executor = deps.queryOne ? deps : { queryOne };
+    return await executor.queryOne(`
         INSERT INTO knowledge_docs (
             user_id, collection_id, name, status, is_enabled, chunk_count, indexed_chunks, progress,
             error_message, source_path, source_size, source_hash, created_at, updated_at, index_stage_of

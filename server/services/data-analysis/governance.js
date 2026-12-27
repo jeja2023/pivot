@@ -12,23 +12,10 @@ const { filterExistingShareUserIds } = require('../share-targets');
 const { numericValueSql } = require('./numeric-values');
 const { listVisible } = require('../../repositories/analysis-assets');
 const {
-    analysisId,
-    datasetRoot,
-    ensureAnalysisDirs,
-    resolveInside,
-    toProjectRelative,
-    jsonParse,
-    sqlIdent,
-    sqlLiteral,
-    getDatasetForUser,
-    getDatasetPaths,
-    serializeDataset,
-    resolveAnalysisUser,
-    createDuckConnection,
-    withDuckTimeout,
-    withAnalysisSlot,
-    bestEffortRemove,
-    normalizeDatasetName,
+    analysisId, datasetRoot, ensureAnalysisDirs, resolveInside, toProjectRelative,
+    jsonParse, sqlIdent, sqlLiteral, getDatasetForUser, getDatasetPaths,
+    serializeDataset, resolveAnalysisUser, createDuckConnection, withDuckTimeout,
+    withAnalysisSlot, bestEffortRemove, normalizeDatasetName,
     getBeijingTimestamp: sharedTimestamp
 } = require('./shared');
 const { profileViaSql } = require('./profile');
@@ -49,6 +36,14 @@ function invalid(message, status = 400, code = 'ANALYSIS_GOVERNANCE_INVALID') {
     error.status = status;
     error.code = code;
     return error;
+}
+
+function parseExpectedVersion(body = {}) {
+    const raw = body.expectedVersion ?? body.expected_version ?? body.baseVersion;
+    if (raw === undefined || raw === null || raw === '') return null;
+    const version = Number(raw);
+    if (!Number.isSafeInteger(version) || version < 1) throw invalid('版本号参数无效。');
+    return version;
 }
 
 function boundedText(value, max = 500) {
@@ -431,15 +426,16 @@ async function saveAnalysisView({ user, datasetId, body = {}, viewId = '' }) {
     const allowedUserIds = await filterExistingShareUserIds(share.allowedUserIds, { excludeUserId: user.id });
     const now = sharedTimestamp();
     if (viewId) {
+        const expectedVersion = parseExpectedVersion(body);
         const existing = await queryOne('SELECT * FROM analysis_saved_views WHERE id = ? AND deleted_at IS NULL', [viewId]);
         if (!existing || Number(existing.user_id) !== Number(user.id) || existing.dataset_id !== dataset.id) throw invalid('分析视图不存在或无权编辑。', 404);
-        await execute(`
-            UPDATE analysis_saved_views
+        const changed = await execute(`UPDATE analysis_saved_views
             SET name = ?, description = ?, view_type = ?, config_json = ?::jsonb, source_version = ?,
                 scope = ?, allowed_units = ?, allowed_user_ids = ?, version = version + 1, updated_at = ?
-            WHERE id = ? AND user_id = ?
-        `, [name, boundedText(body.description, 500), viewType, JSON.stringify(config), Number(dataset.source_version || 1),
-            share.scope, share.allowedUnits, allowedUserIds, now, viewId, user.id]);
+            WHERE id = ? AND user_id = ? AND deleted_at IS NULL ${expectedVersion !== null ? 'AND version = ?' : ''}`,
+        [name, boundedText(body.description, 500), viewType, JSON.stringify(config), Number(dataset.source_version || 1),
+            share.scope, share.allowedUnits, allowedUserIds, now, viewId, user.id, ...(expectedVersion !== null ? [expectedVersion] : [])]);
+        if (expectedVersion !== null && !changed) throw invalid('分析视图已被其他操作更新，请刷新后重试。', 409, 'ANALYSIS_GOVERNANCE_CONFLICT');
         return savedViewRecord(await queryOne('SELECT * FROM analysis_saved_views WHERE id = ?', [viewId]));
     }
     const id = analysisId('view');
@@ -551,16 +547,17 @@ async function saveDashboard({ user, body = {}, dashboardId = '' }) {
     const name = boundedText(body.name, 120);
     if (!name) throw invalid('仪表盘名称不能为空。');
     const fallback = dashboardId ? (await queryOne('SELECT * FROM analysis_dashboards WHERE id = ?', [dashboardId])) || {} : {};
-    if (dashboardId && Number(fallback.user_id) !== Number(user.id)) throw invalid('仪表盘不存在或无权编辑。', 404);
+    if (dashboardId && (fallback.deleted_at || Number(fallback.user_id) !== Number(user.id))) throw invalid('仪表盘不存在或无权编辑。', 404);
     const share = normalizeShareSettings(body, user, fallback);
     const allowedUserIds = await filterExistingShareUserIds(share.allowedUserIds, { excludeUserId: user.id });
     const now = sharedTimestamp();
     if (dashboardId) {
-        await execute(`
-            UPDATE analysis_dashboards
+        const expectedVersion = parseExpectedVersion(body);
+        const changed = await execute(`UPDATE analysis_dashboards
             SET name = ?, description = ?, scope = ?, allowed_units = ?, allowed_user_ids = ?, version = version + 1, updated_at = ?
-            WHERE id = ? AND user_id = ? AND deleted_at IS NULL
-        `, [name, boundedText(body.description, 1000), share.scope, share.allowedUnits, allowedUserIds, now, dashboardId, user.id]);
+            WHERE id = ? AND user_id = ? AND deleted_at IS NULL ${expectedVersion !== null ? 'AND version = ?' : ''}`,
+        [name, boundedText(body.description, 1000), share.scope, share.allowedUnits, allowedUserIds, now, dashboardId, user.id, ...(expectedVersion !== null ? [expectedVersion] : [])]);
+        if (expectedVersion !== null && !changed) throw invalid('仪表盘已被其他操作更新，请刷新后重试。', 409, 'ANALYSIS_GOVERNANCE_CONFLICT');
         return (await getDashboard(user, dashboardId)).dashboard;
     }
     const id = analysisId('dash');
@@ -591,14 +588,15 @@ async function saveDashboardItem({ user, dashboardId, body = {}, itemId = '' }) 
     const now = sharedTimestamp();
     const position = serializePosition(body.position);
     if (itemId) {
+        const expectedVersion = parseExpectedVersion(body);
         const existing = await queryOne('SELECT * FROM analysis_dashboard_items WHERE id = ? AND dashboard_id = ?', [itemId, dashboard.id]);
         if (!existing || Number(existing.user_id) !== Number(user.id)) throw invalid('仪表盘项目不存在或无权编辑。', 404);
-        await execute(`
-            UPDATE analysis_dashboard_items
+        const changed = await execute(`UPDATE analysis_dashboard_items
             SET dataset_id = ?, saved_view_id = ?, title = ?, item_type = ?, position_json = ?::jsonb,
                 config_json = ?::jsonb, version = version + 1, updated_at = ?
-            WHERE id = ? AND dashboard_id = ? AND user_id = ?
-        `, [datasetId, savedViewId || null, boundedText(body.title, 120), itemType, JSON.stringify(position), JSON.stringify(config), now, itemId, dashboard.id, user.id]);
+            WHERE id = ? AND dashboard_id = ? AND user_id = ? ${expectedVersion !== null ? 'AND version = ?' : ''}`,
+        [datasetId, savedViewId || null, boundedText(body.title, 120), itemType, JSON.stringify(position), JSON.stringify(config), now, itemId, dashboard.id, user.id, ...(expectedVersion !== null ? [expectedVersion] : [])]);
+        if (expectedVersion !== null && !changed) throw invalid('仪表盘项目已被其他操作更新，请刷新后重试。', 409, 'ANALYSIS_GOVERNANCE_CONFLICT');
         await execute('UPDATE analysis_dashboards SET version = version + 1, updated_at = ? WHERE id = ?', [now, dashboard.id]);
         return dashboardItemRecord(await queryOne('SELECT * FROM analysis_dashboard_items WHERE id = ?', [itemId]));
     }
@@ -793,19 +791,21 @@ async function saveAlertRule({ user, body = {}, alertId = '' }) {
     const count = await queryOne('SELECT COUNT(*) AS count FROM analysis_alert_rules WHERE user_id = ?', [user.id]);
     if (!alertId && Number(count?.count || 0) >= MAX_ALERTS_PER_USER) throw invalid(`每个账号最多创建 ${MAX_ALERTS_PER_USER} 条数据告警。`, 409);
     if (alertId) {
+        const rawUpdatedAt = body.expectedUpdatedAt ?? body.expected_updated_at;
+        const expectedUpdatedAt = rawUpdatedAt instanceof Date ? rawUpdatedAt.toISOString() : boundedText(rawUpdatedAt, 64);
+        if (expectedUpdatedAt && !Number.isFinite(Date.parse(expectedUpdatedAt))) throw invalid('更新时间参数无效。');
         const existing = await queryOne('SELECT * FROM analysis_alert_rules WHERE id = ? AND user_id = ?', [alertId, user.id]);
         if (!existing) throw invalid('数据告警不存在或无权编辑。', 404);
-        await execute(`
-            UPDATE analysis_alert_rules SET dashboard_id = ?, dataset_id = ?, name = ?, metric_config_json = ?::jsonb,
-                operator = ?, threshold = ?, status = ?, cooldown_minutes = ?, updated_at = ? WHERE id = ? AND user_id = ?
-        `, [dashboardId || null, datasetId, name, JSON.stringify(metricConfig), operator, threshold, body.status === 'paused' ? 'paused' : 'active', cooldownMinutes, now, alertId, user.id]);
+        const changed = await execute(`UPDATE analysis_alert_rules SET dashboard_id = ?, dataset_id = ?, name = ?, metric_config_json = ?::jsonb,
+            operator = ?, threshold = ?, status = ?, cooldown_minutes = ?, updated_at = ? WHERE id = ? AND user_id = ? ${expectedUpdatedAt ? 'AND updated_at = ?' : ''}`,
+        [dashboardId || null, datasetId, name, JSON.stringify(metricConfig), operator, threshold, body.status === 'paused' ? 'paused' : 'active', cooldownMinutes, now, alertId, user.id, ...(expectedUpdatedAt ? [expectedUpdatedAt] : [])]);
+        if (expectedUpdatedAt && !changed) throw invalid('数据告警已被其他操作更新，请刷新后重试。', 409, 'ANALYSIS_GOVERNANCE_CONFLICT');
         return await getAlertRule(user, alertId);
     }
     const id = analysisId('alert');
-    await execute(`
-        INSERT INTO analysis_alert_rules (id, user_id, dashboard_id, dataset_id, name, metric_config_json, operator, threshold, status, cooldown_minutes, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)
-    `, [id, user.id, dashboardId || null, datasetId, name, JSON.stringify(metricConfig), operator, threshold, body.status === 'paused' ? 'paused' : 'active', cooldownMinutes, now, now]);
+    await execute(`INSERT INTO analysis_alert_rules (id, user_id, dashboard_id, dataset_id, name, metric_config_json, operator, threshold, status, cooldown_minutes, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?::jsonb, ?, ?, ?, ?, ?, ?)`,
+    [id, user.id, dashboardId || null, datasetId, name, JSON.stringify(metricConfig), operator, threshold, body.status === 'paused' ? 'paused' : 'active', cooldownMinutes, now, now]);
     return await getAlertRule(user, id);
 }
 
@@ -814,7 +814,8 @@ function alertRecord(row) {
         id: row.id, dashboardId: row.dashboard_id || '', datasetId: row.dataset_id, name: row.name,
         metricConfig: parseJson(row.metric_config_json, {}), operator: row.operator, threshold: Number(row.threshold),
         status: row.status, cooldownMinutes: Number(row.cooldown_minutes || 60), lastTriggeredAt: row.last_triggered_at || null,
-        lastValue: row.last_value === null || row.last_value === undefined ? null : Number(row.last_value)
+        lastValue: row.last_value === null || row.last_value === undefined ? null : Number(row.last_value),
+        updatedAt: row.updated_at || null
     };
 }
 
@@ -962,32 +963,12 @@ async function getDatasetSourceState(user, datasetId) {
 }
 
 module.exports = {
-    listFieldGovernance,
-    getAccessibleDatasetColumns,
-    getFieldGovernanceForDatasets,
-    assertDatasetFieldsAccessible,
-    updateFieldGovernance,
-    previewCalculatedField,
-    materializeCalculatedField,
-    listCalculatedFields,
-    listSavedViews,
-    saveAnalysisView,
-    getSavedView,
-    runSavedView,
-    deleteSavedView,
-    listDashboards,
-    getDashboard,
-    saveDashboard,
-    saveDashboardItem,
-    deleteDashboardItem,
-    refreshDashboard,
-    listRefreshSchedules,
-    saveRefreshSchedule,
-    startAnalysisRefreshRunner,
-    saveAlertRule,
-    getAlertRule,
-    listAlertRules,
-    evaluateAlertRulesForDataset,
-    getDatasetSourceState,
-    evaluateMetric
+    listFieldGovernance, getAccessibleDatasetColumns, getFieldGovernanceForDatasets,
+    assertDatasetFieldsAccessible, updateFieldGovernance,
+    previewCalculatedField, materializeCalculatedField, listCalculatedFields,
+    listSavedViews, saveAnalysisView, getSavedView, runSavedView, deleteSavedView,
+    listDashboards, getDashboard, saveDashboard, saveDashboardItem, deleteDashboardItem, refreshDashboard,
+    listRefreshSchedules, saveRefreshSchedule, startAnalysisRefreshRunner,
+    saveAlertRule, getAlertRule, listAlertRules, evaluateAlertRulesForDataset,
+    getDatasetSourceState, evaluateMetric
 };

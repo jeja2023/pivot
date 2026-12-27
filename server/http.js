@@ -63,8 +63,16 @@ function isTrustedProxyIp(ip) {
 
 function getForwardedClientIp(req) {
     const forwardedFor = String(req.headers?.['x-forwarded-for'] || '');
-    const firstForwardedIp = forwardedFor.split(',').map(normalizeIpAddress).find(Boolean);
-    return firstForwardedIp || '';
+    if (!forwardedFor) return '';
+    const hops = forwardedFor.split(',').map(normalizeIpAddress).filter(Boolean);
+    // 标准反向代理将真实来源追加到 X-Forwarded-For 尾部；必须从右向左跳过已登记的受信任代理，
+    // 取首个非受信任代理的合法 IP，避免客户端伪造最左侧头部绕过限流与单 IP 会话绑定。
+    for (let i = hops.length - 1; i >= 0; i -= 1) {
+        const hop = hops[i];
+        if (net.isIP(hop) === 0) return '';
+        if (!isTrustedProxyIp(hop)) return hop;
+    }
+    return '';
 }
 
 const getClientIp = (req) => {
@@ -73,6 +81,29 @@ const getClientIp = (req) => {
         return getForwardedClientIp(req) || remoteIp;
     }
     return remoteIp;
+};
+
+/**
+ * 校验 WebSocket 握手请求头的 Origin 是否与当前服务同源（或与 PUBLIC_URL 同源），
+ * 防止跨站 WebSocket 劫持（CSWSH）。
+ */
+const isValidWebSocketOrigin = (req) => {
+    const rawOrigin = String(req?.headers?.origin || '').trim();
+    if (!rawOrigin) return false;
+    try {
+        const origin = new URL(rawOrigin);
+        if (!['http:', 'https:'].includes(origin.protocol)) return false;
+        const reqHost = String(req?.headers?.host || '').trim().toLowerCase();
+        if (reqHost && origin.host.toLowerCase() === reqHost) return true;
+        const publicUrl = String(process.env.PUBLIC_URL || '').trim();
+        if (publicUrl) {
+            const pub = new URL(publicUrl);
+            if (origin.origin.toLowerCase() === pub.origin.toLowerCase()) return true;
+        }
+        return false;
+    } catch (_) {
+        return false;
+    }
 };
 
 const normalizePage = (value, fallback = 1) => Math.max(parseInt(value, 10) || fallback, 1);
@@ -95,6 +126,7 @@ module.exports = {
     getClientIp,
     isApiRequestPath,
     isTrustedProxyIp,
+    isValidWebSocketOrigin,
     normalizeIpAddress,
     normalizePage,
     normalizeLimit

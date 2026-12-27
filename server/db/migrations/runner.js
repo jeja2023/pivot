@@ -29,15 +29,6 @@ async function ensurePgMigrationTable(client) {
     }
 }
 
-async function hasPgMigration(client, id) {
-    const legacyIds = Object.entries(LEGACY_MIGRATION_ID_MAP)
-        .filter(([, unifiedId]) => unifiedId === id)
-        .map(([oldId]) => oldId);
-    const queryIds = [id, ...legacyIds];
-    const result = await client.query('SELECT id FROM schema_migrations WHERE id = ANY($1)', [queryIds]);
-    return result.rows.length > 0;
-}
-
 async function recordPgMigration(client, id, description = '') {
     await client.query(
         `INSERT INTO schema_migrations (id, description, applied_at)
@@ -47,4 +38,15 @@ async function recordPgMigration(client, id, description = '') {
     );
 }
 
-module.exports = { ensurePgMigrationTable, hasPgMigration, recordPgMigration, LEGACY_MIGRATION_ID_MAP };
+async function loadPgMigrationIds(client) {
+    const result = await client.query('SELECT id FROM schema_migrations');
+    const ids = new Set();
+    for (const row of (result?.rows || [])) {
+        if (!row?.id) continue;
+        ids.add(row.id);
+        if (LEGACY_MIGRATION_ID_MAP[row.id]) ids.add(LEGACY_MIGRATION_ID_MAP[row.id]);
+    }
+    return ids;
+}
+
+module.exports = { ensurePgMigrationTable, loadPgMigrationIds, recordPgMigration, LEGACY_MIGRATION_ID_MAP };

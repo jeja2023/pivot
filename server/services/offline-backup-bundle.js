@@ -3,6 +3,8 @@
 const fs = require('fs/promises');
 const path = require('path');
 const crypto = require('crypto');
+const sealed = require('./backup-sealed-files');
+const { manifestName, createEncryptedBundle, openEncryptedBundle } = require('./offline-backup-encryption');
 const LEGACY_BACKUP_SOURCES = ['cas', 'uploads', 'document-processing', 'analysis', 'agent-blobs', 'agent-runtime-packs', 'agent-skills'];
 const BACKUP_SOURCES = Object.freeze([...LEGACY_BACKUP_SOURCES, 'critical-writes']);
 const OPTIONAL_SOURCES = new Set(['document-processing', 'analysis', 'agent-blobs', 'agent-runtime-packs', 'agent-skills', 'critical-writes']);
@@ -41,16 +43,14 @@ async function collectFiles(root, relative = '', { excludeTemporary = false } = 
     return files;
 }
 
-async function verifyBackupBundle(root) {
-    const actual = (await collectFiles(root)).map(name => name.split(path.sep).join('/'));
-    const manifest = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'));
-    if (![1, 2, 3].includes(manifest.version) || !Array.isArray(manifest.files) || !manifest.files.length
-        || !manifest.files.some(item => item.path === 'database.dump')) throw new Error('备份清单格式或数据库备份缺失。');
+function validateManifest(manifest) {
+    if (!Array.isArray(manifest.files) || !manifest.files.length || !manifest.files.some(item => item.path === 'database.dump')) {
+        throw new Error('备份清单格式或数据库备份缺失。');
+    }
     const names = manifest.version === 1 ? ['cas', 'uploads'] : manifest.version === 2 ? LEGACY_BACKUP_SOURCES : BACKUP_SOURCES;
     if (manifest.version >= 2) {
         if (!manifest.sources || Object.keys(manifest.sources).length !== names.length || names.some(name => !['included', 'absent'].includes(manifest.sources[name]))) throw new Error('备份来源清单不完整。');
         for (const name of names) {
-            if (!(await fs.lstat(path.join(root, name))).isDirectory()) throw new Error('备份来源目录缺失。');
             if (!OPTIONAL_SOURCES.has(name) && manifest.sources[name] !== 'included') throw new Error('必需备份来源缺失。');
         }
     }
@@ -61,7 +61,37 @@ async function verifyBackupBundle(root) {
             || item.path.split('/').some(part => part === '..' || part === '.' || !part)
             || manifest.version >= 2 && item.path !== 'database.dump' && (manifest.sources[parts[0]] !== 'included' || TEMPORARY_ROOTS.has(parts[0]) && parts[1].toLowerCase() === 'tmp')
             || expected.has(item.path)) throw new Error('备份清单含非法或重复路径。');
+        if (!Number.isSafeInteger(item.bytes) || item.bytes < 0 || !/^[a-f0-9]{64}$/.test(item.sha256)) throw new Error('备份文件长度或摘要无效。');
         expected.add(item.path);
+    }
+    return { names, expected };
+}
+
+async function verifyBackupBundle(root, { keyFile } = {}) {
+    return checkBundle(root, keyFile, false);
+}
+
+async function checkBundle(root, keyFile, creating) {
+    const actual = (await collectFiles(root)).map(name => name.split(path.sep).join('/'));
+    if (creating) {
+        const index = actual.indexOf('incomplete');
+        if (index >= 0) actual.splice(index, 1);
+    }
+    if (actual.includes(manifestName)) {
+        const { manifest, files } = await openEncryptedBundle(root, keyFile, actual, validateManifest);
+        for (const file of files) await sealed.verifyFile(file);
+        return manifest;
+    }
+    if (keyFile) throw new Error('指定了加密校验，但未找到加密备份清单。');
+    const manifest = JSON.parse(await fs.readFile(path.join(root, 'manifest.json'), 'utf8'));
+    if (![1, 2, 3].includes(manifest.version)) throw new Error('备份清单格式或数据库备份缺失。');
+    const { names, expected } = validateManifest(manifest);
+    if (manifest.version >= 2) {
+        for (const name of names) {
+            if (!(await fs.lstat(path.join(root, name))).isDirectory()) throw new Error('备份来源目录缺失。');
+        }
+    }
+    for (const item of manifest.files) {
         const file = path.join(root, item.path);
         const stat = await fs.lstat(file);
         if (!stat.isFile() || stat.size !== item.bytes || await digestFile(file) !== item.sha256) throw new Error(`备份文件校验失败：${item.path}`);
@@ -70,13 +100,35 @@ async function verifyBackupBundle(root) {
     return manifest;
 }
 
-async function createBackupBundle({ output, maintenanceConfirmed, env = process.env, root, dumpDatabase }) {
+async function unpackBackupBundle(root, { output, keyFile }) {
+    const { manifest, files } = await openEncryptedBundle(root, keyFile, await collectFiles(root), validateManifest);
+    const target = path.resolve(output);
+    if (await fs.realpath(path.dirname(target)) !== path.dirname(target)) throw new Error('解包目录的父目录必须为真实路径。');
+    if (sealed.inside(await fs.realpath(root), target)) throw new Error('请在备份目录之外解包。');
+    await fs.mkdir(target, { mode: 0o700 });
+    await sealed.privateDirectory(target);
+    await fs.writeFile(path.join(target, 'incomplete'), '解包尚未完成。', { flag: 'wx', mode: 0o600 });
+    for (const name of BACKUP_SOURCES) await fs.mkdir(path.join(target, name), { mode: 0o700 });
+    for (const [i, file] of files.entries()) {
+        const destination = path.resolve(target, manifest.files[i].path);
+        if (!sealed.inside(target, destination)) throw new Error('解包路径越界。');
+        await sealed.restoreFile({ ...file, destination });
+    }
+    const plain = { ...manifest, version: 3 };
+    await fs.writeFile(path.join(target, 'manifest.json'), JSON.stringify(plain), { mode: 0o600, flag: 'wx' });
+    await checkBundle(target, undefined, true);
+    await fs.unlink(path.join(target, 'incomplete'));
+    return plain;
+}
+
+async function createBackupBundle({ output, maintenanceConfirmed, env = process.env, root, dumpDatabase, keyFile }) {
     if (maintenanceConfirmed !== true) throw new Error('请先停止所有应用写入与后台任务，再显式确认维护窗口。');
     const sources = backupPaths(env, root);
     const requested = path.resolve(output);
     const target = path.join(await fs.realpath(path.dirname(requested)), path.basename(requested));
     const sourceStates = {};
     const resolvedSources = [];
+    const inventory = new Map();
     for (const [name, source] of Object.entries(sources)) {
         let realSource;
         try { realSource = await fs.realpath(source); }
@@ -96,17 +148,24 @@ async function createBackupBundle({ output, maintenanceConfirmed, env = process.
         }
         resolvedSources.push(realSource);
         sourceStates[name] = 'included';
-        await collectFiles(source, '', { excludeTemporary: TEMPORARY_ROOTS.has(name) });
+        inventory.set(name, await collectFiles(source, '', { excludeTemporary: TEMPORARY_ROOTS.has(name) }));
     }
     // 不覆盖旧备份；失败留下 incomplete 标记，禁止把半包当成成功恢复点。
     await fs.mkdir(target, { mode: 0o700 });
     await fs.writeFile(path.join(target, 'incomplete'), '备份尚未完成。', { mode: 0o600 });
+    if (keyFile) {
+        const result = await createEncryptedBundle({ target, keyFile, sources, sourceStates, inventory, dumpDatabase });
+        await checkBundle(target, keyFile, true);
+        await fs.unlink(path.join(target, 'incomplete'));
+        await sealed.syncDirectory(target);
+        return result;
+    }
     const files = [];
     await dumpDatabase(path.join(target, 'database.dump'));
     for (const [name, source] of Object.entries(sources)) {
         await fs.mkdir(path.join(target, name));
         if (sourceStates[name] === 'absent') continue;
-        for (const relative of await collectFiles(source, '', { excludeTemporary: TEMPORARY_ROOTS.has(name) })) {
+        for (const relative of inventory.get(name)) {
             const destination = path.join(target, name, relative);
             await fs.mkdir(path.dirname(destination), { recursive: true });
             await fs.copyFile(path.join(source, relative), destination, require('fs').constants.COPYFILE_EXCL);
@@ -119,9 +178,9 @@ async function createBackupBundle({ output, maintenanceConfirmed, env = process.
     }
     const manifest = { version: 3, createdAt: new Date().toISOString(), maintenanceConfirmed: true, sources: sourceStates, files };
     await fs.writeFile(path.join(target, 'manifest.json'), JSON.stringify(manifest, null, 2), { mode: 0o600 });
+    await checkBundle(target, undefined, true);
     await fs.unlink(path.join(target, 'incomplete'));
-    await verifyBackupBundle(target);
     return manifest;
 }
 
-module.exports = { BACKUP_SOURCES, backupPaths, collectFiles, createBackupBundle, verifyBackupBundle, digestFile };
+module.exports = { BACKUP_SOURCES, backupPaths, collectFiles, createBackupBundle, verifyBackupBundle, unpackBackupBundle, digestFile };

@@ -322,7 +322,12 @@
                 syncScrollbarWidth();
                 new window.ResizeObserver(syncScrollbarWidth).observe(container);
             }
-            if (typeof window.MutationObserver === 'function') {
+            if (typeof window.Pivot?.observeMessageContainer === 'function') {
+                window.Pivot.observeMessageContainer(container, () => {
+                    syncEmptyChatState();
+                    enhanceMessageSubtree(container);
+                });
+            } else if (typeof window.MutationObserver === 'function') {
                 const observer = new window.MutationObserver(() => {
                     syncEmptyChatState();
                     enhanceMessageSubtree(container);

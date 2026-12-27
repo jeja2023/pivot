@@ -4,7 +4,7 @@ const { logger } = require('../logger');
 async function runMigrationsPg(options = {}) {
     const { getPgPool } = require('./pg-connection');
     const migrations = options.migrations || require('./migrations');
-    const { ensurePgMigrationTable, hasPgMigration, recordPgMigration } = require('./migrations/runner');
+    const { ensurePgMigrationTable, loadPgMigrationIds, recordPgMigration } = require('./migrations/runner');
     const client = await (options.pool || getPgPool()).connect();
     let migrationLockHeld = false;
     try {
@@ -12,12 +12,13 @@ async function runMigrationsPg(options = {}) {
         await client.query("SELECT pg_advisory_lock(hashtext('pivot:migrations'), hashtext(current_schema()))");
         migrationLockHeld = true;
         await ensurePgMigrationTable(client);
+        const recordedIds = await loadPgMigrationIds(client);
         const applied = [];
         for (const migration of migrations.slice().sort((a, b) => String(a.id).localeCompare(String(b.id)))) {
             // 当前迁移按原有事务提交或回滚，停机后不再开始下一项。
             options.signal?.throwIfAborted();
             if (!migration?.id) continue;
-            const recorded = await hasPgMigration(client, migration.id);
+            const recorded = recordedIds.has(migration.id);
             if (recorded && (typeof migration.checkPg !== 'function' || await migration.checkPg(client))) continue;
             // schema 快照已经覆盖历史建表/补列；只执行 PostgreSQL 专属的
             // 数据回填和约束收敛迁移。不存在 SQLite baseline 或执行路径。
@@ -33,6 +34,7 @@ async function runMigrationsPg(options = {}) {
                 }
                 await recordPgMigration(client, migration.id, migration.description || '');
                 await client.query('COMMIT');
+                recordedIds.add(migration.id);
                 logger.info({ id: migration.id }, '[PG] 数据库迁移执行成功');
             } catch (error) {
                 await client.query('ROLLBACK');

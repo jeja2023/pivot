@@ -1,6 +1,6 @@
 # Pivot（智枢）
 
-![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.10.24-%2310b981)
+![版本](https://img.shields.io/badge/%E7%89%88%E6%9C%AC-0.10.31-%2310b981)
 ![授权](https://img.shields.io/badge/%E6%8E%88%E6%9D%83-%E5%85%A8%E6%A0%88%E7%89%88-blue)
 ![Node.js](https://img.shields.io/badge/Node.js-20%20%7C%2022%20%7C%2024-339933)
 ![PostgreSQL](https://img.shields.io/badge/PostgreSQL-pgvector-4169e1)
@@ -163,7 +163,7 @@ docker compose logs --tail=200 pivot
 
 ### 4. 可选配套服务
 
-- **PPT 高级制作**　使用专用风格、单页美化或自主制作时，按 [PPT Master 独立服务部署与更新](docs/deployment/PPTMaster独立服务部署与更新.md) 配置服务。普通汇报的排版、编辑与多格式交付由主应用完成。旧直接执行维护方式见 [PPT 引擎一键离线更新](docs/deployment/PPT引擎一键离线更新.md)。
+- **PPT 离线视频增强**：常规制作、排版、编辑与 PPTX/PDF/HTML 交付已由主应用内置纯 Node 引擎完成；仅在需要原稿高保真导出与离线视频合成时按 [PPT 原稿编辑与离线视频](docs/deployment/PPT原稿编辑与视频离线部署.md) 配置配套能力。
 - **中文语音离线服务**：标准镜像默认 `PIVOT_VOICE_PROVIDER=local`（内置 Vosk）；需要 FunASR 中文双遍识别时按 [中文语音服务离线部署与验收](docs/deployment/中文语音服务离线部署与验收.md) 部署并切换 `gateway`。
 - **音视频转写服务**：部署与验收边界见 [音视频转写部署与发布验收](docs/deployment/音视频转写部署与发布验收.md)。
 - **远端模型端点保护**：若模型部署在独立 GPU 服务器，建议在「模型配置」中配置端点并发上限与远端健康检查 URL；同机不同域名或内网 IP 请加入 `PIVOT_LOCAL_MODEL_HOSTS` 或 `PIVOT_ADVERTISE_HOSTS`，以便监控页正确识别本地端点。
@@ -174,7 +174,7 @@ docker compose logs --tail=200 pivot
 | 按需部署 | 说明 |
 | --- | --- |
 | 文档处理 | [独立 OCR 服务协议](docs/OCR服务对接协议.md) · [离线办公增强](docs/deployment/离线办公增强部署与验收.md) · [ONLYOFFICE 预览](docs/deployment/ONLYOFFICE文档预览.md) |
-| PPT | [PPT Master 独立服务](docs/deployment/PPTMaster独立服务部署与更新.md) · [原稿编辑与离线视频](docs/deployment/PPT原稿编辑与视频离线部署.md) |
+| PPT | [原稿编辑与离线视频](docs/deployment/PPT原稿编辑与视频离线部署.md) |
 | 语音和转写 | [中文语音服务](docs/deployment/中文语音服务离线部署与验收.md) · [音视频转写](docs/deployment/音视频转写部署与发布验收.md) |
 | 工具与桌面 | [离线工具服务](docs/deployment/离线工具服务部署与验收.md) · [工具包发布与签名](docs/工具包发布与签名规范.md) · [桌面远程模式](docs/远程模式部署说明.md) · [Windows 独立助手](docs/deployment/Windows独立本机助手.md) |
 | 数据与知识 | [BI 容器部署](docs/BI容器分析协调部署合同.md) · [独立安全日志](docs/BI安全日志与恢复授权核对.md) · [共同恢复](docs/BI共享数据库与文件共同恢复操作手册.md) · [知识库验收与恢复](docs/deployment/知识库生产验收与恢复演练.md) |

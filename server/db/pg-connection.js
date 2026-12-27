@@ -58,6 +58,7 @@ function createPivotPgTypes() {
 }
 
 let pgPool = null;
+let maintenancePool = null;
 
 function getPgPool() {
     if (!pgPool) {
@@ -74,7 +75,10 @@ function getPgPool() {
             max: parseInt(process.env.PG_POOL_MAX || '30', 10),
             idleTimeoutMillis: parseInt(process.env.PG_IDLE_TIMEOUT_MS || '30000', 10),
             connectionTimeoutMillis: parseInt(process.env.PG_CONNECT_TIMEOUT_MS || '5000', 10),
+            keepAlive: true,
+            keepAliveInitialDelayMillis: 10000,
             statement_timeout: statementTimeout > 0 ? statementTimeout : undefined,
+            idle_in_transaction_session_timeout: statementTimeout > 0 ? Math.max(statementTimeout * 3, 60000) : undefined,
             // 连接级会话参数：确保 timestamptz 文本输出即北京时间
             options: `-c timezone=${PG_TIMEZONE}${safeTestSchema ? ` -c search_path=\"${safeTestSchema}\",public` : ''}`,
         });
@@ -94,7 +98,20 @@ function peekPgPool() {
     return pgPool;
 }
 
+// 需要独立事务的维护任务共用一个专用持锁连接，不能占用业务池最后一个槽位。
+function getMaintenanceLockPool() {
+    if (!maintenancePool) {
+        maintenancePool = new Pool({ ...getPgPool().options, connectionString: process.env.DATABASE_URL, max: 1 });
+        maintenancePool.on('error', err => logger.error({ code: err.code }, '维护锁连接异常'));
+    }
+    return maintenancePool;
+}
+
 async function closePgPool() {
+    if (maintenancePool) {
+        await maintenancePool.end();
+        maintenancePool = null;
+    }
     if (pgPool) {
         await pgPool.end();
         pgPool = null;
@@ -116,6 +133,7 @@ async function checkPgConnection() {
 module.exports = {
     getPgPool,
     peekPgPool,
+    getMaintenanceLockPool,
     closePgPool,
     checkPgConnection,
     normalizePgTimestamp,

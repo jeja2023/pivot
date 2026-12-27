@@ -6,7 +6,7 @@
     const controller = new AbortController();
     window.addEventListener('pagehide', () => { controller.abort(); content.replaceChildren(); }, { once: true });
     try {
-        if (!/^[1-9]\d{0,18}$/.test(id || '')) throw new Error('分享地址无效，请联系分享者重新生成链接。');
+        if (!/^[A-Za-z0-9_-]{24,96}$/.test(id || '')) throw new Error('分享地址无效，请联系分享者重新生成链接。');
         const response = await fetch(`/api/artifacts/shared/${encodeURIComponent(id)}`, { credentials: 'omit', cache: 'no-store', signal: controller.signal });
         const payload = await response.json();
         if (!response.ok || !payload.success) throw new Error(payload.error || '共享内容暂不可用，请联系分享者核对。');

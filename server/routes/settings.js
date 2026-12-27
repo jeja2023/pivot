@@ -126,6 +126,26 @@ const embeddingModelListLimiter = rateLimit({
     message: { success: false, error: '获取向量模型列表请求过于频繁，请稍后再试' }
 });
 
+const ocrTestLimiter = rateLimit({
+    store: require('../services/rate-limit-store').createRateLimitStore('settings:ocr-test'),
+    keyGenerator: req => `${req.user?.id ? `user_${req.user.id}` : 'anonymous'}:${getClientIp(req)}`,
+    windowMs: 60 * 1000,
+    limit: 15,
+    standardHeaders: false,
+    legacyHeaders: false,
+    message: { success: false, error: 'OCR 连接测试请求过于频繁，请稍后再试。' }
+});
+
+const passwordChangeLimiter = rateLimit({
+    store: require('../services/rate-limit-store').createRateLimitStore('settings:password-verify'),
+    keyGenerator: req => `${req.user?.id ? `user_${req.user.id}` : 'anonymous'}:${getClientIp(req)}`,
+    windowMs: 15 * 60 * 1000,
+    limit: 15,
+    standardHeaders: false,
+    legacyHeaders: false,
+    message: { error: '密码修改验证过于频繁，请 15 分钟后再试。' }
+});
+
 function isSameUrlOrigin(left, right) {
     try {
         return Boolean(left && right && new URL(left).origin === new URL(right).origin);
@@ -182,22 +202,31 @@ function getSettings() {
     return getAppSettingsMap();
 }
 
-// The settings page only needs configuration metadata. Never send stored
-// credentials or opaque tokens back to a browser, even when the caller is an
-// administrator. The write endpoints still use the private settings map.
+// 设置页仅需要配置元数据，严禁将密钥/令牌回传浏览器；对非系统管理员同步脱敏内部服务地址，防止暴露内网拓扑。
 const SENSITIVE_SETTING_KEY_RE = /(?:api[_-]?key|secret|password|token|credential|webhook|private|signing|keyring)/i;
+const INTERNAL_ENDPOINT_SETTING_KEY_RE = /(?:(?:api|service|endpoint|stream|monitor|base|callback|server)[_-]?url)$/i;
 
-function getPublicSettings() {
+function getPublicSettings({ includeInternalUrls = false } = {}) {
     const settings = getSettings();
     return Object.fromEntries(Object.entries(settings).map(([key, metadata]) => {
-        if (!SENSITIVE_SETTING_KEY_RE.test(key)) return [key, metadata];
-        return [key, {
-            ...metadata,
-            value: '',
-            enabled: Boolean(metadata?.value),
-            configured: Boolean(metadata?.value),
-            redacted: true
-        }];
+        if (SENSITIVE_SETTING_KEY_RE.test(key)) {
+            return [key, {
+                ...metadata,
+                value: '',
+                enabled: Boolean(metadata?.value),
+                configured: Boolean(metadata?.value),
+                redacted: true
+            }];
+        }
+        if (!includeInternalUrls && INTERNAL_ENDPOINT_SETTING_KEY_RE.test(key)) {
+            return [key, {
+                ...metadata,
+                value: metadata?.value ? '********' : '',
+                configured: Boolean(metadata?.value),
+                redacted: true
+            }];
+        }
+        return [key, metadata];
     }));
 }
 
@@ -271,7 +300,7 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
             defaultModelId: settings.default_model_id?.value || null,
             personalDefaultModelId: req.user?.default_model_id || null,
             permissions: getPermissionCapabilities(req.user),
-            settings: getPublicSettings()
+            settings: getPublicSettings({ includeInternalUrls: isSuperAdmin(req.user) })
         };
         if (!isSuperAdmin(req.user)) {
             if (payload.retrievalModelConfig?.apiUrl) {
@@ -335,14 +364,13 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
         return res.json({ success: true, settings: updated });
     }));
 
-    router.post('/settings/ocr-test', authMiddleware, asyncHandler(async (req, res) => {
+    router.post('/settings/ocr-test', authMiddleware, ocrTestLimiter, asyncHandler(async (req, res) => {
+        if (!isSuperAdmin(req.user)) {
+            return res.status(403).json({ error: '只有系统管理员可测试 OCR 识别服务连接。' });
+        }
         const rawUrl = String(req.body?.serviceUrl || '').trim();
         const testOptions = {};
-        if (req.body?.ocrMode === OCR_MODES.VL && !isSuperAdmin(req.user)) {
-            return res.status(403).json({ error: '只有最高管理员可测试文档解析服务地址' });
-        }
         if (rawUrl && rawUrl !== '********') {
-            if (!isSuperAdmin(req.user)) return res.status(403).json({ error: '权限不足：只有管理员可指定新的服务地址进行测试' });
             testOptions.serviceUrl = validateOcrSettingsUrl(rawUrl, req.user);
         }
         if (req.body?.ocrMode === OCR_MODES.VL) {
@@ -475,7 +503,7 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
             memoryConfig: getMemoryConfig(settings),
             runtimeConfig: buildRuntimeConfigSnapshot(),
             apiAccessEnabled: getApiAccessSetting(),
-            settings: getPublicSettings()
+            settings: getPublicSettings({ includeInternalUrls: isSuperAdmin(req.user) })
         });
     }));
 
@@ -537,19 +565,19 @@ function createSettingsRouter({ authMiddleware, adminMiddleware, logAction }) {
             rerankConfig: getPublicRerankConfig(),
             defaultModelId: settings.default_model_id?.value || null,
             personalDefaultModelId: req.user?.default_model_id || null,
-            settings: getPublicSettings()
+            settings: getPublicSettings({ includeInternalUrls: isSuperAdmin(req.user) })
         });
     }));
 
-    router.post('/settings/password', authMiddleware, asyncHandler(async (req, res) => {
-        const { oldPassword, newPassword } = req.body;
+    router.post('/settings/password', authMiddleware, passwordChangeLimiter, asyncHandler(async (req, res) => {
+        const { oldPassword, newPassword } = req.body || {};
         if (typeof oldPassword !== 'string' || !oldPassword || typeof newPassword !== 'string' || !newPassword) {
             return res.status(400).json({ error: '旧密码和新密码均不能为空' });
         }
 
         const user = await queryOne('SELECT password_hash FROM users WHERE id = ?', [req.user.id]);
         const { comparePasswordOffThread, hashPasswordOffThread } = require('../services/password-hasher');
-        if (!await comparePasswordOffThread(oldPassword, user.password_hash)) {
+        if (!user?.password_hash || !await comparePasswordOffThread(oldPassword, user.password_hash)) {
             return res.status(400).json({ error: '旧密码错误' });
         }
 

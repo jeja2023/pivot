@@ -164,14 +164,21 @@ function startCompaction(sessionId, userId, modelCfg, options = {}) {
     }
     syncMemoryCompressionConcurrency();
     // 每次应用一个快照。租约超时或另一进程抢先提交时，由数据库提交前复核阻止重复归档。
-    const job = { id: randomUUID(), key, status: 'running', result: null, tracked: Boolean(options.force) };
+    const controller = options.signal ? null : new AbortController();
+    const signal = options.signal || controller.signal;
+    const job = { id: randomUUID(), key, status: 'running', result: null, tracked: Boolean(options.force), controller };
     runningBySession.set(key, job);
-    job.promise = guard.run(key, () => executeSessionCompaction(sessionId, userId, modelCfg, options, options.signal || new AbortController().signal))
+    job.promise = guard.run(key, () => executeSessionCompaction(sessionId, userId, modelCfg, options, signal))
         .then(result => {
             job.result = result.skipped ? result : result.value;
             job.status = job.result.compressed ? 'completed' : 'skipped';
             return job.result;
         }).catch(error => {
+            if (signal.aborted && !options.force) {
+                job.status = 'cancelled';
+                job.result = { skipped: true, cancelled: true, reason: 'send_wait_timeout' };
+                return job.result;
+            }
             const known = error.code?.startsWith('COMPACTION_');
             const timeout = error.code === 'OPERATION_TIMEOUT';
             job.status = 'failed';
@@ -197,10 +204,18 @@ function startCompaction(sessionId, userId, modelCfg, options = {}) {
 
 async function compactBeforeSend(sessionId, userId, modelCfg, options) {
     if (recentAutoFailures.get(jobKey(sessionId, userId)) > Date.now()) return;
-    const { job } = startCompaction(sessionId, userId, modelCfg, options);
+    const { job, started } = startCompaction(sessionId, userId, modelCfg, options);
     let timer;
     try {
-        return await Promise.race([job.promise, new Promise(resolve => { timer = setTimeout(resolve, SEND_WAIT_MS); })]);
+        return await Promise.race([job.promise, new Promise(resolve => {
+            timer = setTimeout(() => {
+                // 等待超时放弃本次发送前摘要时主动中止新建任务，避免单并发端点上主对话反向排队等待已放弃的摘要请求。
+                if (started && !job.tracked && job.controller && !job.controller.signal.aborted) {
+                    job.controller.abort();
+                }
+                resolve(undefined);
+            }, SEND_WAIT_MS);
+        })]);
     } finally {
         clearTimeout(timer);
     }

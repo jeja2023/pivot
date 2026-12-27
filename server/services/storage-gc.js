@@ -45,6 +45,7 @@ async function cleanupPurgedKnowledgeDocs(rows) {
     const ids = rows.map(r => r.id);
     const placeholders = ids.map(() => '?').join(',');
     await execute(`DELETE FROM knowledge_chunks WHERE doc_id IN (${placeholders})`, ids);
+    await execute(`DELETE FROM knowledge_doc_tags WHERE doc_id IN (${placeholders})`, ids);
     await execute(`
         UPDATE knowledge_docs
         SET status = 'purged',
@@ -98,17 +99,19 @@ function resolveStoredUploadPath(value, root = uploadRoot) {
     return isInside(root, candidate) ? candidate : '';
 }
 
-async function listReferencedUploadPaths(queryFn = query, root = uploadRoot) {
+async function listReferencedUploadPaths(queryFn = query, root = uploadRoot, retentionDays = 30) {
+    const safeRetention = String(normalizeRetentionDays(retentionDays));
     const sqls = [
-        "SELECT file_path AS path FROM attachments WHERE file_path IS NOT NULL AND file_path != ''",
-        "SELECT source_path AS path FROM knowledge_docs WHERE source_path IS NOT NULL AND source_path != ''",
-        "SELECT source_path AS path FROM regulation_versions WHERE source_path IS NOT NULL AND source_path != ''",
-        "SELECT source_path AS path FROM regulation_import_jobs WHERE source_path IS NOT NULL AND source_path != '' AND status IN ('queued', 'running', 'retry_wait')",
-        "SELECT file_path AS path FROM document_files WHERE file_path IS NOT NULL AND file_path != ''",
-        "SELECT image_path AS path FROM document_pages WHERE image_path IS NOT NULL AND image_path != ''",
-        "SELECT file_path AS path FROM document_outputs WHERE file_path IS NOT NULL AND file_path != ''"
+        { sql: "SELECT file_path AS path FROM attachments WHERE file_path IS NOT NULL AND file_path != ''", params: [] },
+        { sql: "SELECT source_path AS path FROM knowledge_docs WHERE source_path IS NOT NULL AND source_path != ''", params: [] },
+        { sql: "SELECT source_path AS path FROM regulation_versions WHERE source_path IS NOT NULL AND source_path != ''", params: [] },
+        // 保护保留期内的失败法规导入源文件，避免短保留期清理掉待人工重试的上传原稿。
+        { sql: "SELECT source_path AS path FROM regulation_import_jobs WHERE source_path IS NOT NULL AND source_path != '' AND (status IN ('queued', 'running', 'retry_wait') OR (status = 'failed' AND updated_at >= (now() AT TIME ZONE 'Asia/Shanghai' - (? || ' days')::interval)))", params: [safeRetention] },
+        { sql: "SELECT file_path AS path FROM document_files WHERE file_path IS NOT NULL AND file_path != ''", params: [] },
+        { sql: "SELECT image_path AS path FROM document_pages WHERE image_path IS NOT NULL AND image_path != ''", params: [] },
+        { sql: "SELECT file_path AS path FROM document_outputs WHERE file_path IS NOT NULL AND file_path != ''", params: [] }
     ];
-    const rows = (await Promise.all(sqls.map(sql => queryFn(sql)))).flat();
+    const rows = (await Promise.all(sqls.map(item => item.params.length ? queryFn(item.sql, item.params) : queryFn(item.sql)))).flat();
     return new Set(rows.map(row => resolveStoredUploadPath(row.path, root)).filter(Boolean).map(storagePathKey));
 }
 
@@ -122,7 +125,7 @@ async function reconcileUploadStorage(options = {}) {
         : null;
     const result = await require('./upload-storage-reconciliation').reconcile({
         root, retentionDays, limit, nowMs, remove: options.remove !== false, references: referenced,
-        getReferences: () => listReferencedUploadPaths(options.queryFn || query, root),
+        getReferences: () => listReferencedUploadPaths(options.queryFn || query, root, retentionDays),
         onDeleteError: error => logger.warn({ err: error.message }, '存储孤儿文件清理失败')
     });
     if (result.deletedFiles) logger.info({ root, deletedFiles: result.deletedFiles, deletedBytes: result.deletedBytes, retentionDays }, '上传目录孤儿文件已清理');

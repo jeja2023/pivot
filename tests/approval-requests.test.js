@@ -140,7 +140,7 @@ test('workflow approval callback signature is bound to request nonce', async () 
                 requestId,
                 signature: signCallback(secret, token, requestId, 'approve')
             }, {}),
-            /signature is invalid/i
+            /审批回调签名无效/
         );
         const pending = db.prepare('SELECT status FROM agent_approval_requests WHERE id = ?').get(requestId);
         assert.equal(pending.status, 'pending');
@@ -186,7 +186,7 @@ test('workflow approval creation rejects missing callback credential secret', as
                 },
                 key: 'node_missing_secret'
             }),
-            /Callback credential is unavailable/i
+            /审批回调凭据不可用/
         );
     } finally {
         cleanup(runId, null, credentialSlug);

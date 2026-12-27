@@ -580,7 +580,10 @@ async function runWikiCompile({ runId, user, modelRef = null, signal = null, wor
     let latestSummary = runSummary;
     const lostLease = () => Object.assign(new Error('知识空间编译已取消或执行权已变更。'), { code: 'wiki_compile_lease_lost' });
     let consecutiveHeartbeatErrors = 0;
+    let renewing = false;
     const heartbeat = setInterval(() => {
+        if (renewing) return;
+        renewing = true;
         void runExecute(`UPDATE knowledge_wiki_compile_runs SET locked_at = NOW(), lease_until = NOW() + ? * INTERVAL '1 second'
             WHERE id = ? AND status = 'running' AND lease_id = ? AND lease_until > NOW()`, [Math.max(30, Math.min(3600, Number(leaseSeconds) || 180)), safeRunId, row.lease_id])
             .then(changed => {
@@ -590,7 +593,8 @@ async function runWikiCompile({ runId, user, modelRef = null, signal = null, wor
             .catch(error => {
                 consecutiveHeartbeatErrors += 1;
                 if (consecutiveHeartbeatErrors >= 3) controller.abort(error);
-            });
+            })
+            .finally(() => { renewing = false; });
     }, 10_000);
     heartbeat.unref?.();
     const update = async (stage, status = 'running', extra = {}, exec = runExecute) => {

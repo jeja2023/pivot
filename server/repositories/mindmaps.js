@@ -97,8 +97,16 @@ async function save({ userId, id, expectedVersionId, requestKey, inputHash, docu
         await db.queryOne('UPDATE agent_artifacts SET content=?,title=?,note=?,current_version_id=?,version=?,updated_at=NOW() WHERE id=? AND user_id=? RETURNING id', [content, normalized.tree.text, note, snapshot.id, next.version, row.id, row.user_id]);
         if (row.collaboration_enabled) {
             const crdt = require('../../client/common/mindmap-crdt');
-            if (!collaborative) { collaborative = crdt.create(); if (row.y_state) crdt.apply(collaborative, row.y_state); crdt.write(collaborative, normalized, 'server'); }
-            await db.queryOne('UPDATE mindmap_workspaces SET y_state=?,updated_at=NOW() WHERE artifact_id=? RETURNING artifact_id', [Buffer.from(crdt.encode(collaborative)), row.id]); collaborative.destroy();
+            const isFullOverwrite = !collaborative;
+            if (isFullOverwrite) {
+                // 非 CRDT 增量覆写（如恢复历史版本、数据源全量刷新）必须重建干净 Yjs 状态并原子轮换协作 epoch，
+                // 防止持旧 epoch 的协作者继续合入过时增量导致 409 崩溃或 LWW 静默覆盖。
+                collaborative = crdt.create();
+                crdt.write(collaborative, normalized, 'server');
+            }
+            const nextEpoch = isFullOverwrite ? crypto.randomUUID() : row.collaboration_epoch;
+            await db.queryOne('UPDATE mindmap_workspaces SET epoch=?,y_state=?,updated_at=NOW() WHERE artifact_id=? RETURNING artifact_id', [nextEpoch, Buffer.from(crdt.encode(collaborative)), row.id]);
+            collaborative.destroy();
         }
         await db.queryOne('INSERT INTO mindmap_requests(user_id,request_key,input_hash,artifact_id,version_id) VALUES(?,?,?,?,?) RETURNING artifact_id', [userId, requestKey, inputHash, row.id, snapshot.id]);
         return owned(db, userId, row.id);

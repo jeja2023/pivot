@@ -42,7 +42,12 @@ function createOutlineJobs({ resolveTemplate, resolveModel, callModel }) {
             if (!await repository.checkpoint(user, tenantId, id, lease, patch)) controller.abort();
             signal.throwIfAborted();
         };
-        const timer = setInterval(() => save({}).catch(error => controller.abort(error)), 10_000);
+        let renewing = false;
+        const timer = setInterval(() => {
+            if (renewing) return;
+            renewing = true;
+            save({}).catch(error => controller.abort(error)).finally(() => { renewing = false; });
+        }, 10_000);
         timer.unref?.();
         try {
             const request = row.input_request.request;

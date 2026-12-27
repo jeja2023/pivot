@@ -54,7 +54,8 @@ async function prepareChainDirectory(config, originId) {
     return { directory, names };
 }
 
-async function readChainRange(config, originId, directory, names, startIndex, initial) {
+async function readChainRange(config, originId, directory, names, startIndex, initial, options = {}) {
+    const retainRecords = options.retainRecords !== false;
     const entries = initial ? initial.entries.slice() : [];
     const byId = initial ? new Map(initial.byId) : new Map();
     let previous = initial ? initial.hash : EMPTY_HASH;
@@ -71,19 +72,24 @@ async function readChainRange(config, originId, directory, names, startIndex, in
         const record = JSON.parse(decryptSecretWithKey(envelope.sealed, config.key, `pivot.bi.security:${originId}:${position}:${previous}`));
         if (record.origin_id !== originId || !record.event_id || byId.has(record.event_id)) throw unavailable();
         const hash = canonicalHash(envelope);
-        entries.push({ position, hash, record }); byId.set(record.event_id, { position, hash, record }); previous = hash;
+        const recordHash = canonicalHash(record);
+        // 常驻运行缓存只需保留摘要、位置和事件编号，避免将历史完整记录负载常驻堆内存。
+        const stored = retainRecords
+            ? { position, hash, eventId: record.event_id, recordHash, record }
+            : { position, hash, eventId: record.event_id, recordHash };
+        entries.push(stored); byId.set(record.event_id, stored); previous = hash;
         last = info;
     }
-    return { directory, entries, byId, names: names.slice(), position: entries.length, hash: previous, last };
+    return { directory, entries, byId, names: names.slice(), position: entries.length, hash: previous, last, retainRecords };
 }
 
-async function readChain(config, originId) {
+async function readChain(config, originId, options = {}) {
     const { directory, names } = await prepareChainDirectory(config, originId);
-    return readChainRange(config, originId, directory, names, 0, null);
+    return readChainRange(config, originId, directory, names, 0, null, { retainRecords: options?.retainRecords !== false });
 }
 
 // 仅从已校验前缀尾部增量读取新追加条目；若前缀或排序连续性存疑则回退全量重检。
-async function readChainTail(config, originId, base, lastStat) {
+async function readChainTail(config, originId, base, lastStat, options = {}) {
     const { directory, names } = await prepareChainDirectory(config, originId);
     if (directory !== base.directory || names.length < base.position) return null;
     for (let index = 0; index < base.position; index++) {
@@ -95,14 +101,17 @@ async function readChainTail(config, originId, base, lastStat) {
         currentLast = await fs.lstat(path.join(directory, padPosition(base.position)));
         if (!currentLast.isFile() || currentLast.isSymbolicLink() || currentLast.size !== lastStat.size || currentLast.mtimeMs !== lastStat.mtimeMs) return null;
     }
-    return readChainRange(config, originId, directory, names, base.position, { ...base, last: currentLast });
+    const retainRecords = options?.retainRecords !== undefined ? Boolean(options.retainRecords) : base?.retainRecords !== false;
+    return readChainRange(config, originId, directory, names, base.position, { ...base, last: currentLast }, { retainRecords });
 }
 
 async function appendSecurityRecord(config, chain, record) {
+    const recordHash = canonicalHash(record);
     const duplicate = chain.byId.get(record.event_id);
     if (duplicate) {
-        if (canonicalHash(duplicate.record) !== canonicalHash(record)) throw unavailable();
-        return duplicate;
+        const existingHash = duplicate.recordHash || (duplicate.record ? canonicalHash(duplicate.record) : '');
+        if (existingHash !== recordHash) throw unavailable();
+        return duplicate.record ? duplicate : { ...duplicate, record };
     }
     const position = chain.position + 1;
     const envelope = { version: 1, originId: record.origin_id, position, previous: chain.hash,
@@ -121,10 +130,14 @@ async function appendSecurityRecord(config, chain, record) {
         await syncDirectory(chain.directory);
     } finally { await fs.unlink(temporary).catch(() => {}); await syncDirectory(config.root); }
     const stat = await fs.stat(file);
-    const entry = { position, hash: canonicalHash(envelope), record, stat };
-    chain.entries.push(entry); chain.byId.set(record.event_id, entry); chain.position = position; chain.hash = entry.hash; chain.last = stat;
+    const hash = canonicalHash(envelope);
+    const retainRecords = chain.retainRecords !== false;
+    const stored = retainRecords
+        ? { position, hash, eventId: record.event_id, recordHash, record, stat }
+        : { position, hash, eventId: record.event_id, recordHash };
+    chain.entries.push(stored); chain.byId.set(record.event_id, stored); chain.position = position; chain.hash = hash; chain.last = stat;
     if (Array.isArray(chain.names)) chain.names.push(entryName);
-    return entry;
+    return retainRecords ? stored : { ...stored, record, stat };
 }
 
 module.exports = { configuration: journalConfiguration, readChain, readChainTail, append: appendSecurityRecord, unavailable, EMPTY_HASH };

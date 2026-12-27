@@ -1,6 +1,6 @@
 // RAG 检索上下文和缓存范围辅助模块。
 // 这里不负责召回或模型调用，只把排序结果转换成可审计、可注入的上下文。
-const { query, queryOne } = require('../../db/client');
+const { query } = require('../../db/client');
 const { isSuperAdmin } = require('../../permissions');
 const { normalizeCacheQuery } = require('../rag-cache');
 const { getHybridRetrievalConfig, getRerankProfile, getSystemEmbeddingConfig, getEmbeddingProfile } = require('../rag-config');
@@ -76,30 +76,21 @@ async function buildRagCacheScope(userId, config = {}, scope = {}, user = null, 
     const hybrid = getHybridRetrievalConfig();
     const superAdmin = isSuperAdmin(user);
     const scopeFilter = buildScopeSql(scope, 'knowledge_docs', user);
-    const ownerFilter = user ? '' : 'AND knowledge_docs.user_id = ?';
-    const accessFilter = user ? scopeFilter.accessSql : '';
-    const accessJoin = scopeFilter.accessJoin || '';
-    const graphUserFilter = superAdmin ? '1 = 1' : 'user_id = ?';
-    const graphParams = superAdmin ? [] : [userId];
-    // 使用同一数据库快照读取授权文档与版本，减少连接占用并避免版本组合跨时刻。
-    const docs = await queryOne(`
-            SELECT
-                COUNT(*) AS doc_count,
-                COALESCE(SUM(knowledge_docs.chunk_count), 0) AS chunk_count,
-                COALESCE(MAX(COALESCE(knowledge_docs.updated_at, knowledge_docs.processed_at, knowledge_docs.created_at))::text, '') AS doc_version,
-                (SELECT COUNT(*)::text || ':' || COALESCE(MAX(updated_at)::text, '') FROM knowledge_entities WHERE ${graphUserFilter}) AS entity_version,
-                (SELECT COUNT(*)::text || ':' || COALESCE(MAX(updated_at)::text, '') FROM knowledge_relations WHERE ${graphUserFilter}) AS relation_version,
-                (SELECT COUNT(*)::text || ':' || COALESCE(MAX(updated_at)::text, '') FROM knowledge_graph_claims WHERE ${graphUserFilter}) AS claim_version,
-                (SELECT COALESCE(MAX(created_at)::text, '') FROM rag_feedback WHERE user_id = ?) AS feedback_version
-            FROM knowledge_docs
-            ${accessJoin}
-            WHERE 1 = 1 ${ownerFilter}
-              AND knowledge_docs.deleted_at IS NULL
-              AND knowledge_docs.status IN ('ready', 'lexical_ready')
-              AND COALESCE(knowledge_docs.is_enabled, 1) = 1
-              ${scopeFilter.sql}
-              ${accessFilter}
-        `, [...graphParams, ...graphParams, ...graphParams, userId, ...(user ? [...scopeFilter.params, ...scopeFilter.accessParams] : [userId, ...scopeFilter.params])]) || {};
+    // 通过触发器维护的 knowledge_scope_versions 执行 O(1) 主键读取，替代缓存命中前的 5 表全库聚合。
+    const docKey = `user:${userId}:knowledge_docs`;
+    const entityKey = superAdmin ? 'global:knowledge_entities' : `user:${userId}:knowledge_entities`;
+    const relationKey = superAdmin ? 'global:knowledge_relations' : `user:${userId}:knowledge_relations`;
+    const claimKey = superAdmin ? 'global:knowledge_graph_claims' : `user:${userId}:knowledge_graph_claims`;
+    const feedbackKey = `user:${userId}:rag_feedback`;
+    const scopeKeys = [docKey, entityKey, relationKey, claimKey, feedbackKey];
+    if (superAdmin) scopeKeys.push('global:knowledge_docs');
+    const rows = await query(
+        'SELECT scope_key, version, doc_count, chunk_count FROM knowledge_scope_versions WHERE scope_key = ANY(?::text[])',
+        [scopeKeys]
+    );
+    const byKey = new Map((rows || []).map(row => [row.scope_key, row]));
+    const personalDocs = byKey.get(docKey);
+    const globalDocs = byKey.get('global:knowledge_docs');
 
     return [
         'algo=dual_rrf_v2',
@@ -113,13 +104,13 @@ async function buildRagCacheScope(userId, config = {}, scope = {}, user = null, 
         `rrf=${hybrid.rrfK}:${hybrid.wDense}:${hybrid.wFts}:${hybrid.wGraph}`,
         `mmr=${hybrid.mmrLambda}:${hybrid.ftsRankFloor}`,
         `scope=${scopeFilter.normalized.cacheKey}|role=${String(user?.role || '')}|unit=${String(user?.unit || '')}|shared=${user ? '1' : '0'}|super=${superAdmin ? '1' : '0'}`,
-        `d=${Number(docs.doc_count || 0)}`,
-        `h=${Number(docs.chunk_count || 0)}`,
-        `dv=${docs.doc_version || ''}`,
-        `ge=${docs.entity_version || ''}`,
-        `gr=${docs.relation_version || ''}`,
-        `gc=${docs.claim_version || ''}`,
-        `fb=${docs.feedback_version || ''}`
+        `d=${Number(personalDocs?.doc_count || 0)}`,
+        `h=${Number(personalDocs?.chunk_count || 0)}`,
+        `dv=${Number((superAdmin ? globalDocs : personalDocs)?.version || 0)}`,
+        `ge=${Number(byKey.get(entityKey)?.version || 0)}`,
+        `gr=${Number(byKey.get(relationKey)?.version || 0)}`,
+        `gc=${Number(byKey.get(claimKey)?.version || 0)}`,
+        `fb=${Number(byKey.get(feedbackKey)?.version || 0)}`
     ].join('|');
 }
 

@@ -6,7 +6,7 @@ const path = require('path');
 const { query, queryOne, execute } = require('../db/client');
 const { asyncHandler } = require('../http');
 const { getBeijingTimestamp } = require('../time');
-const { isPasswordError, renderPdfPages } = require('../document-text');
+const { isPasswordError } = require('../document-text');
 const { isImagePath, isLikelyImageMime, normalizeUploadedImage } = require('../image-safety');
 const { logger } = require('../logger');
 const { normalizeUploadedOriginalName } = require('../upload');
@@ -17,7 +17,7 @@ const {
     getActiveAttachmentByFilePath,
     attachmentAccessPath, attachmentFileTarget, lookupAttachmentPath
 } = require('../repositories/attachments');
-const { readChatAttachmentText } = require('../services/chat-presentation-materials');
+const { readChatAttachmentText, renderScannedPdfAttachmentPages } = require('../services/chat-presentation-materials');
 const { clearDirSizeCache } = require('../services/dir-size-cache');
 const {
     MAX_CHAT_VIDEO_BYTES,
@@ -221,7 +221,7 @@ function createAttachmentsRouter({
 
                 if (path.extname(originalName).toLowerCase() === '.pdf' && !String(extractedText || '').trim()) {
                     try {
-                        const pages = await renderPdfPages(finalPath, { password, maxPages: 1, desiredWidth: 1400 });
+                        const pages = await renderScannedPdfAttachmentPages(finalPath, { password });
                         for (const page of pages) {
                             const pageToken = crypto.randomBytes(24).toString('base64url');
                             const pageFileName = `${Date.now()}-${crypto.randomUUID()}-${path.basename(safeOriginalName, path.extname(safeOriginalName))}-page-${page.page}.png`;

@@ -3,7 +3,7 @@ const os = require('os');
 const path = require('path');
 const sharp = require('sharp');
 
-const { extractDocumentText, withPdfPageReader, renderPdfPages, truncateExtractedText } = require('../../document-text');
+const { extractDocumentText, extractPdfTextByPage, withPdfPageReader, renderPdfPages, truncateExtractedText } = require('../../document-text');
 const { planPdfOcr, runPdfOcrBatches } = require('./pdf-ocr-batches');
 const { normalizeEngine, recognizePage } = require('./ocr');
 
@@ -146,10 +146,13 @@ async function extractDocumentTextWithOcrFallback(filePath, mimeType = '', origi
 
 module.exports = {
     IMAGE_EXTENSIONS,
+    extractDocumentText,
     extractDocumentTextWithOcrFallback,
+    extractPdfTextByPage,
     extractPdfTextWithPageFallback,
     isImageDocument,
     ocrImageFile,
     ocrPdfFile,
+    renderPdfPages,
     truncateExtractedText
 };

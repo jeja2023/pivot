@@ -687,6 +687,7 @@
     document.addEventListener('pivot:app-shown', closeFullscreenPreviews);
 
     window.addEventListener('message', event => {
+        if (event.origin !== 'null') return;
         const data = event.data;
         if (!data || !data.token) return;
         if (data.type === 'pivot-sandbox-ready') {

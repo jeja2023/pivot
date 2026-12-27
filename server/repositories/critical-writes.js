@@ -1,10 +1,13 @@
 'use strict';
-const { queryOne } = require('../db/client');
+const { query } = require('../db/client');
 
-async function exists(kind, deliveryId) {
-    if (kind === 'auditLogs') return Boolean(await queryOne('SELECT 1 FROM audit_logs WHERE delivery_id = ?', [deliveryId]));
-    if (kind === 'modelUsageEvents') return Boolean(await queryOne('SELECT 1 FROM model_usage_events WHERE delivery_id = ?', [deliveryId]));
-    throw new Error('关键写入类型未登记。');
+async function existingIds(kind, deliveryIds) {
+    if (!deliveryIds.length) return new Set();
+    let rows;
+    if (kind === 'auditLogs') rows = await query('SELECT delivery_id FROM audit_logs WHERE delivery_id = ANY(?::text[])', [deliveryIds]);
+    else if (kind === 'modelUsageEvents') rows = await query('SELECT delivery_id FROM model_usage_events WHERE delivery_id = ANY(?::text[])', [deliveryIds]);
+    else throw new Error('关键写入类型未登记。');
+    return new Set(rows.map(row => row.delivery_id));
 }
 
-module.exports = { exists };
+module.exports = { existingIds };

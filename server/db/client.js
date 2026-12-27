@@ -18,25 +18,58 @@
 const { getPgPool } = require('./pg-connection');
 const { getScopedSession } = require('./scoped-session');
 const { LruCache } = require('../cache');
+const { getRequestContext } = require('../request-context');
+
+const dbHooks = {
+    recordSlowSql: null,
+    securityJournal: null
+};
+
+function registerDbHooks(hooks = {}) {
+    if (typeof hooks.recordSlowSql === 'function') dbHooks.recordSlowSql = hooks.recordSlowSql;
+    if (hooks.securityJournal && typeof hooks.securityJournal === 'object') {
+        dbHooks.securityJournal = hooks.securityJournal;
+    }
+}
 
 function securityWrite(sql) {
     return /\b(?:INSERT|UPDATE|DELETE|MERGE)\b/i.test(String(sql)) && /\b(?:users|analysis_datasets|analysis_data_models|analysis_field_governance|analysis_audit_events|analysis_saved_views|analysis_dashboards|analysis_metric_definitions)\b/i.test(String(sql));
 }
 
 const SLOW_SQL_THRESHOLD_MS = Math.max(Number.parseInt(process.env.PIVOT_SLOW_SQL_MS || '500', 10) || 500, 100);
-let cachedSlowSqlRecorder = null;
 
 function notifySlowSql(sql, durationMs, params) {
-    if (durationMs < SLOW_SQL_THRESHOLD_MS) return;
+    if (durationMs < SLOW_SQL_THRESHOLD_MS || typeof dbHooks.recordSlowSql !== 'function') return;
     try {
-        if (!cachedSlowSqlRecorder) {
-            cachedSlowSqlRecorder = require('../services/observability').recordSlowSql;
-        }
-        cachedSlowSqlRecorder(sql, durationMs, params);
+        dbHooks.recordSlowSql(sql, durationMs, params);
     } catch (_) {}
 }
 
-const sqlParamsCache = new LruCache({ max: 512 });
+async function handleSecurityPendingIn(client) {
+    if (dbHooks.securityJournal?.pendingIn) return dbHooks.securityJournal.pendingIn(client);
+    return require('../repositories/analysis-security-journal').pendingIn(client);
+}
+
+async function handleSecurityCommitted(transactionId) {
+    if (dbHooks.securityJournal?.committed) return dbHooks.securityJournal.committed({ transactionId });
+    const repo = require('../repositories/analysis-security-journal');
+    const shouldEnforce = process.env.DATA_ANALYSIS_MODEL_ENABLED === 'true'
+        || Boolean(process.env.DATA_ANALYSIS_SECURITY_JOURNAL_DIR)
+        || await repo.enforcement();
+    if (!shouldEnforce) return;
+    const error = Object.assign(
+        new Error('权限变更已在主库生效，权限已收紧，安全记录待持久确认；请勿当作回滚。'),
+        { code: 'ANALYSIS_SECURITY_COMMITTED_PENDING', status: 503, applied: true, securityConfirmationPending: true, securityTransactionId: transactionId }
+    );
+    throw error;
+}
+
+async function handleSecurityFence(client, reason) {
+    if (dbHooks.securityJournal?.recordFence) return dbHooks.securityJournal.recordFence(client, reason);
+    return require('../repositories/analysis-security-journal').close(client, reason);
+}
+
+const sqlParamsCache = new LruCache({ max: 2048 });
 
 function getPostgresSql(sql) {
     const raw = String(sql);
@@ -314,7 +347,7 @@ async function transaction(fn, options = {}) {
         if (!securityWrite(sql)) return;
         securityChanged = true;
         if (securityActorSet) return;
-        const context = require('../services/request-context').getRequestContext();
+        const context = getRequestContext();
         await client.query("SELECT set_config('pivot.actor_id',$1,true),set_config('pivot.request_id',$2,true)", [String(context.userId || ''), String(context.requestId || '').slice(0, 200)]);
         securityActorSet = true;
     };
@@ -357,14 +390,14 @@ async function transaction(fn, options = {}) {
             },
         };
         const result = await fn(trx);
-        if (securityChanged) securityChanged = await require('../services/data-analysis/bi/security-journal').pendingIn(client);
+        if (securityChanged) securityChanged = await handleSecurityPendingIn(client);
         await client.query('COMMIT');
         committed = true;
         // 在确认独立副本前释放连接；已提交的主库变更绝不能因为副本错误而回滚。
 
         client.release(releaseError || undefined);
         client.removeListener('error', connectionError);
-        if (securityChanged) await require('../services/data-analysis/bi/security-journal').committed({ transactionId: securityChanged });
+        if (securityChanged) await handleSecurityCommitted(securityChanged);
         return result;
     } catch (err) {
         // 回滚本身可能再次失败（连接已断、statement_timeout 触发、事务已中断）。
@@ -378,7 +411,7 @@ async function transaction(fn, options = {}) {
             } catch (rollbackError) {
                 releaseError = rollbackError;
             }
-            if (err.securityFenceReason && !releaseError) await require('../services/data-analysis/bi/security-journal').recordFence(client, err.securityFenceReason);
+            if (err.securityFenceReason && !releaseError) await handleSecurityFence(client, err.securityFenceReason);
         }
         throw err;
     } finally {
@@ -398,6 +431,7 @@ module.exports = {
     execute,
     transaction,
     toPostgresParams,
+    registerDbHooks,
     // 向后兼容导出
     pgQuery: query,
     pgQueryOne: queryOne,

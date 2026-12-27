@@ -16,10 +16,10 @@ async function assertGenericArtifactAccess(artifact, user, { shared = false } = 
     return artifact;
 }
 
-async function assertArtifactSources(artifact, user) {
+async function assertArtifactSources(artifact, user, db = null) {
     if (String(artifact?.type || '').startsWith('presentation')) return require('./presentations/presentation-analysis-sources').assertAnalysisArtifact(artifact, user);
     if (artifact?.type === 'policy_review_report') return require('./policy-review/sources').assertArtifact(artifact, user);
-    return require('./data-analysis/transaction-artifact-access').assertAccess(artifact, user);
+    return require('./data-analysis/transaction-artifact-access').assertAccess(artifact, user, db);
 }
 
 async function protectVersion(artifact, content, user) {

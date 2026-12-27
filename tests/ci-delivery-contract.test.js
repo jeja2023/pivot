@@ -9,6 +9,15 @@ const ci = fs.readFileSync(path.join(root, '.github', 'workflows', 'ci.yml'), 'u
 const { on, concurrency, jobs } = yaml.load(ci);
 const compose = fs.readFileSync(path.join(root, 'docker-compose.yml'), 'utf8');
 
+test('持续集成固定外部动作提交和数据库服务镜像摘要', () => {
+    for (const job of Object.values(jobs)) {
+        for (const step of job.steps) {
+            if (step.uses) assert.match(step.uses, /@[a-f0-9]{40}$/);
+        }
+        if (job.services?.postgres) assert.match(job.services.postgres.image, /^pgvector\/pgvector:pg16@sha256:[a-f0-9]{64}$/);
+    }
+});
+
 test('日常 CI 只跑生产版本与浏览器冒烟，夜间和发布使用完整矩阵与完整 E2E', () => {
     assert.deepEqual(on.push, { branches: ['main'], tags: ['v*'] });
     assert.deepEqual(on.pull_request.branches, ['main']);
@@ -35,6 +44,9 @@ test('日常 CI 只跑生产版本与浏览器冒烟，夜间和发布使用完�
 
 test('静态检查和覆盖率只在 Node 22 运行，发布时独立执行 Agent 专项', () => {
     const verify = jobs.verify;
+    const benchmark = verify.steps.find(step => step.run?.startsWith('npm run benchmark:data-analysis'));
+    assert.match(benchmark.if, /schedule.*RELEASE_CHECK/);
+    assert.match(benchmark.run, /20000,200000/);
     const checks = verify.steps.filter(step => /^npm run (?:audit:policy|check\b|lint|typecheck)/.test(step.run));
     assert.ok(checks.length > 0);
     for (const step of checks) assert.equal(step.if, "matrix.node-version == '22.23.4'", step.run);

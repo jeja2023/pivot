@@ -445,10 +445,15 @@ function createKnowledgeIngestionWorker({
         return promise;
     }
 
+    const safePollMs = Math.max(250, Number(pollIntervalMs) || 1000);
     const recovery = createDatabasePoll(() => queue.recoverExpiredLeases({ leaseSeconds }),
-        (error, info) => logger.warn({ err: error.message, ...info }, '知识库索引任务租约恢复失败'), poolSnapshot);
+        (error, info) => logger.warn({ err: error.message, ...info }, '知识库索引任务租约恢复失败'), poolSnapshot, {
+            idleBackoff: { baseMs: Math.max(safePollMs * 2, 5000), maxMs: 30000, idleThreshold: 2, isIdle: res => !res || (typeof res === 'object' && !res.recovered && !res.length) }
+        });
     const claims = createDatabasePoll(drainWork,
-        (error, info) => logger.warn({ err: error.message, ...info }, '知识库索引 Worker 领取任务失败'), poolSnapshot);
+        (error, info) => logger.warn({ err: error.message, ...info }, '知识库索引 Worker 领取任务失败'), poolSnapshot, {
+            idleBackoff: { baseMs: safePollMs, maxMs: 10000, idleThreshold: 2, isIdle: count => !count }
+        });
 
     const maxConcurrency = () => Math.max(1, Math.min(Number.parseInt(getConcurrency(), 10) || 1, 64));
 
@@ -521,16 +526,20 @@ function createKnowledgeIngestionWorker({
     }
 
     async function drainWork() {
-        while (started && running < maxConcurrency() && recovery.ready()) {
+        let claimed = 0;
+        while (started && running < maxConcurrency() && recovery.ready({ ignoreIdle: true })) {
             const job = await queue.claimNext({ workerId, leaseSeconds });
             if (!job) break;
+            claimed += 1;
             running += 1;
             track(runJob(job).catch(error => logger.warn({ err: error.message, jobId: job.id }, '知识库索引任务执行出现未处理错误')));
         }
+        return claimed;
     }
 
     async function kick() {
-        if (started && recovery.ready()) await claims.tick();
+        claims.wake();
+        if (started && recovery.ready({ ignoreIdle: true })) await claims.tick({ force: true });
     }
 
     function start() {

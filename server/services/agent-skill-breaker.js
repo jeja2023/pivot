@@ -12,6 +12,7 @@
  * 不复用面向请求的权限判定路径。
  */
 const { query } = require('../db/client');
+const { runWithOptionalPgAdvisoryLock } = require('../db/advisory-lock');
 const { getBeijingTimestamp } = require('../time');
 const { logger } = require('../logger');
 const { evaluateBreaker } = require('./agent-skill-rollout');
@@ -129,7 +130,12 @@ function createSkillReleaseBreakerRunner(options = {}) {
         if (running) return;
         running = true;
         try {
-            await (options.sweep || sweepSkillReleaseBreakers)(options);
+            const useLock = options.useAdvisoryLock !== false && !options.sweep && !options.read && Boolean(process.env.DATABASE_URL);
+            await runWithOptionalPgAdvisoryLock(
+                'skill_release_breaker',
+                () => (options.sweep || sweepSkillReleaseBreakers)(options),
+                { enabled: useLock, advisoryLock: options.advisoryLock }
+            );
         } catch (error) {
             logger.warn({ err: error.message }, '技能发布熔断巡检失败');
         } finally {

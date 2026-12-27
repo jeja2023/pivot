@@ -606,7 +606,15 @@ async function pollDatabaseTrigger(trigger, executeTool) {
     if (!user || typeof executeTool !== 'function') return [];
 
     const watermark = String(trigger.watermark || config.initialWatermark || '');
-    const sql = String(config.query || '').replace(/\{\{watermark\}\}/g, watermark.replace(/'/g, "''"));
+    const { renderWatermarkSql } = require('./database-mcp/sql-governance');
+    let sql = '';
+    try {
+        sql = renderWatermarkSql(config.query, watermark);
+    } catch (err) {
+        await recordTriggerError(trigger.id, err.message);
+        logger.error({ err: err.message, triggerId: trigger.id }, '数据变更触发水位渲染失败');
+        return [];
+    }
     let result = null;
     try {
         result = await executeTool('db.run_readonly_query', { connectionId: config.connectionId, sql }, user);

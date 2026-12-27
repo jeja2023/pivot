@@ -48,31 +48,44 @@ function buildPivotLabelExpr(column) {
     return `NULLIF(TRIM(CAST(${sqlIdent(column.key)} AS VARCHAR)), '')`;
 }
 
-// 先按真实空值分组，最后才为缺失的维度分配一个未被占用的显示名。
-function pivotEmptyName(records, preferred) {
-    const taken = new Set(records.map(record => record.label));
-    let name = preferred;
-    for (let index = 1; taken.has(name); index++) name = `${preferred}（缺失${index === 1 ? '' : index}）`;
-    return name;
+// 排名和中文数字排序在 DuckDB 异步执行。先汇总完整维度，再截取可见范围和前五项。
+async function pivotAxis(connection, fromExpr, labelExpr, valueExpr, sortBy, limit, emptyLabel) {
+    const order = sortBy.startsWith('total_') ? 'COALESCE(value, 0) ' + (sortBy === 'total_asc' ? 'ASC' : 'DESC') + ', ' : '';
+    const direction = sortBy === 'label_desc' ? 'DESC' : 'ASC';
+    // 真实标签可能与用户指定的空值名及其后缀重名，候选数量只需覆盖同前缀的分组。
+    const sql = `
+        WITH totals AS MATERIALIZED (
+            SELECT ${labelExpr} AS label, ${valueExpr} AS value ${fromExpr} GROUP BY 1
+        ), candidates AS (
+            SELECT i, CASE WHEN i = 0 THEN $1 ELSE $1 || '（缺失' ||
+                CASE WHEN i = 1 THEN '' ELSE CAST(i AS VARCHAR) END || '）' END AS candidate
+            FROM range(0, 1 + (SELECT count(*) FROM totals WHERE starts_with(label, $1))) t(i)
+        ), missing AS (
+            SELECT candidate FROM candidates ANTI JOIN totals ON label = candidate ORDER BY i LIMIT 1
+        )
+        SELECT label, value, candidate AS missing_name, count(*) OVER () AS full_count
+        FROM totals CROSS JOIN missing
+        ORDER BY ${order}icu_sort_key(COALESCE(label, candidate), 'zh_CN@colNumeric=yes;colStrength=primary') ${direction},
+                 label ${direction}
+        LIMIT ${Math.max(5, limit)}`;
+    return readPivotRows(connection, sql, [emptyLabel]);
+}
+
+function axisFilter(expr, records, limit, params) {
+    const visible = records.slice(0, limit);
+    const labels = visible.filter(record => record.label != null).map(record => record.label);
+    const clauses = [];
+    if (labels.length) {
+        params.push(...labels);
+        clauses.push(expr + ' IN (' + labels.map(() => '?').join(',') + ')');
+    }
+    if (visible.length > labels.length) clauses.push(expr + ' IS NULL');
+    return clauses.length ? '(' + clauses.join(' OR ') + ')' : 'FALSE';
 }
 
 function toPivotNumber(value) {
     const num = Number(value);
     return Number.isFinite(num) ? num : 0;
-  }
-
-function comparePivotLabel(a, b) {
-    return String(a).localeCompare(String(b), 'zh-CN', { numeric: true, sensitivity: 'base' });
-  }
-
-function sortPivotLabels(totals, sortBy) {
-    const entries = Array.from(totals.entries()).map(([label, value]) => [String(label), toPivotNumber(value)]);
-    return entries.sort((a, b) => {
-        if (sortBy === 'label_asc') return comparePivotLabel(a[0], b[0]);
-        if (sortBy === 'label_desc') return comparePivotLabel(b[0], a[0]);
-        const diff = sortBy === 'total_asc' ? a[1] - b[1] : b[1] - a[1];
-        return diff || comparePivotLabel(a[0], b[0]);
-    }).map(entry => entry[0]);
   }
 
 function pivotTotalsMap(records, missingName) {
@@ -96,12 +109,12 @@ function pivotTopItems(labels, totals, grandTotal, { limit = 5, additive = true 
     });
 }
 
-async function readPivotRows(connection, sql) {
-    const reader = await withDuckTimeout(connection, () => connection.runAndReadAll(sql));
+async function readPivotRows(connection, sql, params = []) {
+    const reader = await withDuckTimeout(connection, () => connection.runAndReadAll(sql, params));
     return reader.getRowObjectsJson();
   }
 
-async function runPivot(userId, datasetId, input = {}) {
+async function preparePivot(userId, datasetId, input = {}) {
     const actor = await resolveAnalysisUser(userId);
     if (!actor) throw Object.assign(new Error('当前账号不可用。'), { status: 401 });
     const row = await getDatasetForUser(actor, datasetId);
@@ -122,63 +135,66 @@ async function runPivot(userId, datasetId, input = {}) {
     const colLimit = clampInteger(input.colLimit, 1, MAX_PIVOT_COLS, Math.min(20, MAX_PIVOT_COLS));
     const sortBy = normalizePivotSort(input.sortBy || input.sort);
     const emptyLabel = normalizePivotEmptyLabel(input.emptyLabel);
-    const { parquetPath } = getDatasetPaths(row);
+    const config = {
+        rowField: rowCol.key, colField: colCol?.key || '', valueField: valueCol?.key || '',
+        aggregation, rowLimit, colLimit, sortBy, emptyLabel, percentMode: String(input.percentMode || 'none')
+    };
+    return { actor, row, rowCol, colCol, valueCol, config };
+}
+
+async function readPivotGrid(connection, { parquetPath, rowCol, colCol, valueCol, config }) {
+    const { aggregation, rowLimit, colLimit, sortBy, emptyLabel } = config;
     const valueExpr = aggregation === 'count'
         ? 'COUNT(*)'
         : `${aggregation.toUpperCase()}(${numericValueSql(sqlIdent(valueCol.key))})`;
     const fromExpr = `FROM read_parquet(${sqlLiteral(parquetPath)})`;
     const rowLabelExpr = buildPivotLabelExpr(rowCol);
     const colLabelExpr = colCol ? buildPivotLabelExpr(colCol) : sqlLiteral('合计');
-    const cellSql = `
+    const rowTotals = await pivotAxis(connection, fromExpr, rowLabelExpr, valueExpr, sortBy, rowLimit, emptyLabel);
+    const grand = await readPivotRows(connection, `SELECT ${valueExpr} AS value ${fromExpr}`);
+    if (!colCol) {
+        return {
+            cellRecords: rowTotals.slice(0, rowLimit).map(item => ({ row_label: item.label, col_label: '合计', value: item.value })),
+            rowTotalRecords: rowTotals, colTotalRecords: [{ label: '合计', value: grand[0]?.value, full_count: 1 }], grandRecords: grand
+        };
+    }
+    const colTotals = await pivotAxis(connection, fromExpr, colLabelExpr, valueExpr, sortBy, colLimit, emptyLabel);
+    const params = [];
+    const rowFilter = axisFilter(rowLabelExpr, rowTotals, rowLimit, params);
+    const colFilter = axisFilter(colLabelExpr, colTotals, colLimit, params);
+    const cells = await readPivotRows(connection, `
         SELECT ${rowLabelExpr} AS row_label, ${colLabelExpr} AS col_label, ${valueExpr} AS value
-        ${fromExpr}
-        GROUP BY row_label, col_label
-    `;
-    const rowTotalSql = `
-        SELECT ${rowLabelExpr} AS label, ${valueExpr} AS value
-        ${fromExpr}
-        GROUP BY label
-    `;
-    const colTotalSql = colCol ? `
-        SELECT ${colLabelExpr} AS label, ${valueExpr} AS value
-        ${fromExpr}
-        GROUP BY label
-    ` : `
-        SELECT ${sqlLiteral('合计')} AS label, ${valueExpr} AS value
-        ${fromExpr}
-    `;
-    const grandSql = `SELECT ${valueExpr} AS value ${fromExpr}`;
+        ${fromExpr} WHERE ${rowFilter} AND ${colFilter} GROUP BY 1, 2`, params);
+    return { cellRecords: cells, rowTotalRecords: rowTotals, colTotalRecords: colTotals, grandRecords: grand };
+}
 
+async function runPivot(userId, datasetId, input = {}, publishPivot = artifact => recordArtifact(artifact)) {
+    const { actor, row, rowCol, colCol, valueCol, config } = await preparePivot(userId, datasetId, input);
+    const { aggregation, rowLimit, colLimit, sortBy, emptyLabel, percentMode } = config;
+    const { parquetPath } = getDatasetPaths(row);
     const { cellRecords, rowTotalRecords, colTotalRecords, grandRecords } = await withAnalysisSlot(async () => {
         const { instance, connection } = await createDuckConnection();
         try {
-            const cells = await readPivotRows(connection, cellSql);
-            const rowTotals = await readPivotRows(connection, rowTotalSql);
-            const colTotals = await readPivotRows(connection, colTotalSql);
-            const grand = await readPivotRows(connection, grandSql);
-            return {
-                cellRecords: cells,
-                rowTotalRecords: rowTotals,
-                colTotalRecords: colTotals,
-                grandRecords: grand
-            };
+            return await readPivotGrid(connection, { parquetPath, rowCol, colCol, valueCol, config });
         } finally {
             connection.closeSync();
             instance.closeSync();
         }
     }, { userId: Number(userId?.id || userId) });
 
-    const missingRow = pivotEmptyName(rowTotalRecords, emptyLabel);
-    const missingCol = pivotEmptyName(colTotalRecords, emptyLabel);
+    const missingRow = rowTotalRecords[0]?.missing_name ?? emptyLabel;
+    const missingCol = colTotalRecords[0]?.missing_name ?? emptyLabel;
+    const totalRowCount = Number(rowTotalRecords[0]?.full_count || 0);
+    const totalColumnCount = Number(colTotalRecords[0]?.full_count || 0);
     const rowTotals = pivotTotalsMap(rowTotalRecords, missingRow);
     const colTotals = pivotTotalsMap(colTotalRecords, missingCol);
     const grandTotal = toPivotNumber(grandRecords?.[0]?.value);
-    const allRowLabels = sortPivotLabels(rowTotals, sortBy);
-    const allColLabels = colCol ? sortPivotLabels(colTotals, sortBy) : ['合计'];
+    const allRowLabels = [...rowTotals.keys()];
+    const allColLabels = [...colTotals.keys()];
     const rowLabels = allRowLabels.slice(0, rowLimit);
     const colLabels = allColLabels.slice(0, colLimit);
-    const truncatedRows = allRowLabels.length > rowLabels.length;
-    const truncatedColumns = allColLabels.length > colLabels.length;
+    const truncatedRows = totalRowCount > rowLabels.length;
+    const truncatedColumns = totalColumnCount > colLabels.length;
     const truncated = truncatedRows || truncatedColumns;
 
     const aggregationLabel = PIVOT_AGGREGATION_LABELS[aggregation] || aggregation;
@@ -221,12 +237,12 @@ async function runPivot(userId, datasetId, input = {}) {
         truncated,
         truncatedRows,
         truncatedColumns,
-        totalRowCount: allRowLabels.length,
-        totalColumnCount: allColLabels.length,
+        totalRowCount,
+        totalColumnCount,
         displayedRowCount: rowLabels.length,
         displayedColumnCount: colLabels.length,
-        omittedRows: Math.max(0, allRowLabels.length - rowLabels.length),
-        omittedColumns: Math.max(0, allColLabels.length - colLabels.length),
+        omittedRows: Math.max(0, totalRowCount - rowLabels.length),
+        omittedColumns: Math.max(0, totalColumnCount - colLabels.length),
         totalsIncludeHidden: truncated,
         topRows: pivotTopItems(allRowLabels, rowTotals, grandTotal, { additive: additiveAggregation }),
         topColumns: colCol ? pivotTopItems(allColLabels, colTotals, grandTotal, { additive: additiveAggregation }) : [],
@@ -235,14 +251,14 @@ async function runPivot(userId, datasetId, input = {}) {
             colLimit,
             sortBy,
             emptyLabel,
-            percentMode: String(input.percentMode || 'none')
+            percentMode
         },
         source: {
             rowCount: Number(row.row_count) || 0,
             columnCount: Number(row.column_count) || 0
         }
     };
-    await recordArtifact({
+    await publishPivot({
         userId: actor.id,
         datasetId,
         type: 'pivot',
@@ -258,7 +274,7 @@ async function runPivot(userId, datasetId, input = {}) {
             emptyLabel
         }),
         metadata: { aggregation, truncated, truncatedRows, truncatedColumns, rowLimit, colLimit, sortBy }
-    });
+    }, result);
     return result;
   }
 
@@ -308,8 +324,26 @@ async function runUserQuery(userId, datasetId, input = {}) {
             await withDuckTimeout(connection, () => connection.run(`CREATE TABLE data AS SELECT ${selectList} FROM read_parquet(${sqlLiteral(parquetPath)})`), DATA_ANALYSIS_QUERY_TIMEOUT_MS);
             // 物化完成后切断外部文件访问，使用户 SQL 无法读取数据集以外的任何文件。
             cleanupSandbox = await require('./duckdb-sandbox').lockDuckExternalAccess(connection, { spillDirectory });
-            const reader = await withDuckTimeout(connection, () => connection.runAndReadAll(`SELECT * FROM (${userSql}) AS _q LIMIT ${limit + 1}`), DATA_ANALYSIS_QUERY_TIMEOUT_MS);
-            return { rows: reader.getRowObjectsJson(), columns: reader.columnNames() };
+            // 采用换行隔离包装与流式有界读取，避免行注释吞掉外层 LIMIT 或超大结果集撑爆主进程堆内存。
+            const wrappedSql = `SELECT * FROM (\n${userSql}\n) AS _q LIMIT ${limit + 1}`;
+            return await withDuckTimeout(connection, async () => {
+                const stream = await connection.stream(wrappedSql);
+                try {
+                    const streamColumns = stream.columnNames();
+                    const collected = [];
+                    const maxFetch = limit + 1;
+                    for await (const batch of stream.yieldRowObjectJson()) {
+                        for (const item of batch) {
+                            collected.push(item);
+                            if (collected.length >= maxFetch) break;
+                        }
+                        if (collected.length >= maxFetch) break;
+                    }
+                    return { rows: collected, columns: streamColumns };
+                } finally {
+                    try { stream.closeSync(); } catch (_) {}
+                }
+            }, DATA_ANALYSIS_QUERY_TIMEOUT_MS);
         } catch (err) {
             if (err?.code === 'ANALYSIS_QUERY_TIMEOUT') throw err;
             const wrapped = new Error(`查询执行失败：${formatQueryExecutionError(err)}`);
@@ -337,6 +371,8 @@ async function runUserQuery(userId, datasetId, input = {}) {
 }
 
 module.exports = {
+    readPivotGrid,
+    preparePivot,
     runPivot,
     runUserQuery,
     validateUserSql,

@@ -23,7 +23,7 @@ let cachedActiveEndpointModels = [];
 async function getActiveEndpointModelsAsync() {
     try {
         const rows = await query(`
-            SELECT id, name, url, monitor_url, max_concurrent, supports_vision
+            SELECT id, user_id, name, url, monitor_url, max_concurrent, supports_vision
             FROM models
             WHERE COALESCE(status, 'active') = 'active'
         `);
@@ -39,11 +39,15 @@ function getActiveEndpointModels() {
 }
 
 function normalizeEndpointKey(modelCfg) {
+    const ownerId = modelCfg?.user_id;
+    const scopePrefix = ownerId !== null && ownerId !== undefined && String(ownerId).trim() !== ''
+        ? `user:${String(ownerId).trim()}:`
+        : '';
     try {
         const parsed = new URL(String(modelCfg?.url || '').trim());
-        return `${parsed.protocol}//${parsed.host}`.toLowerCase();
+        return `${scopePrefix}${parsed.protocol}//${parsed.host}`.toLowerCase();
     } catch (e) {
-        return `model:${modelCfg?.id || 'unknown'}`;
+        return `${scopePrefix}model:${modelCfg?.id || 'unknown'}`;
     }
 }
 
@@ -201,6 +205,7 @@ function ensureRuntime(modelCfg, options = {}) {
     const modelKey = normalizeModelRuntimeKey(modelCfg, runtime.models.size);
     runtime.models.set(modelKey, {
         id: modelCfg?.id,
+        user_id: modelCfg?.user_id ?? null,
         name: modelCfg?.name || '',
         monitor_url: modelCfg?.monitor_url || '',
         max_concurrent: modelCfg?.max_concurrent || 0,
@@ -338,7 +343,7 @@ function recordModelSuccess(modelCfg, latencyMs) {
 async function acquireModelCapacity(modelCfg, { signal, timeoutMs, queueClass = 'interactive', onQueued } = {}) {
     const waitForSignal = Boolean(signal) && (queueClass === 'background' || queueClass === 'auxiliary');
     const budget = Math.min(waitForSignal ? Infinity : aiSemaphore.queueTimeoutMs, timeoutMs > 0 ? timeoutMs : Infinity);
-    const options = { signal, waitForSignal, deadline: Number.isFinite(budget) ? Date.now() + budget : null };
+    const options = { signal, waitForSignal, queueClass, deadline: Number.isFinite(budget) ? Date.now() + budget : null };
     let globalAcquired = false, releaseEndpoint;
     const releaseGlobal = () => {
         if (!globalAcquired) return;
@@ -419,7 +424,8 @@ function compactPayload(data) {
 }
 
 async function refreshEndpointMonitor(runtime) {
-    const model = Array.from(runtime.models.values()).find(item => item.monitor_url);
+    // 后台全局端点健康巡检仅允许使用全局模型（user_id 为空），防止普通用户通过个人模型的 monitor_url 借用管理员出站权限或污染全局监控状态。
+    const model = Array.from(runtime.models.values()).find(item => item.monitor_url && !item.user_id);
     runtime.monitor.configured = Boolean(model?.monitor_url);
     runtime.monitor.url = model?.monitor_url || '';
     if (!runtime.monitor.url) return runtime.monitor;

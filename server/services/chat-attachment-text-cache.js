@@ -1,7 +1,7 @@
 'use strict';
 
 const { stat } = require('node:fs/promises');
-const { extractDocumentText, truncateExtractedText } = require('../document-text');
+const { extractDocumentText, truncateExtractedText } = require('./document-processing/text-extraction');
 
 function createChatAttachmentTextCache({ extract = extractDocumentText, fileStat = stat, maxEntries = 128, maxChars = 2000000 } = {}) {
     const cache = new Map();

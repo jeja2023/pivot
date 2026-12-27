@@ -409,17 +409,15 @@
         /**
          * 加载历史版本
          */
-        async loadVersions() {
+        async loadVersions(page = 1) {
             if (!this.currentArtifact || !this.currentArtifact.id) return;
             const current = this.capture('versions');
             const container = this.modalEl.querySelector('#pivot-artifact-versions-container');
             PivotSafeHtml.setHtml(container, '<div class="pivot-artifact-placeholder">正在获取版本列表...</div>');
 
             try {
-                const res = await (typeof apiFetch === 'function'
-                    ? apiFetch(`/api/artifacts/${encodeURIComponent(this.currentArtifact.id)}/versions`)
-                    : fetch(`/api/artifacts/${encodeURIComponent(this.currentArtifact.id)}/versions`));
-
+                const url = `/api/artifacts/${encodeURIComponent(this.currentArtifact.id)}/versions?view=summary&page=${page}&limit=20`;
+                const res = await (typeof apiFetch === 'function' ? apiFetch(url) : fetch(url));
                 const data = await res.json();
                 if (!current()) return;
                 if (!res.ok || !data.success) throw new Error(data.error || '加载版本失败');
@@ -444,6 +442,13 @@
                     </div>
                 `).join(''));
 
+                const pages = document.createElement('div');
+                pages.className = 'workspace-pagination';
+                container.appendChild(pages);
+                window.Pivot.legacy.renderWorkspacePagination?.(pages, {
+                    total: data.total, page: data.page, limit: data.limit,
+                    onPageChange: next => { if (current()) this.loadVersions(next); }
+                });
                 container.querySelectorAll('[data-restore-version]').forEach(btn => {
                     btn.addEventListener('click', () => {
                         const ver = btn.dataset.restoreVersion;

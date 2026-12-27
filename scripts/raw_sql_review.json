@@ -204,7 +204,7 @@
       "file": "server/repositories/presentation-master-renditions.js",
       "count": 4,
       "rationale": "交付事务使用绑定参数按租户、所有者、任务标识、格式和元数据摘要核对既有文件。关联上游运行前锁定当前账号尚在执行的运行行。受控文件引用仍通过产物权限和摘要核验。",
-      "verification": "tests/presentation-master-postgres.test.js 验证源包读取失败不留产物、事务中断回滚、再次登记复用及完成后拒绝旧租约。"
+      "verification": "tests/presentation-phase1-foundation.test.js 与 tests/presentation-native-postgres.test.js 覆盖历史交付物读取、权限校验与租约隔离。"
     },
     {
       "file": "server/repositories/presentation-master-tasks.js",
@@ -222,7 +222,7 @@
       "file": "server/repositories/presentation-library.js",
       "count": 1,
       "rationale": "按共同排序键合并标准文稿、共享原稿及已经过来源和交付授权检查的制作草稿，再从数据库读取当前页与总数。文稿和原稿候选复用原有参数化用户、租户和筛选查询，分页与草稿标识也通过参数绑定。",
-      "verification": "presentation-workbench-integration.test.js 覆盖 101 条文稿、末页和空筛选；presentation-master-postgres.test.js 覆盖有权访问的制作稿进入统一文稿库。"
+      "verification": "tests/presentation-workbench-integration.test.js 覆盖 101 条文稿、末页和空筛选；tests/presentation-native-postgres.test.js 覆盖有权访问的制作稿进入统一文稿库。"
     },
     {
       "file": "server/repositories/presentation-outline-jobs.js",
@@ -250,10 +250,17 @@
     },
     {
       "file": "server/repositories/sessions.js",
-      "count": 32,
-      "rationale": "在会话仓储边界内新增参数化查询：消息来源元数据单会话与批量 ANY($1) 只读查询（消除侧边栏 N+1）、搜索定位 aroundMessageId 补拉及更早页判断、分叉会话克隆附件权限与新令牌（?::jsonb）、按归属更新单条助手消息统计、编辑重发事务级软删截断（从 routes/sessions.js 下沉 2 条并扩展 cascadeAfter），均绑定 userId/sessionId 参数且不在路由层新增 SQL。",
-      "verification": "新增定点重答来源和有限列上下文查询，继续按用户、会话、删除状态和消息截点过滤。tests/chat-pipeline-optimization.test.js 与 chat-deep-hardening 验证重答与附件隔离；tests/chat-reply-versions-http.test.js 覆盖超过四百条记录的历史定位。",
-      "reviewedAt": "2026-12-09"
+      "count": 31,
+      "rationale": "在会话仓储边界内新增参数化查询：搜索定位 aroundMessageId 补拉及更早页判断、分叉会话克隆附件权限与新令牌（?::jsonb）、按归属更新单条助手消息统计、编辑重发事务级软删截断（从 routes/sessions.js 下沉 2 条并扩展 cascadeAfter），以及 P13 分页后批量统计会话消息数 countMessagesBySessionIds（替代路由层逐行关联子查询）；消息知识元数据 2 条只读查询拆分至 session-knowledge-metadata.js 以消除与 chat-knowledge-history.js 的双向依赖。",
+      "verification": "新增定点重答来源和有限列上下文查询，继续按用户、会话、删除状态和消息截点过滤。tests/chat-pipeline-optimization.test.js、tests/chat-deep-hardening.test.js 与 tests/f7-p2-p5-p7-p13-remediation.test.js 验证重答、附件隔离与会话消息数批聚合；tests/chat-reply-versions-http.test.js 覆盖超过四百条记录的历史定位。",
+      "reviewedAt": "2026-12-27"
+    },
+    {
+      "file": "server/repositories/session-knowledge-metadata.js",
+      "count": 2,
+      "rationale": "从 repositories/sessions.js 独立拆出的消息知识来源元数据单会话与批量 ANY($1) 只读查询（原 33→31+2，净增 0 条），全部参数化按 session_id、user_id 与 deleted_at IS NULL 过滤，解除 repositories/sessions.js 与 services/chat-knowledge-history.js 双向环。",
+      "verification": "tests/tier2-hardening-remediation.test.js 与 tests/chat-deep-hardening.test.js 验证单会话与批量元数据读取及架构边界门禁。",
+      "reviewedAt": "2026-12-27"
     },
     {
       "file": "server/repositories/chat-tool-approvals.js",
@@ -408,9 +415,10 @@
     },
     {
       "file": "server/services/app-settings.js",
-      "count": 6,
-      "rationale": "条件更新以原值比较防止旧版隐身密钥迁移覆盖并发保存的新值，并仅在缓存仍匹配时更新缓存。",
-      "verification": "tests/stealth-secret-storage.test.js 使用隔离 PostgreSQL 验证明文迁移、加密读取及并发更新保护。"
+      "count": 7,
+      "rationale": "原有条件更新防止并发覆盖隐身密钥；P11 新增 ensureAppSettingsBatchAsync 单条多行 INSERT ... ON CONFLICT DO NOTHING 参数化批量初始化默认应用设置，降低冷启动往返。",
+      "verification": "node scripts/run_node_tests.js tests/p1-p2-batch4-optimizations.test.js tests/stealth-secret-storage.test.js",
+      "reviewedAt": "2026-12-27"
     },
     {
       "file": "server/services/agent-event-outbox.js",
@@ -773,8 +781,8 @@
     {
       "file": "server/services/data-analysis/governance.js",
       "count": 51,
-      "rationale": "对可见数据集分批绑定参数查询字段敏感性。刷新登记移入消费者仓库，在提交组件关联后按本次生成的运行编号读取最新状态。告警规则按看板所有者、看板编号和启用状态读取，更新时复查上次触发时间。",
-      "verification": "tests/data-analysis-list-visibility.test.js、tests/data-analysis.test.js 和 tests/bi-modeling-pipeline.test.js 覆盖权限、统计、共享字段过滤与刷新状态。"
+      "rationale": "对可见数据集分批绑定参数查询字段敏感性；视图、仪表盘、仪表盘项目与数据告警更新支持基于 version/updated_at 的原子乐观锁。刷新登记移入消费者仓库，在提交组件关联后按本次生成的运行编号读取最新状态。告警规则按看板所有者、看板编号和启用状态读取，更新时复查上次触发时间。",
+      "verification": "tests/data-analysis-list-visibility.test.js、tests/data-analysis.test.js、tests/bi-modeling-pipeline.test.js 与 tests/tier2-hardening-remediation.test.js 覆盖权限、统计、共享字段过滤、乐观锁冲突与刷新状态。"
     },
     {
       "file": "server/repositories/settings-updates.js",
@@ -833,7 +841,7 @@
     },
     {
       "file": "server/repositories/analysis-query-jobs.js",
-      "rationale": "旧单数据集 SQL 保留原行为和授权版本，纳入统一持久预算与服务端发布控制；取消区分用户/系统原因，不提前把运行资源标为结束。SQL 文本作为任务值绑定，动态目录片段仍来自布尔分支。导出依据当前任务的账号、数据集及固定文件路径读取原执行字段范围。",
+      "rationale": "旧单数据集 SQL 保留原行为和授权版本，纳入统一持久预算与服务端发布控制；取消区分用户/系统原因，不提前把运行资源标为结束。SQL 文本作为任务值绑定，动态目录片段仍来自布尔分支。导出依据当前任务的账号、数据集及固定文件路径读取原执行字段范围。后台透视使用结构化字段配置，列表不返回透视结果，提交在同一事务内复查来源、执行权及取消状态。",
       "verification": "data-analysis-reliability、bi-modeling-budget 与 release-controls 验证 SQL 接纳暂停、领取协议、系统取消和相同队列预算。data-analysis-correctness 覆盖后台导出和来源变更。",
       "count": 8
     },
@@ -1063,7 +1071,7 @@
       "file": "server/services/presentations/native/collab-remote.js",
       "count": 22,
       "rationale": "保留原稿租户与文稿权限校验。撤权关闭投屏，对状态、图片和翻页复核会话创建者资格。",
-      "verification": "tests/presentation-native-page-revision.test.js 覆盖协作者角色校验与 publicDocument 权限字段；tests/presentation-master-browser.test.js 验证原生评论面板加载、头部对齐与演示者模式交互。"
+      "verification": "tests/presentation-native-page-revision.test.js 与 tests/presentation-collaboration.test.js 覆盖协作者角色校验、publicDocument 权限字段与评论/远程会话交互。"
     },
     {
       "file": "server/repositories/agent-goal-context.js",
@@ -1132,10 +1140,10 @@
     },
     {
       "file": "server/services/regulations/mutations.js",
-      "count": 37,
-      "rationale": "法规入库在同一版本事务内保存服务端验证的来源摘要、完整性与页跨度 JSON；输入缺页或失败时拒绝写入 ready 版本，更新仅绑定当前新版本 ID。",
-      "verification": "batch-2：法规完整性与真实两页 PDF 定位回归通过；覆盖字段迁移后另行重跑法规安全专项。",
-      "reviewedAt": "2026-11-10"
+      "count": 39,
+      "rationale": "法规入库在同一版本事务内保存服务端验证的来源摘要、完整性与页跨度 JSON；F5 恢复巡检新增两条参数化语句，一条将达重试上限且心跳超时的卡死 indexing 版本降级为 lexical_ready，一条在 FOR UPDATE SKIP LOCKED 事务内原子刷新已认领版本的 updated_at 心跳避免并发重复计算。",
+      "verification": "node scripts/run_node_tests.js tests/p1-p2-optimizations.test.js",
+      "reviewedAt": "2026-12-27"
     },
     {
       "file": "server/repositories/agent-skill-catalog.js",
@@ -1152,8 +1160,8 @@
     {
       "file": "server/repositories/model-consumption.js",
       "count": 1,
-      "rationale": "日消费账本定点读取及关键写入幂等恢复，仅使用参数化查询。",
-      "verification": "tests/model-consumption-ledger.test.js、tests/critical-write-journal.test.js",
+      "rationale": "关键写入按审计与消费类型分批核对，每批最多 250 条，交付编号使用参数化数组。",
+      "verification": "tests/model-consumption-ledger.test.js、tests/critical-write-journal.test.js、tests/p1-p6-wal-and-scope-versions.test.js",
       "reviewedAt": "2026-11-17"
     },
     {
@@ -1199,9 +1207,10 @@
     },
     {
       "file": "server/repositories/presentation-document-lifecycle.js",
-      "count": 10,
-      "rationale": "归档、恢复和彻底删除都在事务中按租户、所有者和文稿标识筛选。恢复锁定已归档文稿，只还原时间匹配的独立个人产物；彻底删除仅允许删除已归档文稿并级联清理子表及无引用个人产物。",
-      "verification": "tests/presentation-hardening.test.js、tests/e2e/presentation-usability.spec.js 覆盖归档、筛选和恢复。"
+      "count": 11,
+      "rationale": "归档、恢复和彻底删除都在事务中按租户、所有者和文稿标识筛选。恢复锁定已归档文稿，只还原时间匹配的独立个人产物；彻底删除仅允许删除已归档文稿并级联清理子表及无引用个人产物。 F12 补充 remove/purge 可选 expectedVersion 行锁与版本冲突校验（409）。",
+      "verification": "tests/presentation-hardening.test.js、tests/e2e/presentation-usability.spec.js 覆盖归档、筛选和恢复。",
+      "reviewedAt": "2026-12-27"
     },
     {
       "file": "server/services/presentations/presentation-asset-service.js",
@@ -1388,10 +1397,10 @@
     },
     {
       "file": "server/services/storage-gc.js",
-      "count": 12,
-      "rationale": "清理任务在事务级锁内按保留期锁定一批已删除附件，存在批次外引用的文件继续保留，删除失败时保留记录供重试。",
-      "verification": "tests/chat-history-workflows-http.test.js 覆盖跨分支文件复用和末次引用清理。",
-      "reviewedAt": "2026-12-12"
+      "count": 13,
+      "rationale": "清理任务在事务级锁内清理已删除附件；F8 新增清理已清除知识库的 knowledge_doc_tags，并在 listReferencedUploadPaths 中保护保留期内的 failed 法规导入源文件。",
+      "verification": "node scripts/run_node_tests.js tests/p1-p2-batch4-optimizations.test.js tests/upload-storage-reconciliation.test.js",
+      "reviewedAt": "2026-12-27"
     },
     {
       "file": "server/services/usage-overview.js",
@@ -1441,6 +1450,20 @@
       "rationale": "修改策略时锁定本人门禁，配置和顺序版本同事务写入，字段列表与策略使用参数化 JSON。",
       "verification": "tests/long-term-memory-consistency.test.js、tests/long-term-memory-vector-write.test.js 与记忆来源及任务回归。",
       "reviewedAt": "2026-12-16"
+    },
+    {
+      "file": "server/services/database-mcp/index.js",
+      "count": 7,
+      "rationale": "在连接外部只读 PostgreSQL/MySQL 数据库会话建立阶段新增两条常量 SET 指令（standard_conforming_strings=on 与 NO_BACKSLASH_ESCAPES），统一与静态 SQL 词法分析器的字符串转义语义，不涉及 Pivot 主业务库。",
+      "verification": "tests/security-high-risk-remediation.test.js、tests/security-mcp.test.js 与 tests/tool-library-hardening.test.js。",
+      "reviewedAt": "2026-12-27"
+    },
+    {
+      "file": "server/db/advisory-lock.js",
+      "count": 2,
+      "rationale": "P3 跨实例后台任务互斥咨询锁基础设施（从 maintenance.js 下沉至 server/db/），仅包含 2 条参数化 pg_try_advisory_lock / pg_advisory_unlock 语句，按 current_schema() 与任务键隔离。",
+      "verification": "node scripts/run_node_tests.js tests/p1-p2-batch2-optimizations.test.js 与 node --test tests/p3-p7-idle-backoff-and-sse-sharing.test.js",
+      "reviewedAt": "2026-12-27"
     }
   ]
 }

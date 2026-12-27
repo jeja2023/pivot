@@ -80,6 +80,27 @@ async function listAgentArtifacts(user, limit = 30, view = 'full') {
             (taskRows || []).forEach(tr => purgedMasterTasks.add(String(tr.id)));
         } catch (_) { /* 兼容非 PG 或表未就绪的测试场景 */ }
     }
+    const financeRows = rows.filter(row => {
+        if (!row.finance_analysis_id) return false;
+        if (String(row.type || '').startsWith('presentation') || row.type === 'policy_review_report') return false;
+        if (row.run_id && !checks.get(String(row.run_id))?.current) return false;
+        return true;
+    });
+    // 批量复用单个事务复核资金分析产物权限，避免列表场景按行打开 N 个事务。
+    const financeAllowed = new Map();
+    if (financeRows.length > 0) {
+        await transaction(async trx => {
+            const access = require('./data-analysis/transaction-artifact-access');
+            for (const row of financeRows) {
+                try {
+                    await access.assertAccess(row, user, trx);
+                    financeAllowed.set(String(row.id), true);
+                } catch (_) {
+                    financeAllowed.set(String(row.id), false);
+                }
+            }
+        });
+    }
     const visible = [];
     for (const row of rows) {
         if (row.type === 'ppt_master' && purgedMasterTasks.size && row.content) {
@@ -89,7 +110,11 @@ async function listAgentArtifacts(user, limit = 30, view = 'full') {
             } catch (_) { /* 忽略非 JSON 内容 */ }
         }
         if (row.run_id && !checks.get(String(row.run_id))?.current) continue;
-        try { await require('./artifact-source-access').assertArtifactSources(row, user); } catch (_) { continue; }
+        if (financeAllowed.has(String(row.id))) {
+            if (!financeAllowed.get(String(row.id))) continue;
+        } else {
+            try { await require('./artifact-source-access').assertArtifactSources(row, user); } catch (_) { continue; }
+        }
         if (view === 'selector' || view === 'summary') {
             const { id, title, type, current_version, version_count, created_at, updated_at } = row;
             const fields = { id, title, type, current_version };
@@ -101,8 +126,15 @@ async function listAgentArtifacts(user, limit = 30, view = 'full') {
 }
 
 async function getAgentArtifactForUser(artifactId, user, options = {}) {
+    const artifact = await readOwnedArtifact(artifactId, user, options);
+    if (artifact && !(await require('./knowledge-run-access').inspectRunKnowledgeAccess(artifact.run_id, user)).current) return null;
+    if (artifact) await require('./artifact-source-access').assertArtifactSources(artifact, user);
+    return artifact;
+}
+
+async function readOwnedArtifact(artifactId, user, options) {
     const includeDeleted = options.includeDeleted === true;
-    const artifact = await queryOne(`
+    return queryOne(`
         SELECT ${options.historyOnly ? compactArtifactFields(false) : 'a.*'}, r.title AS run_title, r.status AS run_status,
                v.version AS current_version,
                (SELECT COUNT(*) FROM agent_artifact_versions av WHERE av.artifact_id = a.id) AS version_count
@@ -111,9 +143,6 @@ async function getAgentArtifactForUser(artifactId, user, options = {}) {
         LEFT JOIN agent_artifact_versions v ON v.id = a.current_version_id
         WHERE a.id = ? AND a.user_id = ? ${includeDeleted ? '' : "AND COALESCE(a.status, 'active') <> 'deleted'"}
     `, [artifactId, user.id]);
-    if (artifact && !(await require('./knowledge-run-access').inspectRunKnowledgeAccess(artifact.run_id, user)).current) return null;
-    if (artifact) await require('./artifact-source-access').assertArtifactSources(artifact, user);
-    return artifact;
 }
 
 async function listAgentArtifactVersions(artifactId, user, { view, page = 1, limit = 20 } = {}) {
@@ -121,11 +150,29 @@ async function listAgentArtifactVersions(artifactId, user, { view, page = 1, lim
     const historyOnly = view === 'history';
     const artifact = await getAgentArtifactForUser(artifactId, user, { historyOnly });
     if (!artifact) return null;
+    return readVersionPage(artifact, { paged, historyOnly, page, limit });
+}
+
+async function listGenericVersionSummaries(artifactId, user, { page = 1, limit = 20 } = {}) {
+    const artifact = await readOwnedArtifact(artifactId, user, { historyOnly: true });
+    const access = require('./artifact-source-access');
+    await access.assertGenericArtifactAccess(artifact, user);
+    const needsBinding = String(artifact.type).startsWith('presentation');
+    const result = await readVersionPage(artifact, { paged: true, historyOnly: true, page, limit, needsBinding });
+    const summaries = [];
+    for (const version of result.versions) {
+        if (needsBinding) await access.assertArtifactSources({ ...artifact, content: version.content }, user);
+        summaries.push({ version: version.version, created_at: version.created_at });
+    }
+    return { data: summaries, page: result.page, total: result.total, limit: result.limit };
+}
+
+async function readVersionPage(artifact, { paged, historyOnly, page, limit, needsBinding = false }) {
     const total = Number(artifact.version_count);
     const size = normalizePositiveInt(limit, 20, 1, 100);
     const current = normalizePositiveInt(page, 1, 1, Math.max(1, Math.ceil(total / size)));
     const versions = await query(`
-        SELECT id, artifact_id, version, ${paged ? '' : 'content,'} note, created_by, created_at
+        SELECT id, artifact_id, version, ${paged && !needsBinding ? '' : 'content,'} note, created_by, created_at
         FROM agent_artifact_versions
         WHERE artifact_id = ?
         ORDER BY version DESC, id DESC ${paged ? 'LIMIT ? OFFSET ?' : ''}
@@ -447,6 +494,7 @@ module.exports = {
     exportAgentRun,
     getAgentArtifactForUser,
     listAgentArtifactVersions,
+    listGenericVersionSummaries,
     listAgentArtifacts,
     listAgentNotifications,
     markAgentNotificationRead,

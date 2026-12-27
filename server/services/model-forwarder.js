@@ -90,7 +90,8 @@ async function forwardChatCompletion({
             // 生成由上游结束。只通过 signal 传递调用方取消、任务停止或辅助步骤截止。
             timeout: 0,
             proxy: false,
-            ...(allowVideo ? { maxRedirects: 0 } : {}),
+            // 始终禁用自动重定向，防止恶意上游借 302/307 跳转到内网、回环或云元数据地址。
+            maxRedirects: 0,
             signal,
             ...agents
         });

@@ -646,7 +646,9 @@ async function recoverAgentRuns() {
         if (targetStatus === 'approval_required') {
             let metadata = {};
             try { metadata = JSON.parse(runMetadataRow?.metadata || '{}'); } catch (_) {}
-            recoveryFields.metadata = JSON.stringify({ ...metadata, pendingApproval: { tool: pending.tool_name, operationKey: pending.operation_key, recovery: true } });
+            const { buildRecoveredPendingApproval } = require('./approvals');
+            const pendingApproval = buildRecoveredPendingApproval(pending, { now, parseJsonObject, getTimestamp: getBeijingTimestamp });
+            recoveryFields.metadata = JSON.stringify({ ...metadata, pendingApproval });
         }
         const changed = await updateRunCas(run.id, [run.status], recoveryFields, { staleBefore: cutoff });
         if (!changed) continue;

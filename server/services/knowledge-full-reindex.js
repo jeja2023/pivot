@@ -14,9 +14,11 @@ const ELIGIBLE_DOCUMENT = `deleted_at IS NULL AND index_stage_of IS NULL AND sta
     AND COALESCE(lifecycle_status, 'published') NOT IN ('archived', 'expired')
     AND source_path IS NOT NULL AND source_path <> ''`;
 
+let activeReindexPoll = null;
+
 async function requestFullKnowledgeReindex(actor, { transaction: transact = transaction } = {}) {
     if (!isSuperAdmin(actor) || !actor.id) throw Object.assign(new Error('只有系统管理员可重建全部知识库向量。'), { status: 403 });
-    return transact(async trx => {
+    const result = await transact(async trx => {
         const existing = await latestFullRun(trx);
         if (existing && !['completed', 'cancelled'].includes(existing.status)) return { run: existing, deduplicated: true };
         const created = await trx.queryOne(`
@@ -26,6 +28,8 @@ async function requestFullKnowledgeReindex(actor, { transaction: transact = tran
         `, [actor.id]);
         return { run: created ? presentRun(created) : await latestFullRun(trx), deduplicated: !created };
     });
+    activeReindexPoll?.wake();
+    return result;
 }
 
 async function scheduleFullKnowledgeReindexBatch({ batchSize = BATCH_SIZE } = {}, { transaction: transact = transaction } = {}) {
@@ -64,10 +68,13 @@ async function scheduleFullKnowledgeReindexBatch({ batchSize = BATCH_SIZE } = {}
 function createFullKnowledgeReindexWorker({ logger } = {}) {
     let timer = null;
     const poll = createDatabasePoll(() => scheduleFullKnowledgeReindexBatch(),
-        (error, info) => logger?.warn({ err: error.message, ...info }, '知识库全库重建调度暂未完成，将从上次进度继续'));
+        (error, info) => logger?.warn({ err: error.message, ...info }, '知识库全库重建调度暂未完成，将从上次进度继续'),
+        undefined,
+        { idleBackoff: { baseMs: 2000, maxMs: 30000, idleThreshold: 2, isIdle: result => !result } });
     return {
         start() {
             if (timer) return;
+            activeReindexPoll = poll;
             timer = setInterval(poll.tick, 2000);
             timer.unref?.();
             void poll.tick();
@@ -75,6 +82,7 @@ function createFullKnowledgeReindexWorker({ logger } = {}) {
         async stop() {
             clearInterval(timer);
             timer = null;
+            if (activeReindexPoll === poll) activeReindexPoll = null;
             await poll.pending();
         }
     };

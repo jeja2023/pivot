@@ -2,7 +2,7 @@ const crypto = require('crypto');
 const fs = require('fs');
 const net = require('net');
 const path = require('path');
-const { app, BrowserWindow, dialog, ipcMain, Menu, screen, session, shell } = require('electron');
+const { app, BrowserWindow, dialog, ipcMain, Menu, safeStorage, screen, session, shell } = require('electron');
 const { installDesktopVoice } = require('./voice');
 
 // 提前初始化桌面环境基础路径，避免引入 server 模块时因 asar 路径导致 ENOTDIR
@@ -34,11 +34,12 @@ const { createDesktopSessionClient } = require('./session-client');
 const { createLazyLocalMcpController } = require('./local-mcp-controller');
 const { createLocalAuthorizationManager } = require('./local-authorizations');
 const { normalizeLocalMcpExecutionError } = require('./local-mcp-execution-error');
-const { writeJsonAtomic } = require('./atomic-json');
 const { buildApplicationMenu } = require('./application-menu');
 const { installRendererPermissionPolicy } = require('./renderer-permissions');
 const { normalizeSessionListViewport, shouldForwardSessionListWheel } = require('./session-list-wheel');
 const { createServerConfigController } = require('./server-config-controller');
+const { loadDesktopSecrets, readDesktopSecrets } = require('./secret-store');
+const { createIpcSenderGuard } = require('./ipc-sender-guard');
 const { MAIN_WINDOW_TITLEBAR_HEIGHT, resolveMainWindowLayout, attachViewportFitZoom } = require('./window-bounds');
 const { CUSTOM_FRAME_ARG, resolveMainWindowFrameOptions, shouldUseCustomRoundedWindow } = require('./window-appearance');
 const {
@@ -95,8 +96,6 @@ function readJson(filePath) {
         return {};
     }
 }
-
-const writeJson = writeJsonAtomic;
 
 function findAvailablePort() {
     return new Promise((resolve, reject) => {
@@ -344,23 +343,7 @@ function runWindowAction(action) {
 
 async function configureLocalEnvironment() {
     const userData = app.getPath('userData');
-    const secretsPath = path.join(userData, 'desktop-secrets.json');
-    const secrets = readJson(secretsPath);
-    let changed = false;
-
-    if (!secrets.jwtSecret) {
-        secrets.jwtSecret = randomSecret();
-        changed = true;
-    }
-    if (!secrets.dataEncryptionKey) {
-        secrets.dataEncryptionKey = randomSecret();
-        changed = true;
-    }
-    if (!secrets.stealthSecret) {
-        secrets.stealthSecret = randomSecret();
-        changed = true;
-    }
-    if (changed) writeJson(secretsPath, secrets);
+    const secrets = loadDesktopSecrets(userData, safeStorage, { generateSecret: randomSecret });
 
     process.env.PIVOT_DESKTOP = 'true';
     process.env.PIVOT_LOCAL_AUTHORIZATIONS_FILE = process.env.PIVOT_LOCAL_AUTHORIZATIONS_FILE
@@ -425,15 +408,18 @@ function isTrustedMainRendererUrl(targetUrl) {
     return isTrustedRendererUrl(targetUrl, currentTargetUrl, trustedRendererOptions());
 }
 
-function assertTrustedIpcSender(event) {
-    const senderUrl = event?.senderFrame?.url || event?.sender?.getURL?.() || '';
-    if (!isTrustedMainRendererUrl(senderUrl)) {
-        const error = new Error('已拦截来自非受信渲染进程源的特权桌面 IPC 调用。');
-        error.code = 'PIVOT_UNTRUSTED_RENDERER';
-        throw error;
-    }
-    return true;
+function isTrustedServerConfigUrl(targetUrl) {
+    return isTrustedRendererUrl(targetUrl, '', {
+        allowedFilePaths: [path.join(__dirname, 'server-config.html')]
+    });
 }
+
+const { assertTrustedIpcSender } = createIpcSenderGuard({
+    getMainWindow: () => mainWindow,
+    isServerConfigSender: sender => serverConfigController?.isServerConfigSender?.(sender),
+    isTrustedMainRendererUrl,
+    isTrustedServerConfigUrl
+});
 
 const desktopVoice = installDesktopVoice({
     ipcMain,
@@ -520,10 +506,10 @@ function resolveStealthSecret(currentConfig, targetUrl) {
         const userConfig = readJson(path.join(userData, 'user-config.json'));
         if (userConfig?.stealthSecret) return userConfig.stealthSecret;
 
-        // 如果是本机/本地回环地址，自动回退读取同一机器上的 desktop-secrets.json
+        // 如果是本机/本地回环地址，自动回退读取同一机器上的桌面端安全密钥存储
         const parsed = new URL(targetUrl || currentTargetUrl || '');
         if (['localhost', '127.0.0.1', '::1'].includes(parsed.hostname)) {
-            const localSecrets = readJson(path.join(userData, 'desktop-secrets.json'));
+            const localSecrets = readDesktopSecrets(userData, safeStorage);
             if (localSecrets?.stealthSecret) return localSecrets.stealthSecret;
         }
     } catch (_) {}
@@ -822,8 +808,9 @@ ipcMain.handle('pivot-desktop:quit', async (event) => {
 });
 
 ipcMain.handle('pivot-about:close', async (event) => {
-    const window = BrowserWindow.fromWebContents(event.sender);
-    if (window && !window.isDestroyed()) window.close();
+    if (!aboutWindow || aboutWindow.isDestroyed()) return true;
+    if (event?.sender !== aboutWindow.webContents || event?.senderFrame !== event?.sender?.mainFrame) return false;
+    aboutWindow.close();
     return true;
 });
 
@@ -831,7 +818,7 @@ const serverConfigController = createServerConfigController({
     app,
     BrowserWindow,
     ipcMain,
-    assertTrustedIpcSender,
+    assertTrustedIpcSender: event => assertTrustedIpcSender(event, { allowServerConfigWindow: true }),
     getMainWindow: () => mainWindow,
     getRuntimeConfig: () => runtimeConfig,
     setRuntimeConfig: nextConfig => { runtimeConfig = nextConfig; },

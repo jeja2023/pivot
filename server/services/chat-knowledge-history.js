@@ -73,7 +73,7 @@ function collectMessageKnowledgeEvidence(messages) {
 }
 
 async function inspectSessionKnowledgeAccess(sessionId, user, deps = {}) {
-    const rows = await (deps.read || require('../repositories/sessions').listMessageKnowledgeMetadata)(sessionId, user.id);
+    const rows = await (deps.read || require('../repositories/session-knowledge-metadata').listMessageKnowledgeMetadata)(sessionId, user.id);
     const messages = await presentKnowledgeMessages(rows, user, deps);
     return { current: !messages.some(message => message.knowledge_access?.current === false) };
 }
@@ -87,7 +87,7 @@ function rowNeedsKnowledgeCheck(row) {
 
 async function presentKnowledgeSessions(sessions, user, { hideUnavailable = false, deps = {} } = {}) {
     if (!Array.isArray(sessions) || sessions.length === 0) return [];
-    const batchReader = deps.readBatch || require('../repositories/sessions').listMessageKnowledgeMetadataBatch;
+    const batchReader = deps.readBatch || require('../repositories/session-knowledge-metadata').listMessageKnowledgeMetadataBatch;
     const allRows = typeof batchReader === 'function'
         ? await batchReader(sessions.map(item => item.id), user.id)
         : null;

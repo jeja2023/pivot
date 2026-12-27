@@ -55,6 +55,13 @@ test('独立安全记录区分启用状态查询与持久确认超时，只有�
     await check();
     assert.equal(recovered.length, 1);
     assert.equal(recovered[0].disabled, true);
+    const disabledProbes = probes;
+    t.mock.timers.tick(59999);
+    await check();
+    assert.equal(probes, disabledProbes);
+    t.mock.timers.tick(1);
+    await check();
+    assert.equal(probes, disabledProbes + 1);
     process.env.DATA_ANALYSIS_MODEL_ENABLED = 'true';
     await check();
     assert.equal(warnings.at(-1).info.pgPhase, 'acquire');

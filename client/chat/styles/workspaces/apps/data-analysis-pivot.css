@@ -154,6 +154,7 @@
 /* 右侧操作工具栏 */
 .data-analysis-pivot-toolbar {
     display: flex;
+    max-width: 100%;
     align-items: center;
     gap: 8px;
     flex-shrink: 0;
@@ -168,6 +169,8 @@
 
 .data-analysis-pivot-toolbar-actions {
     display: flex;
+    flex-wrap: wrap;
+    max-width: 100%;
     align-items: center;
     gap: 8px;
     flex-shrink: 0;

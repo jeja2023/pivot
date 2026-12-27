@@ -40,15 +40,25 @@ test('真实 HTTP 分享链接有只读页面，权限失败使用正确状态�
     try {
         const createdResponse = await fetch(`${base}/api/artifacts`, { method: 'POST', headers, body: JSON.stringify({ title: '公开原稿', type: 'markdown', content: '允许公开的内容' }) });
         assert.equal(createdResponse.status, 201); const artifact = (await createdResponse.json()).data;
+        const url = base + '/api/artifacts/' + artifact.id + '/versions';
+        const history = await (await fetch(url + '?view=summary&page=99&limit=1', { headers })).json();
+        assert.equal(history.page, 1);
+        assert.equal(history.total, 1);
+        assert.deepEqual(Object.keys(history.data[0]).sort(), ['created_at', 'version']);
+        const full = await (await fetch(url, { headers })).json();
+        assert.equal(full.data[0].content, '允许公开的内容');
         const invalidShare = await fetch(`${base}/api/artifacts/${artifact.id}/share`, { method: 'POST', headers, body: JSON.stringify({ expiresIn: 0.5 }) });
         assert.equal(invalidShare.status, 400);
         const shareResponse = await fetch(`${base}/api/artifacts/${artifact.id}/share`, { method: 'POST', headers, body: JSON.stringify({ expiresIn: 60 }) });
         assert.equal(shareResponse.status, 200); const share = (await shareResponse.json()).data;
+        assert.match(String(share.shareId || ''), /^[A-Za-z0-9_-]{24,96}$/);
+        assert.equal((await fetch(`${base}/api/artifacts/shared/${share.shareRecordId}`)).status, 404);
+        assert.equal((await fetch(`${base}/artifacts/shared/${share.shareRecordId}`)).status, 404);
         const page = await fetch(base + share.shareUrl); assert.equal(page.status, 200); assert.match(await page.text(), /只读预览/);
         const anonymous = await fetch(`${base}/api/artifacts/shared/${share.shareId}`); assert.equal(anonymous.status, 200); assert.match(anonymous.headers.get('cache-control'), /no-store/);
         const conflict = await fetch(`${base}/api/artifacts/${artifact.id}`, { method: 'PUT', headers, body: JSON.stringify({ content: '不能覆盖', expectedVersion: 99 }) });
         assert.equal(conflict.status, 409);
-        await execute("UPDATE agent_artifact_shares SET expires_at=NOW()-INTERVAL '1 second' WHERE id=?", [share.shareId]);
+        await execute("UPDATE agent_artifact_shares SET expires_at=NOW()-INTERVAL '1 second' WHERE share_token=?", [share.shareId]);
         assert.equal((await fetch(`${base}/api/artifacts/shared/${share.shareId}`)).status, 404);
         await execute("UPDATE agent_artifacts SET status='deleted' WHERE id=?", [artifact.id]);
         assert.equal((await fetch(`${base}/api/artifacts/${artifact.id}`, { headers })).status, 404);

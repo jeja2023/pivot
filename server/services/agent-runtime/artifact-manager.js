@@ -4,8 +4,40 @@
  * 基于 PostgreSQL 原生异步连接池实现
  */
 
+const crypto = require('node:crypto');
 const { query, queryOne, execute, transaction } = require('../../db/client');
 const { assertGenericArtifactAccess, assertArtifactSources } = require('../artifact-source-access');
+const SHARE_TOKEN_PATTERN = /^[A-Za-z0-9_-]{24,96}$/;
+const SHARED_INTERACTION_THROTTLE_MS = 60_000;
+const SHARED_INTERACTION_CACHE_MAX = 5000;
+const sharedInteractionThrottle = new Map();
+
+function shouldRecordSharedInteraction(shareToken, clientIp = '', type = 'shared_view') {
+  const now = Date.now();
+  const key = `${shareToken}:${String(clientIp || 'anonymous').slice(0, 64)}:${String(type || 'shared_view').slice(0, 32)}`;
+  const expiresAt = sharedInteractionThrottle.get(key) || 0;
+  if (expiresAt > now) return false;
+  sharedInteractionThrottle.set(key, now + SHARED_INTERACTION_THROTTLE_MS);
+  if (sharedInteractionThrottle.size > SHARED_INTERACTION_CACHE_MAX) {
+    for (const [entryKey, entryExpire] of sharedInteractionThrottle) {
+      if (entryExpire <= now) sharedInteractionThrottle.delete(entryKey);
+      if (sharedInteractionThrottle.size <= Math.floor(SHARED_INTERACTION_CACHE_MAX * 0.8)) break;
+    }
+    while (sharedInteractionThrottle.size > SHARED_INTERACTION_CACHE_MAX) {
+      sharedInteractionThrottle.delete(sharedInteractionThrottle.keys().next().value);
+    }
+  }
+  return true;
+}
+
+function generateShareToken() {
+  return crypto.randomBytes(24).toString('base64url');
+}
+
+function isValidShareToken(value) {
+  return SHARE_TOKEN_PATTERN.test(String(value || '').trim());
+}
+
 const normalizeArtifactUser = user => user && typeof user === 'object' ? user : { id: user };
 const metadataValue = value => {
   if (typeof value === 'string') { try { value = JSON.parse(value); } catch (_) { throw Object.assign(new Error('产物元数据需要有效 JSON 对象。'), { status: 400 }); } }
@@ -70,13 +102,40 @@ class ArtifactManager {
   }
 
   /**
+   * 拦截受专业应用托管的产物类型，防止经通用 /api/artifacts 接口绕过版本锁、归档或分享边界。
+   */
+  assertGenericMutationAllowed(artifact, action = 'modify') {
+    const type = String(artifact?.type || '').toLowerCase();
+    if (type === 'mindmap') {
+      const messages = {
+        modify: '请通过思维导图应用保存，以保留版本与冲突保护。',
+        restore: '请在思维导图应用中恢复历史版本。',
+        delete: '请在思维导图应用中删除文档，以保留冲突保护。',
+        share: '当前思维导图仅支持本人访问。'
+      };
+      throw Object.assign(new Error(messages[action] || messages.modify), { status: 409 });
+    }
+    if (type.startsWith('presentation') || type === 'ppt_master') {
+      throw Object.assign(new Error('请在 PPT 工作台管理该演示文稿，以保留来源、页面校验和版本一致性。'), {
+        status: 409,
+        code: 'PRESENTATION_APP_REQUIRED'
+      });
+    }
+    if (type === 'official_writing') {
+      throw Object.assign(new Error('请在公文写作应用中管理该文稿，以保留版本与审计边界。'), {
+        status: 409,
+        code: 'OFFICIAL_WRITING_APP_REQUIRED'
+      });
+    }
+  }
+
+  /**
    * 更新 Artifact
    */
   async update(artifactId, userId, data = {}) {
     const user = normalizeArtifactUser(userId), current = await this.get(artifactId, user);
     if (String(current.user_id) !== String(user.id)) throw Object.assign(new Error('只有所有者可以修改产物。'), { status: 403 });
-    if (current.type === 'mindmap') throw Object.assign(new Error('请通过思维导图应用保存，以保留版本与冲突保护。'), { status: 409 });
-    if (String(current.type || '').startsWith('presentation')) throw Object.assign(new Error('请在 PPT 工作台修订文稿，以保留来源、页面校验和版本一致性。'), { status: 409, code: 'PRESENTATION_APP_REQUIRED' });
+    this.assertGenericMutationAllowed(current, 'modify');
     if (data.title !== undefined && (typeof data.title !== 'string' || !data.title.trim() || data.title.length > 160)) throw Object.assign(new Error('产物标题应为一至一百六十个字符。'), { status: 400 });
     if (data.description !== undefined && (typeof data.description !== 'string' || data.description.length > 4000)) throw Object.assign(new Error('产物说明最多四千个字符。'), { status: 400 });
     if (data.content !== undefined && (typeof data.content !== 'string' || !data.content.trim())) throw Object.assign(new Error('产物内容不能为空。'), { status: 400 });
@@ -112,7 +171,7 @@ class ArtifactManager {
    */
   async restoreVersion(artifactId, userId, targetVersionNum, expectedVersion) {
     const user = normalizeArtifactUser(userId), artifact = await this.get(artifactId, user);
-    if (artifact.type === 'mindmap') throw Object.assign(new Error('请在思维导图应用中恢复历史版本。'), { status: 409 });
+    this.assertGenericMutationAllowed(artifact, 'restore');
     if (!Number.isSafeInteger(Number(targetVersionNum)) || Number(targetVersionNum) < 1) throw Object.assign(new Error('请选择有效的产物历史版本。'), { status: 400 });
     const target = await queryOne('SELECT * FROM agent_artifact_versions WHERE artifact_id = ? AND version = ?', [artifactId, Number(targetVersionNum)]);
     if (!target) throw Object.assign(new Error('指定版本不存在。'), { status: 404 });
@@ -197,7 +256,7 @@ class ArtifactManager {
       throw Object.assign(new Error('产物不存在或无权删除。'), { status: 404 });
     }
     require('../policy-review/artifact-boundary').assertGenericAccess(artifact);
-    if (artifact.type === 'mindmap') throw Object.assign(new Error('请在思维导图应用中删除文档，以保留冲突保护。'), { status: 409 });
+    this.assertGenericMutationAllowed(artifact, 'delete');
 
     await execute(
       "UPDATE agent_artifacts SET status = 'deleted', updated_at = NOW() WHERE id = ?",
@@ -224,30 +283,35 @@ class ArtifactManager {
       throw Object.assign(new Error('产物不存在或无权分享。'), { status: 404 });
     }
     require('../policy-review/artifact-boundary').assertGenericAccess(artifact);
-    if (artifact.type === 'mindmap') throw Object.assign(new Error('当前思维导图仅支持本人访问。'), { status: 409 });
     await assertGenericArtifactAccess(artifact, normalizeArtifactUser(userId));
     await assertGenericArtifactAccess(artifact, null, { shared: true });
+    this.assertGenericMutationAllowed(artifact, 'share');
     if (expiresIn !== undefined && (!Number.isSafeInteger(Number(expiresIn)) || Number(expiresIn) < 1 || Number(expiresIn) > 31536000)) throw Object.assign(new Error('分享有效期应为一秒至一年的整数秒。'), { status: 400 });
 
     const expiresAt = expiresIn
       ? new Date(Date.now() + expiresIn * 1000)
       : null;
+    const shareToken = generateShareToken();
 
     const rows = await query(`
       INSERT INTO agent_artifact_shares (
         artifact_id,
         visibility,
+        share_token,
         expires_at,
         created_at
-      ) VALUES (?, ?, ?, NOW())
+      ) VALUES (?, ?, ?, ?, NOW())
       RETURNING *
-    `, [artifactId, visibility, expiresAt]);
+    `, [artifactId, visibility, shareToken, expiresAt]);
 
     const share = rows[0];
-    const shareUrl = `/artifacts/shared/${share.id}`;
+    const token = share.share_token || shareToken;
+    const shareUrl = `/artifacts/shared/${token}`;
 
     return {
-      shareId: share.id,
+      shareId: token,
+      shareToken: token,
+      shareRecordId: share.id,
       shareUrl,
       visibility,
       expiresAt: share.expires_at
@@ -255,12 +319,16 @@ class ArtifactManager {
   }
 
   /**
-   * 获取分享的 Artifact
+   * 获取分享的 Artifact（仅接受高熵随机分享令牌，拒绝顺序数字 ID 遍历）
    */
-  async getShared(shareId) {
+  async getShared(shareToken) {
+    const token = String(shareToken || '').trim();
+    if (!isValidShareToken(token)) {
+      throw Object.assign(new Error('分享链接不存在。'), { status: 404, code: 'ARTIFACT_SHARE_NOT_FOUND' });
+    }
     const share = await queryOne(
-      'SELECT * FROM agent_artifact_shares WHERE id = ?',
-      [shareId]
+      'SELECT * FROM agent_artifact_shares WHERE share_token = ?',
+      [token]
     );
 
     if (!share || share.visibility !== 'public') {
@@ -295,9 +363,14 @@ class ArtifactManager {
     return this.insertInteraction(artifactId, userId, interaction);
   }
 
-  async recordSharedInteraction(shareId, interaction) {
-    const artifact = await this.getShared(shareId);
-    return this.insertInteraction(artifact.id, null, interaction);
+  async recordSharedInteraction(shareToken, interaction, options = {}) {
+    const token = String(shareToken || '').trim();
+    if (!isValidShareToken(token)) return { throttled: false, skipped: true };
+    if (!shouldRecordSharedInteraction(token, options.clientIp, interaction?.type)) {
+      return { throttled: true };
+    }
+    const artifactId = options.artifactId || (await this.getShared(token)).id;
+    return this.insertInteraction(artifactId, null, interaction);
   }
 
   async insertInteraction(artifactId, userId, interaction) {

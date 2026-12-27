@@ -3,6 +3,7 @@ const fs = require('fs');
 const path = require('path');
 const { selectNextWatermark, scanFileBatch } = require('./automation-source-cursor');
 const { query, queryOne, execute, transaction } = require('../db/client');
+const { normalizeIpAddress } = require('../http');
 const { getBeijingTimestamp } = require('../time');
 const { getPrimaryTenantId } = require('./enterprise-access');
 const { computeNextGoalRun } = require('./agent-goal-time');
@@ -597,7 +598,8 @@ async function pollDatabaseGoal(row, user) {
     if (typeof goalDataRunner !== 'function') throw invalid('数据库查询服务不可用，请稍后重试。', 503);
     const trigger = parseJson(row.trigger_spec, {});
     const watermark = String(trigger.watermark || '');
-    const sql = trigger.query.replace(/\{\{watermark\}\}/g, watermark.replace(/'/g, "''"));
+    const { renderWatermarkSql } = require('./database-mcp/sql-governance');
+    const sql = renderWatermarkSql(trigger.query, watermark);
     const result = await goalDataRunner(trigger.connectionId, sql, user);
     const rows = Array.isArray(result?.rows) ? result.rows : Array.isArray(result) ? result : Array.isArray(result?.structuredContent?.rows) ? result.structuredContent.rows : [];
     if (!rows.length) return [];
@@ -673,22 +675,61 @@ async function runDueAgentGoals(limit = 20) {
     return created;
 }
 
+const recentGoalWebhookSignatures = new Map();
+const MAX_GOAL_WEBHOOK_REPLAY_ENTRIES = 2000;
+
+function parseGoalWebhookTimestampMs(rawTimestamp) {
+    const text = String(rawTimestamp ?? '').trim();
+    if (!text) return Number.NaN;
+    if (/^\d+$/.test(text)) {
+        const numeric = Number(text);
+        if (!Number.isFinite(numeric)) return Number.NaN;
+        // 与工作流触发器对齐：10 位秒级时间戳转毫秒，13 位毫秒级时间戳直接使用。
+        return numeric < 1e12 ? numeric * 1000 : numeric;
+    }
+    return Date.parse(text);
+}
+
+function recordGoalWebhookSignatureOnce(key, ttlMs, now) {
+    for (const [entryKey, expiresAt] of recentGoalWebhookSignatures) {
+        if (expiresAt <= now) recentGoalWebhookSignatures.delete(entryKey);
+    }
+    if (recentGoalWebhookSignatures.has(key)) return false;
+    while (recentGoalWebhookSignatures.size >= MAX_GOAL_WEBHOOK_REPLAY_ENTRIES) {
+        const oldestKey = recentGoalWebhookSignatures.keys().next().value;
+        if (oldestKey === undefined) break;
+        recentGoalWebhookSignatures.delete(oldestKey);
+    }
+    recentGoalWebhookSignatures.set(key, now + Math.max(1000, ttlMs));
+    return true;
+}
+
 async function dispatchAgentGoalWebhook(token, payload = {}, meta = {}) {
     const tokenHash = hashGoalToken(token);
     const row = await queryOne("SELECT * FROM agent_goals WHERE status = 'active' AND trigger_spec->>'type' = 'webhook' AND trigger_spec->>'tokenHash' = ?", [tokenHash]);
     if (!row) return null;
     const trigger = parseJson(row.trigger_spec, {});
     const now = Date.now();
-    const eventTime = meta.timestamp
-        ? (Number.isFinite(Number(meta.timestamp)) ? Number(meta.timestamp) : Date.parse(String(meta.timestamp)))
-        : now;
-    if (meta.timestamp && (!Number.isFinite(eventTime) || Math.abs(now - eventTime) > Number(trigger.replayWindowSeconds || 300) * 1000)) return null;
+    const windowMs = Math.max(1, Number(trigger.replayWindowSeconds || 300)) * 1000;
+    if (Array.isArray(trigger.sourceAllowlist) && trigger.sourceAllowlist.length > 0) {
+        const normalizedSourceIp = normalizeIpAddress(meta.sourceIp || '');
+        const allowedIps = new Set(trigger.sourceAllowlist.map(item => normalizeIpAddress(item)).filter(Boolean));
+        if (!normalizedSourceIp || !allowedIps.has(normalizedSourceIp)) return null;
+    }
+    const rawTimestamp = String(meta.timestamp ?? '').trim();
+    if (trigger.requireSignature && !rawTimestamp) return null;
+    if (rawTimestamp) {
+        const eventTime = parseGoalWebhookTimestampMs(rawTimestamp);
+        if (!Number.isFinite(eventTime) || Math.abs(now - eventTime) > windowMs) return null;
+    }
     if (trigger.requireSignature) {
         const provided = String(meta.signature || '').trim().replace(/^sha256=/i, '');
-        const expected = crypto.createHmac('sha256', String(token)).update(`${meta.timestamp || ''}.${JSON.stringify(payload)}`).digest('hex');
-        if (!provided || provided.length !== expected.length || !crypto.timingSafeEqual(Buffer.from(provided), Buffer.from(expected))) return null;
+        if (!/^[0-9a-f]{64}$/i.test(provided)) return null;
+        const expected = crypto.createHmac('sha256', String(token)).update(`${rawTimestamp}.${JSON.stringify(payload)}`).digest('hex');
+        if (!crypto.timingSafeEqual(Buffer.from(provided, 'hex'), Buffer.from(expected, 'hex'))) return null;
+        const replayKey = `${row.id}:${rawTimestamp}:${provided.toLowerCase()}`;
+        if (!recordGoalWebhookSignatureOnce(replayKey, windowMs, now)) return null;
     }
-    if (trigger.sourceAllowlist?.length && meta.sourceIp && !trigger.sourceAllowlist.includes(meta.sourceIp)) return null;
     const dedupeValue = trigger.dedupePath ? readByPath(payload, trigger.dedupePath) : meta.idempotencyKey;
     const triggerKey = dedupeValue ? `goal:${row.id}:webhook:${String(dedupeValue).slice(0, 160)}` : `goal:${row.id}:webhook:${crypto.createHash('sha256').update(JSON.stringify(payload)).digest('hex').slice(0, 32)}`;
     const user = await queryOne("SELECT id, username, nickname, unit, role FROM users WHERE id = ? AND deleted_at IS NULL AND COALESCE(status, 'active') != 'disabled'", [row.user_id]);

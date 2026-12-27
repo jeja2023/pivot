@@ -10,7 +10,7 @@ const { spawn, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { Client } = require('pg');
 const { PDFDocument } = require('pdf-lib');
-const { createBackupBundle, verifyBackupBundle } = require('../server/services/offline-backup-bundle');
+const { createBackupBundle, verifyBackupBundle, unpackBackupBundle } = require('../server/services/offline-backup-bundle');
 const { postgresCommandEnv } = require('../server/services/postgres-command-env');
 const { resolveTestTempRoot, localTestEnvironment, isolatedStorageEnvironment } = require('./test_support/test-environment');
 const run = promisify(execFile);
@@ -127,8 +127,13 @@ async function main() {
         await stop();
         await runScript(['-e', "require('./server/services/critical-write-journal').save('auditLogs', {action:'隔离恢复审计',details:'待重放记录'}).then(()=>process.exit(0)).catch(()=>process.exit(1))"]);
         const backup = path.join(root, 'backup');
-        await createBackupBundle({ output: backup, maintenanceConfirmed: true, env, dumpDatabase: destination => run(executable('pg_dump'),
+        const encrypted = path.join(root, 'encrypted');
+        const keyFile = path.join(root, 'offline.key');
+        await fs.writeFile(keyFile, crypto.randomBytes(32).toString('hex'), { mode: 0o600, flag: 'wx' });
+        await createBackupBundle({ output: encrypted, keyFile, maintenanceConfirmed: true, env, dumpDatabase: destination => run(executable('pg_dump'),
             ['--no-password', '--format=custom', '--schema', schema, '--file', destination], { env: postgresCommandEnv(url), windowsHide: true, timeout: 120000 }) });
+        await verifyBackupBundle(encrypted, { keyFile });
+        await unpackBackupBundle(encrypted, { output: backup, keyFile });
         await verifyBackupBundle(backup);
         await client.query(`DROP SCHEMA "${schema}" CASCADE`);
         await run(executable('pg_restore'), ['--dbname', decodeURIComponent(parsed.pathname.slice(1)), '--no-password', '--no-owner', '--no-privileges', '--exit-on-error', path.join(backup, 'database.dump')],

@@ -79,6 +79,56 @@ scenario('透视按键选列，正负净额、零分母及同名空分类分开�
     assert.ok((await runPivot(user, zero.id, input)).rows.every(item => item.share === null));
 });
 
+scenario('透视截取保留完整总计、前五项、自然排序与空值分类', async (user, make) => {
+    const rows = Array.from({ length: 1000 }, (_, i) => ({ 地区: '区' + (i % 100 + 1), 类别: '组' + Math.floor(i / 100), 数值: i }));
+    const dataset = await make(rows);
+    const input = { rowField: 'c_1', colField: 'c_2', valueField: 'c_3', rowLimit: 2, colLimit: 1, aggregation: 'avg', sortBy: 'label_asc' };
+    const result = await runPivot(user, dataset.id, input);
+    assert.deepEqual(result.rows.map(r => r.label), ['区1', '区2']);
+    assert.deepEqual(result.columns, ['组0']);
+    assert.equal(result.totalRowCount, 100);
+    assert.equal(result.totalColumnCount, 10);
+    assert.equal(result.omittedRows, 98);
+    assert.equal(result.omittedColumns, 9);
+    assert.equal(result.topRows.length, 5);
+    assert.equal(result.topColumns.length, 5);
+    assert.equal(result.grandTotal, 499.5);
+    assert.equal(result.rows[1].values['组0'], 1);
+    assert.equal(result.rows[1].total, 451);
+    assert.equal(result.rows[1].share, null);
+    const missing = await make([{ a: '', b: '', n: 5 }, { a: '无', b: '无', n: 3 }, { a: '无（缺失）', b: '无', n: 1 }]);
+    const top = await runPivot(user, missing.id, { ...input, rowLimit: 1, sortBy: 'total_desc', emptyLabel: '无', aggregation: 'sum' });
+    assert.equal(top.rows[0].label, '无（缺失2）');
+    assert.equal(top.rows[0].values['无（缺失）'], 5);
+    assert.equal(top.grandTotal, 9);
+});
+
+scenario('后台透视复用查询任务，取消、来源变更和摘要读取均保持原有边界', async (user, make) => {
+    const dataset = await make([{ 地区: '西南', 金额: '25%' }, { 地区: '华东', 金额: 2 }]);
+    const input = { rowField: 'c_1', valueField: 'c_2', aggregation: 'sum', rowLimit: 1 };
+    const expected = await runPivot(user, dataset.id, input);
+    await assert.rejects(asyncQueries.createPivotJob(user, dataset.id, { ...input, rowField: '未知' }), { status: 400 });
+    const cancelled = await asyncQueries.createPivotJob(user, dataset.id, input);
+    assert.equal((await asyncQueries.cancelAsyncQueryJob(user, cancelled.id)).status, 'cancelled');
+    const job = await asyncQueries.createPivotJob(user, dataset.id, input);
+    assert.equal(job.kind, 'pivot');
+    await asyncQueries.processAsyncQueryJobs({ limit: 1 });
+    const read = () => asyncQueries.getAsyncQueryJob(user, job.id);
+    const done = await read();
+    assert.equal(done.status, 'succeeded', done.lastError);
+    assert.deepEqual(JSON.parse(JSON.stringify(done.pivot)), JSON.parse(JSON.stringify(expected)));
+    assert.deepEqual(done.previewRows, []);
+    const [summary] = await asyncQueries.listAsyncQueryJobs(user, { datasetId: dataset.id });
+    assert.equal(summary.kind, 'pivot');
+    assert.equal(summary.pivot, undefined);
+    assert.deepEqual(summary.previewRows, []);
+    await assert.rejects(asyncQueries.getAsyncQueryJob({ id: -1 }, job.id), { status: 404 });
+    await execute('UPDATE analysis_datasets SET source_version=source_version+1 WHERE id=?', [dataset.id]);
+    const expired = await read();
+    assert.equal(expired.resultUnavailable, true);
+    assert.equal(expired.pivot, undefined);
+});
+
 scenario('统计填充只改空值，去重完整输出可用于月报', async (user, make) => {
     const input = await make(['100', '未核实', '200', '1,2', ''].map((金额, i) => ({ 地区: String(i), 金额 })));
     for (const strategy of ['mean', 'median']) {
@@ -139,7 +189,14 @@ scenario('共享查询导出只读取原任务可见列，规则变化后旧任�
         const csv = await asyncQueries.downloadQueryCsv(viewer, job.id, file => fs.readFile(file, 'utf8'));
         assert.match(csv, /华东/);
         assert.doesNotMatch(csv, /备注|隐藏资料/);
+        await assert.rejects(asyncQueries.createPivotJob(viewer, dataset.id, { rowField: 'c_2', aggregation: 'count' }), { status: 403 });
+        const pivot = await asyncQueries.createPivotJob(viewer, dataset.id, { rowField: 'c_1', aggregation: 'count' });
+        await asyncQueries.processAsyncQueryJobs({ limit: 1 });
+        assert.equal((await asyncQueries.getAsyncQueryJob(viewer, pivot.id)).pivot.rows[0].label, '华东');
         await restrict('c_1');
+        const denied = await asyncQueries.getAsyncQueryJob(viewer, pivot.id);
+        assert.equal(denied.resultUnavailable, true);
+        assert.equal(denied.pivot, undefined);
         await assert.rejects(asyncQueries.downloadQueryCsv(viewer, job.id, assert.fail), error => error.status === 409 || error.status === 403);
     } finally { await execute('DELETE FROM users WHERE id=?', [viewer.id]); }
 });

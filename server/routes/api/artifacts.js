@@ -4,11 +4,21 @@
  */
 
 const express = require('express');
+const rateLimit = require('express-rate-limit');
 const router = express.Router();
 const { ArtifactManager } = require('../../services/agent-runtime/artifact-manager');
 const { authMiddleware: requireAuth } = require('../../auth');
+const { getClientIp } = require('../../http');
+const { createRateLimitStore } = require('../../services/rate-limit-store');
 
 const artifactManager = new ArtifactManager();
+const sharedArtifactLimiter = rateLimit({
+  store: createRateLimitStore('http:artifact-shared-api'),
+  windowMs: 60 * 1000,
+  max: 30,
+  keyGenerator: req => getClientIp(req),
+  message: { success: false, error: '公开分享访问过于频繁，请稍后再试。' }
+});
 const { logger } = require('../../logger');
 router.use((_req, res, next) => { res.setHeader('Cache-Control', 'private, no-store'); next(); });
 function sendArtifactError(res, error, fallback) {
@@ -87,15 +97,18 @@ router.get('/', requireAuth, async (req, res) => {
  * GET /api/artifacts/shared/:shareId
  * 注意：必须在 GET /:id 之前注册以避免路由冲突
  */
-router.get('/shared/:shareId', async (req, res) => {
+router.get('/shared/:shareId', sharedArtifactLimiter, async (req, res) => {
   try {
     const { shareId } = req.params;
     const artifact = await artifactManager.getShared(shareId);
 
-    // 记录匿名查看交互
+    // 按来源 IP 与分享令牌节流记录匿名查看交互，防止无鉴权写库放大。
     await artifactManager.recordSharedInteraction(shareId, {
       type: 'shared_view',
       data: { shareId, timestamp: new Date() }
+    }, {
+      clientIp: getClientIp(req),
+      artifactId: artifact.id
     }).catch(() => {});
 
     res.json({
@@ -182,6 +195,10 @@ router.delete('/:id', requireAuth, async (req, res) => {
 router.get('/:id/versions', requireAuth, async (req, res) => {
   try {
     const { id } = req.params;
+    if (req.query.view === 'summary') {
+      const result = await require('../../services/agent-artifacts').listGenericVersionSummaries(id, req.user, req.query);
+      return res.json({ success: true, ...result });
+    }
     const versions = await artifactManager.getVersions(id, req.user);
 
     res.json({

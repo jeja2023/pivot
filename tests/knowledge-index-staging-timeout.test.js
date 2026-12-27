@@ -165,6 +165,23 @@ test('chunk_index 写入按 4 条子批次拆分子事务并设置 120s 事务�
     assert.equal(inserted[9].id, 509);
 });
 
+test('数据库明确回滚第二批时首批只写一次，后续分块逐条保序', async () => {
+    const chunks = Array.from({ length: 9 }, (_, chunkIndex) => ({ chunkIndex, content: '正文' }));
+    const calls = [];
+    const rows = await insertKnowledgeChunkSubBatches(1, chunks, {
+        transactionFn: async fn => fn({
+            async query(sql, values) {
+                const batch = values.filter((_, i) => i % 10 === 4);
+                calls.push(batch);
+                if (calls.length === 2) throw Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });
+                return batch.map(chunk_index => ({ chunk_index }));
+            }
+        })
+    });
+    assert.deepEqual(calls, [[0, 1, 2, 3], [4, 5, 6, 7], [4], [5], [6], [7], [8]]);
+    assert.deepEqual(rows.map(row => row.chunk_index), chunks.map(row => row.chunkIndex));
+});
+
 test('仅语句超时缩批，人工取消、失去租约、单行失败和提交异常不在原地重放', async () => {
     const chunks = [7, 8].map(chunkIndex => ({ chunkIndex, content: '分块正文' }));
     const timeout = () => Object.assign(new Error('canceling statement due to statement timeout'), { code: '57014' });

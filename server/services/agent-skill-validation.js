@@ -10,23 +10,29 @@ const { isRegisteredToolName, resolveRegisteredToolCapabilities } = require('./a
 const MAX_SCANNED_PACKAGE_FILES = 256;
 const MAX_SCANNED_FILE_BYTES = 2 * 1024 * 1024;
 
-function scanInstalledPackage(packageRoot, manifest) {
+async function scanInstalledPackage(packageRoot, manifest) {
     const root = String(packageRoot || '').trim();
-    if (!root || !fs.existsSync(root)) return scanSkillPackageEntries([], manifest);
+    if (!root) return scanSkillPackageEntries([], manifest);
+    if (path.basename(path.dirname(root)) === 'sha256' && /^[a-f0-9]{64}$/.test(path.basename(root))) {
+        const { supplyChain } = await require('./agent-skill-resources').readInstalledSkillResources(root, {
+            root: path.dirname(path.dirname(path.resolve(root))), versionManifest: manifest
+        });
+        return supplyChain;
+    }
     const entries = [];
-    const walk = (directory, prefix = '') => {
+    const scanVersionDirectory = async (directory, prefix = '') => {
         if (entries.length >= MAX_SCANNED_PACKAGE_FILES) return;
-        for (const item of fs.readdirSync(directory, { withFileTypes: true })) {
+        for (const item of await fs.promises.readdir(directory, { withFileTypes: true })) {
             if (entries.length >= MAX_SCANNED_PACKAGE_FILES) return;
             const absolute = path.join(directory, item.name); const relative = prefix ? `${prefix}/${item.name}` : item.name;
             if (item.isSymbolicLink()) { entries.push({ name: relative, data: Buffer.alloc(0), externalFileAttributes: 0xA1FF0000 }); continue; }
-            if (item.isDirectory()) { walk(absolute, relative); continue; }
+            if (item.isDirectory()) { await scanVersionDirectory(absolute, relative); continue; }
             if (!item.isFile()) continue;
-            const stat = fs.statSync(absolute); const data = stat.size <= MAX_SCANNED_FILE_BYTES ? fs.readFileSync(absolute) : Buffer.alloc(0);
+            const stat = await fs.promises.stat(absolute); const data = stat.size <= MAX_SCANNED_FILE_BYTES ? await fs.promises.readFile(absolute) : Buffer.alloc(0);
             entries.push({ name: relative, data, compressedSize: stat.size, uncompressedSize: stat.size, externalFileAttributes: 0 });
         }
     };
-    walk(root); return scanSkillPackageEntries(entries, manifest);
+    await scanVersionDirectory(root); return scanSkillPackageEntries(entries, manifest);
 }
 
 function runDeclarativeSkillChecks(checked) {
@@ -44,7 +50,7 @@ function runDeclarativeSkillChecks(checked) {
 }
 
 async function sandboxValidateSkill({ version, manifest, packageRoot = '', user, options = {} }) {
-    const hasPackage = packageRoot && fs.existsSync(packageRoot);
+    const hasPackage = packageRoot && await fs.promises.stat(packageRoot).then(stat => stat.isDirectory());
     const jail = createWorkspaceJail(options.workspaceRoot || path.join(process.env.DATA_DIR || path.join(__dirname, '../../data'), 'agent-release-sandbox'), `skill-${version.id}`);
     const staged = jail.resolve(hasPackage ? 'package' : 'declaration');
     await fs.promises.mkdir(staged, { recursive: true, mode: 0o700 });

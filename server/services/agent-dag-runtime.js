@@ -818,6 +818,13 @@ async function runAgentDag({ run, user, modelCfg, toolList, deadline, assertRunW
                     throw e;
                 }
                 if (['AGENT_RUN_CANCELLED', 'AGENT_TIMEOUT', 'KNOWLEDGE_SOURCE_UNAVAILABLE'].includes(e.code)) throw e;
+                // 同批兄弟节点触发审批挂起后 batchController 会连带中止当前节点，回退为 pending 避免误固化为 continued_error。
+                if (batchController.signal.aborted || e.name === 'AbortError' || e.code === 'ERR_CANCELED') {
+                    states.set(node.id, { status: 'pending', input: resolvedInput });
+                    await writeDagNode(run.id, node, { status: 'pending', input: resolvedInput, errorMessage: '', attemptCount: 0, durationMs: 0, completedAt: null });
+                    deps.finishAgentTraceSpan?.(nodeSpanId, { status: 'waiting', details: { nodeId: node.id, toolName: node.tool, reason: 'batch_aborted_for_approval' } });
+                    return;
+                }
                 const attemptCount = Number(e.dagAttempt || Math.max(1, Number(policy.retryLimit || 0) + 1));
                 const durationMs = Number(e.dagDurationMs || 0);
                 const timedOut = e.code === 'AGENT_NODE_TIMEOUT';

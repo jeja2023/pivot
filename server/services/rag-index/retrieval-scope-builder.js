@@ -109,18 +109,36 @@ function createRetrievalScopeBuilder(scopeNormalizer = normalizeRetrievalScope) 
             params.push(normalized.updatedAfter);
         }
         const access = user ? buildDocumentAccessFilter(user, docAlias, 'c_access') : null;
+        const needsOwnerUser = normalized.ownerUnits.length > 0;
+        const needsSource = normalized.sourceKinds.length > 0;
+        const needsProductDoc = Boolean(
+            normalized.verifiedStatuses.length
+            || normalized.lifecycleStatuses.length
+            || normalized.updatedAfter
+            || needsSource
+            || needsOwnerUser
+        );
+        // 仅按实际鉴权与元数据筛选条件拼接 LEFT JOIN，避免常规无筛选检索无条件关联 3-4 张表。
+        const joins = [];
+        if (user) {
+            joins.push(`LEFT JOIN knowledge_collections c_access ON c_access.id = ${docAlias}.collection_id AND c_access.deleted_at IS NULL`);
+        }
+        if (needsProductDoc) {
+            joins.push(`LEFT JOIN knowledge_documents kd_product ON kd_product.id = ${docAlias}.product_document_id AND kd_product.deleted_at IS NULL`);
+        }
+        if (needsSource) {
+            joins.push(`LEFT JOIN knowledge_sources ks_product ON ks_product.id = kd_product.source_id AND ks_product.deleted_at IS NULL`);
+        }
+        if (needsOwnerUser) {
+            joins.push(`LEFT JOIN users owner_user ON owner_user.id = kd_product.owner_user_id AND owner_user.deleted_at IS NULL`);
+        }
         return {
             sql: clauses.length ? ` AND ${clauses.join(' AND ')}` : '',
             params,
             normalized,
             accessSql: access ? ` AND ${access.sql}` : '',
             accessParams: access ? access.params : [],
-            accessJoin: `
-                LEFT JOIN knowledge_collections c_access ON c_access.id = ${docAlias}.collection_id AND c_access.deleted_at IS NULL
-                LEFT JOIN knowledge_documents kd_product ON kd_product.id = ${docAlias}.product_document_id AND kd_product.deleted_at IS NULL
-                LEFT JOIN knowledge_sources ks_product ON ks_product.id = kd_product.source_id AND ks_product.deleted_at IS NULL
-                LEFT JOIN users owner_user ON owner_user.id = kd_product.owner_user_id AND owner_user.deleted_at IS NULL
-            `
+            accessJoin: joins.length ? `\n${joins.join('\n')}\n` : ''
         };
     };
 }

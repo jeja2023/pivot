@@ -8,10 +8,18 @@ const { speechError } = require('./audio');
 const { speechCapacity } = require('./capacity');
 const { embeddedSpeech } = require('./embedded');
 const { resolveSpeechProvider } = require('./config');
+const { enforceStealthOnUpgrade } = require('../../middleware/stealth-guard');
+const { getClientIp, isValidWebSocketOrigin } = require('../../http');
+
+const MAX_AUTHENTICATED_VOICE_SOCKETS = 64;
+const MAX_PENDING_VOICE_SOCKETS = 32;
+const MAX_PENDING_VOICE_SOCKETS_PER_IP = 4;
+const VOICE_AUTH_TIMEOUT_MS = 3000;
 
 function createVoiceStreaming({ read = readSpeechSetting, checkEndpoint = providerRequestOptions, embedded = embeddedSpeech,
     authenticate = async req => (await require('../../auth').resolveAuthenticatedUserAsync(req)).user, capacity = speechCapacity } = {}) {
     const tickets = new Map(); const users = new Set(); const sockets = new Set();
+    const pendingSockets = new Set(); const pendingByIp = new Map();
     const enabled = () => {
         try {
             if (!read('PIVOT_SERVER_VOICE_ENABLED')) return false;
@@ -33,25 +41,41 @@ function createVoiceStreaming({ read = readSpeechSetting, checkEndpoint = provid
         tickets.set(ticket, { userId: String(user.id), expires: Date.now() + 15000 });
         return { ticket, path: '/api/chat/voice-stream', expiresInMs: 15000 };
     }
+    function releasePending(client, clientIp) {
+        if (!pendingSockets.delete(client)) return;
+        const count = (pendingByIp.get(clientIp) || 1) - 1;
+        if (count <= 0) pendingByIp.delete(clientIp);
+        else pendingByIp.set(clientIp, count);
+    }
     function attach(server) {
         const wss = new WebSocketServer({ noServer: true, maxPayload: 65536, perMessageDeflate: false });
         const upgrade = (req, socket, head) => {
             if (String(req.url).split('?')[0] !== '/api/chat/voice-stream') return;
-            // 一次性票据只在首帧传输，不出现在 URL 或访问日志中。
-            if (!enabled() || sockets.size >= 64) { socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n'); return; }
-            wss.handleUpgrade(req, socket, head, client => { wss.emit('connection', client, req); });
+            if (!enforceStealthOnUpgrade(req, socket)) return;
+            if (!isValidWebSocketOrigin(req)) { socket.end('HTTP/1.1 403 Forbidden\r\nConnection: close\r\n\r\n'); return; }
+            const clientIp = getClientIp(req);
+            const ipPending = pendingByIp.get(clientIp) || 0;
+            // 一次性票据只在首帧传输，不出现在 URL 或访问日志中；未鉴权连接与已鉴权连接分池隔离，防未授权连接占满槽位。
+            if (!enabled() || sockets.size >= MAX_AUTHENTICATED_VOICE_SOCKETS
+                || pendingSockets.size >= MAX_PENDING_VOICE_SOCKETS
+                || ipPending >= MAX_PENDING_VOICE_SOCKETS_PER_IP) {
+                socket.end('HTTP/1.1 503 Service Unavailable\r\nConnection: close\r\n\r\n');
+                return;
+            }
+            wss.handleUpgrade(req, socket, head, client => { wss.emit('connection', client, req, clientIp); });
         };
         server.on('upgrade', upgrade);
-        wss.on('connection', (client, req) => {
-            sockets.add(client);
+        wss.on('connection', (client, req, clientIp = getClientIp(req)) => {
+            pendingSockets.add(client);
+            pendingByIp.set(clientIp, (pendingByIp.get(clientIp) || 0) + 1);
             let upstream; let owner; let authenticated = false; let ending = false; let bytes = 0; let activeSegment = false; let segmentEnding = false; let closed = false; let release;
             const timers = new Set();
             const lifetimeController = new AbortController();
             const timeout = (fn, ms) => { const timer = setTimeout(fn, ms); timers.add(timer); return timer; };
             const send = event => { if (client.readyState === WebSocket.OPEN) client.send(JSON.stringify(event)); };
-            const close = () => { if (closed) return; closed = true; lifetimeController.abort(); for (const timer of timers) clearTimeout(timer); upstream?.terminate(); client.terminate(); sockets.delete(client); if (owner) users.delete(owner); release?.(); };
+            const close = () => { if (closed) return; closed = true; lifetimeController.abort(); for (const timer of timers) clearTimeout(timer); upstream?.terminate(); client.terminate(); releasePending(client, clientIp); sockets.delete(client); if (owner) users.delete(owner); release?.(); };
             const fail = () => { send({ type: 'error', message: '语音连接中断或服务繁忙，请重新开始。' }); close(); };
-            const startup = timeout(fail, 5000);
+            const startup = timeout(fail, VOICE_AUTH_TIMEOUT_MS);
             const lifetime = timeout(fail, 30 * 60 * 1000);
             void lifetime;
             let segmentTimer; let upstreamStartup;
@@ -69,7 +93,9 @@ function createVoiceStreaming({ read = readSpeechSetting, checkEndpoint = provid
                             if (!record || record.expires < Date.now() || users.has(record.userId)) return fail();
                             authenticated = true;
                             const actor = await authenticate(req);
-                            if (!actor || String(actor.id) !== record.userId || closed || users.has(record.userId)) return fail();
+                            if (!actor || String(actor.id) !== record.userId || closed || users.has(record.userId) || sockets.size >= MAX_AUTHENTICATED_VOICE_SOCKETS) return fail();
+                            releasePending(client, clientIp);
+                            sockets.add(client);
                             owner = record.userId; users.add(owner);
                             clearTimeout(startup);
                             upstreamStartup = timeout(fail, read('PIVOT_VOICE_PROVIDER') === 'embedded' ? read('PIVOT_EMBEDDED_VOICE_STARTUP_MS') : 5000);
@@ -128,9 +154,9 @@ function createVoiceStreaming({ read = readSpeechSetting, checkEndpoint = provid
             });
         });
         let stopped = false;
-        return () => { if (stopped) return; stopped = true; server.removeListener('upgrade', upgrade); for (const socket of sockets) socket.terminate(); tickets.clear(); users.clear(); wss.close(); };
+        return () => { if (stopped) return; stopped = true; server.removeListener('upgrade', upgrade); for (const socket of pendingSockets) socket.terminate(); for (const socket of sockets) socket.terminate(); pendingSockets.clear(); pendingByIp.clear(); sockets.clear(); tickets.clear(); users.clear(); wss.close(); };
     }
-    return { enabled, issueTicket, attach, reset() { for (const socket of sockets) socket.terminate(); tickets.clear(); } };
+    return { enabled, issueTicket, attach, reset() { for (const socket of pendingSockets) socket.terminate(); for (const socket of sockets) socket.terminate(); pendingSockets.clear(); pendingByIp.clear(); sockets.clear(); tickets.clear(); users.clear(); } };
 }
 const voiceStreaming = createVoiceStreaming();
 module.exports = { createVoiceStreaming, voiceStreaming };

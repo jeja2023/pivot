@@ -1,4 +1,4 @@
-const { createHash } = require('node:crypto');
+const { crc32 } = require('node:zlib');
 const { query, queryOne, isPgStatementTimeout } = require('../../db/client');
 const { logger } = require('../../logger');
 const {
@@ -107,9 +107,18 @@ function clearChunkEmbeddingCache() {
     chunkEmbeddingCache.clear();
 }
 
+// 使用原生 CRC32 + 长度 + 首尾片段生成低开销缓存指纹，避免每次缓存命中对 20KB 向量文本计算 SHA-256。
+function computeEmbeddingFingerprint(rawEmbedding) {
+    const raw = String(rawEmbedding);
+    const len = raw.length;
+    const sum = crc32(raw);
+    if (len <= 48) return `${len}:${sum}:${raw}`;
+    return `${len}:${sum}:${raw.slice(0, 24)}:${raw.slice(-24)}`;
+}
+
 function getChunkEmbedding(chunkId, rawEmbedding, expectedLength) {
     if (!rawEmbedding) return null;
-    const digest = chunkId == null ? null : createHash('sha256').update(String(rawEmbedding)).digest('base64');
+    const digest = chunkId == null ? null : computeEmbeddingFingerprint(rawEmbedding);
     if (chunkId != null) {
         const cached = chunkEmbeddingCache.get(chunkId);
         if (cached) {
@@ -179,7 +188,7 @@ async function attachCitationKeys(chunks = []) {
     return await attachCitationKeysBase(chunks, { knowledgeRepository, logger });
 }
 
-async function selectLexicalCandidates(userId, queryText, limit, scope = {}, user = null, signal) {
+async function selectLexicalCandidates(userId, queryText, limit, scope = {}, user = null, signal, options = {}) {
     const { createKnowledgeReadBudget } = require('../../repositories/knowledge-read-budget');
     const read = createKnowledgeReadBudget(4500, signal);
     const keywords = buildKeywordCandidates(queryText);
@@ -208,7 +217,8 @@ async function selectLexicalCandidates(userId, queryText, limit, scope = {}, use
             logger.warn({ code: error.code }, '知识库全文检索失败，尝试一次文本检索');
         }
     }
-    if (chunks.length < limit) {
+    const fallbackThreshold = Math.min(limit, Number.isFinite(options.fallbackLimit) && options.fallbackLimit > 0 ? Math.trunc(options.fallbackLimit) : limit);
+    if (degraded || !tsQuery || chunks.length < fallbackThreshold) {
         const lookup = (degraded || !terms.length ? keywords : terms).filter(Boolean).slice(0, 8);
         if (lookup.length) {
             const conditions = lookup.map(() => degraded
@@ -279,6 +289,8 @@ function insertDenseCandidate(top, candidate, limit) {
     if (top.length > limit) top.pop();
 }
 
+const SQL_AUTHORIZED_DENSE_RESULTS = Symbol.for('pivot.rag.sqlAuthorizedDenseResults');
+
 async function selectDenseCandidates(userId, queryVector, limit, scope = {}, user = null) {
     if (!Array.isArray(queryVector) || !queryVector.length || limit <= 0) return [];
     const scopeFilter = buildRetrievalScopeSql(scope, 'd', user);
@@ -317,8 +329,11 @@ async function selectDenseCandidates(userId, queryVector, limit, scope = {}, use
         if (!Number.isFinite(denseScore) || denseScore <= 0) continue;
         insertDenseCandidate(top, { ...chunk, __denseScore: denseScore, __entry: entry }, limit);
     }
-    // 先复核稠密候选可见性。已获得距离的候选在重排前无需回传向量正文。
-    const authorized = await retainAuthorizedDenseCandidates(top, ids => selectChunksByIds(userId, ids, ids.length, scope, user, true));
+    // 默认仓库查询已在同一 SQL 中完成 owner/scope/status/is_enabled 鉴权；
+    // 仅当候选未带受控 SQL 鉴权标记时才执行二次复核，避免热路径多一次数据库往返。
+    const authorized = chunks?.[SQL_AUTHORIZED_DENSE_RESULTS] === true
+        ? top
+        : await retainAuthorizedDenseCandidates(top, ids => selectChunksByIds(userId, ids, ids.length, scope, user, true));
     authorized.forEach((chunk, idx) => { chunk.__denseRank = idx; });
     return authorized;
 }
@@ -522,7 +537,7 @@ async function debugRetrieveContext(userId, query, {
     const requiredTerms = buildRagRequiredTerms(normalizedQuery);
     const { graphContext, lexicalCandidates, corpusAvailable, degradedPaths } = await require('./initial-candidates').loadInitialCandidates({
         graph: () => getGraphContextForQuery(userId, normalizedQuery, { scope: normalizedScope, user }),
-        lexical: () => selectLexicalCandidates(userId, normalizedQuery, safeCandidateLimit, normalizedScope, user),
+        lexical: () => selectLexicalCandidates(userId, normalizedQuery, safeCandidateLimit, normalizedScope, user, undefined, { fallbackLimit: Math.max((safeTopK || 8) * 4, 20) }),
         accessible: () => hasAccessibleChunks(userId, normalizedScope, user)
     });
     if (!corpusAvailable) {
@@ -682,7 +697,7 @@ async function retrieveContext(userId, query, topK = null, options = {}) {
         const { assertLexicalFallbackAvailable, loadInitialCandidates } = require('./initial-candidates');
         const { graphContext, lexicalCandidates, corpusAvailable, degradedPaths } = await loadInitialCandidates({
             graph: () => getGraphContextForQuery(userId, normalizedQuery, { scope: retrievalScope, user: options.user || null, signal }),
-            lexical: () => selectLexicalCandidates(userId, normalizedQuery, config.candidateLimit, retrievalScope, options.user || null, signal),
+            lexical: () => selectLexicalCandidates(userId, normalizedQuery, config.candidateLimit, retrievalScope, options.user || null, signal, { fallbackLimit: Math.max((config.topK || 8) * 4, 20) }),
             accessible: () => hasAccessibleChunks(userId, retrievalScope, options.user || null)
         });
 

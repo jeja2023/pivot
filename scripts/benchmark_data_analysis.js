@@ -95,6 +95,22 @@ async function runTier(root, rows) {
         const pivotRows = pivot.getRowObjectsJson();
         timings.pivotQueryMs = elapsedMs(started);
 
+        // 对唯一编号做高基数透视，记录实际跨越 DuckDB 边界的行数，防止只测聚合 SQL。
+        const { readPivotGrid } = require('../server/services/data-analysis/query-pivot');
+        started = process.hrtime.bigint();
+        const grid = await readPivotGrid(connection, {
+            parquetPath, rowCol: { key: 'id' }, colCol: { key: 'region' },
+            config: { aggregation: 'count', sortBy: 'total_desc', rowLimit: 50, colLimit: 20, emptyLabel: '(空值)' }
+        });
+        timings.boundedPivotMs = elapsedMs(started);
+        const boundedPivot = {
+            rows: grid.rowTotalRecords.length, columns: grid.colTotalRecords.length,
+            cells: grid.cellRecords.length, sourceRows: Number(grid.grandRecords[0].value)
+        };
+        if (boundedPivot.rows > 50 || boundedPivot.columns > 20 || boundedPivot.cells > 1000 || boundedPivot.sourceRows !== rows) {
+            throw new Error('透视表返回规模或总计不符合预期。');
+        }
+
         started = process.hrtime.bigint();
         await connection.run(`COPY (
             SELECT region, month, COUNT(*) AS row_count, ROUND(SUM(amount), 2) AS amount_total
@@ -111,6 +127,7 @@ async function runTier(root, rows) {
             exportBytes: (await fs.promises.stat(exportPath)).size,
             aggregateRows: aggregateRows.length,
             pivotRows: pivotRows.length,
+            boundedPivot,
             timings
         };
     } finally {

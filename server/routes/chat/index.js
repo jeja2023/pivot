@@ -173,6 +173,8 @@ function createChatRouter({
         let releaseActiveSlots = () => {};
         let settleResponseResources = () => {};
         let stopActiveStream = null;
+        let finalizingFinalReply = false;
+        const explicitStopController = new AbortController();
         const canDetach = () => conversationTurn?.resumable && !conversationTurn.handled;
         const isDisconnected = () => !canDetach() && (res.destroyed || res.writableEnded);
         const endResponse = async () => {
@@ -187,11 +189,13 @@ function createChatRouter({
             if (ephemeralVoice) return { assistantMessageResult: null, assistantMessageId: null };
             const routeMetadata = { ...(options.routeMetadata || {}), ...(options.modelUsage ? { modelUsage: options.modelUsage } : {}) };
             if (completedTools.size) routeMetadata.completedTools = [...completedTools];
+            // 进入最终完整回复落库阶段后，仅响应用户显式停止/会话删除信号，不再因客户端瞬断回滚已完整生成的回答。
+            const persistSignal = finalizingFinalReply && !options.interrupted ? explicitStopController.signal : abortController.signal;
             const result = await persistAssistantTurn({ ...options, projectId: chatState.projectId || '', routeMetadata,
-                ...(isReplyReplacement ? { skipTitleGeneration: true, replyReplacement: { target: chatState.replyTarget, turn: conversationTurn, signal: abortController.signal, candidate: isCandidate } } : {}),
-                ...(isEdit ? { skipTitleGeneration: true, editedTurn: { turn: conversationTurn, prompt: modelContent, signal: abortController.signal } } : {}),
+                ...(isReplyReplacement ? { skipTitleGeneration: true, replyReplacement: { target: chatState.replyTarget, turn: conversationTurn, signal: persistSignal, candidate: isCandidate } } : {}),
+                ...(isEdit ? { skipTitleGeneration: true, editedTurn: { turn: conversationTurn, prompt: modelContent, signal: persistSignal } } : {}),
                 historyKnowledgeEvidence,
-                conversationTurnId: conversationTurn?.id || null, turn: conversationTurn, signal: abortController.signal,
+                conversationTurnId: conversationTurn?.id || null, turn: conversationTurn, signal: persistSignal,
                 usageRecordedSeparately: true, scheduleContextCompaction: !regenerate && !options.interrupted });
             if (isEdit && result.assistantMessageResult?.userMessageId) {
                 writeSse(JSON.stringify({ type: 'message_saved', role: 'user', messageId: result.assistantMessageResult.userMessageId, requestId: req.body.clientRequestId }));
@@ -203,7 +207,9 @@ function createChatRouter({
         } });
         const abortController = new AbortController();
         const onClientDisconnect = () => {
-            try { abortController.abort(); } catch (_) {}
+            if (!finalizingFinalReply) {
+                try { abortController.abort(); } catch (_) {}
+            }
             try { activeResponseStream?.destroy?.(); } catch (_) {}
         };
         res.once('close', () => {
@@ -691,6 +697,21 @@ function createChatRouter({
             finishChatTrace('error', { phase: 'model', code });
             return endResponse();
         };
+        // 先校验并预留当日额度，再申请昂贵的 AI 推理槽位，避免持槽位空等配额/写队列磁盘刷盘。
+        const streamModel = modelCfg.daily_token_limit > 0 && !(Number(modelCfg.max_tokens) > 0) ? { ...modelCfg, max_tokens: 1200 } : modelCfg;
+        const inputEstimate = contextResult.budget?.inputTokensAfter ?? require('../../services/context-budget').estimateMessagesTokens(visionHistory);
+        let releaseQuota = () => {};
+        try {
+            releaseQuota = await require('../../services/model-daily-quota').ensureModelQuota(req.user, streamModel, visionHistory, streamModel.max_tokens || 1200, { signal: modelSignal, inputEstimate });
+        } catch (e) {
+            releaseSemaphore();
+            if (adminStop(modelSignal)) return endStoppedRequest();
+            if (e.code === 'REQUEST_ABORTED') { await releaseChatTurn(conversationTurn, req.log); return endResponse(); }
+            const code = e.code || 'INSUFFICIENT_QUOTA';
+            await writeChatErrorSse({ writeSse, sessionId, userId, modelId: modelCfg.id, conversationTurnId: conversationTurn?.id || null, error: e.message || '模型今日额度不足以继续调用，请提高额度或切换模型。', code, retryable: Number(e.status || 0) >= 500, persist: shouldPersistError(), log: req.log, onPersisted: saved => settleChatTurnError(conversationTurn, { saved, code, log: req.log }) });
+            await releaseChatTurn(conversationTurn, req.log);
+            return endResponse();
+        }
         let queuedScope;
         try {
             releaseCapacity = await acquireModelCapacity(modelCfg, {
@@ -706,6 +727,7 @@ function createChatRouter({
                 writeQueueNotice(queuedScope, { status: 'ready', active, max });
             }
         } catch (e) {
+            releaseQuota();
             releaseSemaphore();
             if (adminStop(modelSignal)) return endStoppedRequest();
             if (e.code === 'REQUEST_ABORTED') { await releaseChatTurn(conversationTurn, req.log); return endResponse(); }
@@ -723,9 +745,6 @@ function createChatRouter({
 
         try {
             retainPreserveThought = !disableChatThinking;
-            const streamModel = modelCfg.daily_token_limit > 0 && !(Number(modelCfg.max_tokens) > 0) ? { ...modelCfg, max_tokens: 1200 } : modelCfg;
-            const inputEstimate = contextResult.budget?.inputTokensAfter ?? require('../../services/context-budget').estimateMessagesTokens(visionHistory);
-            const releaseQuota = await require('../../services/model-daily-quota').ensureModelQuota(req.user, streamModel, visionHistory, streamModel.max_tokens || 1200, { signal: modelSignal, inputEstimate });
             const usage = createChatStreamUsage({ userId, modelId: modelCfg.id, inputEstimate, log: req.log });
             readCurrentModelUsage = usage.snapshot;
             let opening;
@@ -789,6 +808,9 @@ function createChatRouter({
                 return true;
             };
             stopActiveStream = code => {
+                if (code === 'CHAT_CANCELLED' || code === 'CHAT_SESSION_DELETED') {
+                    try { explicitStopController.abort(); } catch (_) {}
+                }
                 if (!claimSettlement()) return;
                 if (code === 'CHAT_CANCELLED') void endInterruptedStream(cancelled);
                 else void endReplyFailure({ code });
@@ -833,6 +855,7 @@ function createChatRouter({
                     assistantContent = stats.assistantContent;
                     const { assistantTokens, costTime, tokensPerSec } = stats;
                     savingReply = true;
+                    finalizingFinalReply = true;
                     const { assistantMessageResult, assistantMessageId, sessionTitle } = await persistFinalChatResponse({
                         persistAssistantResponse, sessionId, userId, userMessageId, user: req.user, modelCfg,
                         visibleContent, assistantContent, assistantTokens, costTime, tokensPerSec, routePlan,

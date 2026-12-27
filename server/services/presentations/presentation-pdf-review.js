@@ -1,7 +1,7 @@
 'use strict';
 
 const { PDFDocument } = require('pdf-lib');
-const { extractPdfTextByPage } = require('../../document-text');
+const { extractPdfTextByPage } = require('../document-processing/text-extraction');
 const { compact } = require('./presentation-pptx-xml');
 
 async function verifyPdfExport(buffer, presentation, { signal } = {}) {

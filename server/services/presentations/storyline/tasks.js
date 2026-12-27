@@ -40,7 +40,13 @@ async function run(user, presentationId, id, deps = {}) {
     const lease = crypto.randomUUID(); if (!await repository.claim(user, id, lease)) return;
     const controller = store.beginExecution(id), signal = controller.signal;
     executions.set(id, controller);
-    const heartbeat = setInterval(() => repository.renew(user, id, lease).then(row => { if (!row) controller.abort(); }).catch(error => controller.abort(error)), 10000); heartbeat.unref?.();
+    let renewing = false;
+    const heartbeat = setInterval(() => {
+        if (renewing) return;
+        renewing = true;
+        repository.renew(user, id, lease).then(row => { if (!row) controller.abort(); }).catch(error => controller.abort(error)).finally(() => { renewing = false; });
+    }, 10000);
+    heartbeat.unref?.();
     try {
         const row = await repository.read(user, presentationId, id), request = row.input_request;
         const document = await accessible(user, presentationId);

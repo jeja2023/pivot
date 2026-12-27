@@ -90,7 +90,12 @@ async function run(user, tenantId, id) {
         if (!active) controller.abort();
         signal.throwIfAborted();
     };
-    const timer = setInterval(() => save({}).catch(error => controller.abort(error)), 10000);
+    let renewing = false;
+    const timer = setInterval(() => {
+        if (renewing) return;
+        renewing = true;
+        save({}).catch(error => controller.abort(error)).finally(() => { renewing = false; });
+    }, 10000);
     timer.unref?.();
     const request = row.input_request.request;
     const stats = require('./presentation-production-trials');

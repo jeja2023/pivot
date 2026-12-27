@@ -87,6 +87,31 @@ async function ensureAppSettingAsync(key, value, options = {}) {
     return { inserted: true, row: await getAppSettingRowAsync(key) };
 }
 
+async function ensureAppSettingsBatchAsync(entries, options = {}) {
+    const unique = new Map();
+    for (const entry of (entries || [])) {
+        if (!entry) continue;
+        const [key, value] = Array.isArray(entry) ? entry : [entry.key, entry.value];
+        if (!key || unique.has(key)) continue;
+        unique.set(key, String(value ?? ''));
+    }
+    if (unique.size === 0) return { count: 0 };
+    const updatedAt = options.updatedAt || getBeijingTimestamp();
+    const updatedBy = options.updatedBy || null;
+    const placeholders = [];
+    const params = [];
+    for (const [key, value] of unique.entries()) {
+        placeholders.push('(?, ?, ?, ?)');
+        params.push(key, value, updatedAt, updatedBy);
+    }
+    await execute(
+        `INSERT INTO app_settings (key, value, updated_at, updated_by) VALUES ${placeholders.join(', ')} ON CONFLICT (key) DO NOTHING`,
+        params
+    );
+    await loadAppSettingsCache();
+    return { count: unique.size };
+}
+
 async function saveAppSettings(entries, userId, audit) {
     if (cacheLoadingPromise) await cacheLoadingPromise;
     const saved = await saveSettings(entries, userId, audit);
@@ -159,6 +184,7 @@ module.exports = {
     deleteAppSettingAsync,
     ensureAppSetting,
     ensureAppSettingAsync,
+    ensureAppSettingsBatchAsync,
     getAppSettingRow,
     getAppSettingRowAsync,
     getAppSettingRows,

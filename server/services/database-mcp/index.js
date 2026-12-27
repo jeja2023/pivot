@@ -134,9 +134,10 @@ async function withPostgres(connection, handler, signal) {
     };
     try {
         await client.connect();
-        // 只读查询不能只依赖应用层关键字过滤；把每个连接的默认事务设为只读，
-        // 让 PostgreSQL 在引擎层拒绝 SELECT INTO、DDL 和 DML。
+        // 只读查询不能只依赖应用层关键字过滤；把每个连接的默认事务设为只读并强制标准字符串语义，
+        // 让 PostgreSQL 在引擎层拒绝 SELECT INTO、DDL、DML 与反斜杠引号转义歧义。
         await client.query('SET default_transaction_read_only = on');
+        await client.query('SET standard_conforming_strings = on');
         connected = true;
         throwIfAborted(signal);
         signal?.addEventListener('abort', abort, { once: true });
@@ -170,9 +171,9 @@ async function withMysql(connection, handler, signal) {
     });
     let abort;
     try {
-        // 该设置会令后续事务以 READ ONLY 启动。INTO OUTFILE 等非事务写入
-        // 仍由 sql-governance 的语句级拒绝负责。
+        // 该设置会令后续事务以 READ ONLY 启动，并禁用反斜杠转义以与静态 SQL 词法校验保持一致。
         await client.query('SET SESSION TRANSACTION READ ONLY');
+        await client.query("SET SESSION sql_mode = CONCAT_WS(',', NULLIF(@@SESSION.sql_mode, ''), 'NO_BACKSLASH_ESCAPES')");
         abort = () => { try { client.destroy(); } catch (e) { /* best effort */ } };
         throwIfAborted(signal);
         signal?.addEventListener('abort', abort, { once: true });
@@ -322,7 +323,20 @@ const RELATIONAL_DIALECTS = {
         timeoutPhase: 'SQL Server database query',
         withConnection: withSqlServer,
         // sqlserver 使用具名参数 @name，params 形如 [{ name, value }]。
-        runQuery: async (pool, sql, params = []) => {
+        // 自定义只读查询在独立事务内执行并无条件回滚，补齐 SQL Server 缺少会话级只读模式的引擎层兜底。
+        runQuery: async (pool, sql, params = [], _signal, _timeoutMs, options = {}) => {
+            if (options.readonlyRollback) {
+                const tx = pool.transaction();
+                await tx.begin();
+                try {
+                    const request = tx.request();
+                    for (const { name: paramName, value } of params) request.input(paramName, value);
+                    const result = await request.query(sql);
+                    return result.recordset;
+                } finally {
+                    await tx.rollback().catch(() => {});
+                }
+            }
             const request = pool.request();
             for (const { name: paramName, value } of params) request.input(paramName, value);
             return (await request.query(sql)).recordset;
@@ -351,7 +365,7 @@ const RELATIONAL_DIALECTS = {
 // 5 个关系型工具的统一分发：治理 + 取行 + 脱敏 + 成本装饰只写一份，方言差异全部走 adapter。
 async function runRelationalTool(adapter, client, name, ctx) {
     const { cfg, schema, table, limit, input, decorate, signal } = ctx;
-    const runQuery = (sql, params = []) => adapter.runQuery(client, sql, params, signal, cfg.query_timeout_ms);
+    const runQuery = (sql, params = [], options = {}) => adapter.runQuery(client, sql, params, signal, cfg.query_timeout_ms, options);
 
     if (name === 'db.list_tables') {
         const { sql, params } = adapter.listTablesSql(schema);
@@ -371,7 +385,7 @@ async function runRelationalTool(adapter, client, name, ctx) {
         const governance = assertSqlGovernance(readonly, cfg);
         // 多取一行用于准确标记导入/分析结果是否触达上限，返回给调用方时仍严格限制为 limit 行。
         const sql = applySqlLimit(readonly, limit + 1, adapter.dialect);
-        const rawRows = maskSensitiveRows(await runQuery(sql), cfg);
+        const rawRows = maskSensitiveRows(await runQuery(sql, [], { readonlyRollback: true }), cfg);
         const truncated = rawRows.length > limit;
         return decorate({ rows: truncated ? rawRows.slice(0, limit) : rawRows, limit, truncated }, {
             operation: 'readonly_sql',

@@ -43,13 +43,13 @@ async function chainState(config, originId, force, minPosition = 0) {
     // 并发非强制校验共享同一链读取，并优先增量校验新增尾部条目，避免持事务锁重扫全量历史。
     const loader = (async () => {
         if (!force && cached?.key === key && Date.now() - cached.verifiedAt <= 90000) {
-            const extended = await files.readChainTail(config, originId, cached.chain, cached.last);
+            const extended = await files.readChainTail(config, originId, cached.chain, cached.last, { retainRecords: false });
             if (extended) {
                 cached = { key, chain: extended, verifiedAt: cached.verifiedAt, last: extended.last };
                 return extended;
             }
         }
-        const chain = await files.readChain(config, originId);
+        const chain = await files.readChain(config, originId, { retainRecords: false });
         cached = { key, chain, verifiedAt: Date.now(), last: chain.last };
         return chain;
     })();
@@ -94,7 +94,7 @@ async function flushSecurityJournal({ force = false, allowRecovery = false, tran
         // 缺失的已提交事件 ID 用于区分已恢复的旧业务数据库与独立追加和 SQL 确认之间的崩溃。
 
         for (let offset = force ? 0 : checkpoint; offset < chain.entries.length; offset += 500) {
-            const ids = chain.entries.slice(offset, offset + 500).map(entry => entry.record.event_id);
+            const ids = chain.entries.slice(offset, offset + 500).map(entry => entry.eventId || entry.record?.event_id);
             const known = await repository.records(client, ids);
             if (known.length !== ids.length) { await repository.close(client, 'database_behind_independent_security_log'); if (!allowRecovery) throw files.unavailable(); }
         }
@@ -119,18 +119,25 @@ async function flushSecurityJournal({ force = false, allowRecovery = false, tran
     return running;
 }
 
-// 仅定时巡检在连接故障后短暂退避。提交确认、权限校验和恢复操作始终直接执行。
+// 仅定时巡检在连接故障或未启用时退避。提交确认、权限校验和恢复操作始终直接执行。
 function createMaintenanceFlush(logger) {
-    let failures = 0, nextAt = 0;
+    let failures = 0, nextAt = 0, disabledBackoff = false;
     return async () => {
+        if (disabledBackoff && enabled()) {
+            disabledBackoff = false;
+            nextAt = 0;
+        }
         if (Date.now() < nextAt) return;
         try {
             const result = await flushSecurityJournal();
             if (failures) logger.info({ failures, disabled: Boolean(result.disabled), mode: result.mode },
                 '独立安全记录巡检已恢复，待确认数量请核对安全记录状态');
             failures = 0;
-            nextAt = 0;
+            // 未启用数据建模安全日志时退避 60 秒再复查，避免空闲状态下每秒无效查库；启用后立即解除。
+            disabledBackoff = Boolean(result?.disabled);
+            nextAt = disabledBackoff ? Date.now() + 60000 : 0;
         } catch (error) {
+            disabledBackoff = false;
             const info = { code: error.code, journalStage: error.journalStage, ...error.databaseFailure };
             if (error.databaseFailure) {
                 info.retryAfterMs = Math.min(5000, calculateAgentRetryDelayMs(++failures));
@@ -169,7 +176,7 @@ async function assertResources(trx, resources) {
             const config = await files.configuration(), checkpoint = Number(state.journal_position), chain = await chainState(config, state.origin_id, false, checkpoint);
             if (checkpoint > chain.position || checkpoint > 0 && chain.entries[checkpoint - 1]?.hash !== state.journal_hash) throw files.unavailable();
             for (let offset = checkpoint; offset < chain.entries.length; offset += 500) {
-                const ids = chain.entries.slice(offset, offset + 500).map(entry => entry.record.event_id);
+                const ids = chain.entries.slice(offset, offset + 500).map(entry => entry.eventId || entry.record?.event_id);
                 if (await repository.knownEvents(trx, ids) !== ids.length) throw files.unavailable();
             }
         } catch (_) { cached = null; throw files.unavailable(); }
@@ -196,3 +203,4 @@ async function health() {
 async function recordFence(client, reason) { return repository.close(client, reason); }
 
 module.exports = { enabled, pendingIn, flush: flushSecurityJournal, createMaintenanceFlush, committed, assertResources, assertAccess, health, recordFence };
+require('../../../db/client').registerDbHooks({ securityJournal: { pendingIn, committed, recordFence } });

@@ -380,6 +380,7 @@
                                                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 3px; vertical-align: -1px;"><path d="m12 3-1.912 5.813a2 2 0 0 1-1.275 1.275L3 12l5.813 1.912a2 2 0 0 1 1.275 1.275L12 21l1.912-5.813a2 2 0 0 1 1.275-1.275L21 12l-5.813-1.912a2 2 0 0 1-1.275-1.275L12 3Z"/></svg>
                                                 <span>推荐配置</span>
                                             </button>
+                                            <button id="data-analysis-background-pivot" class="btn-secondary" type="button" title="适合分组较多的大表，可在数据查询中查看进度和结果">后台透视</button>
                                             <button id="data-analysis-run-pivot" class="btn-primary" type="button" title="执行数据多维透视聚合计算">
                                                 <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" style="margin-right: 3px; vertical-align: -1px;"><polygon points="5 3 19 12 5 21 5 3"></polygon></svg>
                                                 <span>开始透视</span>

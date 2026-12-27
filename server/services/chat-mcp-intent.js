@@ -1,13 +1,38 @@
 const { currentRequestText } = require('./chat-request-constraints');
 
+const TOOL_REQUEST_PREFIX_TOKENS = Object.freeze(['请', '帮我', '麻烦', '直接', '现在', '再', '就', '优先']);
+const TOOL_REQUEST_FILLER_TOKENS = Object.freeze(['本系统中的', '本系统中', '当前可用的', '当前可用', '现有的', '现有', 'MCP工具', 'mcp工具', '工具']);
+
+function stripLeadingCommandTokens(input, tokens) {
+    let text = String(input || '').trimStart();
+    let progressed = true;
+    while (progressed && text.length > 0) {
+        progressed = false;
+        const lower = text.toLowerCase();
+        for (const token of tokens) {
+            if (lower.startsWith(token.toLowerCase())) {
+                text = text.slice(token.length).trimStart();
+                progressed = true;
+                break;
+            }
+        }
+    }
+    return text;
+}
+
 // 只有本轮明确的调用指令可以限定工具，不能从示例、附件和引用中选取目标。
 function requestedToolIdentifier(prompt = '') {
     const command = currentRequestText(String(prompt).replace(/(调用|执行|使用|运行|工具)\s*`([a-z][a-z0-9_.-]+)`/giu, '$1 $2'));
-    const match = command.match(/^(?:请|帮我|麻烦|直接|现在|再|就|优先|\s)*(调用|运行|执行|使用|用|call\s+|use\s+)(?:本系统中的?|当前可用的?|现有的?|工具|MCP工具|\s)*([a-z][a-z0-9]*(?:[_.-][a-z0-9]+)+)(?![a-z0-9_.-])/iu);
-    if (!match || /(?:示例|教程|什么意思|如何调用|怎么用)/u.test(command)) return '';
+    // 只取起始 512 字符并做线性前缀剥离，消除相邻重叠量词在大段空白输入下的二次方回溯（ReDoS）。
+    const head = stripLeadingCommandTokens(command.trimStart().slice(0, 512), TOOL_REQUEST_PREFIX_TOKENS);
+    const verbMatch = head.match(/^(调用|运行|执行|使用|用|call\s+|use\s+)/iu);
+    if (!verbMatch) return '';
+    const afterVerb = stripLeadingCommandTokens(head.slice(verbMatch[0].length), TOOL_REQUEST_FILLER_TOKENS);
+    const idMatch = afterVerb.match(/^([a-z][a-z0-9]*(?:[_.-][a-z0-9]+)+)(?![a-z0-9_.-])/iu);
+    if (!idMatch || /(?:示例|教程|什么意思|如何调用|怎么用)/u.test(command)) return '';
     // “使用 Node.js”或“使用 report.csv”本身不指向工具。
-    if (/^(?:用|使用|use)/iu.test(match[1]) && !/工具|\bmcp\./iu.test(command) && !match[2].includes('_')) return '';
-    return match[2];
+    if (/^(?:用|使用|use)/iu.test(verbMatch[1]) && !/工具|\bmcp\./iu.test(command) && !idMatch[1].includes('_')) return '';
+    return idMatch[1];
 }
 
 function createMcpIntentHelpers(deps = {}) {

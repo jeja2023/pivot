@@ -310,3 +310,4 @@ module.exports = {
     updateObservabilityEventStatus,
     withObservabilitySpan
 };
+require('../db/client').registerDbHooks({ recordSlowSql });

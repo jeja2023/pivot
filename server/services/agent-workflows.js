@@ -196,10 +196,17 @@ function formatAgentWorkflow(row, user = null) {
 function sanitizeSharedDagSpec(dagSpec = {}) {
     const next = parseJsonObject(JSON.stringify(dagSpec)) || { nodes: [] };
     if (!Array.isArray(next.nodes)) return next;
-    const sensitiveKey = /(authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|pwd|private[-_]?key|credential)/i;
-    const placeholder = '[configure controlled credential]';
+    // 收窄 token 匹配边界，避免误伤 max_tokens / maxTokens / input_tokens / token_limit 等模型参数。
+    const nonSecretTokenKey = /(?:max|min|total|input|output|prompt|completion|cache|context|budget)[-_]?tokens?|^tokens?[-_]?(?:limit|budget|count|window|size)$/i;
+    const sensitiveKey = /(authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|bearer[-_]?token|session[-_]?token|csrf[-_]?token|\btoken\b|secret|password|passwd|pwd|private[-_]?key|credential)/i;
+    const isSensitiveKey = key => {
+        const text = String(key || '').trim();
+        if (!text || nonSecretTokenKey.test(text)) return false;
+        return sensitiveKey.test(text);
+    };
+    const placeholder = '[需要配置受控凭据]';
     const redactSharedValue = (value, key = '') => {
-        if (sensitiveKey.test(String(key)) && value !== null && value !== undefined && String(value).trim()) return placeholder;
+        if (isSensitiveKey(key) && value !== null && value !== undefined && String(value).trim()) return placeholder;
         if (typeof value === 'string') {
             return value.replace(/([?&](?:authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|pwd|private[-_]?key|credential)=)[^&]+/gi, `$1${placeholder}`);
         }
@@ -743,9 +750,9 @@ async function deleteAgentWorkflow(workflowId, user) {
         SET status = 'paused', next_run_at = NULL, dispatch_retry_at = NULL,
             claim_token = NULL, claim_expires_at = NULL,
             last_error = '引用的工作流已删除', updated_at = ?
-        WHERE user_id = ? AND deleted_at IS NULL
+        WHERE deleted_at IS NULL
           AND (run_config::jsonb->>'workflowId') = ?
-    `, [now, user.id, String(workflow.id)]);
+    `, [now, String(workflow.id)]);
     return workflow;
 }
 

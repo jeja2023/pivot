@@ -331,17 +331,24 @@ function createRegulationImportWorker({
     let timer = null;
     let startupTask = null;
     let shutdownRequested = false;
+    const safePollMs = Math.max(500, Number(pollIntervalMs) || 1000);
     const recovery = createDatabasePoll(recoverJobs,
-        (error, info) => logger.warn({ err: error.message, ...info }, '法规导入租约恢复失败'), poolSnapshot);
+        (error, info) => logger.warn({ err: error.message, ...info }, '法规导入租约恢复失败'), poolSnapshot, {
+            idleBackoff: { baseMs: Math.max(safePollMs * 2, 5000), maxMs: 30000, idleThreshold: 2, isIdle: res => !res || (typeof res === 'object' && !res.recovered && !res.length) }
+        });
     const claims = createDatabasePoll(drainWork,
-        (error, info) => logger.warn({ err: error.message, ...info }, '法规导入任务调度失败'), poolSnapshot);
+        (error, info) => logger.warn({ err: error.message, ...info }, '法规导入任务调度失败'), poolSnapshot, {
+            idleBackoff: { baseMs: safePollMs, maxMs: 15000, idleThreshold: 2, isIdle: count => !count }
+        });
     async function drainWork() {
-        if (!started || running) return;
+        if (!started || running) return 0;
         running = true;
+        let claimed = 0;
         try {
-            while (started && recovery.ready()) {
+            while (started && recovery.ready({ ignoreIdle: true })) {
                 const job = await claimJob({ workerId });
                 if (!job) break;
+                claimed += 1;
                 try {
                     await processJob(job);
                 } catch (error) {
@@ -349,12 +356,14 @@ function createRegulationImportWorker({
                     logger.warn({ err: error.message, jobId: job.id, status: result.status }, '法规导入任务执行失败');
                 }
             }
+            return claimed;
         } finally {
             running = false;
         }
     }
     async function drain() {
-        if (started && recovery.ready()) await claims.tick();
+        claims.wake();
+        if (started && recovery.ready({ ignoreIdle: true })) await claims.tick({ force: true });
     }
     function start() {
         if (started || shutdownRequested) return Promise.resolve({ started, running });
@@ -366,9 +375,9 @@ function createRegulationImportWorker({
                 if (!started) return;
                 void recovery.tick();
                 void claims.tick();
-            }, Math.max(500, Number(pollIntervalMs) || 1000));
+            }, safePollMs);
             timer?.unref?.();
-            if (recovery.ready()) await claims.tick({ startup: true });
+            if (recovery.ready({ ignoreIdle: true })) await claims.tick({ startup: true });
             return { started, running };
         })().catch(error => { started = false; if (timer) clearIntervalFn(timer); timer = null; throw error; });
         startupTask = task;

@@ -1,5 +1,8 @@
 'use strict';
 
+const rateLimit = require('express-rate-limit');
+const { getClientIp } = require('../../http');
+const { createRateLimitStore } = require('../../services/rate-limit-store');
 const documents = require('../../services/presentations/native/documents');
 const collabRemote = require('../../services/presentations/native/collab-remote');
 const jobs = require('../../services/presentations/native/jobs');
@@ -8,6 +11,15 @@ const { pptError } = require('../../services/presentations/presentation-errors')
 function registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler, writeLog }) {
     const root = '/apps/presentations/native';
     const networkStatus = 'disabled';
+    const nativeRemoteLimiter = rateLimit({
+        store: createRateLimitStore('apps:presentation-native-remote'),
+        windowMs: 60 * 1000,
+        max: 240,
+        keyGenerator: req => getClientIp(req),
+        standardHeaders: true,
+        legacyHeaders: false,
+        message: { error: '远程演示访问过于频繁，请稍后重试。', code: 'PRESENTATION_REMOTE_RATE_LIMITED' }
+    });
     router.get(root + '/info', authMiddleware, asyncHandler(async (_req, res) => {
         const videoMode = 'none';
         res.json({
@@ -16,12 +28,12 @@ function registerPresentationNativeRoutes(router, { authMiddleware, asyncHandler
             network: networkStatus
         });
     }));
-    router.get(root + '/remote/:token/state', asyncHandler(async (req, res) => {
+    router.get(root + '/remote/:token/state', nativeRemoteLimiter, asyncHandler(async (req, res) => {
         const remote = await collabRemote.getRemoteState(req.params.token);
         if (!remote) return res.status(404).json({ error: '远程演示链接不存在、已关闭或已过期。', code: 'PRESENTATION_REMOTE_SESSION_NOT_FOUND' });
         res.set('Cache-Control', 'no-store').json({ remote });
     }));
-    router.get(root + '/remote/:token/slides/:slideIndex', asyncHandler(async (req, res) => {
+    router.get(root + '/remote/:token/slides/:slideIndex', nativeRemoteLimiter, asyncHandler(async (req, res) => {
         const buffer = await collabRemote.getRemoteSlideImage(req.params.token, req.params.slideIndex);
         if (!buffer) return res.status(404).json({ error: '远程演示页面不存在或链接已过期。' });
         res.set({ 'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff' }).type('png').send(buffer);

@@ -80,18 +80,26 @@ function createChatApproval({ turn, user, signal, writeSse }) {
                         decision = 'stale';
                         throw approvalFailure('AGENT_APPROVAL_STALE');
                     }
-                    if (row.expired || Date.parse(expiresAt) <= Date.now()) {
-                        decision = 'expired';
-                        throw approvalFailure('CHAT_TOOL_EXPIRED');
+                    if (row.status === 'pending') {
+                        if (row.expired || Date.parse(expiresAt) <= Date.now()) {
+                            decision = 'expired';
+                            throw approvalFailure('CHAT_TOOL_EXPIRED');
+                        }
+                        continue;
                     }
-                    if (row.status === 'pending') continue;
                     if (row.status !== 'approved') {
                         decision = 'rejected';
                         throw approvalFailure('CHAT_TOOL_REJECTED');
                     }
+                    if (row.expired) {
+                        decision = 'expired';
+                        throw approvalFailure('CHAT_TOOL_EXPIRED');
+                    }
                     decision = 'approved';
+                    // 批准已发生在有效期内时给予独立短执行窗（30 秒），消除最后 500ms 批准成功却拒执行的边界竞态。
+                    const grantExpiresAt = new Date(Math.max(Date.parse(expiresAt) || 0, Date.now() + 30000)).toISOString();
                     return { key, tool: tool.name, binding, inputHash: binding.inputHash, hashVersion: 2,
-                        governanceHash, expiresAt, singleUse: true };
+                        governanceHash, expiresAt: grantExpiresAt, singleUse: true };
                 }
             } finally {
                 const closed = await decisions.close(turn, key, decision === 'approved');

@@ -59,6 +59,22 @@ const ragCompatibilityFacade = path.join(rootDir, 'server', 'rag.js');
 assert(fs.existsSync(ragCompatibilityFacade) && /module\.exports\s*=\s*require\(['"]\.\/routes\/rag['"]\)/.test(fs.readFileSync(ragCompatibilityFacade, 'utf8')),
     'server/rag.js 必须仅作为 server/routes/rag.js 的兼容门面');
 
+assert(!/require\(['"][^'"]*services\//.test(fs.readFileSync(path.join(rootDir, 'server', 'db', 'client.js'), 'utf8')),
+    'server/db/client.js 不得反向依赖 server/services；请使用 registerDbHooks 或基础设施层模块');
+assert(!/require\(['"][^'"]*services\//.test(fs.readFileSync(path.join(rootDir, 'server', 'repositories', 'session-knowledge-metadata.js'), 'utf8')),
+    'server/repositories/session-knowledge-metadata.js 不得反向依赖 server/services');
+assert(!/require\(['"][^'"]*repositories\/sessions['"]\)/.test(fs.readFileSync(path.join(rootDir, 'server', 'services', 'chat-knowledge-history.js'), 'utf8')),
+    'server/services/chat-knowledge-history.js 不得反向依赖 repositories/sessions，请使用 repositories/session-knowledge-metadata');
+
+const documentProcessingDir = path.resolve(rootDir, 'server', 'services', 'document-processing') + path.sep;
+for (const file of serviceFiles) {
+    if (path.resolve(file).startsWith(documentProcessingDir)) continue;
+    const source = fs.readFileSync(file, 'utf8');
+    if (/require\(['"][^'"]*document-text['"]\)/.test(source)) {
+        failures.push(`${path.relative(rootDir, file)} 服务层不得直接依赖 server/document-text.js；请统一通过 document-processing/text-extraction.js 调用`);
+    }
+}
+
 const documentIrPath = path.join(rootDir, 'server', 'services', 'document-ir.js');
 const agentSkillSigningPath = path.join(rootDir, 'server', 'services', 'agent-skill-signing.js');
 const canonicalJsonPath = path.join(rootDir, 'server', 'services', 'canonical-json.js');

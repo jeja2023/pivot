@@ -22,7 +22,7 @@ async function independentSecurity(config, head) {
     for (const other of [...Object.values(config.application.aliases).map(item => item.path), config.primaryDataDirectory, config.backupRoot, config.escrowRoot]) {
         if (sealed.inside(other, root) || sealed.inside(root, other) || sealed.inside(other, keyFile)) throw new Error('安全日志及密钥必须位于主库、数据及备份之外的独立目录。');
     }
-    const chain = await journalFiles.readChain({ root, key }, head.originId);
+    const chain = await journalFiles.readChain({ root, key }, head.originId, { retainRecords: false });
     const entryHash = head.position === 0 ? journalFiles.EMPTY_HASH : chain.entries[head.position - 1]?.hash;
     if (entryHash !== head.hash) throw new Error('恢复点安全高水位缺失或摘要不匹配。');
     return { chainPosition: chain.position, position: head.position, hash: head.hash, originId: head.originId };

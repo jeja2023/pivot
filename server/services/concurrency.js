@@ -16,11 +16,23 @@ class ConcurrencySemaphore {
         this.maxConcurrent = Math.max(1, options.maxConcurrent || 10);
         this.configuredMaxConcurrent = this.maxConcurrent;
         this.maxQueueSize = Math.max(0, options.maxQueueSize ?? 20);
+        this.configuredMaxBackgroundQueueSize = options.maxBackgroundQueueSize !== undefined
+            ? Math.max(0, Number.parseInt(options.maxBackgroundQueueSize, 10) || 0)
+            : null;
         this.queueTimeoutMs = Math.max(1000, options.queueTimeoutMs || 300000);
         this.currentConcurrent = 0;
         this.queue = [];
+        this.backgroundQueue = [];
         this.rejectingNewRequests = false;
         this.rejectReason = '';
+    }
+
+    getMaxBackgroundQueueSize() {
+        if (this.configuredMaxBackgroundQueueSize !== null) {
+            return Math.max(0, Math.min(this.maxQueueSize, this.configuredMaxBackgroundQueueSize));
+        }
+        // 当总队列容量 >= 2 时，限制后台/辅助任务最多占用一半名额，始终为交互对话预留排队空间。
+        return this.maxQueueSize >= 2 ? Math.max(1, Math.floor(this.maxQueueSize / 2)) : this.maxQueueSize;
     }
 
     setRejectingNewRequests(enabled, reason = '') {
@@ -62,9 +74,19 @@ class ConcurrencySemaphore {
             return;
         }
 
-        if (this.queue.length >= this.maxQueueSize) {
+        const isBackground = options.queueClass === 'background' || options.queueClass === 'auxiliary';
+        const targetQueue = isBackground ? this.backgroundQueue : this.queue;
+        const totalQueued = () => this.queue.length + this.backgroundQueue.length;
+        const maxBackgroundQueueSize = this.getMaxBackgroundQueueSize();
+        if (isBackground && this.backgroundQueue.length >= maxBackgroundQueueSize) {
             throw new ConcurrencyLimitError(
-                `模型服务排队已满，请稍后重试。当前排队 ${this.queue.length}/${this.maxQueueSize}`,
+                `后台模型排队已满，为交互对话保留队列名额。当前后台排队 ${this.backgroundQueue.length}/${maxBackgroundQueueSize}`,
+                'AI_QUEUE_FULL'
+            );
+        }
+        if (totalQueued() >= this.maxQueueSize) {
+            throw new ConcurrencyLimitError(
+                `模型服务排队已满，请稍后重试。当前排队 ${totalQueued()}/${this.maxQueueSize}`,
                 'AI_QUEUE_FULL'
             );
         }
@@ -77,12 +99,13 @@ class ConcurrencySemaphore {
                 expiresAt: Date.now() + queueTimeoutMs,
                 timer: null,
                 onAbort: null,
-                signal
+                signal,
+                queueClass: isBackground ? 'background' : 'interactive'
             };
 
             const removeQueuedItem = () => {
-                const index = this.queue.indexOf(item);
-                if (index >= 0) this.queue.splice(index, 1);
+                const index = targetQueue.indexOf(item);
+                if (index >= 0) targetQueue.splice(index, 1);
                 clearTimeout(item.timer);
                 signal?.removeEventListener?.('abort', item.onAbort);
             };
@@ -101,11 +124,13 @@ class ConcurrencySemaphore {
             };
             if (Number.isFinite(queueTimeoutMs)) item.timer = setTimeout(item.expire, queueTimeoutMs);
 
-            this.queue.push(item);
+            targetQueue.push(item);
+            const position = isBackground ? this.queue.length + this.backgroundQueue.length : this.queue.length;
             const queueInfo = {
-                position: this.queue.length,
-                queueAhead: Math.max(0, this.queue.length - 1),
-                queueLength: this.queue.length,
+                position,
+                queueAhead: Math.max(0, position - 1),
+                queueLength: totalQueued(),
+                queueClass: item.queueClass,
                 active: this.currentConcurrent,
                 max: this.maxConcurrent,
                 maxQueue: this.maxQueueSize,
@@ -125,8 +150,8 @@ class ConcurrencySemaphore {
     }
 
     rejectQueuedRequests(reason, code = 'AI_OVERLOADED') {
-        if (this.queue.length === 0) return 0;
-        const queued = this.queue.splice(0);
+        if (this.queue.length === 0 && this.backgroundQueue.length === 0) return 0;
+        const queued = [...this.queue.splice(0), ...this.backgroundQueue.splice(0)];
         queued.forEach(item => {
             clearTimeout(item.timer);
             item.signal?.removeEventListener?.('abort', item.onAbort);
@@ -146,8 +171,11 @@ class ConcurrencySemaphore {
     }
 
     drainQueue() {
-        while (!this.rejectingNewRequests && this.currentConcurrent < this.maxConcurrent && this.queue.length > 0) {
-            const item = this.queue.shift();
+        // 交互请求队列始终优先于后台/辅助队列，避免后台批量任务阻塞前台对话。
+        while (!this.rejectingNewRequests && this.currentConcurrent < this.maxConcurrent) {
+            const sourceQueue = this.queue.length > 0 ? this.queue : this.backgroundQueue;
+            if (sourceQueue.length === 0) break;
+            const item = sourceQueue.shift();
             // 事件循环繁忙时释放回调可能先于超时回调执行，过期等待者不能重新进入推理。
             if (Date.now() >= item.expiresAt) { item.expire(); continue; }
             clearTimeout(item.timer);
@@ -195,17 +223,24 @@ class ConcurrencySemaphore {
     }
 
     getStatus() {
+        const oldestCreatedAt = Math.min(
+            this.queue.length > 0 ? this.queue[0].createdAt : Infinity,
+            this.backgroundQueue.length > 0 ? this.backgroundQueue[0].createdAt : Infinity
+        );
         return {
             active: this.currentConcurrent,
-            queued: this.queue.length,
+            queued: this.queue.length + this.backgroundQueue.length,
+            interactiveQueued: this.queue.length,
+            backgroundQueued: this.backgroundQueue.length,
             max: this.maxConcurrent,
             effectiveMax: this.maxConcurrent,
             configuredMax: this.configuredMaxConcurrent,
             maxQueue: this.maxQueueSize,
+            maxBackgroundQueue: this.getMaxBackgroundQueueSize(),
             queueTimeoutMs: this.queueTimeoutMs,
             rejectingNewRequests: this.rejectingNewRequests,
             rejectReason: this.rejectReason,
-            oldestQueuedMs: this.queue.length > 0 ? Date.now() - this.queue[0].createdAt : 0
+            oldestQueuedMs: Number.isFinite(oldestCreatedAt) ? Date.now() - oldestCreatedAt : 0
         };
     }
 }

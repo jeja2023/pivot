@@ -1,4 +1,69 @@
 const { normalizeCustomPresentation } = require('../../services/mcp-tool-presentation');
+const {
+    normalizeDatabaseConnection,
+    normalizeDatabaseType
+} = require('../../services/database-mcp/connection-policy');
+
+function canManageMcpServer(server, user, isSuperAdmin) {
+    if (!server || !user) return false;
+    if (server.user_id === null) return isSuperAdmin(user);
+    return Number(server.user_id) === Number(user.id) || isSuperAdmin(user);
+}
+
+function parseOptionalBoolean(value, fallback = false) {
+    if (value === undefined || value === null || value === '') return fallback;
+    if (typeof value === 'boolean') return value;
+    if (typeof value === 'number') return value !== 0;
+    const text = String(value).trim().toLowerCase();
+    if (['1', 'true', 'yes', 'on'].includes(text)) return true;
+    if (['0', 'false', 'no', 'off'].includes(text)) return false;
+    return fallback;
+}
+
+// 复用已保存数据库密码前核对目标地址、账号与 TLS 策略，防止通过修改主机或降级加密窃取明文凭据。
+function isSameDatabaseCredentialTarget(existingRow, payload = {}, defaultPorts = {}) {
+    const stored = normalizeDatabaseConnection(existingRow);
+    if (!stored) return false;
+    const requestedType = normalizeDatabaseType(payload.database_type || payload.databaseType || stored.database_type);
+    if (!requestedType || requestedType !== stored.database_type) return false;
+
+    const requestedDatabaseName = String(payload.database_name ?? payload.databaseName ?? '').trim();
+    if (requestedDatabaseName !== String(stored.database_name || '').trim()) return false;
+    if (requestedType === 'sqlite') return true;
+
+    const requestedHost = String(payload.host || '').trim().toLowerCase();
+    const storedHost = String(stored.host || '').trim().toLowerCase();
+    if (!requestedHost || requestedHost !== storedHost) return false;
+
+    const parsedPort = Number.parseInt(payload.port, 10);
+    const requestedPort = Number.isFinite(parsedPort) && parsedPort > 0
+        ? parsedPort
+        : (defaultPorts[requestedType] || 0);
+    const storedPort = Number(stored.port || defaultPorts[stored.database_type] || 0);
+    if (requestedPort !== storedPort) return false;
+
+    const requestedUsername = String(payload.username ?? '').trim();
+    if (requestedUsername !== String(stored.username || '').trim()) return false;
+
+    const options = payload.options && typeof payload.options === 'object' ? payload.options : {};
+    const requestedSsl = parseOptionalBoolean(payload.ssl ?? options.ssl, false);
+    const requestedAllowSelfSigned = parseOptionalBoolean(
+        payload.allow_self_signed ?? payload.allowSelfSigned ?? payload.ssl_allow_self_signed
+        ?? options.allowSelfSigned ?? options.sslAllowSelfSigned,
+        false
+    );
+    if (stored.ssl && !requestedSsl) return false;
+    if (!stored.ssl_allow_self_signed && requestedAllowSelfSigned) return false;
+    return true;
+}
+
+function isSameUrlOrigin(leftUrl, rightUrl) {
+    try {
+        return new URL(String(leftUrl || '').trim()).origin === new URL(String(rightUrl || '').trim()).origin;
+    } catch (_) {
+        return false;
+    }
+}
 
 function mountMcpConfigurationRoutes(deps = {}) {
     const {
@@ -66,7 +131,24 @@ function mountMcpConfigurationRoutes(deps = {}) {
                 }
                 const dbConnectionRow = await queryOne('SELECT * FROM mcp_database_connections WHERE mcp_server_id = ?', [existing.id]);
                 if (!dbConnectionRow) return res.status(404).json({ error: '服务器可访问数据库配置不存在。' });
-                if (password === undefined || password === '********') {
+                const reusingStoredPassword = password === undefined || password === '********';
+                if (reusingStoredPassword) {
+                    if (!canManageMcpServer(existing, req.user, isSuperAdmin)) {
+                        logAction(req, '拦截数据库凭据复用', `无权复用已保存数据库密码，服务ID: ${existing.id}`, { result: 'denied' });
+                        return res.status(403).json({
+                            success: false,
+                            error: '当前账号无权复用该数据库连接的已保存密码，请改用本人管理的连接或手动输入凭据后再测试。',
+                            code: 'MCP_DATABASE_SECRET_ACCESS_DENIED'
+                        });
+                    }
+                    if (dbConnectionRow.password && !isSameDatabaseCredentialTarget(dbConnectionRow, req.body, DEFAULT_PORTS)) {
+                        logAction(req, '拦截数据库凭据复用', `数据库连接目标或安全配置已变更，拒绝复用密码，服务ID: ${existing.id}`, { result: 'denied' });
+                        return res.status(400).json({
+                            success: false,
+                            error: '数据库连接类型、主机、端口、库名、用户名或 TLS 校验配置已变更，请重新输入密码后再测试。',
+                            code: 'MCP_DATABASE_CREDENTIAL_TARGET_CHANGED'
+                        });
+                    }
                     password = decryptExistingDatabasePassword(dbConnectionRow);
                 }
             }
@@ -237,14 +319,23 @@ function mountMcpConfigurationRoutes(deps = {}) {
             const name = String(req.body?.name || existing.name).trim();
             const description = String(req.body?.description ?? existing.description ?? '').trim();
             const status = ['active', 'paused'].includes(req.body?.status) ? req.body.status : existing.status;
+            const reusingBuiltinSecret = req.body?.secret === undefined || req.body?.secret === '********';
             const service = normalizeBuiltinPayload(serviceType, {
                 ...req.body,
                 service_type: serviceType,
-                secret: req.body?.secret === undefined || req.body?.secret === '********'
+                secret: reusingBuiltinSecret
                     ? decryptSecret(configRow.secret || '', 'mcp_builtin_configs.secret')
                     : req.body?.secret
             });
             if (service.serviceType === 'im') {
+                const previousConfig = parseServerConfig(configRow.config);
+                if (reusingBuiltinSecret && configRow.secret && !isSameUrlOrigin(previousConfig.endpointUrl, service.config.endpointUrl)) {
+                    logAction(req, '拦截通知凭据复用', `即时消息通知地址跨源变更，拒绝复用密钥，服务ID: ${existing.id}`, { result: 'denied' });
+                    return res.status(400).json({
+                        error: '即时消息通知地址的主机或端口已变更，请重新输入认证密钥后再保存。',
+                        code: 'MCP_BUILTIN_SECRET_TARGET_CHANGED'
+                    });
+                }
                 await assertSafeMcpOutboundUrl(service.config.endpointUrl, req.user);
             }
             const now = getBeijingTimestamp();
@@ -285,9 +376,17 @@ function mountMcpConfigurationRoutes(deps = {}) {
             const name = String(req.body?.name || existing.name).trim();
             const description = String(req.body?.description ?? existing.description ?? '').trim();
             const status = ['active', 'paused'].includes(req.body?.status) ? req.body.status : existing.status;
+            const reusingDatabasePassword = req.body?.password === undefined || req.body?.password === '********';
+            if (reusingDatabasePassword && dbConnectionRow.password && !isSameDatabaseCredentialTarget(dbConnectionRow, req.body, DEFAULT_PORTS)) {
+                logAction(req, '拦截数据库凭据复用', `更新数据库配置时连接目标或安全配置已变更，拒绝复用密码，服务ID: ${existing.id}`, { result: 'denied' });
+                return res.status(400).json({
+                    error: '数据库连接类型、主机、端口、库名、用户名或 TLS 校验配置已变更，请重新输入密码后再保存。',
+                    code: 'MCP_DATABASE_CREDENTIAL_TARGET_CHANGED'
+                });
+            }
             const connection = validateDatabaseConnectionPayload({
                 ...req.body,
-                password: req.body?.password === undefined || req.body?.password === '********'
+                password: reusingDatabasePassword
                     ? decryptExistingDatabasePassword(dbConnectionRow)
                     : req.body?.password
             }, req.user);
@@ -381,7 +480,15 @@ function mountMcpConfigurationRoutes(deps = {}) {
             const status = ['active', 'paused'].includes(req.body?.status) ? req.body.status : existing.status;
             const config = normalizeExternalServerConfig({ ...parseServerConfig(existing.config), ...(req.body || {}) });
             const apiKeyInput = req.body?.api_key ?? req.body?.apiKey;
-            const nextApiKey = apiKeyInput === undefined || apiKeyInput === '********'
+            const reusingServerApiKey = apiKeyInput === undefined || apiKeyInput === '********';
+            if (reusingServerApiKey && existing.api_key && !isSameUrlOrigin(existing.base_url, baseUrl)) {
+                logAction(req, '拦截工具服务凭据复用', `外部工具服务地址跨源变更，拒绝复用 API Key，服务ID: ${existing.id}`, { result: 'denied' });
+                return res.status(400).json({
+                    error: '工具服务地址的主机或端口已变更，请重新输入 API Key 后再保存。',
+                    code: 'MCP_SERVER_SECRET_TARGET_CHANGED'
+                });
+            }
+            const nextApiKey = reusingServerApiKey
                 ? preserveEncryptedSecret(existing.api_key || '', 'mcp_servers.api_key')
                 : encryptSecret(String(apiKeyInput || '').trim(), 'mcp_servers.api_key');
             await assertSafeMcpOutboundUrl(baseUrl, req.user);
@@ -435,10 +542,6 @@ function mountMcpConfigurationRoutes(deps = {}) {
         }));
 
         router.post('/mcp/servers/:id/refresh', authMiddleware, asyncHandler(async (req, res) => {
-            const refreshTarget = String(req.params.id) === '0' ? null : (await getAccessibleMcpServer(req.params.id, req.user));
-            if (refreshTarget?.user_id !== null && refreshTarget && Number(refreshTarget.user_id) !== Number(req.user.id)) {
-                return res.status(403).json({ error: '共享工具仅允许使用，不允许刷新工具缓存。' });
-            }
             if (String(req.params.id) === '0') {
                 const tools = await filterMcpToolsByCapability(await listCachedMcpTools(0, req.user), req.user);
                 logAction(req, '刷新本机虚拟工具', `mcp.0: ${tools.length}`);
@@ -446,6 +549,12 @@ function mountMcpConfigurationRoutes(deps = {}) {
             }
             const server = await getAccessibleMcpServer(req.params.id, req.user);
             if (!server) return res.status(404).json({ error: '工具服务不存在。' });
+            if (server.user_id === null && !isSuperAdmin(req.user)) {
+                return res.status(403).json({ error: '公共工具服务仅允许系统管理员刷新工具缓存。' });
+            }
+            if (server.user_id !== null && Number(server.user_id) !== Number(req.user.id) && !isSuperAdmin(req.user)) {
+                return res.status(403).json({ error: '共享工具仅允许使用，不允许刷新工具缓存。' });
+            }
             const tools = await refreshMcpTools(server, req.user);
             const catalogRelease = tools.catalogRelease || null;
             const catalogComparison = tools.catalogComparison || {};
@@ -460,12 +569,14 @@ function mountMcpConfigurationRoutes(deps = {}) {
         }));
 
         router.post('/mcp/servers/:id/diagnose', authMiddleware, asyncHandler(async (req, res) => {
-            const diagnoseTarget = await getAccessibleMcpServer(req.params.id, req.user);
-            if (diagnoseTarget?.user_id !== null && diagnoseTarget && Number(diagnoseTarget.user_id) !== Number(req.user.id)) {
-                return res.status(403).json({ error: '共享工具仅允许使用，不允许执行配置诊断。' });
-            }
             const server = await getAccessibleMcpServer(req.params.id, req.user);
             if (!server) return res.status(404).json({ error: '工具服务不存在。' });
+            if (server.user_id === null && !isSuperAdmin(req.user)) {
+                return res.status(403).json({ error: '公共工具服务仅允许系统管理员执行配置诊断。' });
+            }
+            if (server.user_id !== null && Number(server.user_id) !== Number(req.user.id) && !isSuperAdmin(req.user)) {
+                return res.status(403).json({ error: '共享工具仅允许使用，不允许执行配置诊断。' });
+            }
             const baseUrl = String(server.base_url || '');
             const builtinType = getBuiltinServiceTypeFromUrl(baseUrl);
             if (baseUrl.startsWith('pivot-db://')) {

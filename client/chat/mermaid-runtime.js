@@ -96,7 +96,7 @@
     }
 
     window.addEventListener('message', event => {
-        if (!frame || event.source !== frame.contentWindow) return;
+        if (event.origin !== 'null' || !frame || event.source !== frame.contentWindow) return;
         const data = event.data;
         if (data?.type === 'pivot:mermaid-unavailable') {
             const reject = readyReject;

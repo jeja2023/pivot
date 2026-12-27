@@ -18,4 +18,14 @@ function stealthAccessGuard(req, res, next) {
     }
 }
 
-module.exports = { stealthAccessGuard };
+function enforceStealthOnUpgrade(req, socket) {
+    if (verifyStealthRequest(req)) {
+        return true;
+    }
+    if (socket && !socket.destroyed) {
+        socket.destroy();
+    }
+    return false;
+}
+
+module.exports = { stealthAccessGuard, enforceStealthOnUpgrade };

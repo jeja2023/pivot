@@ -109,6 +109,8 @@ function runSetup(args, env) {
 function runNodeTestProcess(files, env) {
     return new Promise((resolve, reject) => {
         const child = cp.spawn(process.execPath, [
+            '--require',
+            path.join(root, 'scripts', 'test_support', 'register_db_hooks.js'),
             '--test',
             // 文件外层需容纳容量与物理恢复用例；各用例自己的业务时限仍独立生效。
             '--test-timeout=2400000',

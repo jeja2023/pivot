@@ -85,6 +85,18 @@ test('非系统管理员查看模型与服务配置时URL受控脱敏，且支�
         if (regularRes.body.rerankConfig?.apiUrl) {
             assert.equal(regularRes.body.rerankConfig.apiUrl, '********');
         }
+        for (const key of [
+            'rag_embedding_api_url',
+            'rag_rerank_api_url',
+            'document_processing_ocr_service_url',
+            'document_processing_ocr_vl_service_url'
+        ]) {
+            const entry = regularRes.body.settings?.[key];
+            if (entry?.value) {
+                assert.equal(entry.value, '********', `普通用户的 settings.${key} 必须脱敏`);
+                assert.equal(entry.redacted, true, `普通用户的 settings.${key} 应标记 redacted`);
+            }
+        }
 
         // 3. 普通用户调用 PUT /settings/embedding 仅允许修改检索参数，不能覆盖系统向量服务地址，返回 URL 依然受控脱敏
         const putReq = {
@@ -111,14 +123,14 @@ test('非系统管理员查看模型与服务配置时URL受控脱敏，且支�
             assert.equal(putRes.body.rerankConfig.apiUrl, '********');
         }
 
-        // 4. OCR 测试权限校验：普通用户测试已保存/脱敏配置不应被403拒绝；测试新自定义URL必须被403拒绝
+        // 4. OCR 测试权限校验：仅系统管理员可执行 OCR 服务连接测试（防止普通用户探测内网服务与读取真实 serviceUrl）
         const ocrSavedTestRes = {
             statusCode: 200,
             status(code) { this.statusCode = code; return this; },
             json(body) { this.body = body; return this; }
         };
         await runExpressHandlers(routeHandler(ocrTestRoute), { headers: {}, body: { serviceUrl: '********' }, user: regularUser }, ocrSavedTestRes);
-        assert.notEqual(ocrSavedTestRes.statusCode, 403, '测试脱敏 OCR 服务不应被 403 阻断');
+        assert.equal(ocrSavedTestRes.statusCode, 403, '普通用户测试脱敏 OCR 服务必须被 403 阻断');
 
         const ocrCustomTestRes = {
             statusCode: 200,

@@ -24,7 +24,7 @@
         const box = byId('data-analysis-async-query-jobs');
         if (!box) return;
         const jobs = state.asyncQueryJobs || [];
-        PivotSafeHtml.setHtml(box, jobs.length ? jobs.map(job => `<div class="data-analysis-asset-row"><div><strong>后台查询 · ${esc({ queued: '等待执行', running: '执行中', retry_wait: '等待重试', succeeded: '已完成', failed: '失败', cancelled: '已取消', cancelling: '正在取消' }[job.status] || job.status)}</strong><span>进度 ${fmtNumber(job.progress)}% · 上限 ${fmtNumber(job.requestedLimit)} 行${job.lastError ? ` · ${esc(job.lastError)}` : ''}</span></div><div class="data-analysis-inline-actions">${job.status === 'succeeded' ? `<button class="btn-secondary" type="button" data-analysis-async-query-open="${esc(job.id)}">查看结果</button>` : ''}${['queued', 'running', 'retry_wait'].includes(job.status) ? `<button class="btn-secondary is-danger" type="button" data-analysis-async-query-cancel="${esc(job.id)}">取消</button>` : ''}</div></div>`).join('') : '');
+        PivotSafeHtml.setHtml(box, jobs.length ? jobs.map(job => `<div class="data-analysis-asset-row"><div><strong>${job.kind === 'pivot' ? '后台透视' : '后台查询'} · ${esc({ queued: '等待执行', running: '执行中', retry_wait: '等待重试', succeeded: '已完成', failed: '失败', cancelled: '已取消', cancelling: '正在取消' }[job.status] || job.status)}</strong><span>进度 ${fmtNumber(job.progress)}% · 上限 ${fmtNumber(job.requestedLimit)} 行${job.lastError ? ` · ${esc(job.lastError)}` : ''}</span></div><div class="data-analysis-inline-actions">${job.status === 'succeeded' ? `<button class="btn-secondary" type="button" data-analysis-async-query-open="${esc(job.id)}">查看结果</button>` : ''}${['queued', 'running', 'retry_wait'].includes(job.status) ? `<button class="btn-secondary is-danger" type="button" data-analysis-async-query-cancel="${esc(job.id)}">取消</button>` : ''}</div></div>`).join('') : '');
     }
 
     async function loadAsyncQueryJobs({ silent = true } = {}) {
@@ -71,6 +71,24 @@
         if (job.status !== 'succeeded') throw new Error('查询尚未完成。');
         if (job.resultUnavailable) throw new Error(job.resultUnavailableReason || '来源数据或权限已变化，请重新运行查询。');
         if (job.datasetId !== state.activeId) return;
+        if (job.kind === 'pivot') {
+            if (!job.pivot) throw new Error('透视结果已不可用，请重新提交。');
+            app.invalidateRequest('pivot');
+            app.activateTab('pivot');
+            const result = job.pivot;
+            const fields = {
+                row: result.rowField.key, col: result.colField?.key || '', value: result.valueField?.key || '',
+                aggregation: result.aggregation, sort: result.display.sortBy, 'row-limit': result.display.rowLimit,
+                'col-limit': result.display.colLimit, 'empty-label': result.display.emptyLabel, 'percent-mode': result.display.percentMode
+            };
+            for (const [suffix, value] of Object.entries(fields)) {
+                const element = byId('data-analysis-pivot-' + suffix);
+                if (element) element.value = value;
+            }
+            state.pivot = result;
+            app.renderPivot();
+            return;
+        }
         state.query = { jobId: job.id, jobTruncated: Boolean(job.truncated), columns: job.columns || [], rows: job.previewRows || [], rowCount: (job.previewRows || []).length, totalRowCount: job.rowCount, truncated: Boolean(job.truncated) || Number(job.rowCount) > (job.previewRows || []).length };
         state.queryPage = 1;
         app.renderQuery?.();

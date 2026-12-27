@@ -29,9 +29,18 @@ const { MAX_SQL_LEN } = require('./sql-validation');
 const MAX_PIVOT_ROWS = 200;
 const MAX_PIVOT_COLS = 50;
 const DATA_ANALYSIS_QUERY_TIMEOUT_MS = Math.max(1000, Number.parseInt(process.env.DATA_ANALYSIS_QUERY_TIMEOUT_MS || '60000', 10) || 60000);
-const DATA_ANALYSIS_DUCKDB_MEMORY_LIMIT = /^[0-9]+(?:\.[0-9]+)?\s*(?:MB|GB|TB)$/i.test(String(process.env.DATA_ANALYSIS_DUCKDB_MEMORY_LIMIT || '1GB').trim())
-    ? String(process.env.DATA_ANALYSIS_DUCKDB_MEMORY_LIMIT || '1GB').trim()
-    : '1GB';
+function resolveDuckDbMemoryLimit(env = process.env) {
+    const explicit = String(env.DATA_ANALYSIS_DUCKDB_MEMORY_LIMIT || '').trim();
+    if (explicit && /^[0-9]+(?:\.[0-9]+)?\s*(?:MB|GB|TB)$/i.test(explicit)) {
+        return explicit;
+    }
+    // 未显式指定单连接上限时，按 2048MB 总内存预算与并发数 DATA_ANALYSIS_MAX_CONCURRENT 动态均分，
+    // 单连接限制在 256MB~1024MB 之间，避免多并发连接叠加引发内存尖峰。
+    const maxConcurrent = Math.max(1, Number.parseInt(env.DATA_ANALYSIS_MAX_CONCURRENT || '4', 10) || 4);
+    const perConnectionMb = Math.max(256, Math.min(1024, Math.floor(2048 / maxConcurrent)));
+    return `${perConnectionMb}MB`;
+}
+const DATA_ANALYSIS_DUCKDB_MEMORY_LIMIT = resolveDuckDbMemoryLimit();
 const CHART_PALETTES = {
     teal: ['#0f766e', '#2563eb', '#d97706', '#dc2626', '#7c3aed', '#0891b2'],
     business: ['#2563eb', '#0f766e', '#7c3aed', '#0891b2', '#d97706', '#dc2626'],
@@ -297,6 +306,7 @@ async function createDuckConnection({ privateSpill = false } = {}) {
         if (privateSpill) { await fs.promises.mkdir(tempRoot, { recursive: true }); spillDirectory = await fs.promises.mkdtemp(path.join(tempRoot, 'pivot-duck-spill-')); }
         await connection.run(`SET temp_directory=${sqlLiteral(spillDirectory || tempRoot)}`);
         await connection.run(`SET memory_limit=${sqlLiteral(DATA_ANALYSIS_DUCKDB_MEMORY_LIMIT)}`);
+        await connection.run(`SET max_temp_directory_size=${sqlLiteral('2GB')}`);
         return { instance, connection, spillDirectory,
             cleanupSpill: async () => { if (spillDirectory) await fs.promises.rm(spillDirectory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); } };
     } catch (error) {

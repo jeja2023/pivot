@@ -1,5 +1,6 @@
 const { buildGraphQualitySignals } = require('./knowledge-graph-quality');
 const { query, queryOne, execute, transaction, isPgStatementTimeout } = require('../db/client');
+const { runWithOptionalPgAdvisoryLock } = require('../db/advisory-lock');
 const graphQueries = require('../repositories/knowledge-graph-queries');
 const { expandGraphRelations, findGraphClaims } = require('../repositories/knowledge-graph-traversal');
 const { createKnowledgeReadBudget } = require('../repositories/knowledge-read-budget');
@@ -374,6 +375,8 @@ function createKnowledgeGraphMaintenanceRunner({
     initialDelayMs = 0,
     logger: log = logger,
     deps = {},
+    advisoryLock = null,
+    useAdvisoryLock = true,
     setTimeoutFn = setTimeout,
     clearTimeoutFn = clearTimeout
 } = {}) {
@@ -386,8 +389,10 @@ function createKnowledgeGraphMaintenanceRunner({
     const runOnce = async () => {
         if (running) return null;
         running = true;
-        try { return await garbageCollectKnowledgeGraph({}, deps); }
-        catch (error) { log.warn?.({ err: error.message }, '知识图谱自动实体清理失败'); return null; }
+        try {
+            const enabled = useAdvisoryLock !== false && !deps.execute && !deps.query && Boolean(process.env.DATABASE_URL);
+            return await runWithOptionalPgAdvisoryLock('knowledge_graph_gc', () => garbageCollectKnowledgeGraph({}, deps), { enabled, advisoryLock });
+        } catch (error) { log.warn?.({ err: error.message }, '知识图谱自动实体清理失败'); return null; }
         finally { running = false; }
     };
     const trackedRun = () => {

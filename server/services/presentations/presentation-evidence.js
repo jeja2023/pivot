@@ -5,7 +5,7 @@
  * 既能在后续改写和核验中恢复事实上下文，也不会把整份上传报告复制到文稿 IR。
  */
 const crypto = require('crypto');
-const { extractDocumentText, truncateExtractedText } = require('../../document-text');
+const { extractDocumentText, truncateExtractedText } = require('../document-processing/text-extraction');
 
 const MAX_MATERIALS = 20;
 const MAX_MATERIAL_TEXT_CHARS = 120000;

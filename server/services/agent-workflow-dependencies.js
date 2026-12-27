@@ -5,6 +5,8 @@ const { getRunnableModelForUserAsync, getUserRunnableModelsAsync } = require('./
 const { listWorkflowCredentials, hasWorkflowCredentialAccess } = require('./workflow-credentials');
 const { capabilityEvidence } = require('./model-capability-evidence');
 const { modelGateEnabled, modelGateIssue, workflowModelCapabilities } = require('./model-capability-gates');
+const { getBuiltinServiceTypeFromUrl, getBuiltinConfigForServerAsync } = require('./builtin-mcp-common');
+const { getAccessibleMcpServer } = require('./mcp-client');
 
 const MANAGED_CREDENTIAL_PREFIX = 'managed:';
 const BOUND_CREDENTIAL_PREFIX = 'PIVOT_BOUND_CREDENTIAL_';
@@ -47,32 +49,65 @@ function dependencyTitle(node) {
     return String(node?.title || node?.id || '未命名节点');
 }
 
+const NON_SECRET_CREDENTIAL_KEY = /^(?:credential[-_]?secret|credential[-_]?slug|credential[-_]?id|max[-_]?tokens?|min[-_]?tokens?|total[-_]?tokens?|input[-_]?tokens?|output[-_]?tokens?|prompt[-_]?tokens?|completion[-_]?tokens?|token[-_]?limit|token[-_]?budget|token[-_]?count)$/i;
+const URL_BASIC_AUTH_PATTERN = /^[a-z][a-z0-9+.-]*:\/\/[^/\s@]+:[^/\s@]+@/i;
+const URL_SENSITIVE_QUERY_PATTERN = /[?&](authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|private[-_]?key)=([^&]+)/i;
+
+function isManagedSecretPlaceholder(value) {
+    const text = String(value ?? '').trim();
+    if (!text) return true;
+    if (/^\{\{[\s\S]*\}\}$/.test(text)) return true;
+    if (/^(?:PIVOT_WORKFLOW_SECRET_|PIVOT_BOUND_CREDENTIAL_)/i.test(text)) return true;
+    if (text === '[需要配置受控凭据]') return true;
+    return false;
+}
+
 function isSensitiveCredentialKey(value) {
-    return /(authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|private[-_]?key)/i.test(String(value || ''));
+    const text = String(value || '').trim();
+    if (!text || NON_SECRET_CREDENTIAL_KEY.test(text)) return false;
+    return /(authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|private[-_]?key)/i.test(text);
+}
+
+function hasSensitiveUrlLiteral(rawUrl) {
+    const url = String(rawUrl || '').trim();
+    if (!url || isManagedSecretPlaceholder(url)) return false;
+    if (URL_BASIC_AUTH_PATTERN.test(url)) {
+        const userinfo = url.slice(url.indexOf('://') + 3, url.indexOf('@'));
+        const pass = userinfo.slice(userinfo.indexOf(':') + 1);
+        if (pass && !isManagedSecretPlaceholder(pass)) return true;
+    }
+    const queryMatch = url.match(URL_SENSITIVE_QUERY_PATTERN);
+    if (queryMatch && !isManagedSecretPlaceholder(queryMatch[2])) return true;
+    return false;
 }
 
 function collectSensitiveObjectLiterals(value, path = '') {
     if (!value || typeof value !== 'object') return [];
+    if (Array.isArray(value)) {
+        return value.flatMap((item, index) => {
+            const nextPath = path ? `${path}[${index}]` : `[${index}]`;
+            if (typeof item === 'string') return hasSensitiveUrlLiteral(item) ? [nextPath] : [];
+            return item && typeof item === 'object' ? collectSensitiveObjectLiterals(item, nextPath) : [];
+        });
+    }
     return Object.entries(value).flatMap(([key, item]) => {
         const nextPath = path ? `${path}.${key}` : key;
-        if (isSensitiveCredentialKey(key) && String(item ?? '').trim()) return [nextPath];
+        if (typeof item === 'string') {
+            if (isSensitiveCredentialKey(key) && !isManagedSecretPlaceholder(item)) return [nextPath];
+            if (hasSensitiveUrlLiteral(item)) return [nextPath];
+            return [];
+        }
+        if (isSensitiveCredentialKey(key) && item !== null && item !== undefined && typeof item !== 'object' && String(item).trim()) {
+            return [nextPath];
+        }
         return item && typeof item === 'object' ? collectSensitiveObjectLiterals(item, nextPath) : [];
     });
 }
 
-function findSensitiveHttpLiterals(node) {
-    if (String(node?.tool || '').trim() !== 'agent.http') return [];
+function findSensitiveNodeLiterals(node) {
     const input = node?.input && typeof node.input === 'object' && !Array.isArray(node.input) ? node.input : {};
-    const headers = input.headers && typeof input.headers === 'object' && !Array.isArray(input.headers) ? input.headers : {};
-    const headerLiterals = Object.entries(headers)
-        .filter(([key, value]) => isSensitiveCredentialKey(key) && String(value ?? '').trim())
-        .map(([key]) => `headers.${key}`);
-    const bodyLiterals = collectSensitiveObjectLiterals(input.body ?? input.data ?? {}, 'body');
-    const url = String(input.url || '').trim();
-    const urlLiterals = /[?&](authorization|api[-_]?key|access[-_]?token|refresh[-_]?token|token|secret|password|passwd|private[-_]?key)=([^&]+)/i.test(url)
-        ? ['url']
-        : [];
-    return [...new Set([...headerLiterals, ...bodyLiterals, ...urlLiterals])].map(key => ({
+    const found = collectSensitiveObjectLiterals(input);
+    return [...new Set(found)].map(key => ({
         key,
         nodeId: String(node?.id || ''),
         title: dependencyTitle(node)
@@ -131,8 +166,8 @@ function buildAgentWorkflowDependencyManifest(dagSpec = {}) {
         if (tool === 'agent.http') {
             const slug = String(node?.input?.credentialSecret || node?.input?.credential_secret || '').trim().toUpperCase();
             addManifestItem(credentials, slug, node);
-            sensitiveLiterals.push(...findSensitiveHttpLiterals(node));
         }
+        sensitiveLiterals.push(...findSensitiveNodeLiterals(node));
     });
 
     return {
@@ -237,11 +272,12 @@ async function inspectAgentWorkflowDependencies(dagSpec = {}, user = {}, options
                 addModelBlockers([blocker]);
             }
         }
-        if (enforceModelGate && SUBWORKFLOW_TOOLS.has(tool)) {
+        // 子工作流的工具、凭据、IM 与循环引用等非模型阻塞项必须始终校验，不受模型门禁开关影响。
+        if (SUBWORKFLOW_TOOLS.has(tool)) {
             const child = await inspectChildWorkflowDependencies(node, user, toolList, modelTraversal);
             const childMessage = issue => `${title}的子工作流：${issue}`;
             blockers.push(...child.blockers.filter(issue => !child.modelBlockers.includes(issue)).slice(0, 1).map(childMessage));
-            addModelBlockers(child.modelBlockers.slice(0, 1).map(childMessage));
+            if (enforceModelGate) addModelBlockers(child.modelBlockers.slice(0, 1).map(childMessage));
         }
         if (isConfigurableTool(tool)) {
             const available = toolsByName.has(tool);
@@ -258,6 +294,24 @@ async function inspectAgentWorkflowDependencies(dagSpec = {}, user = {}, options
                 const available = (await hasWorkflowCredentialAccess(slug, user)) || Boolean(process.env[envName]);
                 credentials.push({ nodeId: node.id, title, slug, available });
                 if (!available) blockers.push(`${title} 需要凭据「${slug}」，但当前账号没有可用授权。`);
+            }
+        }
+        if (tool === 'workflow.approval') {
+            const rawImServerId = node?.input?.imServerId ?? node?.input?.im_server_id ?? node?.input?.im_server;
+            const imServerText = String(rawImServerId ?? '').trim();
+            if (imServerText && !imServerText.includes('{{')) {
+                const imServerId = Number.parseInt(imServerText, 10);
+                let imAvailable = false;
+                if (Number.isSafeInteger(imServerId) && imServerId > 0 && user?.id) {
+                    const server = await getAccessibleMcpServer(imServerId, user);
+                    if (server && server.status === 'active' && getBuiltinServiceTypeFromUrl(server.base_url) === 'im') {
+                        const builtin = await getBuiltinConfigForServerAsync(server.id);
+                        imAvailable = Boolean(builtin && builtin.service_type === 'im' && builtin.status === 'active');
+                    }
+                }
+                if (!imAvailable) {
+                    blockers.push(`${title} 引用的即时消息通知服务（ID: ${imServerText}）不存在、已停用或当前账号无权使用。`);
+                }
             }
         }
     }

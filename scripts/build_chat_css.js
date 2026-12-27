@@ -193,6 +193,35 @@ function replaceColorMixCalls(prop, value) {
 
 const COLOR_MIX_SUPPORT = '(color:color-mix(in srgb,red,blue))';
 
+function cssPropertyMayOverlap(earlierProp, laterProp) {
+    const a = String(earlierProp || '').toLowerCase();
+    const b = String(laterProp || '').toLowerCase();
+    if (!a || !b) return true;
+    if (a === b || a === 'all' || b === 'all') return true;
+    if (a.startsWith('--') || b.startsWith('--')) return false;
+    const normA = a.replace(/^-(?:webkit|moz|ms|o)-/, '');
+    const normB = b.replace(/^-(?:webkit|moz|ms|o)-/, '');
+    if (normA === normB) return true;
+    return normA.split('-')[0] === normB.split('-')[0];
+}
+
+function pruneSupportsBlock(originalBlock) {
+    // 关键帧必须整体切换；普通规则仅保留 color-mix() 声明及其后可能产生级联冲突的同族声明，
+    // 消除整块克隆带来的大量无关属性冗余。
+    if (originalBlock.type !== 'rule') return originalBlock;
+    const earlierColorMixProps = [];
+    for (const child of [...originalBlock.nodes]) {
+        if (child.type !== 'decl') continue;
+        if (child.value.includes('color-mix(')) {
+            earlierColorMixProps.push(child.prop);
+            continue;
+        }
+        if (earlierColorMixProps.some(prop => cssPropertyMayOverlap(prop, child.prop))) continue;
+        child.remove();
+    }
+    return originalBlock;
+}
+
 function addColorMixFallbacks(minifiedCss) {
     const root = postcss.parse(minifiedCss);
     const originals = new Map();
@@ -205,7 +234,7 @@ function addColorMixFallbacks(minifiedCss) {
             if (parent.name === 'keyframes') block = parent;
         }
         // 含 var() 的声明可能直到计算时才失效，旧内核不会重新选择前一条声明。
-        // 在原位置保留完整规则，避免简写属性覆盖后续单边边框等设置。
+        // 在原位置按需保留混色声明及后续同族覆盖声明，避免简写属性覆盖单边边框等设置。
         if (!originals.has(block)) originals.set(block, block.clone());
         const fallback = replaceColorMixCalls(decl.prop, decl.value);
         if (!fallback || fallback.includes('color-mix(')) {
@@ -215,7 +244,7 @@ function addColorMixFallbacks(minifiedCss) {
     });
     for (const [block, original] of originals) {
         const guard = postcss.atRule({ name: 'supports', params: COLOR_MIX_SUPPORT, raws: { before: '', between: '', after: '' } });
-        block.after(guard.append(original));
+        block.after(guard.append(pruneSupportsBlock(original)));
     }
     return root.toString();
 }
@@ -255,4 +284,4 @@ function main() {
 
 if (require.main === module) main();
 
-module.exports = { BUNDLES, buildAllChatCss, buildChatCss, collectCss, entryPath, minifyCss, outputPath, resolveBundle, writeBundleIfChanged };
+module.exports = { BUNDLES, addColorMixFallbacks, buildAllChatCss, buildChatCss, collectCss, entryPath, minifyCss, outputPath, resolveBundle, writeBundleIfChanged };

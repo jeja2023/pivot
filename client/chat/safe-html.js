@@ -49,92 +49,143 @@ let PivotSafeHtml;
         return document.createElement(tagName || 'div');
     }
 
-    const FORBIDDEN_TAGS = new Set([
-        'script', 'style', 'iframe', 'frame', 'object', 'embed', 'base', 'meta', 'link', 'form'
-    ]);
-    const DANGEROUS_PROTOCOLS = /^\s*(?:javascript|vbscript|data:text\/html)/i;
+    function createPlainTextNodes(raw) {
+        if (typeof document !== 'undefined' && typeof document.createTextNode === 'function') {
+            return [document.createTextNode(raw)];
+        }
+        return [];
+    }
 
-    function sanitizeDomFallback(root) {
-        if (!root || !root.querySelectorAll) return;
-        FORBIDDEN_TAGS.forEach(tag => {
-            root.querySelectorAll(tag).forEach(el => el.remove());
-        });
-        const allElements = root.querySelectorAll('*');
-        allElements.forEach(el => {
-            const toRemove = [];
-            for (let i = 0; i < el.attributes.length; i++) {
-                const attr = el.attributes[i];
-                const name = attr.name.toLowerCase();
-                const val = attr.value;
-                if (name.startsWith('on')) {
-                    toRemove.push(attr.name);
-                } else if ((name === 'href' || name === 'src' || name === 'xlink:href' || name === 'action' || name === 'data') && DANGEROUS_PROTOCOLS.test(val)) {
-                    toRemove.push(attr.name);
-                }
+    // DOMPurify 的 RETURN_DOM_FRAGMENT 默认在 body 上下文中解析片段；
+    // HTML5 规范会丢弃直接出现在 body 内的 tr/td/th/thead/tbody/col 等表格子标签。
+    // 对表格及 SVG/MathML 容器在消毒前动态包裹对应最小合法父上下文、消毒后再解包，
+    // 既保持全程不向 DOM 写入未消毒 innerHTML（避免预加载与 mXSS），又完整保留表格结构与样式。
+    const TABLE_CONTEXT_CHAINS = Object.freeze({
+        table: ['table'],
+        thead: ['table', 'thead'],
+        tbody: ['table', 'tbody'],
+        tfoot: ['table', 'tfoot'],
+        tr: ['table', 'tbody', 'tr'],
+        colgroup: ['table', 'colgroup']
+    });
+
+    function sanitizeWrappedContext(raw, safeOpts, chain, tagName) {
+        const openTags = chain.map(tag => `<${tag}>`).join('');
+        const closeTags = chain.slice().reverse().map(tag => `</${tag}>`).join('');
+        const sanitized = window.DOMPurify.sanitize(`${openTags}${raw}${closeTags}`, { ...safeOpts, RETURN_DOM_FRAGMENT: true });
+        if (sanitized && typeof sanitized === 'object' && sanitized.childNodes) {
+            const outer = typeof sanitized.querySelector === 'function' ? sanitized.querySelector('table') : null;
+            const selector = chain[chain.length - 1];
+            const container = tagName === 'table'
+                ? outer
+                : (outer && typeof outer.querySelector === 'function' ? outer.querySelector(selector) : null);
+            if (container && container.childNodes && container.childNodes.length > 0) {
+                return { nodes: Array.from(container.childNodes), plainFallback: false };
             }
-            toRemove.forEach(attrName => el.removeAttribute(attrName));
-        });
+            // 若向 tbody/table 写入了纯文本或非表格错误提示（如段落提示文本），
+            // HTML5 解析会将其 foster-parent 到外层 table 之外，此时返回其余已消毒节点。
+            const fallbackNodes = Array.from(sanitized.childNodes).filter(node => node !== outer);
+            if (fallbackNodes.length > 0) {
+                return { nodes: fallbackNodes, plainFallback: false };
+            }
+            if (container && container.childNodes) {
+                return { nodes: [], plainFallback: false };
+            }
+        }
+        return null;
+    }
+
+    function sanitizeToNodes(element, html, options = {}) {
+        const raw = String(html ?? '');
+        if (!raw) return { nodes: [], plainFallback: false };
+        if (!window.DOMPurify || typeof window.DOMPurify.sanitize !== 'function') {
+            // DOMPurify 不可用时严格 fail-closed，绝不将未消毒 HTML 交给浏览器解析。
+            return { nodes: createPlainTextNodes(raw), plainFallback: true, raw };
+        }
+        const safeOpts = sanitizeOptions(options);
+        const tagName = String(element?.tagName || 'div').toLowerCase();
+        const isNonHtmlNamespace = Boolean(
+            element?.namespaceURI && element.namespaceURI !== 'http://www.w3.org/1999/xhtml'
+        );
+        if (!isNonHtmlNamespace) {
+            const chain = TABLE_CONTEXT_CHAINS[tagName];
+            if (chain) {
+                const wrappedResult = sanitizeWrappedContext(raw, safeOpts, chain, tagName);
+                if (wrappedResult) return wrappedResult;
+            }
+            const sanitized = window.DOMPurify.sanitize(raw, { ...safeOpts, RETURN_DOM_FRAGMENT: true });
+            if (sanitized && typeof sanitized === 'object' && sanitized.childNodes) {
+                return { nodes: Array.from(sanitized.childNodes), plainFallback: false };
+            }
+            const scratch = createContextElement(element);
+            scratch.innerHTML = String(sanitized ?? '');
+            return { nodes: Array.from(scratch.childNodes), plainFallback: false };
+        }
+        if (element.namespaceURI === 'http://www.w3.org/2000/svg' || element.namespaceURI === 'http://www.w3.org/1998/Math/MathML') {
+            const rootTag = element.namespaceURI === 'http://www.w3.org/2000/svg' ? 'svg' : 'math';
+            const wrapped = `<${rootTag} xmlns="${element.namespaceURI}">${raw}</${rootTag}>`;
+            const sanitized = window.DOMPurify.sanitize(wrapped, { ...safeOpts, RETURN_DOM_FRAGMENT: true });
+            const container = sanitized && typeof sanitized === 'object' ? sanitized.firstElementChild : null;
+            if (container && container.childNodes) {
+                return { nodes: Array.from(container.childNodes), plainFallback: false };
+            }
+        }
+        const sanitizedMarkup = String(window.DOMPurify.sanitize(raw, safeOpts) ?? '');
+        const scratch = createContextElement(element);
+        scratch.innerHTML = sanitizedMarkup;
+        return { nodes: Array.from(scratch.childNodes), plainFallback: false };
     }
 
     const setHtml = (element, html, options = {}) => {
         if (!element) return;
-        const raw = String(html ?? '');
-        const scratch = createContextElement(element);
-        scratch.innerHTML = raw;
-        if (window.DOMPurify) {
-            try {
-                DOMPurify.sanitize(scratch, { ...sanitizeOptions(options), IN_PLACE: true });
-            } catch (_) {
-                scratch.innerHTML = DOMPurify.sanitize(raw, sanitizeOptions(options));
-            }
-        } else {
-            sanitizeDomFallback(scratch);
+        const result = sanitizeToNodes(element, html, options);
+        if (result.plainFallback && result.nodes.length === 0) {
+            element.textContent = result.raw || '';
+            return;
         }
-        element.replaceChildren(...Array.from(scratch.childNodes));
+        element.replaceChildren(...result.nodes);
     };
 
     const prependHtml = (element, html, options = {}) => {
         if (!element) return;
-        const raw = String(html ?? '');
-        const scratch = createContextElement(element);
-        scratch.innerHTML = raw;
-        if (window.DOMPurify) {
-            try {
-                DOMPurify.sanitize(scratch, { ...sanitizeOptions(options), IN_PLACE: true });
-            } catch (_) {
-                scratch.innerHTML = DOMPurify.sanitize(raw, sanitizeOptions(options));
-            }
-        } else {
-            sanitizeDomFallback(scratch);
+        const result = sanitizeToNodes(element, html, options);
+        if (result.plainFallback && result.nodes.length === 0) {
+            element.textContent = (result.raw || '') + String(element.textContent || '');
+            return;
         }
-        element.prepend(...Array.from(scratch.childNodes));
+        element.prepend(...result.nodes);
     };
 
     const appendHtml = (element, html, options = {}) => {
         if (!element) return;
-        const raw = String(html ?? '');
-        const scratch = createContextElement(element);
-        scratch.innerHTML = raw;
-        if (window.DOMPurify) {
-            try {
-                DOMPurify.sanitize(scratch, { ...sanitizeOptions(options), IN_PLACE: true });
-            } catch (_) {
-                scratch.innerHTML = DOMPurify.sanitize(raw, sanitizeOptions(options));
-            }
-        } else {
-            sanitizeDomFallback(scratch);
+        const result = sanitizeToNodes(element, html, options);
+        if (result.plainFallback && result.nodes.length === 0) {
+            element.textContent = String(element.textContent || '') + (result.raw || '');
+            return;
         }
         if (typeof element.append === 'function') {
-            element.append(...Array.from(scratch.childNodes));
+            element.append(...result.nodes);
         } else {
-            while (scratch.firstChild) {
-                element.appendChild(scratch.firstChild);
-            }
+            result.nodes.forEach(node => element.appendChild(node));
         }
     };
 
     const setSrcdoc = (iframe, html) => {
         if (!iframe) return;
+        if (typeof iframe.getAttribute === 'function' && typeof iframe.setAttribute === 'function') {
+            const rawSandbox = iframe.getAttribute('sandbox');
+            if (rawSandbox === null) {
+                // 未声明 sandbox 时默认锁定为最严格空沙箱，避免同源脚本执行。
+                iframe.setAttribute('sandbox', '');
+            } else {
+                const tokens = rawSandbox.trim().split(/\s+/).filter(Boolean);
+                const lower = tokens.map(token => token.toLowerCase());
+                if (lower.includes('allow-scripts') && lower.includes('allow-same-origin')) {
+                    const safeTokens = tokens.filter(token => token.toLowerCase() !== 'allow-same-origin');
+                    iframe.setAttribute('sandbox', safeTokens.join(' '));
+                }
+            }
+        }
         iframe.setAttribute('srcdoc', String(html ?? ''));
     };
 

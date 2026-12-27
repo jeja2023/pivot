@@ -141,7 +141,7 @@ function generateAccessToken(user, options = {}) {
             ...(sessionIp ? { sip: sessionIp } : {})
         },
         JWT_SECRET,
-        { expiresIn: ACCESS_TOKEN_EXPIRES }
+        { algorithm: 'HS256', expiresIn: ACCESS_TOKEN_EXPIRES }
     );
 }
 
@@ -174,7 +174,7 @@ async function issueRefreshToken(executor, userId, familyId = crypto.randomUUID(
 
 async function rotateRefreshToken(tokenHash, userId) {
     return transaction(async trx => {
-        const current = await trx.queryOne('SELECT family_id FROM refresh_tokens WHERE token = ? FOR UPDATE', [tokenHash]);
+        const current = await trx.queryOne('SELECT family_id, device_id, login_ip FROM refresh_tokens WHERE token = ? FOR UPDATE', [tokenHash]);
         if (!current) {
             throw new Error('刷新令牌已被使用或已失效，请重新登录。');
         }
@@ -182,7 +182,13 @@ async function rotateRefreshToken(tokenHash, userId) {
         if (changes !== 1) {
             throw new Error('刷新令牌已被使用或已失效，请重新登录。');
         }
-        return issueRefreshToken(trx, userId, current?.family_id || crypto.randomUUID());
+        return issueRefreshToken(
+            trx,
+            userId,
+            current?.family_id || crypto.randomUUID(),
+            current?.device_id || '',
+            current?.login_ip || ''
+        );
     });
 }
 
@@ -225,7 +231,7 @@ async function resolveAuthenticatedUserAsync(req) {
     }
 
     try {
-        const decoded = jwt.verify(token, JWT_SECRET);
+        const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
         if (singleIpSessionModeEnabled()) {
             const tokenIp = normalizeIpAddress(decoded.sip || '');
             const requestIp = getSessionClientIp(req);
@@ -265,7 +271,11 @@ async function resolveAuthenticatedUserAsync(req) {
             [apiKeyData.user_id]
         );
         if (user && user.status !== 'disabled') {
-            await execute('UPDATE api_keys SET last_used_at = ? WHERE id = ?', [getBeijingTimestamp(), apiKeyData.id]);
+            const nowTs = getBeijingTimestamp();
+            const throttleBefore = getBeijingTimestamp(new Date(Date.now() - 60000));
+            if (!apiKeyData.last_used_at || String(apiKeyData.last_used_at) <= throttleBefore) {
+                await execute('UPDATE api_keys SET last_used_at = ? WHERE id = ?', [nowTs, apiKeyData.id]);
+            }
             return { user: withPermissionFlags(user), token, apiKeyData, code: 'AUTH_OK' };
         }
     }
@@ -402,8 +412,8 @@ async function refreshTokens(token, options = {}) {
             terminalError = new Error('刷新令牌设备绑定不匹配，当前登录会话已全部撤销，请重新登录。');
             return null;
         }
-        const user = await trx.queryOne('SELECT * FROM users WHERE id = ?', [refreshTokenData.user_id]);
-        if (!user || user.status === 'disabled') {
+        const user = await trx.queryOne('SELECT * FROM users WHERE id = ? AND deleted_at IS NULL', [refreshTokenData.user_id]);
+        if (!user || user.status === 'disabled' || user.deleted_at) {
             terminalError = new Error('用户状态异常');
             return null;
         }
@@ -465,6 +475,14 @@ async function authMiddleware(req, res, next) {
     }
 }
 
+function timingSafeEqualText(left, right) {
+    if (typeof left !== 'string' || typeof right !== 'string' || !left || !right) return false;
+    const leftBuf = Buffer.from(left, 'utf8');
+    const rightBuf = Buffer.from(right, 'utf8');
+    if (leftBuf.length !== rightBuf.length) return false;
+    return crypto.timingSafeEqual(leftBuf, rightBuf);
+}
+
 function csrfMiddleware(req, res, next) {
     if (['GET', 'HEAD', 'OPTIONS'].includes(req.method)) return next();
     if (['/auth/login', '/auth/register', '/auth/refresh', '/auth/logout', '/auth/logout-all'].includes(req.path)) {
@@ -476,7 +494,7 @@ function csrfMiddleware(req, res, next) {
     if (req.headers.authorization && req.headers.authorization.startsWith('Bearer ')) return next();
     const cookieToken = getCookie(req, CSRF_COOKIE_NAME);
     const headerToken = req.headers['x-csrf-token'];
-    if (!cookieToken || !headerToken || cookieToken !== headerToken) {
+    if (!timingSafeEqualText(cookieToken, headerToken)) {
         return res.status(403).json({ error: 'CSRF 校验失败', code: 'CSRF_INVALID' });
     }
     next();

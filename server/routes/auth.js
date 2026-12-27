@@ -29,6 +29,7 @@ const crypto = require('crypto');
 const { revokeRealtimeSessions } = require('../services/realtime-session');
 const { hashApiKey, previewApiKey } = require('../auth');
 const { getApiAccessSetting } = require('../services/api-access-settings');
+const { isSuperAdmin } = require('../permissions');
 const { getBeijingTimestamp } = require('../time');
 const { connectionFailure } = require('../services/database-poll');
 const { getClientDownloads: readClientDownloads } = require('../services/client-downloads');
@@ -290,7 +291,7 @@ function createAuthRouter({
     }));
 
     router.delete('/auth/keys/:id', authMiddleware, asyncHandler(async (req, res) => {
-        const targetUserId = req.user.role === 'admin' ? null : req.user.id;
+        const targetUserId = isSuperAdmin(req.user) ? null : req.user.id;
         const key = targetUserId
             ? await queryOne('SELECT id, user_id FROM api_keys WHERE id = ? AND user_id = ?', [req.params.id, targetUserId])
             : await queryOne('SELECT id, user_id FROM api_keys WHERE id = ?', [req.params.id]);
@@ -299,11 +300,11 @@ function createAuthRouter({
         const changes = await transaction(async trx => {
             await trx.execute('UPDATE api_call_logs SET api_key_id = NULL WHERE api_key_id = ?', [key.id]);
             const count = await trx.execute('DELETE FROM api_keys WHERE id = ?', [key.id]);
-            if (count) await logAction.inTransaction?.(trx, req, '删除 API Key', `编号: ${key.id}`);
+            if (count) await logAction.inTransaction?.(trx, req, '删除 API Key', `编号: ${key.id}，归属用户ID: ${key.user_id}`);
             return count;
         });
         if (changes === 0) return res.status(404).json({ error: '密钥不存在' });
-        if (!logAction.inTransaction) logAction(req, '删除 API Key', `ID: ${req.params.id}`);
+        if (!logAction.inTransaction) logAction(req, '删除 API Key', `编号: ${key.id}，归属用户ID: ${key.user_id}`);
         res.json({ success: true });
     }));
 

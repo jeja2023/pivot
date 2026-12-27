@@ -42,6 +42,7 @@ async function setup() {
     const { runMigrationsPg } = require('../server/db/migrate');
     const { runSeedsPg } = require('../server/db/seed');
     const { closePgPool } = require('../server/db/pg-connection');
+    require('../server/services/data-analysis/bi/security-journal');
     try {
         await initSchemaPg();
         await runMigrationsPg();

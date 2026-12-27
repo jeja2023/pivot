@@ -1,6 +1,6 @@
 {
   "name": "pivot",
-  "version": "0.10.24",
+  "version": "0.10.31",
   "description": "智枢 Pivot - AI 智能中枢管理系统",
   "author": {
     "name": "jeja2023",
@@ -166,7 +166,6 @@
     "postcss": "8.5.34",
     "pptxgenjs": "4.0.1",
     "sharp": "^0.35.4",
-    "typescript": "^5.9.3",
     "unzipper": "^0.12.5",
     "uuid": "^14.0.2",
     "word-extractor": "^1.0.4",
@@ -227,6 +226,7 @@
     "three-mesh-bvh": "0.10.1",
     "tone": "15.1.22",
     "topojson-client": "3.1.0",
+    "typescript": "^5.9.3",
     "vis-timeline": "8.6.0",
     "vue": "3.5.47",
     "world-atlas": "2.0.2",
@@ -240,6 +240,8 @@
     },
     "files": [
       "desktop/**",
+      "!desktop/**/__pycache__/**",
+      "!desktop/**/*.pyc",
       "server/**",
       "client/**",
       "assets/fonts/cjk/**",

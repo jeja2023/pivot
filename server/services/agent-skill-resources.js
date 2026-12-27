@@ -67,10 +67,10 @@ async function readInstalledSkillResourcesChecked(directory, options = {}) {
     if (!manifestEntry)
         throw error('技能包缺少清单。');
     const manifest = manifestEntry.name === 'SKILL.md' ? require('./agent-skill-source').parseSkillSourceMarkdown(manifestEntry.data.toString('utf8')).manifest : require('./agent-skills').parseSkillManifest(manifestEntry.data.toString('utf8'));
-    const checked = scanSkillPackageEntries(entries, manifest);
+    const checked = scanSkillPackageEntries(entries, options.versionManifest || manifest);
     if (!checked.passed)
         throw error('技能资源未通过包内容校验。');
-    return { entries, digest };
+    return { entries, digest, supplyChain: checked };
 }
 async function readInstalledSkillResources(directory, options = {}) {
     try {

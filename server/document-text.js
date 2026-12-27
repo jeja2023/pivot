@@ -387,8 +387,10 @@ async function withPdfPageReader(filePath, options, consume) {
 
 async function withPdfRenderer(filePath, options, consume) {
     if (!pdfParse || typeof pdfParse.PDFParse !== 'function') throw new Error('PDF 渲染组件不可用，请检查服务部署。');
+    const buffer = Buffer.isBuffer(filePath) ? filePath : await readBoundedBuffer(filePath);
+    if (buffer.length > MAX_DOCUMENT_BUFFER_BYTES) throw Object.assign(new Error('PDF 超出解析容量，请拆分后重试。'), { status: 413 });
     const parser = new pdfParse.PDFParse({
-        data: await readBoundedBuffer(filePath),
+        data: buffer,
         ...(options.password ? { password: options.password } : {})
     });
     try {

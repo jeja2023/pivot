@@ -43,7 +43,15 @@ async function run(user, id, deps = {}) {
     if (!await repository.claim(user, id, lease)) return;
     const controller = new AbortController(), signal = controller.signal;
     executions.set(id, controller);
-    const heartbeat = setInterval(() => repository.renew(user, id, lease).then(row => { if (!row) controller.abort(); }).catch(error => controller.abort(error)), 15000);
+    let renewing = false;
+    const heartbeat = setInterval(() => {
+        if (renewing) return;
+        renewing = true;
+        repository.renew(user, id, lease)
+            .then(row => { if (!row) controller.abort(); })
+            .catch(error => controller.abort(error))
+            .finally(() => { renewing = false; });
+    }, 15000);
     heartbeat.unref?.();
     let result;
     try {

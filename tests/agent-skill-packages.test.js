@@ -101,6 +101,25 @@ test('skill ZIP runtime declares unzipper as a production dependency and verifie
     assert.match(dockerfile, /require\(['"]unzipper['"]\)/);
 });
 
+test('技能包草稿只解压一次，后续复核重新读取安装目录', async t => {
+    const root = tempRoot();
+    t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+    const zipPath = path.join(root, 'only.skill.zip');
+    const name = 'import' + crypto.randomBytes(5).toString('hex');
+    const manifest = { id: name, name, version: '1.0.0' };
+    writeZip(zipPath, [['SKILL.json', JSON.stringify(manifest)], ['INSTRUCTIONS.md', '仅做回归检查']]);
+    const open = t.mock.method(require('unzipper').Open, 'file');
+    const { queryOne, execute } = require('../server/db/client');
+    const user = await queryOne("SELECT id,username,role,unit FROM users WHERE role='admin' ORDER BY id LIMIT 1");
+    const releases = require('../server/services/agent-releases');
+    const draft = await releases.createSkillVersionFromPackage(user, zipPath, { installRoot: path.join(root, 'installed'), requireSignature: false });
+    t.after(() => execute('DELETE FROM agent_skill_versions WHERE id=?', [draft.version.id]));
+    assert.equal(open.mock.callCount(), 1);
+    assert.equal(draft.version.package_path, draft.package.installDir);
+    assert.equal(draft.version.instructions_md, '仅做回归检查');
+    assert.equal((await releases.scanInstalledPackage(draft.package.installDir, manifest)).scannedEntries, 2);
+});
+
 test('SKILL.zip verifies detached RSA signature, permissions and installs in a jailed directory', async () => {
     const root = tempRoot();
     const zipPath = path.join(root, 'demo.skill.zip');

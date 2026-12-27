@@ -122,8 +122,12 @@ const loginAccountLimiter = rateLimit({
     store: limiterStore('login-account'),
     windowMs: 15 * 60 * 1000,
     max: Math.max(5, Number.parseInt(process.env.PIVOT_LOGIN_ACCOUNT_RATE_LIMIT_MAX || '10', 10) || 10),
-    // IP 限制挡单源爆破，账号维度限制挡分布式撞库；只记录失败登录，正常用户不会被消耗额度。
-    keyGenerator: req => `account:${String(req.body?.username || '').trim().toLowerCase().slice(0, 128) || 'anonymous'}`,
+    // 使用 IP + 账号复合键：既阻止单源对特定账号反复试错，又防止攻击者恶意锁定已知管理员账号的合法登录。
+    keyGenerator: req => {
+        const ip = getClientIp(req);
+        const username = String(req.body?.username || '').trim().toLowerCase().slice(0, 128) || 'anonymous';
+        return `account:${ip}:${username}`;
+    },
     skipSuccessfulRequests: true,
     message: { error: '该账号登录失败次数过多，请15分钟后再试' }
 });
@@ -157,9 +161,10 @@ app.use(helmet({
     contentSecurityPolicy: {
         directives: {
             ...helmet.contentSecurityPolicy.getDefaultDirectives(),
-            "script-src": ["'self'", (req, res) => `'nonce-${res.locals.cspNonce}'`, "blob:"],
-            "script-src-elem": ["'self'", (req, res) => `'nonce-${res.locals.cspNonce}'`, "blob:"],
+            "script-src": ["'self'", (req, res) => `'nonce-${res.locals.cspNonce}'`],
+            "script-src-elem": ["'self'", (req, res) => `'nonce-${res.locals.cspNonce}'`],
             "script-src-attr": ["'none'"],
+            "worker-src": ["'self'", "blob:"],
             "img-src": ["'self'", "data:", "blob:", ...getWorkflowEmbedAllowedOrigins()],
             "media-src": ["'self'", ...getWorkflowEmbedAllowedOrigins()],
             "frame-src": ["'self'", "blob:", ...getWorkflowEmbedAllowedOrigins()],
@@ -198,8 +203,9 @@ const deviceChallengeLimiter = rateLimit({
     windowMs: 60 * 1000,
     max: 180,
     keyGenerator: (req) => {
-        if (req.body?.deviceId) return `device_${req.body.deviceId}`;
-        return req.user ? `user_${req.user.id}` : getClientIp(req);
+        // 不信任客户端可控的 req.body.deviceId 作为限流键，绑定服务端鉴权主体与来源 IP。
+        const ip = getClientIp(req);
+        return req.user?.id ? `user_${req.user.id}:${ip}` : ip;
     },
     message: { error: '设备挑战过于频繁，请稍后再试' }
 });
@@ -320,6 +326,9 @@ const noCacheHeaders = (res) => {
 const revalidateStaticHeaders = (res) => {
     res.setHeader('Cache-Control', 'no-cache, max-age=0, must-revalidate');
     res.setHeader('Pragma', 'no-cache');
+};
+const immutableStaticHeaders = (res) => {
+    res.setHeader('Cache-Control', 'public, max-age=31536000, immutable');
 };
 
 // 需要禁止缓存的路径前缀（业务代码，频繁更新）
@@ -498,7 +507,13 @@ const clientStaticMiddleware = express.static(path.join(__dirname, '../client'),
         if (noCacheExact.has(urlPath)) {
             noCacheHeaders(res);
         } else if (noCachePrefixes.some(p => urlPath.startsWith(p)) || /\/common\/styles\//.test(urlPath)) {
-            revalidateStaticHeaders(res);
+            // 带当前版本号 ?v=<appVersion> 的静态 JS/CSS 启用长期强缓存，消除刷新回访时重复 304 协商。
+            const queryVersion = String(res.req?.query?.v || '').trim();
+            if (queryVersion && queryVersion === String(appVersion)) {
+                immutableStaticHeaders(res);
+            } else {
+                revalidateStaticHeaders(res);
+            }
         }
     }
 });
@@ -647,15 +662,11 @@ app.use('/api', createWorkflowTemplatesRouter({
     logAction
 }));
 
-// 评测系统路由
-const evaluationRouter = require('./routes/api/evaluation');
-app.use('/api/evaluation', createExperimentalApiGuard(authMiddleware), evaluationRouter);
+// 以下三组旧实验路由已全量停用，仅保留统一实验守卫返回 401/503，不再加载失效路由模块。
+app.use('/api/evaluation', createExperimentalApiGuard(authMiddleware));
+app.use('/api/streaming', createExperimentalApiGuard(authMiddleware));
 
-// 流式交互路由
-const streamingRouter = require('./routes/api/streaming');
-app.use('/api/streaming', createExperimentalApiGuard(authMiddleware), streamingRouter);
-
-// 工具推荐路由
+// 工具推荐路由（仅放行仍在使用的目录读取，拦截已停用推荐端点）
 const toolRecommendationRouter = require('./routes/api/tool-recommendation');
 app.use('/api/tools', createExperimentalApiGuard(authMiddleware, { block: [
     { method: 'POST', path: '/recommend' },
@@ -666,9 +677,8 @@ app.use('/api/tools', createExperimentalApiGuard(authMiddleware, { block: [
     { method: 'POST', path: '/reinitialize' }
 ] }), toolRecommendationRouter);
 
-// 自主规划路由
-const planningRouter = require('./routes/api/planning');
-app.use('/api/planning', createExperimentalApiGuard(authMiddleware), planningRouter);
+// 自主规划旧实验接口已全量停用
+app.use('/api/planning', createExperimentalApiGuard(authMiddleware));
 
 // Artifacts 交互空间路由
 const artifactsRouter = require('./routes/api/artifacts');

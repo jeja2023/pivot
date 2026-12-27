@@ -1,10 +1,12 @@
 /* 入站触发路由：供内网其他系统以 HTTP 方式触发已发布工作流。
    该路由挂在 /hooks 前缀下，不参与浏览器会话鉴权，令牌本身就是凭证。 */
 const express = require('express');
-const { asyncHandler } = require('../http');
+const { asyncHandler, getClientIp } = require('../http');
 const { logger } = require('../logger');
 const { dispatchWebhookTrigger, MAX_WEBHOOK_PAYLOAD_BYTES } = require('../services/agent-triggers');
 const { handleImApprovalCallback, CALLBACK_TOKEN_PATTERN } = require('../services/agent-approval-requests');
+
+const resolveSourceIp = req => (typeof getClientIp === 'function' ? getClientIp(req) : req.ip);
 
 // 令牌格式固定为 wht_ 加 48 位十六进制，先做格式校验再查库，减少无效查询
 const TOKEN_PATTERN = /^wht_[0-9a-f]{48}$/;
@@ -27,16 +29,17 @@ function createTriggersRouter({ triggerLimiter, logAction } = {}) {
             return res.status(413).json({ error: '触发请求内容过大，请精简后重试。' });
         }
         let result = null;
+        const sourceIp = resolveSourceIp(req);
         try {
             result = await dispatchWebhookTrigger(token, payload, {
-                sourceIp: req.ip,
+                sourceIp,
                 timestamp: req.get('X-Webhook-Timestamp') || req.get('X-Agent-Event-Timestamp'),
                 signature: req.get('X-Webhook-Signature') || req.get('X-Agent-Signature'),
                 idempotencyKey: req.get('Idempotency-Key') || ''
             });
         } catch (err) {
             const status = Number(err.status) || 500;
-            logger.warn({ err: err.message, sourceIp: req.ip }, '入站 Webhook 触发失败');
+            logger.warn({ err: err.message, sourceIp }, '入站 Webhook 触发失败');
             return res.status(status).json({ error: status >= 500 ? '触发工作流失败，请稍后重试。' : err.message });
         }
 
@@ -56,7 +59,7 @@ function createTriggersRouter({ triggerLimiter, logAction } = {}) {
         if (Buffer.byteLength(JSON.stringify(payload), 'utf8') > MAX_WEBHOOK_PAYLOAD_BYTES) return res.status(413).json({ error: '触发请求内容过大，请精简后重试。' });
         const { dispatchAgentGoalWebhook } = require('../services/agent-goals');
         const result = await dispatchAgentGoalWebhook(token, payload, {
-            sourceIp: req.ip,
+            sourceIp: resolveSourceIp(req),
             timestamp: req.get('X-Agent-Event-Timestamp') || req.get('X-Webhook-Timestamp'),
             signature: req.get('X-Agent-Signature') || '',
             idempotencyKey: req.get('Idempotency-Key') || ''
@@ -81,7 +84,7 @@ function createTriggersRouter({ triggerLimiter, logAction } = {}) {
             return res.status(202).json({ success: true, request: result });
         } catch (err) {
             const status = Number(err.status) || 500;
-            logger.warn({ err: err.message, sourceIp: req.ip }, 'IM 审批回调失败');
+            logger.warn({ err: err.message, sourceIp: resolveSourceIp(req) }, 'IM 审批回调失败');
             return res.status(status).json({ error: status >= 500 ? '审批回调失败，请稍后重试。' : err.message });
         }
     }));
@@ -114,7 +117,7 @@ function createTriggersRouter({ triggerLimiter, logAction } = {}) {
             res.status(result.deduped ? 200 : 202).json({ success: true, ...result });
         } catch (error) {
             const status = Number(error.status || error.statusCode || 500);
-            logger.warn({ err: error.message, sourceIp: req.ip, bindingId: req.params.bindingId }, '渠道双向消息接入失败');
+            logger.warn({ err: error.message, sourceIp: resolveSourceIp(req), bindingId: req.params.bindingId }, '渠道双向消息接入失败');
             res.status(status).json({ error: status >= 500 ? '渠道消息处理失败，请稍后重试。' : error.message, code: error.code || 'CHANNEL_GATEWAY_ERROR' });
         }
     }));

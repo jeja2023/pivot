@@ -243,8 +243,8 @@
         const offsets = buildOffsets(records);
         const viewportStart = Math.max(0, state.container.scrollTop - OVERSCAN_PX);
         const viewportEnd = state.container.scrollTop + state.container.clientHeight + OVERSCAN_PX;
-        const start = Math.max(0, findOffsetIndex(offsets, viewportStart));
-        const end = Math.min(records.length, Math.max(start + 1, findOffsetIndex(offsets, viewportEnd) + 1));
+        const start = Math.max(0, Math.min(records.length, findOffsetIndex(offsets, viewportStart)));
+        const end = Math.min(records.length, start >= records.length ? records.length : Math.max(start + 1, findOffsetIndex(offsets, viewportEnd) + 1));
         return { start, end };
     }
 
@@ -261,9 +261,16 @@
         const children = Array.from(container.children);
         const existing = new Map(children.filter(node => mountedRecords.has(node))
             .map(node => [node.dataset.virtualMessageKey, node]));
+        const liveNodes = state.liveTail
+            ? new Set(children.filter(node => node !== topSpacer && node !== bottomSpacer && node !== state.editPreview?.row && !mountedRecords.has(node)))
+            : null;
+        const liveMessageIds = liveNodes
+            ? new Set([...liveNodes].map(node => String(node.dataset?.messageId || '')).filter(Boolean))
+            : null;
         const reusedNodes = new Set();
         const nextMessages = [];
         const collectMessage = (record, visible) => {
+            if (liveMessageIds && liveMessageIds.has(String(record.id))) return;
             const key = recordKey(record);
             let node = existing.get(key);
             if (node && !matchesMountedRecord(mountedRecords.get(node), record)) {
@@ -280,9 +287,9 @@
         records.forEach((record, index) => collectMessage(record, index >= range.start && index < range.end));
         for (const record of runningOutsidePage) if (Number(record.id) >= firstId) collectMessage(record, false);
 
-        // 先移除淘汰节点，避免重排时移动仍然在正确相对位置的 iframe 祖先。
+        // 先移除淘汰节点，避免重排时移动仍然在正确相对位置的 iframe 祖先；实时尾追加模式下保留流式末尾节点。
         for (const node of children) {
-            if (node === topSpacer || node === bottomSpacer || node === state.editPreview?.row || reusedNodes.has(node)) continue;
+            if (node === topSpacer || node === bottomSpacer || node === state.editPreview?.row || reusedNodes.has(node) || liveNodes?.has(node)) continue;
             window.Pivot.legacy.teardownPivotCharts?.(node);
             node.remove();
         }
@@ -485,6 +492,7 @@
             bottomPinTimer: 0,
             loading: false,
             pinBottom: true,
+            liveTail: false,
             isProgrammaticScroll: false
         };
         container.classList.add('is-virtualized');
@@ -605,10 +613,11 @@
 
     function prepareForLiveAppend() {
         if (!state?.active) return;
-        const end = state.records.length;
-        captureMountedState();
-        suspend();
-        reconcileMessages({ start: Math.max(0, end - 60), end });
+        // 保持虚拟滚动激活并切入实时尾追加模式：新发出的实时消息与流式节点挂载在底部占位之后，
+        // 上滑仍可浏览更早历史并继续分页加载，不再因发消息永久退化为全量 DOM。
+        state.liveTail = true;
+        state.pinBottom = true;
+        renderWindow(true);
         window.Pivot.legacy.scrollMessagesToBottom?.({ duration: 300 });
     }
 

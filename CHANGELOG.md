@@ -1,3 +1,254 @@
+## [v0.10.31] - 2026-12-27
+
+### 关键日志恢复、后台透视与离线备份加密
+
+#### 数据恢复与维护
+
+- [关键日志](server/services/critical-write-journal.js)按段恢复。异常尾部先留档再修复，完整末帧缺少换行时补齐分隔符。部分回执写入中断后可重试，中段损坏仍停止恢复并提示复核。新写入独占新段，兼容旧版单条 JSON。
+- [写入队列](server/services/db-write-queue.js)按记录类型去重，每批最多核对 250 个交付编号。400 条审计样本的查重从 400 次查询减为 2 次，重复恢复后记录总数正确。
+- 限流清理复用持锁会话。需要独立事务的维护任务共用一个专用持锁连接，解锁异常时丢弃连接。业务池仅有一个连接时，两条路径均通过验证。
+- [知识检索缓存](server/services/rag-index/retrieval-context.js)按实际可见范围选取个人或全局版本。新迁移覆盖专题、来源、产品文档、标签和单位变化。暂存索引创建复用调用方事务，避免等待自身持有的锁。
+
+#### 数据分析与界面
+
+- [数据透视](server/services/data-analysis/query-pivot.js)在 DuckDB 内按中文及数字顺序排名，仅取展示所需的组合，保留完整总计、前五项、平均值和同名空值区分。数据集支持「后台透视」，可在「数据查询」查看进度、取消或打开结果。提交和读取结果时复核来源版本及字段权限。
+- [对话目录](client/chat/chat-ux-advanced.js)复用未变更的标题和按钮，每次扩展 100 项。切换会话时清空旧目录。通用产物版本历史默认每页显示 20 条摘要，保留旧接口的完整响应，恢复版本时重新复核来源。
+- [技能包导入](server/services/agent-releases.js)复用安装器本次解包和校验结果，保留签名及安装内容复核。后续验证异步读取安装目录，同步 I/O 检查覆盖技能包模块。
+
+#### 备份、构建与回归
+
+- [离线备份](docs/deployment/离线工具服务部署与验收.md#6-备份与恢复)支持使用独立密钥加密文件及清单，校验后解包至新目录。保留旧版校验和未加密兼容模式。应用恢复演练加入加密和解包步骤。
+- 固定 Node、Python 和 CI 数据库镜像摘要及 GitHub Actions 提交。夜间和发布检查增加高基数透视基准。文本检查和 ESLint 排除本地 pytest 缓存。
+- 用模拟时钟验证禁用状态下的 60 秒退避和启用后唤醒，直接断言事务复用。补充日志中断重试、跨账号缓存、后台透视撤权、目录增量渲染、产物分页、技能包单次解压及备份还原测试。
+- 升版前 8 组专项回归共 296 项通过，另一次知识库写入压力测试 15/16 通过，真实语句超时未触发。已验证百万行合成数据透视和隔离数据库样本加密还原。完整浏览器、子进程、应用恢复演练、容器构建及生产负载尚未完成验收。
+
+升级前请阅读[部署与回退说明](docs/生产环境离线部署.md#v01031-升级与回退)。
+
+## [v0.10.30] - 2026-12-27
+
+### 修复 `safe-html` 数据表格与 SVG 渲染丢失、完成文档提取收口与会话仓储双向解耦
+
+#### 界面与安全兼容热修复（M6）
+
+- **修复 `safe-html.js` `RETURN_DOM_FRAGMENT` 模式下数据表格与 SVG 标签丢失问题**（[safe-html.js](client/chat/safe-html.js)、[security-medium-low-remediation.test.js](tests/security-medium-low-remediation.test.js)）：
+  - **根因定位**：`v0.10.25`（M6 安全加固）将 `safe-html.js` 切换为 `DOMPurify.sanitize(raw, { RETURN_DOM_FRAGMENT: true })` 后，DOMPurify 默认在 `<body>` 上下文解析片段；按 HTML5 解析规范，直接写入 `tbody`/`thead`/`tfoot`/`tr`/`table`/`colgroup` 的 `<tr>`/`<td>`/`<th>`/`<col>` 等标签会被静默剥离，导致用户管理、用户记录、统计、附件、长期记忆、OCR、PDF 工具、公文、法规治理及数据分析等全站数据表格样式丢失（核实 6 个 CSS 构建包与 `HEAD` 基线差异均为 0，并非样式拆分引起）。
+  - **最小安全修复**：在保留 `RETURN_DOM_FRAGMENT: true` 零未消毒 `innerHTML` 与 fail-closed 边界不变的前提下，对表格容器及 `SVG`/`MathML` 命名空间容器在消毒前动态包裹对应最小合法父上下文、消毒后再解包还原真实子节点，并兼容向 `tbody` 写入非表格错误提示（foster-parent）场景。
+  - **包装标签构造**：改用 `TABLE_CONTEXT_CHAINS` 动态拼接开闭标签，符合 `check:standards:changed` 规范门禁。
+
+#### 架构收口与门禁固化（A1 / F2 / F10）
+
+- **F2 全服务层文档提取与 PDF 渲染 100% 收敛至统一门面**（[text-extraction.js](server/services/document-processing/text-extraction.js)、[chat-attachment-text-cache.js](server/services/chat-attachment-text-cache.js)、[chat-presentation-materials.js](server/services/chat-presentation-materials.js)、[doc-preview.js](server/services/doc-preview.js)、[knowledge-pdf-highlight.js](server/services/knowledge-pdf-highlight.js)、[presentation-pdf-review.js](server/services/presentations/presentation-pdf-review.js)、[check_architecture_boundaries.js](scripts/check_architecture_boundaries.js)）：
+  - `document-processing/text-extraction.js` 补齐导出 `renderPdfPages`（与 `extractDocumentText`、`extractPdfTextByPage`、`truncateExtractedText` 统一出口），并将 `server/services/document-processing/` 以外全部剩余 5 处业务服务调用点切至该门面。
+  - 在 `check_architecture_boundaries.js` 新增常驻门禁：禁止 `server/services/document-processing/` 之外的任何服务文件直接 `require` `server/document-text.js`。
+- **A1 解除 `repositories/sessions.js ↔ services/chat-knowledge-history.js` 双向依赖环**（[session-knowledge-metadata.js](server/repositories/session-knowledge-metadata.js)、[sessions.js](server/repositories/sessions.js)、[chat-knowledge-history.js](server/services/chat-knowledge-history.js)、[raw_sql_review.json](scripts/raw_sql_review.json)、[check_architecture_boundaries.js](scripts/check_architecture_boundaries.js)）：
+  - 新增零 `services/` 依赖的纯数据访问模块 `server/repositories/session-knowledge-metadata.js`，承接单会话与批量消息知识来源元数据只读查询 `listMessageKnowledgeMetadata`、`listMessageKnowledgeMetadataBatch`；`repositories/sessions.js` 原样重导出保持兼容（`raw_sql_review.json`：`sessions.js` `33 → 31` + `session-knowledge-metadata.js` `2`，净增 0 条）。
+  - `services/chat-knowledge-history.js` 切换为依赖新仓储，并在 `check_architecture_boundaries.js` 固化禁止回退的双向依赖检查。
+- **F10 产品契约核实**：经核查 [chat-direct-answer-convergence.test.js](tests/chat-direct-answer-convergence.test.js) 显式契约测试，确认 `PIVOT_CHAT_AUTO_ROUTE_ENABLED=false` 与 `PIVOT_CHAT_ROUTE_SHADOW_MODE=true` 时收口聊天内通用任务入口为预期产品设计，保持现状不变。
+
+#### 回归测试与验证结果
+
+- 新增真实 Chromium 回归测试：[security-medium-low-remediation.test.js](tests/security-medium-low-remediation.test.js) 新增 `M6 回归: safe-html 向表格容器与 SVG 写入片段时保留完整结构并继续拦截 XSS`，覆盖 `tbody`/`thead`/`tfoot`/`tr`/`table`/`colgroup`/`svg` 写入、`appendHtml`、foster-parent 错误提示与 XSS 拦截（`onclick`/`onload`/`<script>`）；同步扩展 [tier2-hardening-remediation.test.js](tests/tier2-hardening-remediation.test.js) 对全部 7 处文档提取收敛及 `session-knowledge-metadata.js` 的架构断言。
+- 浏览器与数据表格回归测试（修复后全部通过）：
+  - 13 个浏览器与数据表格套件 `62/62` 通过（含修复前复现 `0 !== 8` 失败的 `admin-user-records-browser`、`admin-runtime-settings-browser`、`data-analysis-governance-table`、`ocr-browser`、`pdf-tools-browser`、`official-writing-browser`、`knowledge-frontend-hardening-browser`、`regulations-layout-browser`、`regulations-governance-browser`、`monitor-model-requests-browser`、`long-term-memory-list-ui`、`audit-log-retention-ui`、`security-medium-low-remediation`）。
+  - 复测 `security-medium-low-remediation` + `admin-user-records-browser` + `security-chat` `179/179` 通过；A1/F2 收尾批次 `tier2-hardening-remediation`、`knowledge-pdf-highlight`、`chat-deep-hardening`、`chat-direct-answer-convergence`、`chat-presentation`、`f7-p2-p5-p7-p13-remediation` `41/41` 通过。
+- 静态门禁与治理检查（全部 exit 0）：`npm run check:standards:changed`、`npm run check`（25 项门禁，含新增架构边界规则、`check:safe-html`、`check:window-globals`、`check_syntax.js` 3170 个 JS 文件）、`npm run lint`（0 errors，4 条既有无关 warning）、`npm run typecheck`（0 errors）、`npm run check:test-locations` 全部通过。
+- **未检查范围与剩余演进项**：未运行全仓 `npm run test:all`、完整 Playwright E2E 与容器构建；剩余中长期大型架构演进项保持不变（`A2` 路由层直接 SQL 与大路由拆分、`A3` 前端 `esbuild` 打包与样式按应用拆包、`A4` 多进程角色与进程内单例迁移、`A5` `Dockerfile` 多阶段/能力镜像拆分）。
+
+## [v0.10.29] - 2026-12-27
+
+### 热点并发与虚拟列表治理、工作流依赖加固、数据分析乐观锁及纵深防御收尾
+
+#### 高收益性能、并发与安全一致性加固（F7 / P7 / P2 / P13 / P5 / H3）
+
+- **F7 工作流全节点凭据依赖扫描与删除级联暂停计划**（[agent-workflow-dependencies.js](server/services/agent-workflow-dependencies.js)、[agent-workflows.js](server/services/agent-workflows.js)）：
+  - 递归扫描工作流全部节点配置中的凭据引用与 URL Basic Auth 内嵌凭据，并在非模型节点子工作流路径下保持依赖预检启用，避免隐蔽凭据或嵌套子流程漏检。
+  - `deleteAgentWorkflow` 删除工作流时跨所有者与接收人维度级联暂停全部引用该工作流的定时计划，防止遗留空悬调度持续失败。
+- **P7 长会话实时尾部虚拟化保持（`liveTail`）**（[message-virtualizer.js](client/chat/message-virtualizer.js)）：
+  - `prepareForLiveAppend()` 改由退化全量 DOM 改为切换至 `liveTail: true` 模式，在稳定保留实时流式追加尾部节点的同时，继续维持历史消息虚拟窗口并支持向上滚动按需加载早期消息。
+- **P2 / P13 工作台数据库并发有界化与会话消息计数去关联子查询**（[personal-workbench.js](server/services/personal-workbench.js)、[sessions.js](server/repositories/sessions.js)、[sessions.js](server/routes/sessions.js)、[raw_sql_review.json](scripts/raw_sql_review.json)）：
+  - `personal-workbench.js` 新增 `runBoundedTasks` 控制个人工作台首屏查询并发度（主任务并发上限 `4`、子任务上限 `2`），避免单次首页请求瞬时打满数据库连接池。
+  - `server/repositories/sessions.js` 新增批量分组统计 `countMessagesBySessionIds`，替换 `GET /sessions` 中的逐行关联子查询（同步登记 `raw_sql_review.json` `32 → 33`）。
+- **P5 后台模型队列容量配额保护**（[concurrency.js](server/services/concurrency.js)）：
+  - `ConcurrencySemaphore.getMaxBackgroundQueueSize()` 在 `maxQueueSize >= 2` 时将后台/辅助队列上限限制为总队列容量的 `50%`，始终为交互对话预留排队名额。
+- **H3 Database-MCP 水位词法渲染兼容修正**（[sql-lexer.js](server/services/database-mcp/sql-lexer.js)）：
+  - `renderWatermarkSql` 对未加引号的 `{{watermark}}` 安全兼容空初始水位（`''`）与严格 ISO 时间戳（`'...'`），同时继续严格阻断任何非数值或注入载荷（如 `1 OR 1=1`）。同步核实公开 Artifact 分享页交互频控已在 [artifact-manager.js](server/services/agent-runtime/artifact-manager.js) 与 [artifacts.js](server/routes/api/artifacts.js) 生效。
+
+#### 中等收益收尾与纵深防御（P6 / F12 / P3 / P8 / A6 / F2）
+
+- **P6 消除 RAG 稠密候选冗余二次数据库往返**（[knowledge.js](server/repositories/knowledge.js)、[index.js](server/services/rag-index/index.js)）：
+  - `listAccessibleChunkEmbeddings` 已在同一次 SQL 中完成 `owner`/`scope`/`status`/`is_enabled` 鉴权，返回数组附加不可枚举标记 `Symbol.for('pivot.rag.sqlAuthorizedDenseResults')`；`selectDenseCandidates` 对受控仓库结果跳过二次 `selectChunksByIds` 往返，对未带标记的自定义提供器仍保留 `retainAuthorizedDenseCandidates` 二次复核兜底。
+- **F12 补齐数据分析治理原子乐观锁与 PPT 写接口版本参数统一**（[governance.js](server/services/data-analysis/governance.js)、[presentation-service.js](server/services/presentations/presentation-service.js)）：
+  - 为 `saveAnalysisView`、`saveDashboard`、`saveDashboardItem`（基于 `version`）与 `saveAlertRule`（基于 `updated_at`，并在 `alertRecord` 暴露 `updatedAt`）补齐原子乐观锁校验，版本冲突返回 `409 ANALYSIS_GOVERNANCE_CONFLICT`，非法参数返回 `400`（`governance.js` 维持 974 行与既有 51 条 SQL 审计计数）。
+  - `updatePresentationMetadata`、`rollbackPresentation` 与 `reviewPresentationSlide` 统一兼容 `baseVersion` 与 `expectedVersion` 冲突校验（核实 `official-writing-documents.js` 原已具备完整乐观锁）。
+- **P3 补齐其余 9 处次级后台续租定时器重入保护**（[runtime.js](server/services/policy-review/runtime.js)、[knowledge-wiki.js](server/services/knowledge-wiki.js)、[knowledge-sources.js](server/services/knowledge-sources.js)、[knowledge-evaluations.js](server/services/knowledge-evaluations.js)、[memory-jobs.js](server/services/long-term-memory/memory-jobs.js)、[tasks.js](server/services/presentations/storyline/tasks.js)、[presentation-delivery-jobs.js](server/services/presentations/presentation-delivery-jobs.js)、[presentation-outline-jobs.js](server/services/presentations/presentation-outline-jobs.js)、[presentation-quality-tasks.js](server/services/presentations/presentation-quality-tasks.js)）：
+  - 为全部 9 处 `setInterval` 租约续期心跳补充 `renewing` 重入守卫与 `.finally` 复位，避免数据库抖动时续租查询并发堆积。
+- **P8 PDF 引用高亮单次读盘、DuckDB 内存并发联动与同步 I/O 门禁扩展**（[document-text.js](server/document-text.js)、[knowledge-pdf-highlight.js](server/services/knowledge-pdf-highlight.js)、[shared.js](server/services/data-analysis/shared.js)、[check_sync_io_hotpaths.js](scripts/check_sync_io_hotpaths.js)）：
+  - `withPdfRenderer` 支持直接消费已校验 SHA-256 的内存 `Buffer`（消除解析与渲染间 TOCTOU 窗口），高亮渲染后改用 `stat` 体积比对与 64KB 流式 SHA-256 复核，将单次引用高亮整文件 `fs.readFile` 由 3 次降至 1 次。
+  - 未显式配置 `DATA_ANALYSIS_DUCKDB_MEMORY_LIMIT` 时，按 2048MB 总内存预算与 `DATA_ANALYSIS_MAX_CONCURRENT` 动态计算单连接内存上限并夹紧在 `256MB–1024MB`（默认 4 并发为 `512MB`）。
+  - 将 8 个已验证零同步 I/O 的服务目录/文件（`rag-index`、`knowledge-pdf-highlight.js`、`policy-review`、`database-mcp`、`mindmaps`、`transcription`、`long-term-memory`、`agent-runtime`）纳入 `check_sync_io_hotpaths.js` 常驻门禁。
+- **A6 清理退役文档推荐与失效测试引用**（[README.md](README.md)、[raw_sql_review.json](scripts/raw_sql_review.json)）：
+  - 移除 `README.md` 可选配套服务中已退役的 `PPT Master 独立服务` 推荐，并将 `raw_sql_review.json` 中 3 处已删除的 `presentation-master-*.test.js` 校验引用更新为现存替换测试。
+- **F2 文档文本提取入口收敛**（[text-extraction.js](server/services/document-processing/text-extraction.js)、[presentation-evidence.js](server/services/presentations/presentation-evidence.js)、[materials.js](server/services/policy-review/materials.js)）：
+  - `document-processing/text-extraction.js` 导出 `extractDocumentText` 与 `extractPdfTextByPage`，两处业务模块统一切换至该门面，不再直接 `require('../../document-text')`。
+
+#### 回归测试与验证结果
+
+- 新增专项测试：[f7-p2-p5-p7-p13-remediation.test.js](tests/f7-p2-p5-p7-p13-remediation.test.js)（6/6，含 Chromium Playwright 虚拟列表验证）与 [tier2-hardening-remediation.test.js](tests/tier2-hardening-remediation.test.js)（6/6，含真实 PostgreSQL 乐观锁、单次 `readFile`、DuckDB 并发内存档位与门禁校验）。
+- 静态门禁与治理检查（两批最终均 exit 0）：`npm run check:standards:changed`、`npm run check`（全部 25 项门禁，含扩展后的 `check:sync_io_hotpaths`、`check:large-files`、`check:dead-exports`、`check:no-new-raw-sql`、`check:architecture`、`check_syntax.js` 3169 个 JS 文件）、`npm run lint`（0 errors，4 条既有无关 warning）、`npm run typecheck`（0 errors）、`npm run check:test-locations` 全部通过。
+- 受影响域单元、浏览器与 PostgreSQL 回归测试：
+  - 第一类批次：`f7-p2-p5-p7-p13-remediation` `6/6`，以及 `model-queue-policy`、`p1-p2-batch2-optimizations`、`workflow-lifecycle-regressions`、`personal-workbench`、`chat-deep-hardening`、`chat-session-selection`、`automation-triggers`、`security-high-risk-remediation` 全部通过。
+  - 第二类批次：`tier2-hardening-remediation` `6/6`、`security-rag` `136/136`、`data-analysis` `9/9`、`knowledge-pdf-highlight` `4/4`，其余 12 个受影响域套件（`rag-candidate-embeddings`、`sync-io-hotpaths`、`data-analysis-list-visibility`、`data-analysis-duckdb-sandbox`、`policy-review-runtime`、`policy-review-boundaries`、`knowledge-wiki`、`knowledge-sources`、`knowledge-evaluations`、`presentation-collaboration`、`presentation-storyline` 等）`59/59` 全部通过。
+- **未检查范围与剩余演进项**：未运行全仓 `npm run test:all`（含上百个无关套件）与完整 Playwright E2E 套件；剩余大型架构演进项保持不变（`A2` 路由层直接 SQL 与大路由拆分、`A3` 前端 `esbuild` 打包与样式按应用拆包、`A4` 多进程角色与进程内单例迁移、`A5` `Dockerfile` 多阶段/能力镜像拆分）。
+
+## [v0.10.28] - 2026-12-27
+
+### 跨标签共享 SSE、后台空闲退避与跨实例锁、样式瘦身、RAG 按需关联及内存异步优化
+
+#### 前端实时连接与样式构建瘦身（P7 / A3）
+
+- **P7 跨标签 `BroadcastChannel` 共享单一 SSE 连接**（[chat-task-controller.js](client/chat/chat-task-controller.js)、[chat-task-and-apps-hardening.test.js](tests/chat-task-and-apps-hardening.test.js)）：
+  - 在支持全局 `BroadcastChannel` 的浏览器中通过 `pivot-realtime-events-v1` 按账号 `currentUser.id` 严格隔离选举单一主标签（`leader`）建立 `/api/events?channels=1` 并向同账号从标签（`follower`）转发全部事件，缓解 HTTP/1.1 下多页签占满同源连接上限的问题；无 `BroadcastChannel` 环境透明回退原有直连逻辑。
+  - 支持从标签通过 `follower.channel_demand` 按需触发主标签代开 `/api/events/channels`、并发选举词典序冲突让出、`pagehide`/`beforeunload` 主动交接领导权及 `6.5s` 心跳超时自动故障切换；同步在 `chat-task-and-apps-hardening.test.js` 浏览器夹具补齐 `purify.min.js` 以对齐 `chat.html` 与 M6 fail-closed 策略。
+- **A3 样式构建器 `@supports` 精准裁剪与样式包重建**（[build_chat_css.js](scripts/build_chat_css.js)、`client/chat/chat.*.css`）：
+  - 新增 `cssPropertyMayOverlap` 与 `pruneSupportsBlock`，普通规则在 `@supports` 块中仅保留 `color-mix()` 声明及其后可能产生同族级联覆盖的声明，剔除无关属性克隆（`@keyframes` 维持整段切换）；重建全部 6 个样式包，总体积由 `2,481,794` 字节降至 `2,418,537` 字节（净减少 **`63,257` 字节**，其中 `shell` `-21.6 KB`、`apps` `-23.2 KB`）。
+
+#### 后台轮询治理、跨实例锁与数据库/内存优化（P3 / P6 / P8 / P9 / F2）
+
+- **P3 公共轮询器空闲指数退避、跨实例咨询锁与续租防重入**（[database-poll.js](server/services/database-poll.js)、[advisory-lock.js](server/db/advisory-lock.js)、[maintenance.js](server/services/maintenance.js)、[raw_sql_review.json](scripts/raw_sql_review.json)、[agent-event-outbox.js](server/services/agent-event-outbox.js)、[knowledge-evaluations.js](server/services/knowledge-evaluations.js)、[knowledge-full-reindex.js](server/services/knowledge-full-reindex.js)、[knowledge-ingestion-jobs.js](server/services/knowledge-ingestion-jobs.js)、[import-jobs.js](server/services/regulations/import-jobs.js)、[agent-skill-breaker.js](server/services/agent-skill-breaker.js)、[agent-workflow-breaker.js](server/services/agent-workflow-breaker.js)、[memory-outcome-metrics.js](server/services/long-term-memory/memory-outcome-metrics.js)、[knowledge-graph.js](server/services/knowledge-graph.js)、[agent-queue.js](server/services/agent-queue.js)、[chat-turn-ledger.js](server/services/chat-turn-ledger.js)、[security-journal.js](server/services/data-analysis/bi/security-journal.js)）：
+  - `createDatabasePoll` 新增可选 `idleBackoff`（连续 2 次空闲后指数退避，有任务即复位）、`wake()` 与 `tick({ startup, force })`，接入 outbox、知识库评测、全库重建、知识库索引与法规导入 5 个高频轮询 Worker。
+  - 将 `withPgAdvisoryJobLock` 下沉至基础设施层 `server/db/advisory-lock.js` 并提供 `runWithOptionalPgAdvisoryLock`，为技能熔断、工作流熔断、记忆效用指标与知识图谱维护 4 个全局巡检器补齐跨实例互斥锁（同步迁移 `raw_sql_review.json` 2 条记录，净增 0 条）。
+  - 为 `agent-queue.js` 与 `chat-turn-ledger.js` 租约续期定时器补齐 `inFlight` 防重入守卫；为 `bi/security-journal.js` 增加 `disabledBackoff` 标记，运行期动态启用时立即解除 60 秒空闲退避。
+- **P6 RAG 按需 `LEFT JOIN` 与高效向量缓存指纹**（[retrieval-scope-builder.js](server/services/rag-index/retrieval-scope-builder.js)、[index.js](server/services/rag-index/index.js)）：
+  - `buildRetrievalScopeSql` 按鉴权与元数据筛选条件动态拼接 `LEFT JOIN`（无 `user` 无筛选 0 关联；常规查询仅关联 `knowledge_collections c_access`，省去 `knowledge_documents`/`knowledge_sources`/`users` 3 张表关联）。
+  - `getChunkEmbedding` 改用原生 `zlib.crc32` + 长度 + 首尾片段指纹（`computeEmbeddingFingerprint`）替代每次对 20 KB 向量 JSON 计算 `sha256`。
+- **P8 BI 安全日志有界内存与 CJK 字体异步自检 & P9 SQL 缓存扩容**（[security-journal-files.js](server/services/data-analysis/bi/security-journal-files.js)、[security-journal.js](server/services/data-analysis/bi/security-journal.js)、[common-recovery.js](server/services/common-recovery.js)、[cjk-fonts.js](server/services/document-rendering/cjk-fonts.js)、[pdf-renderer.js](server/services/document-rendering/pdf-renderer.js)、[pdf/index.js](server/services/document-processing/pdf/index.js)、[presentation-renderer.js](server/services/presentations/presentation-renderer.js)、[client.js](server/db/client.js)）：
+  - `readChain` / `readChainTail` 新增 `{ retainRecords = true }`；运行期常驻缓存与共同恢复点校验传入 `{ retainRecords: false }` 仅保留 `{ position, hash, eventId, recordHash }` 紧凑条目（灾备重放维持默认完整记录兼容）。
+  - `cjk-fonts.js` 新增并接入单飞异步自检 `verifyCjkFontAsync()` 与 `getCjkFontBufferAsync()`，消除 PDF 渲染热路径首次读盘的同步事件循环阻塞；`server/db/client.js` 将 `sqlParamsCache` 容量由 `512` 扩至 `2048`。
+- **F2 & 规范收敛**（[chat-presentation-materials.js](server/services/chat-presentation-materials.js)、[attachments.js](server/routes/attachments.js)、[a5-a6-f2-cleanup.test.js](tests/a5-a6-f2-cleanup.test.js)、[p1-p2-batch2-optimizations.test.js](tests/p1-p2-batch2-optimizations.test.js)）：将扫描版 PDF 页面渲染下沉为服务层 `renderScannedPdfAttachmentPages`，并中文化测试夹具错误文本，消除 `check:standards:changed` 2 项规范告警。
+
+#### 回归测试与验证结果
+
+- 新增专项测试：[a3-p6-p8-p9-optimizations.test.js](tests/a3-p6-p8-p9-optimizations.test.js)（5 项用例）、[p3-p7-idle-backoff-and-sse-sharing.test.js](tests/p3-p7-idle-backoff-and-sse-sharing.test.js)（4 项用例）。
+- 静态门禁与规范检查（两批最终均 exit 0）：`npm run check:standards:changed` 通过；`npm run check`（全部 25 项门禁，含 `check:architecture`、`check:large-files`、`check:window-globals`、`check:governance` 1934 生产 JS、`check_no_new_raw_sql` `3515/2162 + 已审核增量 1574`、`check:dead-exports` `440/558`、`check_syntax.js` 3167 JS 文件）通过；`npm run lint`（0 errors，4 条既有无关 warning）、`npm run typecheck`（0 errors）、`npm run check:test-locations` 通过。
+- 单元、浏览器与 PostgreSQL 回归测试：
+  - A3/P6/P8/P9 批次：`a3-p6-p8-p9-optimizations` `5/5`、`a5-a6-f2-cleanup` `3/3`、`chat-css-build`（含 2 项 Chromium 计算样式校验）`7/7`；PostgreSQL 套件 `p1-p2-batch2-optimizations` + `knowledge-product-performance-postgres` `7/7`（11,520 向量 HNSW `0.357 ms`，8,002 项 Wiki 混合查询 `3.194 ms`），以及 `security-rag` 等 7 套 `208/208`（196/196 + `bi-modeling-security-journal` 12/12）。
+  - P3/P7 批次：单测与 VM 套件（`p3-p7-idle-backoff-and-sse-sharing` + `realtime-channel-client` + `analysis-runner-shutdown` + `bootstrap`）`34/34`；PostgreSQL 套件（`database-poll`、`p1-p2-batch2-optimizations`、`agent-workflow-breaker`、`knowledge-reindex-control`、`knowledge-evaluations`、`chat-task-and-apps-hardening` 含 Chromium 渲染校验）`25/25`。
+- **未检查范围与剩余演进项**：未运行全仓约 950 套测试与完整 Playwright 功能 E2E，未执行多标签真实浏览器长时间休眠压测；剩余大型架构演进项包括 `A2`（路由层 199 条直接 SQL 下沉与大路由拆分）、`A3`（`esbuild` 前端打包、`apps.css` 按应用拆包、`exposeModule` 门禁补齐）、`A4`（`PIVOT_PROCESS_ROLE` 角色拆分与 78 个进程内单例迁移）、`A5`（`Dockerfile` 多阶段/能力镜像拆分）及 `F10`（待产品确认）。
+
+## [v0.10.27] - 2026-12-27
+
+### 关键写入分段 WAL、RAG 作用域版本表、数据层解耦与残留清理
+
+#### 性能、可靠性与数据库优化（P1 / P6）
+
+- **P1 关键写入日志分段组提交 WAL 与批量回执清理**（[critical-write-journal.js](server/services/critical-write-journal.js)、[content-addressed-files.js](server/services/content-addressed-files.js)、[db-write-queue.js](server/services/db-write-queue.js)、[critical-write-journal.test.js](tests/critical-write-journal.test.js)）：
+  - 写入端由逐条独立 `.json` 文件升级为分段追加式组提交 WAL（`wal/<kind>-<12-digit-seq>.wal`，窗口 `10ms` / 批量上限 `64` 条，单段上限 `8MB`，读取上限 `64MB`）；按 `kind` 串行化 `opChain`，单次 `writeAll` + `datasync()`/`sync()` 提交并附带 SHA-256 行级完整性校验。
+  - 回执确认改为写入 `{"ack":[...]}` 行并在段为空时自动 unlink；恢复时容忍尾部半截行并记录告警、对非尾部损坏直接抛错；`recover()` 在扫描分段前先关闭 `activeSegment`（同时支持同进程与跨进程恢复），并保留旧版 `<kind>/<uuid>.json` 恢复与 `quarantine` 死信兼容性。对外导出 `{ save, remove, removeBatch, quarantine, recover }`。
+  - 新增 `removeStorageFiles(storageKeys)`（每批 16 个并发 `unlink`，按 `dirtyDirs` 去重后每目录仅执行一次 `syncDirectory`）与 `removeBatch(kind, deliveryIds)`，`db-write-queue.js` 批刷新完成后由逐条 `remove` 改为 `removeBatch`，清理失败继续置位 `criticalRecoveryRequired` 并告警。
+- **P6 `knowledge_scope_versions` 轻量级版本表与触发器**（[knowledge-scope-versions.js](server/db/migrations/knowledge-scope-versions.js)、[index.js](server/db/migrations/index.js)、[retrieval-context.js](server/services/rag-index/retrieval-context.js)）：
+  - 新增迁移 `202612270003_knowledge_scope_versions`（含 `upPg`、历史数据回填与 `checkPg`），为 `knowledge_docs`（跳过纯 `progress`/`indexed_chunks` 更新，精确维护 `doc_count` 与 `chunk_count` 增量）、`knowledge_entities`、`knowledge_relations`、`knowledge_graph_claims`、`rag_feedback` 以及可选表 `knowledge_doc_tags`、`knowledge_collections`、`knowledge_documents`、`knowledge_sources` 建立触发器。
+  - `buildRagCacheScope` 由原先 5 表聚合 `queryOne` 替换为按主键批量读取 `knowledge_scope_versions WHERE scope_key = ANY(?::text[])`，移除未使用的 `queryOne` 导入，保持既有缓存键格式（`d=`、`h=`、`dv=`、`ge=`、`gr=`、`gc=`、`fb=`；共享场景使用 `global:knowledge_docs` 版本）。
+
+#### 架构解耦、依赖治理与功能修复（A1 / A5 / A6 / F2）
+
+- **A1 彻底解除 `server/db/client.js` 对 `server/services/` 的反向依赖**（[client.js](server/db/client.js)、[request-context.js](server/request-context.js)、[request-context.js](server/services/request-context.js)、[observability.js](server/services/observability.js)、[security-journal.js](server/services/data-analysis/bi/security-journal.js)、[bootstrap.js](server/bootstrap.js)、[setup_pg_test_db.js](scripts/setup_pg_test_db.js)、[register_db_hooks.js](scripts/test_support/register_db_hooks.js)、[run_node_tests.js](scripts/run_node_tests.js)、[check_architecture_boundaries.js](scripts/check_architecture_boundaries.js)）：
+  - 将零依赖的 `AsyncLocalStorage` 请求上下文下沉至 `server/request-context.js`，`server/services/request-context.js` 保留单行透传门面兼容既有调用方。
+  - `server/db/client.js` 移除全部 `services/` 反向 `require`，新增并导出 `registerDbHooks({ recordSlowSql, securityJournal })`；冷启动子进程未注册钩子时，安全写操作直接回落仓储层 `analysis-security-journal.js` 并保持 fail-closed（抛出 `503 ANALYSIS_SECURITY_COMMITTED_PENDING`，`applied: true`）。
+  - 由 `observability.js` 与 `security-journal.js` 加载时注册钩子，在 `bootstrap.js`、`setup_pg_test_db.js` 显式预加载，并通过 `run_node_tests.js` 的 `--require scripts/test_support/register_db_hooks.js` 仅挂载到测试工作进程（不经 `NODE_OPTIONS` 泄露至隔离 `node -e` 子进程）；架构边界门禁固化禁止 `server/db/client.js` 引用 `server/services/`。
+- **A5 生产依赖与桌面打包瘦身**（[package.json](package.json)、[package-lock.json](package-lock.json)）：将仅用于 `tsc --noEmit` 的 `typescript`（`^5.9.3`）移入 `devDependencies`；`build.files` 增加 `!desktop/**/__pycache__/**` 与 `!desktop/**/*.pyc`，清理残留字节码文件 `desktop/__pycache__/blender-runner.cpython-312.pyc` 及空目录。经核查保留 `postcss`（`Dockerfile` 运行期 CSS 编译）、`yjs`、`playwright`、`electron-updater`、`pino-pretty`、`follow-redirects` 与 `body-parser`。
+- **A6 下线模块死代码清理**（[run-error-handler.js](server/services/agent-runtime/run-error-handler.js)）：移除已退役 3D 建模残留的 `BLENDER_CANCELLED` / `metadata?.chatBridge?.modelingScene?.still` 判断分支（保留仍被挂载或历史展示引用的 `workflowTemplates.js`、`workflowInstanceService.js` 及 `shadowWorktrees`/`git_worktree` 状态展示逻辑）。
+- **F2 聊天附件扫描版 PDF 多页渲染上限修复**（[attachments.js](server/routes/attachments.js)）：接入 `getMaxImagesPerMessage()`，将扫描版 PDF 渲染页数上限从硬编码 `maxPages: 1` 调整为 `Math.max(1, Math.min(Number.parseInt(getMaxImagesPerMessage(), 10) || 4, 8))`，避免静默丢弃第 2..N 页。
+
+#### 回归测试与验证结果
+
+- 新增专项测试：[a5-a6-f2-cleanup.test.js](tests/a5-a6-f2-cleanup.test.js)、[a1-db-client-decoupling.test.js](tests/a1-db-client-decoupling.test.js)、[p1-journal-batch-remove.test.js](tests/p1-journal-batch-remove.test.js)、[p1-p6-wal-and-scope-versions.test.js](tests/p1-p6-wal-and-scope-versions.test.js)。
+- 静态门禁与治理检查（最新一轮全部 exit 0）：`npm run check`（全部 25 项门禁，含 `check:pg-migrations` 278、`check:pg-indexes` 271/47、`check:governance` 1933 生产 JS、`check_no_new_raw_sql` `3515/2162 + 已审核增量 1574`、`check:dead-exports` `440/558`、`check_syntax.js` 3164 JS 文件及新增的 `db/client.js` 架构边界规则）、`npm run lint`（0 errors，4 条既有无关 warning）、`npm run typecheck`（0 errors）、`npm run check:test-locations`（exit 0）。
+- 分批 PostgreSQL 回归测试：
+  - A5/A6/F2：`a5-a6-f2-cleanup.test.js` `3/3`，关联 3 套 `25/25`。
+  - A1：`a1-db-client-decoupling.test.js` + `bi-modeling-authorization.test.js` + `p1-p2-batch5-optimizations.test.js` `11/11`，`bi-modeling-security-journal.test.js` `12/12`（含冷启动子进程 fail-closed 实测）。
+  - P1 批量回执清理：`p1-journal-batch-remove.test.js` 等 4 套 `22/22`。
+  - P1 分段 WAL + P6 版本表：首轮 7 套 `163/164`（6 个既有测试集与 P1 WAL 用例全部通过；唯一失败为新增测试 fixture 列名 `entity_type` → `type`），修正后重跑 `p1-p6-wal-and-scope-versions.test.js` `2/2`。
+- **未检查范围与剩余演进项**：未运行全仓约 950 个测试文件与 Playwright E2E，未执行真实 `docker build` / `npm ci --omit=dev`、Linux `fdatasync` 吞吐压测及大规模知识库语料 `EXPLAIN ANALYZE`；仍余下较大规模演进项：`P3`（其余 30+ worker 退避 / `LISTEN-NOTIFY`）、`P7/A3`（双 SSE / `BroadcastChannel` / `esbuild` / CSS 拆分 / `exposeModule` / `checkJs`）、`P8`（`bi/security-journal.js` 有界内存、`cjk-fonts` 异步化、流式 ZIP）、`P10`（`OID_NUMERIC`）、`F10`（待产品确认）、`A2`（仓库外直接 SQL 3515 处治理）、`A4`（多节点角色拆分与 78 个单例）及 `A5`（`Dockerfile` 精简）。
+
+## [v0.10.26] - 2026-12-27
+
+### P1–P2 性能治理、冷启动加速、存储 GC 接线与业务一致性修复
+
+#### 性能、并发与数据库治理（P2 / P3 / P5 / P6 / P7 / P9 / P11–P14）
+
+- **P2 缓存优先、索引恢复与消除 N+1 事务**（[app-availability.js](server/services/app-availability.js)、[personal-workbench.js](server/services/personal-workbench.js)、[artifact-source-access.js](server/services/artifact-source-access.js)、[agent-artifacts.js](server/services/agent-artifacts.js)）：`getAppAvailability()` 默认优先读取 `app-settings.js` 内存缓存；工作台工作流过滤改用 `WHERE id = ANY(?::bigint[])` 恢复主键索引；`assertArtifactSources` 支持透传共享 `db` 执行器，`listAgentArtifacts` 在单个共享事务内批量复核 `finance_analysis_id` 产物权限（无此类产物时零额外查询）。
+- **P3 消除启动风暴、空转退避与多实例维护咨询锁**（[maintenance.js](server/services/maintenance.js)、[runtime-budget.js](server/services/data-analysis/runtime-budget.js)、[security-journal.js](server/services/data-analysis/bi/security-journal.js)、[raw_sql_review.json](scripts/raw_sql_review.json)）：移除 `dailyJobs` 的 `{ immediate: true }`；分析预算队列抢占轮询改为指数退避（`100ms → 200ms → 400ms → 800ms → 1000ms`）；BI 安全日志禁用时巡检退避 `60000ms`；新增并导出 `withPgAdvisoryJobLock`，以会话级 `pg_try_advisory_lock` / `pg_advisory_unlock` 保护每日重型维护与限流清理。
+- **P5 AI 槽位前移校验与交互/后台优先队列**（[index.js](server/routes/chat/index.js)、[concurrency.js](server/services/concurrency.js)、[model-runtime.js](server/services/model-runtime.js)）：聊天路由将 `ensureModelQuota()` 前移至 `acquireModelCapacity()` 之前并在失败/中止时释放额度；`ConcurrencySemaphore` 拆出独立 `backgroundQueue`（`drainQueue()` 优先放行 `interactive` 请求，`rejectQueuedRequests()` 与 `getStatus()` 统一覆盖双队列），由 `acquireModelCapacity` 透传 `queueClass`。
+- **P6 RAG 二次 `ILIKE` 回退阈值收敛**（[index.js](server/services/rag-index/index.js)）：`selectLexicalCandidates` 新增可选 `options.fallbackLimit` 参数，仅在 `degraded || !tsQuery || chunks.length < fallbackThreshold` 时才触发 8 路 `ILIKE + similarity()` 补充扫描（两处调用点传入 `Math.max(topK * 4, 20)`）。
+- **P7 静态资源强缓存、后台轮询抑制与观察器合批**（[app.js](server/app.js)、[local-helper.js](client/chat/local-helper.js)、[agent-run-realtime.js](client/chat/agent-run-realtime.js)、[pivot-core.js](client/chat/pivot-core.js)、[chat-ux-advanced.js](client/chat/chat-ux-advanced.js)、[chat-ux-interactions.js](client/chat/chat-ux-interactions.js)、[chat-ux-layout.js](client/chat/chat-ux-layout.js)、[presentation-viewer.js](client/chat/presentation-viewer.js)）：为 `/chat/` 和 `/common/styles/` 下版本参数匹配当前 `appVersion` 的静态资源返回 `Cache-Control: public, max-age=31536000, immutable`；隐藏页签暂停助手续租轮询；SSE 健康时 Agent 面板兜底轮询从 `5s` 放宽至 `15s`；新增 `Pivot.observeMessageContainer` 合并 `#message-container` 上 3 个观察器并经 `rafThrottle` 按帧合批；`presentation-viewer.js` 全局 `document.documentElement` 观察器改为按需挂载与退订断开。
+- **P8 确认**：[shared.js](server/services/data-analysis/shared.js) 已在先前加固中设置 DuckDB `max_temp_directory_size='2GB'`。
+- **P9 PG 连接池保活与事务空闲超时**（[pg-connection.js](server/db/pg-connection.js)）：启用 `keepAlive: true`、`keepAliveInitialDelayMillis: 10000` 及随 `PG_STATEMENT_TIMEOUT_MS` 联动的 `idle_in_transaction_session_timeout`。
+- **P11 冷启动迁移与默认设置批初始化**（[runner.js](server/db/migrations/runner.js)、[migrate.js](server/db/migrate.js)、[app-settings.js](server/services/app-settings.js)、[index.js](server/db/index.js)）：新增 `loadPgMigrationIds` 一次性加载 `schema_migrations` 集合并移除无引用死导出 `hasPgMigration`；新增 `ensureAppSettingsBatchAsync` 以单条多行 `INSERT ... ON CONFLICT (key) DO NOTHING` 批量初始化默认设置并单次刷新缓存。
+- **P12 限流表 `fillfactor=70` 与 15 分钟清理**（[rate-limit-fillfactor.js](server/db/migrations/rate-limit-fillfactor.js)、[index.js](server/db/migrations/index.js)、[maintenance.js](server/services/maintenance.js)）：新增迁移 `202612270002_rate_limit_fillfactor` 提升 `rate_limit_counters` 的 HOT 更新命中率；将 `cleanupRateLimitCounters` 从每日任务拆出为带咨询锁的 15 分钟周期任务（保留 1 小时）。
+- **P13 会话分叉与标签批处理去循环化**（[sessions.js](server/routes/sessions.js)）：新增 `batchUpdateSessionTags` 以单条 `UNNEST` 更新合并三处标签批操作循环；`POST /sessions/:id/fork` 改为每批 100 条多行插入消息（全仓直接 SQL 总计数降至 `3515`）。经核查索引与中文分词语义，`messages` 搜索暂保留 `ILIKE`。
+- **P14 API Key 写节流与封面图 Blob URL 回收**（[auth.js](server/auth.js)、[apps-workbench-presentations-library.js](client/chat/apps-workbench-presentations-library.js)）：`api_keys.last_used_at` 改为至少间隔 60 秒才执行 `UPDATE`；`state.coverUrls.set` 覆盖前调用 `URL.revokeObjectURL(prevUrl)`。
+
+#### 功能一致性、存储 GC 与规范修复（F5–F8 / F11–F13）
+
+- **F5 法规向量恢复并发安全与死信收敛**（[mutations.js](server/services/regulations/mutations.js)、[raw_sql_review.json](scripts/raw_sql_review.json)）：`recoverRegulationArticleEmbeddings` 将超限且心跳超时的卡死 `indexing` 行降级为 `lexical_ready`，在事务内使用 `FOR UPDATE OF v SKIP LOCKED` 原子认领陈旧 `indexing` / 到期 `retry_wait` 行并刷新 `updated_at`。
+- **F6 并行 DAG 兄弟节点中止回滚**（[agent-dag-runtime.js](server/services/agent-dag-runtime.js)）：并行节点捕获 `batchController.signal.aborted`、`AbortError` 或 `ERR_CANCELED` 时重置回 `pending`，不再误固化为 `continued_error`。
+- **F7 共享工作流脱敏与对话审批边界竞态**（[agent-workflows.js](server/services/agent-workflows.js)、[chat-tool-approval.js](server/services/chat-tool-approval.js)）：`sanitizeSharedDagSpec` 保留 `max_tokens`/`maxTokens`/`input_tokens`/`token_limit` 等非密钥键并将占位符中文化为 `'[需要配置受控凭据]'`；审批通过且未过期时发放至少 30 秒的执行授权窗口，消除 120 秒边界竞态。
+- **F8 工作台计数口径、停用应用过滤与存储 GC 接线**（[personal-workbench.js](server/services/personal-workbench.js)、[agent-blob-store.js](server/services/agent-blob-store.js)、[storage-gc.js](server/services/storage-gc.js)、[maintenance.js](server/services/maintenance.js)）：旧版工作台产物计数排除软删记录；首页工作台按应用可用性过滤已停用应用的产物卡片；新增 `cleanupExpiredAgentBlobs`（安全跳过符号链接与 80 字符截断目录）并与 `pruneExpiredSourceStageFiles` 一并接入 `dailyJobs`；`cleanupPurgedKnowledgeDocs` 补充删除 `knowledge_doc_tags`（经核查当前 PG 快照无 `knowledge_doc_ocr_pages` 表）；`listReferencedUploadPaths` 保护保留期内 `failed` 法规导入源文件。
+- **F11 发送前上下文压缩自排队修复**（[chat-context-compaction.js](server/services/chat-context-compaction.js)）：为非外部信号任务创建独立 `AbortController`；`compactBeforeSend` 等待超时且任务未被追踪时主动中止新建任务，避免单并发端点上主对话反向排队，且不污染 60 秒 `recentAutoFailures` 退避表。
+- **F12 PPT 归档与彻底删除可选乐观锁**（[presentation-document-lifecycle.js](server/repositories/presentation-document-lifecycle.js)、[presentation-service.js](server/services/presentations/presentation-service.js)、[presentations.js](server/routes/apps/presentations.js)）：`remove`/`purge` 支持可选 `expectedVersion` 校验（非法值 `400 PRESENTATION_VERSION_INVALID`，冲突 `409 PRESENTATION_VERSION_CONFLICT`），并将 `remove` 统一为 `async function` 确保异常语义一致。
+- **F13 错误脱敏与提示中文化**（[official-writing.js](server/routes/apps/official-writing.js)、[agent-approval-requests.js](server/services/agent-approval-requests.js)、[approval-requests.test.js](tests/approval-requests.test.js)）：公文写作 AI 转发失败仅在服务端记录上游详情，向客户端返回按状态码映射的安全中文提示；工作流审批 9 处纯英文错误提示统一中文化。
+
+#### 回归测试与验证结果
+
+- 新增五批回归测试：[p1-p2-optimizations.test.js](tests/p1-p2-optimizations.test.js)、[p1-p2-batch2-optimizations.test.js](tests/p1-p2-batch2-optimizations.test.js)、[p1-p2-batch3-optimizations.test.js](tests/p1-p2-batch3-optimizations.test.js)、[p1-p2-batch4-optimizations.test.js](tests/p1-p2-batch4-optimizations.test.js)、[p1-p2-batch5-optimizations.test.js](tests/p1-p2-batch5-optimizations.test.js)。
+- 静态门禁与治理检查：`npm run check`（25 项门禁全部通过，含 `check:pg-migrations` 277 条、`check:governance` 1931 个生产 JS、`check_no_new_raw_sql` `3515/2162 + 已审核增量 1574`、`check:dead-exports` `440/558`）、`npm run lint`（0 errors，4 条既有无关 warning）、`npm run typecheck`（0 errors）、`npm run check:test-locations`（exit 0）。
+- PostgreSQL 定向回归测试（五批全部通过）：第 1 批 10 套 `74/74`、第 2 批 6 套 `30/30`、第 3 批既有 6 套 `168/168` + 专项 `5/5`、第 4 批既有 8 套全部通过 + 专项 `4/4`、第 5 批既有 3 套 `28/28` + 专项 `3/3`。
+- **未检查范围与剩余演进项**：未运行全仓 950 个测试文件、Playwright 端到端套件与多实例生产压测；未改动 [chat-route-config.js](server/services/chat-route-config.js)（F10 既有契约断言待产品确认）及旧版 SQLite 夹具 [approval-requests.test.js](tests/approval-requests.test.js)；`critical-write-journal` 分段组提交 WAL（P1）、其余 30+ 后台 worker 空闲退避/`LISTEN-NOTIFY`（P3）、RAG `knowledge_scope_versions`（P6）、前端 `BroadcastChannel`/双 SSE 合并与 `esbuild` 打包及 CSS 拆包（P7/A3）、解除 `db/client.js` 反向依赖（A1）、仓库外直接 SQL 收口（A2）、多节点角色拆分与单例迁移（A4）及依赖/`Dockerfile` 瘦身（A5）留待后续架构演进。
+
+## [v0.10.25] - 2026-12-27
+
+### 全站安全纵深加固（高危 H1–H9 / 中危 M1–M7 / 低危 L1–L5）与 P0 稳定性及功能止血
+
+#### 高危安全漏洞修复（H1–H9）
+
+- **H1 数据库 MCP 连接测试 IDOR 防护**（[configuration-routes.js](server/routes/mcp/configuration-routes.js)）：复用已存数据库密码时强制校验管理权限（本人或全局超管），并在 `database_type`、`host`、`port`、`database_name`、`username` 任一变更时拒绝复用旧密码，防止普通只读用户窃取共享数据库明文凭据。
+- **H2 出站 SSRF 重定向与 IP 字面量绕过修复**（[security.js](server/security.js)、[model-forwarder.js](server/services/model-forwarder.js)、[http.js](server/services/document-processing/ocr/adapters/http.js)、[safe-http-client.js](server/services/safe-http-client.js)）：统一无条件禁用自动重定向（`maxRedirects: 0`）；自定义 `http.Agent`/`https.Agent` 的 `createConnection` 在建连前对包括 IP 字面量在内的目标地址强制校验安全策略；补全 AWS IMDSv2 IPv6 `fd00:ec2::254`、NAT64、6to4 与 Teredo 过渡网段拦截。
+- **H3 Database-MCP 只读 SQL 治理加固**（[sql-lexer.js](server/services/database-mcp/sql-lexer.js)、[sql-governance.js](server/services/database-mcp/sql-governance.js)、[index.js](server/services/database-mcp/index.js)、[agent-triggers.js](server/services/agent-triggers.js)、[agent-goals.js](server/services/agent-goals.js)、[raw_sql_review.json](scripts/raw_sql_review.json)）：引入 SQL 词法分析器拦截 MySQL 条件注释 `/*!` 与反斜杠转义绕过、块注释隐藏标识符及 CTE/`UNION`/别名脱敏逃逸；为数据库会话补齐只读事务兜底；`{{watermark}}` 改参数化绑定。
+- **H4 工作流审批节点 IM 通知 IDOR 修复**（[agent-approval-requests.js](server/services/agent-approval-requests.js)、[agent-workflow-dependencies.js](server/services/agent-workflow-dependencies.js)）：校验 `imServerId` 归属/共享权限及 `active` 状态，并在工作流依赖校验阶段覆盖审批节点。
+- **H5 `X-Forwarded-For` 伪造绕过修复**（[http.js](server/http.js)）：在受信任反向代理场景下改为从右向左解析并校验 `net.isIP()`，跳过末尾连续受信任代理 IP 取首个非受信任合法 IP，防止伪造头部绕过限流与单 IP 会话绑定。
+- **H6 DuckDB 自定义 SQL 子查询包装逃逸与信息泄露防护**（[sql-validation.js](server/services/data-analysis/sql-validation.js)、[query-pivot.js](server/services/data-analysis/query-pivot.js)、[async-query-jobs.js](server/services/data-analysis/async-query-jobs.js)、[shared.js](server/services/data-analysis/shared.js)）：补齐词法括号平衡与尾部注释校验，封禁 `duckdb_settings`/`current_setting` 等系统元数据函数，采用流式拉取并在达到 `limit + 1` 行时立即中断。
+- **H7 `.docx` 预览与 `.skill.zip` 解压 Zip Bomb 防护**（[agent-skill-packages.js](server/services/agent-skill-packages.js)、[doc-preview.js](server/services/doc-preview.js)）：改用流式解压实时统计实际字节数，超限立即销毁流中止解压；同步对 `doc-preview.js` 中的 `fontName` 执行 CSS 字符白名单过滤。
+- **H8 个人模型 `monitor_url` 后台巡检提权修复**（[model-runtime.js](server/services/model-runtime.js)、[models.js](server/routes/models.js)）：查询与缓存保留 `user_id`，仅对全局模型启用后台共享 `monitor_url` 巡检，保存时执行异步 `assertSafeOutboundUrl`。
+- **H9 公开 Artifact 分享链接去枚举化与限流**（[artifact-share-tokens.js](server/db/migrations/artifact-share-tokens.js)、[index.js](server/db/migrations/index.js)、[artifact-manager.js](server/services/agent-runtime/artifact-manager.js)、[artifacts.js](server/routes/api/artifacts.js)、[artifact-share-page.js](server/routes/artifact-share-page.js)、[artifact-share.js](client/artifact-share.js)）：新增高熵 `share_token` 列与唯一索引替代自增数字 ID，拒绝旧数字 ID 枚举访问，补充公开分享限流。
+
+#### 中危安全缺陷与纵深防御加固（M1–M7、L1–L5）
+
+- **M1 全局 MCP 刷新与诊断权限收口**（[configuration-routes.js](server/routes/mcp/configuration-routes.js)）：`POST /mcp/servers/:id/refresh` 与 `/diagnose` 在 `server.user_id === null` 时仅放行系统管理员（`isSuperAdmin`），阻止普通用户及普通管理员通过全局 IM 发信、读取跨用户日志或探测内部路径与健康检查地址。
+- **M2 限流键缺陷修复与缺失限流补齐**（[app.js](server/app.js)、[models.js](server/routes/models.js)、[settings.js](server/routes/settings.js)、[presentation-native.js](server/routes/apps/presentation-native.js)、[presentation-remote.js](server/routes/apps/presentation-remote.js)）：`loginAccountLimiter` 改为 `account:${ip}:${username}` 复合键防止锁定已知管理员；`deviceChallengeLimiter` 绑定服务端 `userId:ip`（移除可控 `req.body.deviceId`）；为 `/models/:id/key`（同步升级离线程 `comparePasswordOffThread`）与 `/settings/password` 补齐 15 分钟 15 次限流；原生与普通 PPT 远控统一使用 `getClientIp(req)` 共享限流并补齐 `X-Content-Type-Options: nosniff`。
+- **M3 内网拓扑地址脱敏与 Rerank 跨源凭据防护**（[settings.js](server/routes/settings.js)、[rag.js](server/routes/rag.js)、[rerank-client.js](server/services/rerank-client.js)）：`getPublicSettings` 对非系统管理员脱敏 `rag_embedding_api_url`、`rag_rerank_api_url`、`document_processing_ocr_*_url` 等内部服务地址；`POST /api/settings/ocr-test` 限制仅系统管理员调用并补齐限流；`POST /api/rag/settings/test-rerank` 补齐 `sameOrigin` 校验，禁止跨源复用已存 API Key。
+- **M4 WebSocket 隐身守卫与连接隔离**（[stealth-guard.js](server/middleware/stealth-guard.js)、[http.js](server/http.js)、[streaming.js](server/services/speech-recognition/streaming.js)、[realtime.js](server/services/mindmaps/realtime.js)）：在语音与思维导图 WS `upgrade` 入口前置隐身模式守卫（未授权直接销毁 Socket）；语音 WS 新增严格 `Origin` 校验；将未鉴权连接与已鉴权连接分池隔离并限制单 IP / 全局上限与 3 秒鉴权超时。
+- **M5 API Key 删除垂直越权修复**（[auth.js](server/routes/auth.js)）：`DELETE /api/auth/keys/:id` 将 `req.user.role === 'admin'` 收紧为 `isSuperAdmin(req.user)`，防止普通管理员越权删除系统管理员或其他用户的密钥，并补全归属用户 ID 审计。
+- **M6 前端净化、沙箱隔离与 CSP 加固**（[safe-html.js](client/chat/safe-html.js)、[sandbox-preview-assets.js](server/services/sandbox-preview-assets.js)、[artifact-renderer.js](client/chat/artifact-renderer.js)、[render-code-preview.js](client/chat/render-code-preview.js)、[mermaid-runtime.js](client/chat/mermaid-runtime.js)、[sessions.js](server/routes/sessions.js)、[app.js](server/app.js)）：`safe-html.js` 改用 `DOMPurify.sanitize(..., { RETURN_DOM_FRAGMENT: true })` 消除预解析风险，缺失 DOMPurify 时严格 fail-closed，`setSrcdoc` 强制安全 `sandbox`；`/common/sandbox-runner.html` CSP 补齐 `frame-ancestors 'self'` 与 `sandbox allow-scripts allow-forms allow-modals`；沙箱 `postMessage` 统一校验 `event.origin === 'null'`，无完整离线运行时场景下的 HTML 产物注入 `connect-src 'none'` 严格无外联 CSP；打印页缺失 DOMPurify 时回退纯文本；主站 CSP 将 `blob:` 从 `script-src`/`script-src-elem` 收敛至 `worker-src`。
+- **M7 Electron 桌面端安全存储与 IPC 主帧守卫**（[secret-store.js](desktop/secret-store.js)、[ipc-sender-guard.js](desktop/ipc-sender-guard.js)、[main.js](desktop/main.js)、[server-config-controller.js](desktop/server-config-controller.js)）：桌面端本地密钥改用 Electron `safeStorage.encryptString` 加密落盘至 `desktop-secrets.bin` 并自动迁移销毁历史明文 `desktop-secrets.json`；特权 IPC 严格校验 `senderFrame === sender.mainFrame` 及受信任窗口归属。
+- **L1–L5 低危纵深防御**（[auth.js](server/auth.js)、[triggers.js](server/routes/triggers.js)、[agent-goals.js](server/services/agent-goals.js)、[security.js](server/security.js)、[gpu-monitor.js](server/services/gpu-monitor.js)、[model-runtime.js](server/services/model-runtime.js)）：JWT 签发与验签锁定 `HS256`、`refreshTokens` 过滤软删用户、`rotateRefreshToken` 保留 `device_id`/`login_ip`、CSRF 改用 `crypto.timingSafeEqual`；入站触发统一使用 `getClientIp(req)`，目标 Webhook 前置 `sourceAllowlist` 并归一化 IP、兼容秒级/毫秒级时间戳、强制签名时间戳与有界防重放缓存；`hasSecretEncryptionKey()` 移除 `JWT_SECRET` 回退；`gpu-monitor.js` 使用 `execFile('nvidia-smi', ...)` 替代 Shell `exec`；`normalizeEndpointKey` 对个人模型增加 `user:${userId}:` 熔断作用域隔离；`decryptSecret` 命中历史默认 `'pivot.secret'` AAD 回退时记录告警日志。
+
+#### P0 稳定性与功能止血包（P4 / P1 止血 / F1–F4 / A6 & F9）
+
+- **P4 聊天热路径 ReDoS 修复**（[chat-offline-diagram.js](server/services/chat-offline-diagram.js)、[chat-mcp-intent.js](server/services/chat-mcp-intent.js)）：使用线性时间前缀剥离替换嵌套贪婪量词正则并限制前缀解析长度，150 KB 空白输入耗时降至 ~4 ms。
+- **P1 关键写队列毒丸隔离与用户级用量快照**（[critical-write-journal.js](server/services/critical-write-journal.js)、[db-write-queue.js](server/services/db-write-queue.js)、[models.js](server/services/models.js)）：新增 `quarantine` 加密死信区，关键队列连续 3 次不可恢复数据库错误时隔离单条毒丸记录并告警，避免拖垮全站配额服务；`readModelUsageSnapshot` 支持按 `userId` 维度独立版本号与在途追踪，避免其他用户并发写用量引发 `503 MODEL_USAGE_SNAPSHOT_BUSY`。
+- **F1 崩溃恢复非幂等任务审批死锁修复**（[approvals.js](server/services/agent-runtime/approvals.js)、[index.js](server/services/agent-runtime/index.js)）：抽离 `buildRecoveredPendingApproval`，从检查点还原真实工具入参并补齐 `key`、`input`、`inputHash`（v2）、`hashVersion: 2`、`requestedAt` 与 24 小时 `expiresAt`，恢复后支持正常批准续跑与拒绝取消。
+- **F2 公文写作图片与扫描 PDF OCR 断裂修复**（[apps-workbench-materials.js](client/chat/apps-workbench-materials.js)、[jobs.js](server/services/document-processing/jobs.js)）：公文材料上传切换为 `jobType='ocr'`；后端 `JOB_TYPES.AUTO` 默认对图片执行 `processImageOcr`、对无文本扫描 PDF 自动执行 `recognizePages`。
+- **F3 思维导图历史版本恢复协作一致修复**（[mindmaps.js](server/repositories/mindmaps.js)、[realtime.js](server/services/mindmaps/realtime.js)）：协作开启期间发生非 CRDT 全量覆写（如恢复历史版本、数据源刷新）时重建干净 Yjs 状态并原子轮换 `epoch`，阻止旧增量覆盖或 409 崩溃；已认证客户端连续发 `sync` 帧时合并刷新，不再误踢连接。
+- **F4 流式落库窗口断连不丢完整回复**（[index.js](server/routes/chat/index.js)）：进入最终完整回复落库阶段（`finalizingFinalReply = true`）后，普通客户端断连不再中止 `saveClaimedReply` 事务；显式停止与会话删除仍立即取消。
+- **A6 & F9 残留文案清理、空转心跳停用与产物边界收口**（[models.html](client/chat/partials/settings/models.html)、[bootstrap.js](server/bootstrap.js)、[app.js](server/app.js)、[artifact-manager.js](server/services/agent-runtime/artifact-manager.js)）：移除 `models.html` 中已下线的 `PPT Master` 提示；停用启动即空跑 30 秒心跳的 `startLegacyStreamingRunner`；`/api/evaluation`、`/api/streaming`、`/api/planning` 仅保留统一实验守卫（401/503）不再加载失效路由；`ArtifactManager` 统一拦截经通用 `/api/artifacts` 接口修改、恢复、软删或公开分享 `mindmap`、`presentation*`、`ppt_master`、`official_writing` 产物（保持数据源禁公开分享错误优先级）。
+
+#### 回归测试与验证结果
+
+- 新增专项回归测试：[security-high-risk-remediation.test.js](tests/security-high-risk-remediation.test.js)、[security-medium-low-remediation.test.js](tests/security-medium-low-remediation.test.js)、[p0-bleedstop-remediation.test.js](tests/p0-bleedstop-remediation.test.js)，同步更新 [artifact-access-boundaries.test.js](tests/artifact-access-boundaries.test.js)、[generic-artifact-version-http.test.js](tests/generic-artifact-version-http.test.js)、[model-services-url-masking.test.js](tests/model-services-url-masking.test.js)、[presentation-analysis-report.test.js](tests/presentation-analysis-report.test.js)、[rendering-streams.js](tests/security-chat/rendering-streams.js)、[security-gpu-monitor.test.js](tests/security-gpu-monitor.test.js)、[speech-streaming.test.js](tests/speech-streaming.test.js)、[triggers-route.test.js](tests/triggers-route.test.js)。
+- `npm run check`（全部 25 项门禁）、`npm run lint`（0 errors；改动及新增文件 0 warnings）、`npm run typecheck`（0 errors）、`npm run check:test-locations`：全部通过。
+- PostgreSQL 隔离环境回归验证：高危安全 17 套（`161/161`）、中低危安全 18 套（`467/467`）、P0 止血与关联 15 套（`138/138`）最终均通过。
+- **未检查范围与剩余限制**：未运行全仓 950 个测试文件与 Playwright 端到端浏览器套件；未在真实 Electron 打包进程或外部 OCR HTTP 服务上做端到端实测；`PIVOT_STEALTH_ALLOW_LEGACY` 默认仍保留 v1 兼容（待旧桌面端淘汰后关闭）；`agent-goals.js` Webhook 防重放缓存为单机有界内存；`critical-write-journal` 分段组提交 WAL、P2/P3/P5–P8、F5–F8 及 A1–A5 架构演进留待后续 P1/P2 阶段推进。
+
 ## [v0.10.24] - 2026-12-26
 
 ### 待办中心筛选胶囊精简与旧版浏览器 `color-mix()` 样式兼容修复

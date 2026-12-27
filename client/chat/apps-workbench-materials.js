@@ -149,7 +149,7 @@ async function importOfficialWritingMaterialFiles(fileList) {
                 if (text.includes('\u0000')) throw new Error('文本包含二进制内容，请选择正确的文件类型');
                 addOfficialWritingMaterial(doc, file.name, text);
             } else if (/\.(docx?|pdf|png|jpe?g)$/i.test(file.name)) {
-                const form = new FormData(); form.append('file', file); form.append('jobType', 'auto');
+                const form = new FormData(); form.append('file', file); form.append('jobType', 'ocr');
                 form.append('sourceModule', 'official_writing'); form.append('sourceRef', doc.id);
                 const response = await apiFetch(`${API_BASE}/apps/document-processing/jobs`, { method: 'POST', body: form });
                 const data = await response.json();

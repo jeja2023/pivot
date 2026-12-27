@@ -1,9 +1,9 @@
 # 基础镜像默认使用 Docker Hub 官方镜像；国内网络构建可通过 --build-arg 覆盖镜像源：
 #   --build-arg NODE_IMAGE=swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/node:22-bookworm
 #   --build-arg PYTHON_IMAGE=swr.cn-north-4.myhuaweicloud.com/ddn-k8s/docker.io/python:3.12-bookworm
-ARG NODE_IMAGE=node:22-bookworm
-ARG RUNTIME_NODE_IMAGE=node:22.23.4-bookworm-slim
-ARG PYTHON_IMAGE=python:3.12-bookworm
+ARG NODE_IMAGE=node:22.23.4-bookworm@sha256:2bd396628eceb5c999a6e43731fab69d5fb98b94ba9d9d90b5f64575c5178765
+ARG RUNTIME_NODE_IMAGE=node:22.23.4-bookworm-slim@sha256:de170b39439eb0e5a3444ad7d60b015614a381e10fecae2e30ec9e735122f38d
+ARG PYTHON_IMAGE=python:3.12-bookworm@sha256:4209fae09a3e20afd863e528bfddc235da5fd5977983e1996cd54cc9a72e6267
 ARG VERAPDF_VERSION=1.30.3
 ARG VERAPDF_RELEASE_SERIES=1.30
 ARG DOCKER_CLI_IMAGE=docker:29.9.3-cli@sha256:b0d99f37f463c88cae2082083f705210296186c06632d22f6952ed43506ae520

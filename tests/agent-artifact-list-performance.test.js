@@ -49,6 +49,13 @@ test('产物列表和工作台分批复核非重叠运行，版本摘要不携�
     assert.equal(first.versions.length, 20);
     assert.equal(first.artifact.content, full.content);
     assert.ok(first.versions.every(row => !('content' in row)));
+    const { listGenericVersionSummaries } = require('../server/services/agent-artifacts');
+    const compact = await listGenericVersionSummaries(full.id, user, { page: 3 });
+    assert.equal(compact.total, 50);
+    assert.equal(compact.data.length, 10);
+    assert.equal(compact.data[0].version, 10);
+    assert.ok(compact.data.every(item => !('content' in item) && !('note' in item)));
+    await assert.rejects(listGenericVersionSummaries(full.id, { id: -1 }), { status: 404 });
     const last = await listAgentArtifactVersions(full.id, user, { view: 'history', page: 3 });
     assert.equal(last.currentVersionId, first.artifact.current_version_id);
     assert.equal(last.artifact, undefined);
@@ -61,6 +68,7 @@ test('产物列表和工作台分批复核非重叠运行，版本摘要不携�
     await execute('UPDATE agent_runs SET deleted_at=NOW() WHERE id=?', [full.run_id]);
     assert.ok(!(await listAgentArtifacts(user, 100, 'selector')).some(row => row.id === full.id));
     assert.equal(await listAgentArtifactVersions(full.id, user, { view: 'history' }), null);
+    await assert.rejects(listGenericVersionSummaries(full.id, user), { status: 403 });
     const standalone = await queryOne("INSERT INTO agent_artifacts(user_id,type,title,content,status,updated_at) VALUES (?,'document','独立文稿','正文','active',NOW()) RETURNING id", [user.id]);
     assert.equal((await listAgentArtifacts(user, 1, 'summary'))[0].id, standalone.id);
 });

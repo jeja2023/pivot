@@ -293,6 +293,36 @@
         return 320;
     }
 
+    const messageContainerObservers = new WeakMap();
+
+    // 多个聊天增强模块共享单个 MutationObserver 并按动画帧合批，避免流式输出逐 Token 多次重排。
+    function observeMessageContainer(container, callback) {
+        if (!container || typeof callback !== 'function' || typeof window.MutationObserver !== 'function') {
+            return () => {};
+        }
+        let entry = messageContainerObservers.get(container);
+        if (!entry) {
+            const listeners = new Set();
+            const flush = rafThrottle(() => {
+                listeners.forEach(listener => {
+                    try { listener(); } catch (_) {}
+                });
+            });
+            const observer = new window.MutationObserver(flush);
+            observer.observe(container, { childList: true, subtree: true });
+            entry = { observer, listeners };
+            messageContainerObservers.set(container, entry);
+        }
+        entry.listeners.add(callback);
+        return () => {
+            entry.listeners.delete(callback);
+            if (entry.listeners.size === 0) {
+                entry.observer.disconnect();
+                messageContainerObservers.delete(container);
+            }
+        };
+    }
+
     existingPivot.throttle = throttle;
     existingPivot.debounce = debounce;
     existingPivot.rafThrottle = rafThrottle;
@@ -314,6 +344,7 @@
     existingPivot._scriptLoadPromises = scriptLoadPromises;
     existingPivot._styleLoadPromises = styleLoadPromises;
     existingPivot.chooseStreamInterval = chooseStreamInterval;
+    existingPivot.observeMessageContainer = observeMessageContainer;
     existingPivot.html = existingPivot.legacy.PivotSafeHtml || existingPivot.html || null;
     window.Pivot = existingPivot;
 })();

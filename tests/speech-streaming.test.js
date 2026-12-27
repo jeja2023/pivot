@@ -32,8 +32,10 @@ async function setup({ embeddedMode = false } = {}) {
         authenticate: async () => { await new Promise(resolve => setImmediate(resolve)); return authorized ? { id: 7 } : null; } });
     const server = http.createServer(); const cleanup = streaming.attach(server);
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-    const connect = async ticket => {
-        const socket = new WebSocket(`ws://127.0.0.1:${server.address().port}/api/chat/voice-stream`);
+    const connect = async (ticket, options = {}) => {
+        const port = server.address().port;
+        const origin = options.origin === undefined ? `http://127.0.0.1:${port}` : options.origin;
+        const socket = new WebSocket(`ws://127.0.0.1:${port}/api/chat/voice-stream`, origin ? { origin } : undefined);
         await once(socket, 'open'); const ready = next(socket); socket.send(JSON.stringify({ ticket })); return { socket, ready };
     };
     return { streaming, seen, connect, revoke() { authorized = false; }, async close() {

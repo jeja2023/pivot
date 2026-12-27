@@ -1,9 +1,10 @@
 'use strict';
 
 const fs = require('node:fs/promises');
+const { createReadStream } = require('node:fs');
 const crypto = require('node:crypto');
 const sharp = require('sharp');
-const { renderPdfPages } = require('../document-text');
+const { renderPdfPages } = require('./document-processing/text-extraction');
 
 const MAX_SOURCE_BYTES = 32 * 1024 * 1024;
 let active = 0;
@@ -55,6 +56,16 @@ function findOcrTextBoxes(location, quote, width, height) {
     return boxes.length === indexes.length && boxes.length <= 100 ? boxes : [];
 }
 
+function sha256FileStream(filePath) {
+    return new Promise((resolve, reject) => {
+        const hash = crypto.createHash('sha256');
+        const stream = createReadStream(filePath, { highWaterMark: 64 * 1024 });
+        stream.on('data', chunk => hash.update(chunk));
+        stream.on('error', reject);
+        stream.on('end', () => resolve(hash.digest('hex')));
+    });
+}
+
 async function renderCitationHighlight({ filePath, page, quote, expectedHash, ocrLocation = null }) {
     if (!Number.isSafeInteger(page) || page < 1 || page > 10000 || !/^[a-f0-9]{64}$/i.test(String(expectedHash || ''))) throw new Error('引用定位或来源版本不可用。');
     if (active >= 2) throw Object.assign(new Error('来源预览繁忙，请稍后重试。'), { status: 429 });
@@ -63,7 +74,7 @@ async function renderCitationHighlight({ filePath, page, quote, expectedHash, oc
     try {
         const stat = await fs.stat(filePath);
         if (!stat.isFile() || stat.size > MAX_SOURCE_BYTES) throw new Error('来源文件过大，无法生成高亮预览。');
-        const bytes = await fs.readFile(filePath);
+        let bytes = await fs.readFile(filePath);
         if (crypto.createHash('sha256').update(bytes).digest('hex') !== expectedHash.toLowerCase()) throw new Error('来源文件已变化，请重新索引后查看。');
         const pdfjs = await import('pdfjs-dist/legacy/build/pdf.mjs');
         parser = await pdfjs.getDocument({ data: new Uint8Array(bytes), useSystemFonts: true }).promise;
@@ -71,9 +82,15 @@ async function renderCitationHighlight({ filePath, page, quote, expectedHash, oc
         const pdfPage = await parser.getPage(page);
         const first = pdfPage.getViewport({ scale: 1 });
         if (!(first.width > 0 && first.height > 0) || first.height / first.width > 4) throw new Error('来源页面尺寸不适合生成高亮预览。');
-        const screenshots = await renderPdfPages(filePath, { first: page, last: page, maxPages: 1, desiredWidth: 1600 });
+        // 复用已校验哈希的内存缓冲渲染页图，避免 renderPdfPages 重复读取整份 PDF 及解析/渲染间 TOCTOU 窗口。
+        const screenshots = await renderPdfPages(bytes, { first: page, last: page, maxPages: 1, desiredWidth: 1600 });
+        bytes = null;
         if (!screenshots[0]?.data) throw new Error('来源页面渲染失败。');
-        if (crypto.createHash('sha256').update(await fs.readFile(filePath)).digest('hex') !== expectedHash.toLowerCase()) throw new Error('来源文件已变化，请重新索引后查看。');
+        // 渲染后通过元数据快速比对与 64KB 流式哈希复核文件一致性，避免第二次 32MB 整文件读入内存。
+        const statAfter = await fs.stat(filePath);
+        if (!statAfter.isFile() || statAfter.size !== stat.size || await sha256FileStream(filePath) !== expectedHash.toLowerCase()) {
+            throw new Error('来源文件已变化，请重新索引后查看。');
+        }
         const dimensions = await sharp(screenshots[0].data).metadata();
         const viewport = pdfPage.getViewport({ scale: dimensions.width / first.width });
         const content = await pdfPage.getTextContent();

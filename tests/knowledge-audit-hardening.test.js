@@ -265,7 +265,11 @@ test('图谱 GC 跳过正在重建或暂存文档引用的自动实体，切换�
         const admin = await trx.queryOne('SELECT id, username, role FROM users WHERE username = ?', [SUPER_ADMIN_USERNAME]);
         const doc = await trx.queryOne(`INSERT INTO knowledge_docs (user_id, name, status, chunk_count, source_path)
             VALUES (?, '图谱暂存文档.txt', 'ready', 1, 'fixture.txt') RETURNING *`, [admin.id]);
-        const stage = await createKnowledgeIndexStage({ doc, userId: admin.id, deps: { queryOne: trx.queryOne.bind(trx) } });
+        let stageWrites = 0;
+        const stage = await createKnowledgeIndexStage({ doc, userId: admin.id, deps: {
+            queryOne: (...args) => { stageWrites++; return trx.queryOne(...args); }
+        } });
+        assert.equal(stageWrites, 1);
         const entity = await trx.queryOne(`INSERT INTO knowledge_entities
             (user_id, name, normalized_name, type, origin, frozen, evidence_count, source_doc_id, created_at, updated_at)
             VALUES (?, '暂存实体A', '暂存实体a', 'concept', 'auto', FALSE, 0, ?, NOW(), NOW()) RETURNING id`, [admin.id, stage.id]);

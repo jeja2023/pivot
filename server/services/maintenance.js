@@ -16,6 +16,7 @@ const { createAgentResidencyStore } = require('./agent-residency');
 const { createAnalyzeProgress, runAnalyzeTables } = require('./analyze-maintenance');
 const { readTypedEnv } = require('../config/env-registry');
 const { createMaintenanceTaskController } = require('./maintenance-task-controller');
+const { withPgAdvisoryJobLock } = require('../db/advisory-lock');
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const SEMANTIC_WORKER_INTERVAL_MS = Math.max(5000, Number.parseInt(process.env.DATA_ANALYSIS_SEMANTIC_WORKER_INTERVAL_MS || '10000', 10) || 10000);
@@ -611,13 +612,26 @@ function startMaintenanceTasks() {
     const dailyJobs = [
         () => require('../repositories/audit-records').cleanupTools(readTypedEnv('MCP_LOG_RETENTION_DAYS')),
         () => cleanupOldLogs(retentionDays), () => cleanupApiCallLogs(apiCallLogRetentionDays),
-        cleanupExpiredRefreshTokens, cleanupRateLimitCounters, () => cleanupSoftDeletedStorageJob(storageGcRetentionDays),
+        cleanupExpiredRefreshTokens, () => cleanupSoftDeletedStorageJob(storageGcRetentionDays),
         () => reconcileUploadStorageJob(storageGcRetentionDays), runAnalysisWorkspaceCleanup, runDocumentProcessingCleanup, runPresentationNativeCleanup,
+        () => require('./agent-blob-store').cleanupExpiredAgentBlobs({ retentionDays: storageGcRetentionDays }),
+        () => require('./knowledge-upload-storage').pruneExpiredSourceStageFiles(),
         cleanupTranscriptions, () => backupDatabase({ backupDir, retentionDays: backupRetentionDays, maxVersions: backupMaxVersions }), optimizeDatabase
     ];
-    // 重型清理、备份与统计维护顺序执行，避免同时争抢磁盘和数据库连接。
-    const runDaily = () => tasks.series(dailyJobs,
-        err => logger.warn({ err: err.message }, '每日维护步骤失败，将继续下一步骤'));
+    // 限流表高频写入，缩短过期清理周期为 15 分钟并用咨询锁隔离多实例。
+    tasks.every(15 * 60 * 1000, async () => {
+        await withPgAdvisoryJobLock('rate-limit-cleanup', () => cleanupRateLimitCounters({ olderThanMs: 60 * 60 * 1000 }), { reuseSession: true });
+    }, err => logger.warn({ err: err.message }, '限流计数清理失败'));
+    // 重型清理、备份与统计维护顺序执行且通过 PG 咨询锁保证多实例下同一时刻仅一个实例执行。
+    const runDaily = async () => {
+        try {
+            const result = await withPgAdvisoryJobLock('daily-maintenance', () => tasks.series(dailyJobs,
+                err => logger.warn({ err: err.message }, '每日维护步骤失败，将继续下一步骤')));
+            if (result.skipped) logger.info({ job: 'daily-maintenance' }, '其他实例正在执行每日维护，本实例跳过');
+        } catch (err) {
+            logger.warn({ err: err.message }, '每日维护获取咨询锁失败');
+        }
+    };
     tasks.every(SEMANTIC_WORKER_INTERVAL_MS, () => processSemanticAnalysisJobs({ limit: 1 }),
         err => logger.warn({ err: err.message }, '全量语义分析任务轮询失败'),
         { immediate: true, initialOnError: err => logger.warn({ err: err.message }, '全量语义分析任务恢复失败') });
@@ -653,7 +667,7 @@ function startMaintenanceTasks() {
         err => logger.warn({ code: err.code }, '合规包任务处理失败'), { immediate: true });
     tasks.every(60000, () => require('./audit-health').check(),
         err => logger.warn({ code: err.code }, '日志健康巡检异常'));
-    tasks.every(DAY_MS, runDaily, undefined, { immediate: true });
+    tasks.every(DAY_MS, runDaily);
     tasks.every(2500, transcriptionWorker.tick, error => logger.warn({ code: error.code }, '音视频转写队列处理失败'), { immediate: true });
 
     logger.info({
@@ -687,5 +701,6 @@ module.exports = {
     buildPgDumpEnvironment,
     runPgDump,
     sweepAgentResidency,
+    withPgAdvisoryJobLock,
     getMaintenanceStatus
 };

@@ -6,7 +6,7 @@ const os = require('node:os');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const dns = require('node:dns').promises;
-const { backupPaths, createBackupBundle, verifyBackupBundle } = require('../server/services/offline-backup-bundle');
+const { backupPaths, createBackupBundle, verifyBackupBundle, unpackBackupBundle } = require('../server/services/offline-backup-bundle');
 const { mcpOutboundOptions } = require('../server/services/mcp-managed-outbound');
 const { sanitizeSvg } = require('../server/services/document-rendering/image-renderer');
 const { renderDocumentIr } = require('../server/services/document-rendering');
@@ -81,6 +81,39 @@ test('全局连接委托只放行数据库核验过的固定端点并遵守任�
         const sensitive = await mcpOutboundOptions(metadata, user, {}, async () => ({ ...metadata, user_id: null, status: 'active' }));
         await assert.rejects(sensitive.assertUrl(metadata.base_url));
     } finally { dns.lookup = lookup; }
+});
+
+test('独立密钥加密备份校验、解包与旧版读取一致，错误密钥及不完整备份不能通过', async t => {
+    const root = await fs.mkdtemp(path.join(os.tmpdir(), 'pivot-sealed-backup-'));
+    t.after(() => fs.rm(root, { recursive: true, force: true }));
+    const env = { DATA_DIR: path.join(root, 'data'), PIVOT_UPLOAD_DIR: path.join(root, 'uploads') };
+    const sources = backupPaths(env, root);
+    const output = path.join(root, 'backup'), plain = path.join(root, 'restored');
+    const keyFile = path.join(root, 'offline.key'), wrong = path.join(root, 'other.key');
+    for (const key of [keyFile, wrong]) await fs.writeFile(key, crypto.randomBytes(32).toString('hex'), { mode: 0o600 });
+    for (const source of [sources.cas, sources.uploads, sources['critical-writes']]) {
+        await fs.mkdir(path.join(source, '内容'), { recursive: true });
+        await fs.writeFile(path.join(source, '内容', '测试.txt'), '恢复样本');
+    }
+    await createBackupBundle({ output, keyFile, env, maintenanceConfirmed: true, dumpDatabase: file => fs.writeFile(file, '数据库样本') });
+    assert.equal((await verifyBackupBundle(output, { keyFile })).version, 4);
+    await assert.rejects(verifyBackupBundle(output), /密钥/);
+    await assert.rejects(verifyBackupBundle(output, { keyFile: wrong }));
+    for (const name of await fs.readdir(output)) {
+        assert.match(name, /[.]sealed$/);
+        assert.doesNotMatch(await fs.readFile(path.join(output, name), 'utf8'), /恢复样本|数据库样本|测试.txt/);
+    }
+    await unpackBackupBundle(output, { keyFile, output: plain });
+    assert.equal((await verifyBackupBundle(plain)).version, 3);
+    assert.equal(await fs.readFile(path.join(plain, 'database.dump'), 'utf8'), '数据库样本');
+    assert.equal(await fs.readFile(path.join(plain, 'critical-writes', '内容', '测试.txt'), 'utf8'), '恢复样本');
+    await assert.rejects(unpackBackupBundle(output, { keyFile, output: plain }), { code: 'EEXIST' });
+    await fs.appendFile(path.join(output, '0000000000.sealed'), '损坏');
+    await assert.rejects(verifyBackupBundle(output, { keyFile }));
+    const failed = path.join(root, 'failed');
+    await assert.rejects(unpackBackupBundle(output, { keyFile, output: failed }));
+    await fs.access(path.join(failed, 'incomplete'));
+    await assert.rejects(fs.access(path.join(failed, 'database.dump')));
 });
 
 test('备份解析真实配置并校验完整包，拒绝未确认维护与篡改文件', async () => {

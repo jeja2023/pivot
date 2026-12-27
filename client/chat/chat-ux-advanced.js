@@ -8,6 +8,8 @@
     let searchTimer = null;
     let outlineFilter = 'all';
     let activeActionPopover = null;
+    const outlinePageSize = 100;
+    let outlineState = null;
     const memoryStarredSets = new Map();
 
     function currentUserId() {
@@ -78,8 +80,7 @@ function readStarredSet() {
             return (virtualizer.getRecords() || []).map((rec, idx) => ({
                 id: String(rec.id || `v_${idx}`),
                 role: String(rec.role || ''),
-                content: String(rec.content || ''),
-                element: document.querySelector(`.message[data-message-id="${rec.id}"]`)
+                content: String(rec.content || '')
             }));
         }
         const container = document.getElementById('message-container');
@@ -234,6 +235,68 @@ function readStarredSet() {
             .map(token => token.text.replace(/[*_`~]/g, '').trim());
     }
 
+    function outlineButton(item) {
+        const btn = document.createElement('button');
+        btn.type = 'button';
+        btn.className = `btn-secondary chat-outline-item is-${item.kind}`;
+        if (item.kind === 'turn') {
+            const head = document.createElement('span');
+            head.className = 'chat-outline-turn-head';
+            const badge = document.createElement('span');
+            badge.className = 'chat-outline-turn-badge';
+            badge.textContent = `第 ${item.turnNo} 轮`;
+            head.appendChild(badge);
+            if (item.onlyFiles) {
+                const fileTag = document.createElement('span');
+                fileTag.className = 'chat-outline-file-chip';
+                fileTag.textContent = '附件';
+                head.appendChild(fileTag);
+            } else if (item.files.length) {
+                item.files.slice(0, 2).forEach(fileName => {
+                    const chip = document.createElement('span');
+                    chip.className = 'chat-outline-file-chip';
+                    chip.textContent = fileName;
+                    chip.title = fileName;
+                    head.appendChild(chip);
+                });
+                if (item.files.length > 2) {
+                    const more = document.createElement('span');
+                    more.className = 'chat-outline-file-chip';
+                    more.textContent = `+${item.files.length - 2}`;
+                    head.appendChild(more);
+                }
+            }
+            const titleSpan = document.createElement('span');
+            titleSpan.className = 'chat-outline-item-title';
+            titleSpan.textContent = item.label;
+            titleSpan.title = item.label;
+            btn.append(head, titleSpan);
+        } else if (item.kind === 'star') {
+            const head = document.createElement('span');
+            head.className = 'chat-outline-turn-head';
+            const badge = document.createElement('span');
+            badge.className = 'chat-outline-star-badge';
+            badge.textContent = '已收藏';
+            head.appendChild(badge);
+            const titleSpan = document.createElement('span');
+            titleSpan.className = 'chat-outline-item-title';
+            titleSpan.textContent = item.label;
+            titleSpan.title = item.label;
+            btn.append(head, titleSpan);
+        } else {
+            const titleSpan = document.createElement('span');
+            titleSpan.className = 'chat-outline-heading-text';
+            titleSpan.textContent = item.label;
+            titleSpan.title = item.label;
+            btn.appendChild(titleSpan);
+        }
+        btn.addEventListener('click', () => {
+            if (window.matchMedia('(max-width: 900px)').matches) setOutlineOpen(false, { restoreFocus: false });
+            scrollToMessageEntry(item.entry, item.headingIndex);
+        });
+        return btn;
+    }
+
     function renderOutlineList() {
         const drawer = document.getElementById('chat-outline-drawer');
         const list = document.getElementById('chat-outline-list');
@@ -242,110 +305,73 @@ function readStarredSet() {
         const olderButton = document.getElementById('chat-outline-load-older');
         if (olderButton) olderButton.hidden = !window.Pivot?.moduleApi?.('chat.messageVirtualizer')?.hasOlder?.();
         const entries = getSessionMessageEntries();
-        const starred = readStarredSet();
-        list.replaceChildren();
-
+        const starred = outlineFilter === 'starred' ? readStarredSet() : null;
+        const identity = JSON.stringify([currentUserId(), currentSessionKey(), outlineFilter]);
+        if (outlineState?.identity !== identity || outlineState.list !== list) {
+            outlineState = { identity, list, cache: new Map(), limit: outlinePageSize };
+            list.replaceChildren();
+        }
+        const state = outlineState;
+        const cache = new Map();
         const items = [];
         let turnNo = 0;
-        let starCount = 0;
-        entries.forEach(entry => {
-            if (entry.role === 'user') {
-                turnNo += 1;
-                if (outlineFilter === 'all') {
+        for (const entry of entries) {
+            if (entry.role === 'user') turnNo++;
+            if (starred && (entry.role !== 'assistant' || !starred.has(entry.id))) continue;
+            const previous = state.cache.get(entry.id);
+            let group = previous;
+            if (!previous || previous.entry.content !== entry.content || previous.entry.role !== entry.role
+                || previous.entry.element !== entry.element || previous.turnNo !== turnNo) {
+                group = { entry, turnNo, items: [] };
+                if (entry.role === 'user') {
                     const files = extractChatAttachmentNames(entry.content);
                     const cleanText = sanitizeChatSummary(entry.content, { stripAttachments: true });
-                    const label = cleanText
-                        ? cleanText.slice(0, 64)
+                    const label = cleanText ? cleanText.slice(0, 64)
                         : (files.length ? files.slice(0, 2).join('、') + (files.length > 2 ? ` 等 ${files.length} 个文件` : '') : '新提问');
-                    items.push({ kind: 'turn', turnNo, label, files: cleanText ? files : [], onlyFiles: !cleanText && files.length > 0, entry });
-                }
-            } else if (entry.role === 'assistant') {
-                if (outlineFilter === 'starred') {
-                    if (starred.has(entry.id)) {
-                        starCount += 1;
-                        const preview = sanitizeChatSummary(entry.content).slice(0, 68) || '收藏的回复';
-                        items.push({ kind: 'star', label: preview, entry });
-                    }
-                } else {
-                    extractMarkdownHeadings(entry.content).forEach((heading, headingIndex) => {
-                        items.push({ kind: 'heading', label: heading, entry, headingIndex });
-                    });
+                    group.items.push({ kind: 'turn', turnNo, label, files: cleanText ? files : [], onlyFiles: !cleanText && files.length > 0, entry });
+                } else if (starred) {
+                    group.items.push({ kind: 'star', label: sanitizeChatSummary(entry.content).slice(0, 68) || '收藏的回复', entry });
+                } else if (entry.role === 'assistant') {
+                    group.items = extractMarkdownHeadings(entry.content).map((label, headingIndex) => ({ kind: 'heading', label, entry, headingIndex }));
                 }
             }
-        });
-
-        if (countEl) {
-            countEl.textContent = outlineFilter === 'starred' ? `${starCount} 收藏` : `${turnNo} 轮`;
+            cache.set(entry.id, group);
+            items.push(...group.items);
         }
-
+        state.cache = cache;
+        const summary = starred ? `${items.length} 收藏` : `${turnNo} 轮`;
+        if (countEl && countEl.textContent !== summary) countEl.textContent = summary;
+        const nodes = items.slice(0, state.limit).map(item => item.node ||= outlineButton(item));
         if (!items.length) {
-            const empty = document.createElement('div');
-            empty.className = 'chat-outline-empty';
-            empty.textContent = outlineFilter === 'starred' ? '当前会话暂无收藏的回复' : '开始对话后，这里将自动生成目录';
-            list.appendChild(empty);
-            return;
-        }
-
-        items.forEach(item => {
-            const btn = document.createElement('button');
-            btn.type = 'button';
-            btn.className = `btn-secondary chat-outline-item is-${item.kind}`;
-            if (item.kind === 'turn') {
-                const head = document.createElement('span');
-                head.className = 'chat-outline-turn-head';
-                const badge = document.createElement('span');
-                badge.className = 'chat-outline-turn-badge';
-                badge.textContent = `第 ${item.turnNo} 轮`;
-                head.appendChild(badge);
-                if (item.onlyFiles) {
-                    const fileTag = document.createElement('span');
-                    fileTag.className = 'chat-outline-file-chip';
-                    fileTag.textContent = '附件';
-                    head.appendChild(fileTag);
-                } else if (item.files.length) {
-                    item.files.slice(0, 2).forEach(fileName => {
-                        const chip = document.createElement('span');
-                        chip.className = 'chat-outline-file-chip';
-                        chip.textContent = fileName;
-                        chip.title = fileName;
-                        head.appendChild(chip);
-                    });
-                    if (item.files.length > 2) {
-                        const more = document.createElement('span');
-                        more.className = 'chat-outline-file-chip';
-                        more.textContent = `+${item.files.length - 2}`;
-                        head.appendChild(more);
-                    }
-                }
-                const titleSpan = document.createElement('span');
-                titleSpan.className = 'chat-outline-item-title';
-                titleSpan.textContent = item.label;
-                titleSpan.title = item.label;
-                btn.append(head, titleSpan);
-            } else if (item.kind === 'star') {
-                const head = document.createElement('span');
-                head.className = 'chat-outline-turn-head';
-                const badge = document.createElement('span');
-                badge.className = 'chat-outline-star-badge';
-                badge.textContent = '已收藏';
-                head.appendChild(badge);
-                const titleSpan = document.createElement('span');
-                titleSpan.className = 'chat-outline-item-title';
-                titleSpan.textContent = item.label;
-                titleSpan.title = item.label;
-                btn.append(head, titleSpan);
-            } else {
-                const titleSpan = document.createElement('span');
-                titleSpan.className = 'chat-outline-heading-text';
-                titleSpan.textContent = item.label;
-                titleSpan.title = item.label;
-                btn.appendChild(titleSpan);
+            if (!state.empty) {
+                state.empty = document.createElement('div');
+                state.empty.className = 'chat-outline-empty';
+                state.empty.textContent = starred ? '暂无收藏的回复' : '开始对话后，这里将自动生成目录';
             }
-            btn.addEventListener('click', () => {
-                if (window.matchMedia('(max-width: 900px)').matches) setOutlineOpen(false, { restoreFocus: false });
-                scrollToMessageEntry(item.entry, item.headingIndex);
-            });
-            list.appendChild(btn);
+            nodes.push(state.empty);
+        }
+        if (items.length > state.limit) {
+            if (!state.more) {
+                const more = document.createElement('button');
+                more.type = 'button';
+                more.className = 'btn-secondary';
+                more.textContent = '加载更多目录项';
+                more.addEventListener('click', () => {
+                    if (state !== outlineState) return;
+                    const first = state.limit;
+                    state.limit += outlinePageSize;
+                    renderOutlineList();
+                    list.children[first]?.focus({ preventScroll: true });
+                });
+                state.more = more;
+            }
+            nodes.push(state.more);
+        }
+        // 保留未变更按钮及其键盘焦点，流式回复只替换发生变化的目录项。
+        const retained = new Set(nodes);
+        for (const node of Array.from(list.children)) if (!retained.has(node)) node.remove();
+        nodes.forEach((node, i) => {
+            if (list.children[i] !== node) list.insertBefore(node, list.children[i] || null);
         });
     }
 
@@ -636,6 +662,8 @@ function readStarredSet() {
         });
         document.addEventListener('pivot:chat-history-loaded', renderOutlineList);
         document.addEventListener('pivot:chat-session-changing', () => {
+            outlineState = null;
+            document.getElementById('chat-outline-list')?.replaceChildren();
             closeActionPopover();
             setOutlineOpen(false, { restoreFocus: false });
             setInSessionSearchOpen(false);
@@ -721,7 +749,13 @@ function readStarredSet() {
         });
 
         const container = document.getElementById('message-container');
-        if (container && typeof window.MutationObserver === 'function') {
+        if (container && typeof window.Pivot?.observeMessageContainer === 'function') {
+            window.Pivot.observeMessageContainer(container, () => {
+                enhanceAssistantActionBars();
+                syncUserMessageCollapses();
+                renderOutlineList();
+            });
+        } else if (container && typeof window.MutationObserver === 'function') {
             const observer = new window.MutationObserver(() => {
                 enhanceAssistantActionBars();
                 syncUserMessageCollapses();

@@ -632,7 +632,8 @@ async function updatePresentationMetadata(user, clientId, body = {}) {
     const current = await getPresentationRow(user, clientId, { includeContent: true });
     if (!current) throw publicError('演示文稿不存在或无权访问。', 404, 'PRESENTATION_NOT_FOUND');
     assertPresentationEditor(user, current);
-    if (body.expectedVersion !== undefined && Number(body.expectedVersion) !== Number(current.current_version)) {
+    const expectedVersion = body.expectedVersion ?? body.baseVersion;
+    if (expectedVersion !== undefined && Number(expectedVersion) !== Number(current.current_version)) {
         throw publicError('文稿已被新版本更新，请刷新后再修改资料。', 409, 'PRESENTATION_VERSION_CONFLICT');
     }
     const title = body.title === undefined ? current.title : normalizeTitle(body.title);
@@ -675,18 +676,18 @@ async function updatePresentationMetadata(user, clientId, body = {}) {
     return output;
 }
 
-async function deletePresentation(user, clientId) {
+async function deletePresentation(user, clientId, options = {}) {
     const tenant = await assertTenantContext(user);
     const doc = await require('../../repositories/presentation-document-lifecycle').remove(
-        tenant.tenantId, user.id, normalizeClientId(clientId));
+        tenant.tenantId, user.id, normalizeClientId(clientId), options);
     if (doc) require('./presentation-presence').resetAllPresence(doc.id);
     return Boolean(doc);
 }
 
-async function purgePresentation(user, clientId) {
+async function purgePresentation(user, clientId, options = {}) {
     const tenant = await assertTenantContext(user);
     const doc = await require('../../repositories/presentation-document-lifecycle').purge(
-        tenant.tenantId, user.id, normalizeClientId(clientId));
+        tenant.tenantId, user.id, normalizeClientId(clientId), options);
     if (doc) require('./presentation-presence').resetAllPresence(doc.id);
     return Boolean(doc);
 }
@@ -738,7 +739,7 @@ async function rollbackPresentation(user, clientId, version, note = '', base = {
     const current = await getPresentation(user, clientId);
     const targetTemplate = target.content.template || current.template;
     return await savePresentationContent(user, clientId, {
-        baseVersion: base.baseVersion ?? current.version,
+        baseVersion: base.baseVersion ?? base.expectedVersion ?? current.version,
         baseDigest: base.baseDigest ?? current.contentDigest,
         title: current.title,
         templateId: targetTemplate?.id,
@@ -760,7 +761,7 @@ async function reviewPresentationSlide(user, clientId, slideId, approved = true,
         ? { status: 'approved', approvedAt: new Date().toISOString(), approvedBy: String(user.id) }
         : { status: 'draft', approvedAt: '', approvedBy: '' };
     return await savePresentationContent(user, clientId, {
-        baseVersion: base.baseVersion ?? current.version,
+        baseVersion: base.baseVersion ?? base.expectedVersion ?? current.version,
         baseDigest: base.baseDigest ?? current.contentDigest,
         title: current.title,
         content,

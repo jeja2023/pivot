@@ -253,7 +253,11 @@ const migrationModules = [
     require('./modeling-3d-retirement'),
     require('./code-workspace-retirement'),
     require('./controlled-delivery-retirement'),
-    require('./knowledge-eval-results-unique')
+    require('./knowledge-eval-results-unique'),
+    require('./artifact-share-tokens'),
+    require('./rate-limit-fillfactor'),
+    require('./knowledge-scope-versions'),
+    require('./knowledge-owner-cache')
 ];
 
 module.exports = migrationModules

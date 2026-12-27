@@ -56,6 +56,14 @@ function sanitizeWorkbenchText(value) {
     return text.replace(/\s+/g, ' ').replace(/\s+（/g, '（').trim();
 }
 
+function artifactAppId(type) {
+    const key = String(type || '').trim().toLowerCase();
+    if (key === 'presentation' || key === 'ppt_master' || key === 'presentation_native' || /^presentation_[a-f0-9]{16}$/.test(key)) return 'presentations';
+    if (key === 'official_writing' || /^official_[a-z0-9_-]+$/.test(key)) return 'official-writing';
+    if (key === 'mindmap') return 'mindmaps';
+    return '';
+}
+
 function formatArtifactTypeLabel(type) {
     const key = String(type || '').trim().toLowerCase();
     if (ARTIFACT_TYPE_LABELS[key]) return ARTIFACT_TYPE_LABELS[key];
@@ -181,20 +189,35 @@ function selectAttention(items) {
     }));
 }
 
+async function runBoundedTasks(tasks, concurrency = 4) {
+    const results = new Array(tasks.length);
+    const limit = Math.max(1, Math.min(Number(concurrency) || 4, tasks.length || 1));
+    let cursor = 0;
+    const worker = async () => {
+        while (cursor < tasks.length) {
+            const index = cursor;
+            cursor += 1;
+            results[index] = await tasks[index]();
+        }
+    };
+    await Promise.all(Array.from({ length: limit }, worker));
+    return results;
+}
+
 async function loadLegacyWorkbench(user) {
-    const [goals, completedArtifactCount, profile, memorySummary, learning] = await Promise.all([
-        safe(() => listAgentGoals(user, { status: 'active', limit: 5 }), []),
-        safe(async () => {
+    const [goals, completedArtifactCount, profile, memorySummary, learning] = await runBoundedTasks([
+        () => safe(() => listAgentGoals(user, { status: 'active', limit: 5 }), []),
+        () => safe(async () => {
             const [artifactRow, runResult] = await Promise.all([
-                queryOne("SELECT COUNT(*) AS count FROM agent_artifacts WHERE user_id = ? AND (type <> 'mindmap' OR status <> 'deleted')", [user.id]),
+                queryOne("SELECT COUNT(*) AS count FROM agent_artifacts WHERE user_id = ? AND COALESCE(status, 'active') <> 'deleted'", [user.id]),
                 listRuns(user, { status: 'completed', limit: 1 })
             ]);
             return Math.max(Number(artifactRow?.count || 0), Number(runResult?.total || 0));
         }, 0),
-        safe(() => getAgentProfile(user.id), null),
-        safe(() => getMemorySummary(user.id, isLongTermMemoryEnabled), {}),
-        safe(() => getAgentLearningOverview(user), { experiences: [], proposals: [], settings: {} })
-    ]);
+        () => safe(() => getAgentProfile(user.id), null),
+        () => safe(() => getMemorySummary(user.id, isLongTermMemoryEnabled), {}),
+        () => safe(() => getAgentLearningOverview(user), { experiences: [], proposals: [], settings: {} })
+    ], 2);
     return { goals, completedArtifactCount, profile, memorySummary, learning };
 }
 
@@ -226,7 +249,7 @@ async function filterLiveRuns(runs = []) {
     const workflowIds = [...new Set(list.map(extractWorkflowIdFromRun).filter(Boolean))];
     const [liveSchedules, liveWorkflows] = await Promise.all([
         scheduleIds.length ? safe(() => query(`SELECT id FROM agent_schedules WHERE id IN (${scheduleIds.map(() => '?').join(',')}) AND deleted_at IS NULL`, scheduleIds), null) : null,
-        workflowIds.length ? safe(() => query(`SELECT id FROM agent_workflows WHERE id::text IN (${workflowIds.map(() => '?').join(',')}) AND deleted_at IS NULL`, workflowIds), null) : null
+        workflowIds.length ? safe(() => query('SELECT id FROM agent_workflows WHERE id = ANY(?::bigint[]) AND deleted_at IS NULL', [workflowIds]), null) : null
     ]);
     const liveScheduleSet = liveSchedules ? new Set(liveSchedules.map(r => String(r.id))) : null;
     const liveWorkflowSet = liveWorkflows ? new Set(liveWorkflows.map(r => String(r.id))) : null;
@@ -353,10 +376,11 @@ async function resolveLiveArtifactsAndPresentations(user, artifacts = []) {
 
 async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
     const candidateFetchLimit = Math.max(WORKBENCH_LIMITS.recentSource * 3, 24);
-    const [inbox, artifacts, sessions, runPage, shortcutSetting, workflows, plans, legacy, apps] = await Promise.all([
-        safe(() => listAgentInbox(user, { limit: WORKBENCH_LIMITS.inboxFetch, actionableOnly: true }), null),
-        safe(() => listAgentArtifacts(user, candidateFetchLimit, 'workbench'), []),
-        safe(() => query(`
+    // 限制单次首页聚合的数据库并发度，避免多用户同时进入工作台瞬间打满连接池。
+    const [inbox, artifacts, sessions, runPage, shortcutSetting, workflows, plans, legacy, apps] = await runBoundedTasks([
+        () => safe(() => listAgentInbox(user, { limit: WORKBENCH_LIMITS.inboxFetch, actionableOnly: true }), null),
+        () => safe(() => listAgentArtifacts(user, candidateFetchLimit, 'workbench'), []),
+        () => safe(() => query(`
             SELECT s.id, s.title, s.is_pinned, s.created_at, s.updated_at,
                    (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.deleted_at IS NULL) AS msg_count
             FROM sessions s
@@ -364,20 +388,24 @@ async function getPersonalWorkbench(user, { includeLegacy = true } = {}) {
             ORDER BY COALESCE(s.is_pinned, 0) DESC, COALESCE(s.updated_at, s.created_at) DESC, s.id DESC
             LIMIT ?
         `, [user.id, WORKBENCH_LIMITS.recentSource]), []),
-        safe(() => listRuns(user, { limit: candidateFetchLimit, recentActivity: true }), { data: [] }),
-        safe(() => getUserSettingValueAsync(user.id, SHORTCUT_SETTING_KEY), ''),
-        safe(() => listPublishedOwnedWorkflowSummaries(user.id, WORKBENCH_LIMITS.workflows), null),
-        safe(() => listAgentSchedules(user, { upcomingLimit: WORKBENCH_LIMITS.plans }), null),
-        includeLegacy ? loadLegacyWorkbench(user) : null,
-        safe(getAppAvailability, null)
-    ]);
+        () => safe(() => listRuns(user, { limit: candidateFetchLimit, recentActivity: true }), { data: [] }),
+        () => safe(() => getUserSettingValueAsync(user.id, SHORTCUT_SETTING_KEY), ''),
+        () => safe(() => listPublishedOwnedWorkflowSummaries(user.id, WORKBENCH_LIMITS.workflows), null),
+        () => safe(() => listAgentSchedules(user, { upcomingLimit: WORKBENCH_LIMITS.plans }), null),
+        () => (includeLegacy ? loadLegacyWorkbench(user) : Promise.resolve(null)),
+        () => safe(getAppAvailability, null)
+    ], 4);
     const actionableInbox = selectAttention((inbox?.data || []).filter(Boolean));
     const [{ liveArtifacts, presentationMap }, liveRuns] = await Promise.all([
         resolveLiveArtifactsAndPresentations(user, artifacts),
         filterLiveRuns(runPage?.data || [])
     ]);
 
-    const visibleArtifacts = liveArtifacts.slice(0, WORKBENCH_LIMITS.recentSource);
+    const disabledAppIds = Array.isArray(apps) ? new Set(apps.filter(app => !app.enabled).map(app => app.id)) : new Set();
+    const visibleArtifacts = liveArtifacts.filter(record => {
+        const appId = artifactAppId(record?.type);
+        return !appId || !disabledAppIds.has(appId);
+    }).slice(0, WORKBENCH_LIMITS.recentSource);
     const jobWork = await loadRecentJobs(user, liveRuns, apps, WORKBENCH_LIMITS.recentSource);
     const runCandidates = [...liveRuns, ...jobWork.additionalRuns];
     const progressByRun = new Map(runCandidates.map(record => [record.id, getRunWorkProgress({

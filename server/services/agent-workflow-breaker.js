@@ -1,6 +1,7 @@
 'use strict';
 
 const { query } = require('../db/client');
+const { runWithOptionalPgAdvisoryLock } = require('../db/advisory-lock');
 const { getBeijingTimestamp } = require('../time');
 const { logger } = require('../logger');
 const { evaluateBreaker } = require('./agent-skill-rollout');
@@ -52,7 +53,16 @@ async function sweepWorkflowReleaseBreakers({ windowMinutes = 30, read = query, 
 function createWorkflowReleaseBreakerRunner(options = {}) {
     const intervalMs = Math.max(60_000, Number.parseInt(options.intervalMs, 10) || DEFAULT_INTERVAL_MS);
     let timer = null;
-    const tick = async () => { try { return await sweepWorkflowReleaseBreakers(options); } catch (error) { logger.warn({ err: error.message }, '工作流发布熔断巡检失败'); return null; } };
+    const tick = async () => {
+        try {
+            const useLock = options.useAdvisoryLock !== false && !options.read && !options.pause && !options.rollback && Boolean(process.env.DATABASE_URL);
+            return await runWithOptionalPgAdvisoryLock(
+                'workflow_release_breaker',
+                () => sweepWorkflowReleaseBreakers(options),
+                { enabled: useLock, advisoryLock: options.advisoryLock }
+            );
+        } catch (error) { logger.warn({ err: error.message }, '工作流发布熔断巡检失败'); return null; }
+    };
     let inFlight = null;
     const trackedTick = () => {
         if (inFlight) return inFlight;

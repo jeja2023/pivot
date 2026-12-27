@@ -121,6 +121,7 @@
             break;
         }
         case 'pivot':
+            app.invalidateRequest?.('pivot-job');
             state.pivot = null;
             resetInputs({
                 'data-analysis-pivot-row': '', 'data-analysis-pivot-col': '', 'data-analysis-pivot-value': '',
@@ -846,8 +847,8 @@
                 applyPivotRecommendations({ force: true });
                 return;
             }
-            if (event.target.closest('#data-analysis-run-pivot')) {
-                await runPivot();
+            if (event.target.closest('#data-analysis-run-pivot, #data-analysis-background-pivot')) {
+                await runPivot(Boolean(event.target.closest('#data-analysis-background-pivot')));
                 return;
             }
             if (event.target.closest('#data-analysis-pivot-export-btn')) {

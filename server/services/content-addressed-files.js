@@ -137,6 +137,36 @@ async function removeStorageFile(storageKey) {
     return removed;
 }
 
+/** 批量删除对象文件，每个目录仅执行一次 syncDirectory，避免逐条串行目录 fsync 放大。 */
+async function removeStorageFiles(storageKeys = []) {
+    const keys = (storageKeys || []).map(item => String(item || '').trim()).filter(Boolean);
+    if (!keys.length) return { removed: 0, failed: 0, failedKeys: [] };
+    const dirtyDirs = new Set();
+    let removed = 0;
+    const failedKeys = [];
+    for (let offset = 0; offset < keys.length; offset += 16) {
+        const chunk = keys.slice(offset, offset + 16);
+        const outcomes = await Promise.all(chunk.map(async key => {
+            try {
+                const target = resolveStoragePath(key);
+                const ok = await removeQuiet(target);
+                if (ok) dirtyDirs.add(path.dirname(target));
+                return { key, ok };
+            } catch (_) {
+                return { key, ok: false };
+            }
+        }));
+        for (const outcome of outcomes) {
+            if (outcome.ok) removed += 1;
+            else failedKeys.push(outcome.key);
+        }
+    }
+    for (const dir of dirtyDirs) {
+        await syncDirectory(dir);
+    }
+    return { removed, failed: failedKeys.length, failedKeys };
+}
+
 /** 整块内容先写临时文件，成功后由 promoteTempToStorage 原子改名。 */
 async function writeBufferToTemp(buffer) {
     const tempPath = tempFilePath();
@@ -259,6 +289,7 @@ return {
     promoteTempToStorage,
     readStorageFile,
     removeStorageFile,
+    removeStorageFiles,
     removeTempFile,
     resolveStoragePath,
     statStorageFile,

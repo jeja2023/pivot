@@ -5,7 +5,7 @@ const PptxGenJS = require('pptxgenjs');
 const JSZip = require('jszip');
 const { PDFDocument, rgb, degrees, pushGraphicsState, popGraphicsState, rectangle, clip, endPath } = require('pdf-lib');
 const { DOMParser, XMLSerializer } = require('@xmldom/xmldom');
-const { createCjkFontkit, getCjkFontBuffer, FONT_SUBSET_NAME } = require('../document-rendering/cjk-fonts');
+const { createCjkFontkit, getCjkFontBufferAsync, FONT_SUBSET_NAME } = require('../document-rendering/cjk-fonts');
 const sharp = require('sharp');
 const graphics = require('../../../client/chat/presentation-graphics');
 const { contrast } = require('../../../client/chat/presentation-colors');
@@ -438,8 +438,9 @@ async function renderPng(presentation, options = {}) {
 }
 
 async function loadPresentationPdfFonts(pdf, presentation, options = {}) {
+    const fontBuffer = await getCjkFontBufferAsync();
     pdf.registerFontkit(createCjkFontkit());
-    const fallback = await pdf.embedFont(getCjkFontBuffer(), { subset: true, customName: FONT_SUBSET_NAME });
+    const fallback = await pdf.embedFont(fontBuffer, { subset: true, customName: FONT_SUBSET_NAME });
     const load = async ref => {
         if (!ref || typeof options.assetResolver !== 'function') return null;
         try { const asset = await options.assetResolver(ref); return asset?.buffer ? await pdf.embedFont(asset.buffer, { subset: true }) : null; } catch (_) { return null; }

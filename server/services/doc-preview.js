@@ -2,9 +2,20 @@
 
 const fs = require('fs');
 const path = require('path');
-const JSZip = require('jszip');
+const unzipper = require('unzipper');
 const { DOMParser } = require('@xmldom/xmldom');
-const { extractDocumentText } = require('../document-text');
+const { extractDocumentText } = require('./document-processing/text-extraction');
+
+const MAX_DOCX_PREVIEW_FILE_BYTES = 50 * 1024 * 1024;
+const MAX_DOCX_PREVIEW_ENTRIES = 2000;
+const MAX_DOCX_PREVIEW_XML_BYTES = 16 * 1024 * 1024;
+const MAX_DOCX_COMPRESSION_RATIO = 100;
+const DOCX_RATIO_CHECK_MIN_BYTES = 1024 * 1024;
+
+function sanitizeCssFontFamily(value) {
+    const cleaned = String(value || '').replace(/[^\u4e00-\u9fa5A-Za-z0-9 _-]/g, '').trim();
+    return cleaned.slice(0, 80);
+}
 
 function escapeHtml(str) {
     return String(str || '')
@@ -76,7 +87,8 @@ function renderRunNode(rNode) {
     const spanStyles = [];
     if (fontSizePt) spanStyles.push(`font-size:${fontSizePt}pt`);
     if (color) spanStyles.push(`color:${color}`);
-    if (fontName) spanStyles.push(`font-family:"${escapeHtml(fontName)}",serif`);
+    const safeFontName = sanitizeCssFontFamily(fontName);
+    if (safeFontName) spanStyles.push(`font-family:"${escapeHtml(safeFontName)}",serif`);
 
     if (spanStyles.length) {
         out = `<span style="${spanStyles.join(';')}">${out}</span>`;
@@ -457,6 +469,71 @@ function wrapDocumentPage(bodyHtml, title = '文档预览') {
  * @param {string} fileName 原始文件名
  * @returns {Promise<{ html: string, text: string }>}
  */
+async function readDocxDocumentXml(filePath, options = {}) {
+    const maxFileBytes = Number(options.maxFileBytes) || MAX_DOCX_PREVIEW_FILE_BYTES;
+    const maxEntries = Number(options.maxEntries) || MAX_DOCX_PREVIEW_ENTRIES;
+    const maxXmlBytes = Number(options.maxXmlBytes) || MAX_DOCX_PREVIEW_XML_BYTES;
+    const maxCompressionRatio = Number(options.maxCompressionRatio) || MAX_DOCX_COMPRESSION_RATIO;
+
+    const stat = await fs.promises.stat(filePath);
+    if (stat.size > maxFileBytes) {
+        const err = new Error('DOCX 文档体积超过预览上限。');
+        err.status = 413;
+        err.code = 'DOCX_PREVIEW_FILE_TOO_LARGE';
+        throw err;
+    }
+
+    const directory = await unzipper.Open.file(filePath);
+    if (directory.files.length > maxEntries) {
+        const err = new Error('DOCX 压缩包条目数量异常，已拒绝解析。');
+        err.status = 413;
+        err.code = 'DOCX_PREVIEW_TOO_MANY_ENTRIES';
+        throw err;
+    }
+
+    const docXmlFile = directory.files.find(entry => entry.type === 'File' && /^word\/document\.xml$/i.test(String(entry.path || '').replace(/\\/g, '/')));
+    if (!docXmlFile) return '';
+
+    const declaredSize = Number(docXmlFile.uncompressedSize ?? docXmlFile.vars?.uncompressedSize ?? 0);
+    if (Number.isFinite(declaredSize) && declaredSize > maxXmlBytes) {
+        const err = new Error('DOCX 正文 XML 声明体积超过安全上限，已拒绝解压。');
+        err.status = 413;
+        err.code = 'DOCX_PREVIEW_XML_TOO_LARGE';
+        throw err;
+    }
+
+    const compressedSize = Math.max(0, Number(docXmlFile.compressedSize ?? docXmlFile.vars?.compressedSize ?? 0) || 0);
+    const stream = docXmlFile.stream();
+    const chunks = [];
+    let actualBytes = 0;
+    try {
+        // 边流式解压边计量真实字节数与压缩比，避免恶意 DEFLATE 膨胀导致进程 OOM。
+        for await (const chunk of stream) {
+            const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            actualBytes += piece.length;
+            if (actualBytes > maxXmlBytes) {
+                stream.destroy();
+                const err = new Error('DOCX 正文 XML 实际解压大小超过安全上限，已中止解析。');
+                err.status = 413;
+                err.code = 'DOCX_PREVIEW_XML_TOO_LARGE';
+                throw err;
+            }
+            if (compressedSize > 0 && actualBytes > DOCX_RATIO_CHECK_MIN_BYTES && actualBytes / compressedSize > maxCompressionRatio) {
+                stream.destroy();
+                const err = new Error('DOCX 压缩比异常，已拒绝解析。');
+                err.status = 413;
+                err.code = 'DOCX_PREVIEW_COMPRESSION_RATIO';
+                throw err;
+            }
+            chunks.push(piece);
+        }
+        return Buffer.concat(chunks, actualBytes).toString('utf8');
+    } catch (error) {
+        try { stream.destroy(); } catch (_) {}
+        throw error;
+    }
+}
+
 async function extractDocPreview(filePath, mimeType = '', fileName = '') {
     const ext = path.extname(fileName || filePath || '').toLowerCase();
     const docTitle = path.basename(fileName || filePath || '', ext);
@@ -471,11 +548,8 @@ async function extractDocPreview(filePath, mimeType = '', fileName = '') {
 
     if (ext === '.docx') {
         try {
-            const buffer = await fs.promises.readFile(filePath);
-            const zip = await JSZip.loadAsync(buffer);
-            const docXmlFile = zip.file('word/document.xml') || zip.file(/word\/document\.xml$/i)[0];
-            if (docXmlFile) {
-                const xml = await docXmlFile.async('string');
+            const xml = await readDocxDocumentXml(filePath);
+            if (xml) {
                 const bodyHtml = parseDocxXml(xml);
                 if (bodyHtml && bodyHtml.trim()) {
                     return {
@@ -484,7 +558,10 @@ async function extractDocPreview(filePath, mimeType = '', fileName = '') {
                     };
                 }
             }
-        } catch (_) {
+        } catch (error) {
+            if (['DOCX_PREVIEW_FILE_TOO_LARGE', 'DOCX_PREVIEW_TOO_MANY_ENTRIES', 'DOCX_PREVIEW_XML_TOO_LARGE', 'DOCX_PREVIEW_COMPRESSION_RATIO'].includes(error?.code)) {
+                throw error;
+            }
             // DOCX XML 解析遇到损坏时，平滑回退到基于提取文本的排版页面
         }
     }
@@ -501,5 +578,6 @@ module.exports = {
     extractDocPreview,
     parseDocxXml,
     parseTextToDocHtml,
+    readDocxDocumentXml,
     wrapDocumentPage
 };

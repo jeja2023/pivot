@@ -11,7 +11,7 @@ const runner = path.resolve(__dirname, '..', 'docker', 'capability-workers', 'co
 test('纯 Node 能力执行器使用独立轻量底座，终端保留完整工具底座', () => {
     const root = path.resolve(__dirname, '..', 'docker', 'capability-workers');
     for (const name of ['code-runner', 'foreach-runner']) {
-        assert.match(fs.readFileSync(path.join(root, name, 'Dockerfile'), 'utf8'), /^ARG BASE_IMAGE=node:22-bookworm-slim$/m);
+        assert.match(fs.readFileSync(path.join(root, name, 'Dockerfile'), 'utf8'), /^ARG BASE_IMAGE=node:22\.23\.4-bookworm-slim@sha256:[a-f0-9]{64}$/m);
     }
     assert.match(fs.readFileSync(path.join(root, 'terminal-runner', 'Dockerfile'), 'utf8'), /^ARG BASE_IMAGE=pivot:latest$/m);
 });

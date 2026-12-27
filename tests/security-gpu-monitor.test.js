@@ -45,7 +45,9 @@ function loadGpuMonitorHarness({ configuredMax = 2, initialMax = 2, execOutputs 
         require: (request) => {
             if (request === 'child_process') {
                 return {
-                    exec(_command, _options, callback) {
+                    execFile(file, args, _options, callback) {
+                        assert.equal(file, 'nvidia-smi');
+                        assert.ok(Array.isArray(args) && args.length > 0);
                         if (!execOutputs.length) throw new Error('No fake GPU output left');
                         const next = execOutputs.shift();
                         if (next instanceof Error) {

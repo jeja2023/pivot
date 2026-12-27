@@ -1,64 +1,35 @@
 const { normalizePolicyIdentifier, baseIdentifier } = require('./connection-policy');
+const {
+    lexSql,
+    extractTableSourcesFromTokens,
+    inspectSqlClauses,
+    renderWatermarkSql
+} = require('./sql-lexer');
 
 function clampLimit(value, fallback = 100, max = 1000) {
     const limit = parseInt(value || fallback, 10);
     return Math.max(1, Math.min(Number.isFinite(limit) ? limit : fallback, max));
 }
 
+const BLOCKED_READONLY_SQL_KEYWORDS = /\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|replace|vacuum|attach|detach|copy|call|exec|execute|into|outfile|dumpfile|load_file|bulk|openrowset|opendatasource|openquery|reconfigure|shutdown|backup|restore|dbcc|waitfor|pragma|for\s+(?:update|share|no\s+key\s+update|key\s+share)|lock\s+table|lock\s+in\s+share\s+mode)\b/i;
+const BLOCKED_READONLY_SQL_FUNCTIONS = /\b(pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|pg_reload_conf|pg_rotate_logfile|lo_export|lo_import|lo_get|lo_put|lo_from_bytea|setval|nextval|dblink|dblink_exec|dblink_connect|dblink_send_query|pg_terminate_backend|pg_cancel_backend|pg_sleep|query_to_xml|sleep|benchmark|get_lock|release_lock|sys_eval|sys_exec|xp_[a-z0-9_]+|sp_[a-z0-9_]+)\s*\(/i;
+
 function assertReadonlySql(sql) {
     const text = String(sql || '').trim();
     if (!text) throw new Error('SQL 语句不能为空。');
     const withoutTrailingSemicolon = text.replace(/;\s*$/, '');
-    if (withoutTrailingSemicolon.includes(';')) throw new Error('仅允许执行单条 SQL 语句。');
-    if (!/^(select|with|show|describe|desc|explain)\b/i.test(withoutTrailingSemicolon)) {
+    const { tokens, codeOnly } = lexSql(withoutTrailingSemicolon);
+    if (tokens.some(token => token.type === 'semicolon')) {
+        throw new Error('仅允许执行单条 SQL 语句。');
+    }
+    const firstToken = tokens[0];
+    if (!firstToken || firstToken.type !== 'word' || !['select', 'with', 'show', 'describe', 'desc', 'explain'].includes(firstToken.lower)) {
         throw new Error('仅允许执行只读 SQL 查询语句。');
     }
-    const scanText = maskSqlLiteralsAndComments(withoutTrailingSemicolon);
-    if (/\b(insert|update|delete|drop|alter|create|truncate|merge|grant|revoke|replace|vacuum|attach|detach|copy|call|execute|into|outfile|dumpfile|load_file|for\s+(?:update|share)|lock\s+table)\b/i.test(scanText)
-        || /\b(pg_read_file|pg_read_binary_file|pg_ls_dir|pg_stat_file|lo_export|lo_import|setval|nextval|dblink_exec|dblink_connect|pg_terminate_backend|pg_cancel_backend|pg_sleep)\s*\(/i.test(scanText)) {
+    if (BLOCKED_READONLY_SQL_KEYWORDS.test(codeOnly) || BLOCKED_READONLY_SQL_FUNCTIONS.test(codeOnly)) {
         throw new Error('SQL 包含被禁止的写入或管理操作关键字。');
     }
     return withoutTrailingSemicolon;
-}
-
-// 只在 SQL 代码区检查危险词，避免字符串内容或注释中的普通文本触发误报。
-// 这不是 SQL 解析器；数据库会话级只读设置仍是纵深防御的主控制。
-function maskSqlLiteralsAndComments(sql) {
-    const source = String(sql || '');
-    let output = '';
-    let quote = '';
-    let i = 0;
-    while (i < source.length) {
-        const ch = source[i];
-        const next = source[i + 1] || '';
-        if (quote) {
-            if (ch === quote && source[i + 1] === quote) {
-                output += '  ';
-                i += 2;
-                continue;
-            }
-            if (ch === quote) quote = '';
-            output += ' ';
-            i += 1;
-            continue;
-        }
-        if ((ch === '-' && next === '-') || (ch === '/' && next === '*')) {
-            const end = ch === '-' ? source.indexOf('\n', i + 2) : source.indexOf('*/', i + 2);
-            const stop = end < 0 ? source.length : (ch === '-' ? end : end + 2);
-            output += source.slice(i, stop).replace(/[^\n]/g, ' ');
-            i = stop;
-            continue;
-        }
-        if (ch === "'" || ch === '"' || ch === '`') {
-            quote = ch;
-            output += ' ';
-            i += 1;
-            continue;
-        }
-        output += ch;
-        i += 1;
-    }
-    return output;
 }
 
 // 标识符合法性校验：阻断控制字符（换行、回车、制表、null 字节等）进入 SQL，
@@ -238,8 +209,7 @@ function isTableAllowed(cfg = {}, table = '') {
     return cfg.table_allowlist.some(item => {
         const allowed = normalizePolicyIdentifier(item);
         if (!allowed) return false;
-        // A qualified reference must match a qualified policy exactly. This prevents
-        // public.users from authorizing private.users with the same base name.
+        // 限定名引用必须与带 schema 的白名单严格匹配，避免 public.users 放行 private.users。
         if (target.includes('.') || allowed.includes('.')) {
             if (target === allowed) return true;
             const defaultSchema = defaultPolicySchema(cfg);
@@ -376,70 +346,22 @@ function splitTopLevelCsv(text = '') {
     return parts;
 }
 
-const SQL_EXPRESSION_KEYWORDS = new Set([
-    'all', 'and', 'any', 'as', 'asc', 'between', 'by', 'case', 'desc', 'distinct',
-    'else', 'end', 'false', 'filter', 'from', 'group', 'having', 'in', 'is', 'like',
-    'not', 'null', 'on', 'or', 'over', 'partition', 'select', 'then', 'true', 'when',
-    'where', 'window', 'with'
-]);
-
-function extractExpressionFieldRefs(expression = '') {
-    const text = String(expression || '')
-        .replace(/'([^']|'')*'/g, ' ')
-        .replace(/["`]/g, '');
-    const refs = [];
-    const pattern = /\b[A-Za-z_][\w$]*(?:\s*\.\s*[A-Za-z_][\w$]*){0,2}\b/g;
-    let match;
-    while ((match = pattern.exec(text))) {
-        const compact = match[0].replace(/\s+/g, '');
-        const next = text.slice(pattern.lastIndex).match(/^\s*(.)/)?.[1] || '';
-        const parts = compact.split('.');
-        if (SQL_EXPRESSION_KEYWORDS.has(compact.toLowerCase()) || next === '(') continue;
-        const field = parts[parts.length - 1];
-        const qualifier = parts.length > 1 ? parts[parts.length - 2] : '';
-        if (!refs.some(ref => ref.field === field && ref.qualifier === qualifier)) refs.push({ field, qualifier });
-    }
-    return refs;
-}
-
 function extractSqlTables(sql = '') {
-    const tables = [];
-    const text = String(sql || '').replace(/["'`]/g, '');
-    const pattern = /\b(?:from|join|describe|desc)\s+([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)/ig;
-    let match;
-    while ((match = pattern.exec(text))) {
-        const value = normalizePolicyIdentifier(match[1]);
-        if (value && !tables.includes(value)) tables.push(value);
-    }
-    const fromBody = text.match(/\bfrom\b([\s\S]*?)(?=\bwhere\b|\bgroup\s+by\b|\border\s+by\b|\bhaving\b|\blimit\b|\boffset\b|\bunion\b|$)/i)?.[1] || '';
-    splitTopLevelCsv(fromBody).forEach(source => {
-        const candidate = source.trim().match(/^(?:lateral\s+)?([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)/i)?.[1];
-        const value = normalizePolicyIdentifier(candidate || '');
-        if (value && !tables.includes(value)) tables.push(value);
-    });
-    return tables;
+    const { tokens } = lexSql(sql);
+    return extractTableSourcesFromTokens(tokens).tables;
 }
 
 function extractSelectFieldRefs(sql = '') {
-    const text = String(sql || '').trim();
-    const match = text.match(/^\s*select\s+(.+?)\s+from\s+/is);
-    if (!match) return [];
-    return splitTopLevelCsv(match[1]).map(item => {
-        let withoutAlias = item.replace(/\s+as\s+[A-Za-z_][\w$]*$/i, '').trim();
-        // 仅对函数闭合括号后的隐式别名做兼容处理；表达式末尾的真实字段
-        // （例如 amount + secret）必须保留并继续经过字段白名单校验。
-        const implicitAlias = withoutAlias.match(/^(.*\))\s+[A-Za-z_][\w$]*$/s);
-        if (implicitAlias) withoutAlias = implicitAlias[1].trim();
-        if (withoutAlias === '*') return { field: '*', qualifier: '', expression: false };
-        const wildcardMatch = withoutAlias.match(/^([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)\.\*$/);
-        if (wildcardMatch) return { field: '*', qualifier: normalizePolicyIdentifier(wildcardMatch[1]), expression: false };
-        const identifierMatch = withoutAlias.match(/^[A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*){0,2}$/);
-        if (!identifierMatch) return { field: '__expression__', qualifier: '', expression: true, refs: extractExpressionFieldRefs(withoutAlias) };
-        const normalized = normalizePolicyIdentifier(identifierMatch[0]);
-        const parts = normalized.split('.');
-        if (parts[parts.length - 1] === '*') return { field: '*', qualifier: parts[parts.length - 2] || '', expression: false };
-        return { field: parts[parts.length - 1], qualifier: parts.length > 1 ? parts[parts.length - 2] : '', expression: false };
-    }).filter(Boolean);
+    const { tokens } = lexSql(sql);
+    const { tableAliases } = extractTableSourcesFromTokens(tokens);
+    const { selects } = inspectSqlClauses(tokens, { tableAliases });
+    const first = selects[0];
+    if (!first) return [];
+    return first.items.map(item => {
+        if (item.wildcard) return { field: '*', qualifier: item.qualifier || '', expression: false };
+        if (item.simpleColumn) return { field: item.simpleColumn.field, qualifier: item.simpleColumn.qualifier, expression: false };
+        return { field: '__expression__', qualifier: '', expression: true, refs: item.refs || [] };
+    });
 }
 
 function extractSelectFields(sql = '') {
@@ -447,75 +369,122 @@ function extractSelectFields(sql = '') {
 }
 
 function extractSqlTableRefs(sql = '') {
-    const text = String(sql || '').replace(/["'`]/g, '');
-    const refs = [];
-    const reserved = new Set(['join', 'left', 'right', 'inner', 'outer', 'full', 'cross', 'where', 'group', 'order', 'having', 'limit', 'on', 'union']);
-    const pattern = /\b(?:from|join)\s+([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)(?:\s+(?:as\s+)?([A-Za-z_][\w$]*))?/ig;
-    let match;
-    while ((match = pattern.exec(text))) {
-        const table = normalizePolicyIdentifier(match[1]);
-        const candidateAlias = normalizePolicyIdentifier(match[2] || '');
-        const alias = candidateAlias && !reserved.has(candidateAlias) ? candidateAlias : baseIdentifier(table);
-        if (table && !refs.some(item => item.table === table && item.alias === alias)) refs.push({ table, alias });
+    const { tokens } = lexSql(sql);
+    return extractTableSourcesFromTokens(tokens).refs;
+}
+
+function matchPhysicalTableRefs(refs, qualifier = '') {
+    if (!qualifier) return refs;
+    return refs.filter(ref => (
+        ref.alias === qualifier
+        || ref.table === qualifier
+        || baseIdentifier(ref.table) === qualifier
+    ));
+}
+
+function assertColumnRefAllowed(cfg, refs, cteNames, ref) {
+    const field = ref?.field;
+    if (!field || /^\d+$/.test(field)) return;
+    if (ref.qualifier && cteNames.has(ref.qualifier)) return;
+    const matchingRefs = matchPhysicalTableRefs(refs, ref.qualifier);
+    // 带限定符但无法解析到真实物理表时拒绝；未限定字段在多表场景需满足所有物理表白名单。
+    const candidates = matchingRefs.length ? matchingRefs : (ref.qualifier ? [] : refs);
+    const allowed = candidates.length
+        ? candidates.every(tableRef => {
+            try { assertFieldAllowed(cfg, tableRef.table, field); return true; } catch (_) { return false; }
+        })
+        : allowedFieldsForTable(cfg, '*').includes(normalizePolicyIdentifier(field));
+    if (!allowed) {
+        const err = new Error(`字段 ${field} 不在字段白名单内。`);
+        err.status = 403;
+        throw err;
     }
-    const fromBody = text.match(/\bfrom\b([\s\S]*?)(?=\bwhere\b|\bgroup\s+by\b|\border\s+by\b|\bhaving\b|\blimit\b|\boffset\b|\bunion\b|$)/i)?.[1] || '';
-    splitTopLevelCsv(fromBody).forEach(source => {
-        const sourceMatch = source.trim().match(/^(?:lateral\s+)?([A-Za-z_][\w$]*(?:\.[A-Za-z_][\w$]*)?)(?:\s+(?:as\s+)?([A-Za-z_][\w$]*))?/i);
-        if (!sourceMatch) return;
-        const table = normalizePolicyIdentifier(sourceMatch[1]);
-        const candidateAlias = normalizePolicyIdentifier(sourceMatch[2] || '');
-        const alias = candidateAlias && !reserved.has(candidateAlias) ? candidateAlias : baseIdentifier(table);
-        if (table && !refs.some(item => item.table === table && item.alias === alias)) refs.push({ table, alias });
-    });
-    return refs;
+}
+
+function assertSensitiveFieldRules(cfg, selects, nonProjectionRefs) {
+    const sensitiveFields = Array.isArray(cfg.sensitive_fields) ? cfg.sensitive_fields : [];
+    if (!sensitiveFields.length) return;
+
+    // 1. 禁止在 WHERE/ON/USING/GROUP BY/HAVING/ORDER BY 中通过条件或排序侧信道推理敏感列
+    for (const ref of nonProjectionRefs) {
+        if (isSensitiveField(cfg, ref.field)) {
+            const err = new Error(`敏感字段 ${ref.field} 禁止用于查询条件、关联、分组或排序子句。`);
+            err.status = 403;
+            throw err;
+        }
+    }
+
+    // 2. 禁止在子查询/CTE 中偷渡敏感列，禁止对敏感列做表达式加工或重命名为非敏感别名绕过脱敏
+    for (const selectBlock of selects) {
+        for (const item of selectBlock.items) {
+            if (item.wildcard) {
+                if (selectBlock.depth > 0) {
+                    const err = new Error('已配置敏感字段脱敏策略，子查询或 CTE 禁止使用 SELECT *。');
+                    err.status = 403;
+                    throw err;
+                }
+                continue;
+            }
+            const referencedSensitive = (item.refs || []).filter(ref => isSensitiveField(cfg, ref.field));
+            if (!referencedSensitive.length) continue;
+            if (selectBlock.depth > 0) {
+                const err = new Error(`敏感字段 ${referencedSensitive[0].field} 禁止在子查询或 CTE 中引用。`);
+                err.status = 403;
+                throw err;
+            }
+            if (item.expression || !item.simpleColumn || !isSensitiveField(cfg, item.alias)) {
+                const err = new Error(`敏感字段 ${referencedSensitive[0].field} 禁止重命名或参与表达式运算，请直接按原字段名查询以自动脱敏。`);
+                err.status = 403;
+                throw err;
+            }
+        }
+    }
 }
 
 function assertSqlGovernance(sql = '', cfg = {}) {
-    const tables = extractSqlTables(sql);
-    const refs = extractSqlTableRefs(sql);
-    if (hasTableAllowlist(cfg) && /^\s*select\b/i.test(sql) && (tables.length === 0 || /\bfrom\s*\(/i.test(sql))) {
-        const err = new Error('表白名单已启用，复杂 SQL 需要改写为能明确识别 FROM/JOIN 表名的查询。');
+    const { tokens } = lexSql(sql);
+    const { refs, tables, cteNames, tableAliases } = extractTableSourcesFromTokens(tokens);
+    const firstWord = tokens[0]?.type === 'word' ? tokens[0].lower : '';
+    const isSelectLike = firstWord === 'select' || firstWord === 'with';
+
+    if (hasTableAllowlist(cfg) && isSelectLike && tables.length === 0) {
+        const err = new Error('表白名单已启用，查询必须明确引用允许访问的数据表。');
         err.status = 403;
         throw err;
     }
     tables.forEach(table => assertTableAllowed(cfg, table));
+
+    const { selects, nonProjectionRefs } = inspectSqlClauses(tokens, { tableAliases });
+
+    // 敏感字段防绕过校验（即使未启用字段白名单也始终生效）
+    assertSensitiveFieldRules(cfg, selects, nonProjectionRefs);
+
     if (hasFieldAllowlist(cfg)) {
-        const fields = extractSelectFieldRefs(sql);
-        if (fields.some(item => item.field === '*')) {
-            const err = new Error('字段白名单已启用，请使用明确字段名，不能 SELECT *。');
-            err.status = 403;
-            throw err;
-        }
-        if (/^\s*select\b/i.test(sql) && fields.length === 0) {
+        if (isSelectLike && selects.length === 0) {
             const err = new Error('字段白名单已启用，复杂 SQL 需要改写为明确列名的 SELECT。');
             err.status = 403;
             throw err;
         }
-        fields.forEach(fieldRef => {
-            const expressionRefs = fieldRef.expression ? fieldRef.refs : [fieldRef];
-            // COUNT(*) and constant-only expressions do not expose a source field.
-            if (!expressionRefs.length) return;
-            expressionRefs.forEach(expressionRef => {
-                const field = expressionRef.field;
-                if (/^\d+$/.test(field)) return;
-                const matchingRefs = expressionRef.qualifier
-                    ? refs.filter(ref => ref.alias === expressionRef.qualifier || baseIdentifier(ref.table) === expressionRef.qualifier)
-                    : refs;
-                // Unqualified fields are ambiguous in joins. Require them to be allowed
-                // by every referenced table; qualified fields must resolve to one table.
-                const candidates = matchingRefs.length ? matchingRefs : (expressionRef.qualifier ? [] : refs);
-                const allowed = candidates.length
-                    ? candidates.every(ref => {
-                        try { assertFieldAllowed(cfg, ref.table, field); return true; } catch (e) { return false; }
-                    })
-                    : allowedFieldsForTable(cfg, '*').includes(normalizePolicyIdentifier(field));
-                if (!allowed) {
-                    const err = new Error(`字段 ${field} 不在字段白名单内。`);
-                    err.status = 403;
-                    throw err;
-                }
-            });
-        });
+        for (const selectBlock of selects) {
+            if (selectBlock.items.some(item => item.wildcard)) {
+                const err = new Error('字段白名单已启用，请使用明确字段名，不能 SELECT *。');
+                err.status = 403;
+                throw err;
+            }
+            if (isSelectLike && selectBlock.items.length === 0) {
+                const err = new Error('字段白名单已启用，复杂 SQL 需要改写为明确列名的 SELECT。');
+                err.status = 403;
+                throw err;
+            }
+            for (const item of selectBlock.items) {
+                const itemRefs = item.refs || [];
+                // COUNT(*) 与纯常量表达式不暴露源表字段。
+                if (!itemRefs.length) continue;
+                itemRefs.forEach(ref => assertColumnRefAllowed(cfg, refs, cteNames, ref));
+            }
+        }
+        // 同时校验 WHERE / ON / USING / GROUP BY / HAVING / ORDER BY 中的全部列引用，阻断侧信道探测。
+        nonProjectionRefs.forEach(ref => assertColumnRefAllowed(cfg, refs, cteNames, ref));
     }
     return { tables };
 }
@@ -574,5 +543,6 @@ module.exports = {
     extractSelectFieldRefs,
     extractSelectFields,
     assertSqlGovernance,
-    buildDatabaseCost
+    buildDatabaseCost,
+    renderWatermarkSql
 };

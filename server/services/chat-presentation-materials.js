@@ -2,7 +2,8 @@
 
 const path = require('node:path');
 const { createHash } = require('node:crypto');
-const { extractDocumentText, extractPdfTextByPage, truncateExtractedText } = require('../document-text');
+const { extractDocumentText, extractPdfTextByPage, renderPdfPages, truncateExtractedText } = require('./document-processing/text-extraction');
+const { getMaxImagesPerMessage } = require('../image-safety');
 const { resolveUploadUrlPath, toProjectRelativePath } = require('../security');
 const { getOwnedAttachmentByFilePath, attachmentFileTarget } = require('../repositories/attachments');
 const { getAttachmentContextLimit } = require('./resource-limits');
@@ -24,6 +25,11 @@ async function readChatAttachmentText(filePath, { mimeType, fileName, password, 
     if (path.extname(fileName).toLowerCase() === '.pdf') return readChatPdfText(filePath, { password, maxChars });
     const text = await extractDocumentText(filePath, mimeType, fileName, { password, maxChars });
     return { text: truncateExtractedText(text, maxChars), coverage: null };
+}
+
+async function renderScannedPdfAttachmentPages(filePath, { password = '', desiredWidth = 1400 } = {}) {
+    const maxScannedPages = Math.max(1, Math.min(Number.parseInt(getMaxImagesPerMessage(), 10) || 4, 8));
+    return renderPdfPages(filePath, { password, maxPages: maxScannedPages, desiredWidth });
 }
 
 function materialsError(message) {
@@ -67,4 +73,4 @@ async function assertChatPresentationMaterials(content, userId, sessionId) {
     }
 }
 
-module.exports = { readChatPdfText, readChatAttachmentText, assertChatPresentationMaterials };
+module.exports = { readChatPdfText, readChatAttachmentText, renderScannedPdfAttachmentPages, assertChatPresentationMaterials };

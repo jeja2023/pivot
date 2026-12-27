@@ -265,10 +265,13 @@ function jobSkipped(result) {
 async function handleNextJob(options) {
     const row = await claimNext(options.userId);
     if (!row) return null;
+    let renewing = false;
     const heartbeat = setInterval(() => {
+        if (renewing) return;
+        renewing = true;
         execute("UPDATE memory_extraction_jobs SET locked_at=? WHERE id=? AND status='running' AND lease_token=?",
             [getBeijingTimestamp(), row.id, row.lease_token]).catch(error =>
-            logger.warn({ id: row.id, code: error.code }, '记忆抽取续租暂未完成'));
+            logger.warn({ id: row.id, code: error.code }, '记忆抽取续租暂未完成')).finally(() => { renewing = false; });
     }, MEMORY_JOB_STALE_LOCK_MINUTES * 20000);
     heartbeat.unref?.();
     try {

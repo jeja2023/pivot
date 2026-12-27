@@ -6,6 +6,11 @@
  */
 const crypto = require('crypto');
 const { query, queryOne, execute } = require('../db/client');
+const {
+    knowledgeMessageCandidate,
+    listMessageKnowledgeMetadata,
+    listMessageKnowledgeMetadataBatch
+} = require('./session-knowledge-metadata');
 
 async function getSessionById(sessionId, userId) {
     const session = await queryOne(`
@@ -15,19 +20,6 @@ async function getSessionById(sessionId, userId) {
     `, [sessionId, userId]);
     if (!session) return null;
     return (await require('../services/chat-knowledge-history').presentKnowledgeSessions([session], { id: userId }))[0];
-}
-
-const knowledgeMessageCandidate = `(
-    agent_run_id IS NOT NULL OR route_metadata LIKE '%"knowledgeEvidence"%'
-    OR (route_metadata LIKE '%"grounding"%' AND route_metadata LIKE '%"accepted"%')
-)`;
-
-function listMessageKnowledgeMetadata(sessionId, userId) {
-    return query(`
-        SELECT id, role, is_summary, route_metadata, agent_run_id FROM messages
-        WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL AND ${knowledgeMessageCandidate}
-        ORDER BY id
-    `, [sessionId, userId]);
 }
 
 function getRegenerationSource(sessionId, userId, messageId = null, { beforeMessageId = null } = {}) {
@@ -65,15 +57,6 @@ async function listContextMessages(sessionId, userId, { maxMessageId = null, inc
         }
     }
     return rows;
-}
-
-function listMessageKnowledgeMetadataBatch(sessionIds, userId) {
-    const ids = Array.isArray(sessionIds) ? [...new Set(sessionIds.map(id => String(id || '').trim()).filter(Boolean))] : [];
-    if (!ids.length) return Promise.resolve([]);
-    return query(
-        `SELECT session_id,id,role,is_summary,route_metadata,agent_run_id FROM messages WHERE session_id = ANY(?::text[]) AND user_id = ? AND deleted_at IS NULL AND ${knowledgeMessageCandidate} ORDER BY session_id, id`,
-        [ids, userId]
-    );
 }
 
 async function listMessages(sessionId, userId, { maxMessageId = null } = {}) {
@@ -372,6 +355,18 @@ async function listSessionBranches(sessionId, user, after = null) {
     };
 }
 
+async function countMessagesBySessionIds(sessionIds = []) {
+    const ids = [...new Set((sessionIds || []).map(id => String(id || '').trim()).filter(Boolean))];
+    if (!ids.length) return new Map();
+    const rows = await query(`
+        SELECT session_id, COUNT(*) AS msg_count
+        FROM messages
+        WHERE session_id = ANY(?::text[]) AND deleted_at IS NULL
+        GROUP BY session_id
+    `, [ids]);
+    return new Map((rows || []).map(row => [String(row.session_id), Number(row.msg_count || 0)]));
+}
+
 module.exports = {
     getRegenerationSource,
     listContextMessages,
@@ -397,5 +392,6 @@ module.exports = {
     updateMessageStats,
     updateOwnedMessageStats,
     countVisibleConversationMessages,
+    countMessagesBySessionIds,
     listSessionBranches
 };

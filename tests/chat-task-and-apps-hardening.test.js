@@ -133,6 +133,7 @@ test('浏览器验证步骤运行记录布局、窄屏顶部控制、深色标�
             window.apiFetch = async () => ({ ok: false, status: 500, json: async () => ({}) });
         ` });
         for (const file of [
+            'client/common/vendor/purify.min.js',
             'client/chat/pivot-core.js', 'client/chat/safe-html.js',
             'client/chat/chat-task-state.js', 'client/chat/chat-task-render.js',
             'client/chat/chat-task-actions.js', 'client/chat/chat-task-controller.js'

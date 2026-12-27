@@ -141,7 +141,7 @@
         return Number.isFinite(value) ? value : fallback;
     }
 
-    async function runPivot() {
+    async function runPivot(background = false) {
         const dataset = activeDataset();
         if (!dataset) {
             toast('请选择分析数据集', 'warning');
@@ -175,14 +175,18 @@
             emptyLabel: getPivotInputValue('data-analysis-pivot-empty-label', '(空值)'),
             percentMode: getPivotInputValue('data-analysis-pivot-percent-mode', 'none')
         };
-        await guardButton('data-analysis-run-pivot', '生成中…', async () => {
-            const current = app.captureRequest('pivot');
+        await guardButton(background ? 'data-analysis-background-pivot' : 'data-analysis-run-pivot', '生成中…', async () => {
+            const current = app.captureRequest(background ? 'pivot-job' : 'pivot');
             const data = await fetchJson(`${API}/datasets/${encodeURIComponent(dataset.id)}/pivot`, {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(payload)
+                body: JSON.stringify(background ? { ...payload, background: true } : payload)
             });
             if (!current()) return;
+            if (background && data.job) {
+                toast('后台透视任务已创建，可在「数据查询」查看进度、取消或打开结果。', 'success');
+                return;
+            }
             state.pivot = data;
             renderPivot();
         });

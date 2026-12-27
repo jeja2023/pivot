@@ -48,7 +48,6 @@ const { registerAgentRunControlRoutes } = require('./agent-run-controls');
 const { compileTraceToWorkflow } = require('../services/agent-trace-compiler');
 const { disableAgentSkill, getAgentSkillPage } = require('../services/agent-skills');
 const { describeSkillForUser, searchSkillsForUser } = require('../services/agent-skill-discovery');
-const { installSkillPackage, verifySkillPackage } = require('../services/agent-skill-packages');
 const { isRuntimePackConsoleEnabled, listRuntimePacks, syncRuntimePack } = require('../services/agent-runtime-packs');
 const { createAgentResidencyStore } = require('../services/agent-residency');
 const { registerAgentEvaluationRoutes } = require('./agent-evaluation-routes');
@@ -57,7 +56,7 @@ const { registerAgentToolTestRoute } = require('./agent-tool-test');
 const { registerWorkflowEditorRoutes } = require('./workflow-editor-experience');
 const { registerAgentRunEvidenceRoutes } = require('./agent-run-evidence-routes');
 const { recordAgentFeedback } = require('../services/agent-feedback');
-const { createSkillVersion } = require('../services/agent-releases');
+const { createSkillVersionFromPackage } = require('../services/agent-releases');
 const { publishWorkflowRelease } = require('../services/agent-releases');
 const { buildDelegationContext, listCollaboratorRuns, normalizeDelegationInput, resolveChildDelegationConstraints } = require('../services/agent-collaboration');
 const { registerAgentDelegationBatchRoute } = require('./agent-delegation-batch');
@@ -189,31 +188,16 @@ function createAgentsRouter({ authMiddleware, logAction, automationLimiter, devi
         if (!req.file?.path) return res.status(400).json({ error: '请选择 .skill.zip 文件。' });
         try {
             const allowedPermissions = allowedSkillPermissions();
-            const verified = await verifySkillPackage(req.file.path, {
-                allowedPermissions,
-                requireSignature: process.env.AGENT_SKILL_REQUIRE_SIGNATURE !== 'false',
-                publicKey: process.env.AGENT_SKILL_PUBLIC_KEY || ''
-            });
-            const installed = await installSkillPackage(req.file.path, {
+            const { version, package: installed } = await createSkillVersionFromPackage(req.user, req.file.path, {
                 allowedPermissions,
                 requireSignature: process.env.AGENT_SKILL_REQUIRE_SIGNATURE !== 'false',
                 publicKey: process.env.AGENT_SKILL_PUBLIC_KEY || '',
                 installRoot: process.env.AGENT_SKILL_ROOT
             });
-            const version = await createSkillVersion(req.user, {
-                manifest: verified.manifest.manifest,
-                instructions: verified.package.instructions,
-                packageRoot: installed.installDir,
-                allowedPermissions,
-                requireSignature: process.env.AGENT_SKILL_REQUIRE_SIGNATURE !== 'false',
-                // 分离式签名必须随版本信封持久化，后续验证才能复建同一包摘要载荷。
-                packageSignature: verified.signatureForm === 'detached' ? verified.package.signature : '',
-                packageDigest: verified.package.digest,
-                keyId: verified.manifest.manifest.keyId || 'default',
-                publicKey: process.env.AGENT_SKILL_PUBLIC_KEY || ''
-            });
-            logAction(req, '导入 Agent Skill 包草稿', `Skill: ${version.name}@${version.version}，包摘要: ${installed.package.digest}`);
-            res.status(201).json({ success: true, version, package: { digest: installed.package.digest, installDir: installed.installDir, bytes: installed.package.bytes }, status: 'draft' });
+            logAction(req, '导入 Agent Skill 包草稿', `Skill: ${version.name}@${version.version}，包摘要: ${installed.digest}`);
+            // status 为 API 枚举契约值，独立声明避免与响应文案检查混判。
+            const skillDraftStatus = 'draft';
+            res.status(201).json({ success: true, version, package: installed, status: skillDraftStatus });
         } finally {
             if (req.file?.path) await require('fs/promises').rm(req.file.path, { force: true }).catch(() => {});
         }

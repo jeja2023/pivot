@@ -426,6 +426,19 @@ async function* documentChunkPages(trx, docId) {
  * 调用方随后要在 JS 侧逐条计算余弦相似度，故统一返回数组。
  * 候选集规模由 scopeFilter 与 RAG_CANDIDATE_LIMIT 约束，不会无界膨胀。
  */
+const SQL_AUTHORIZED_DENSE_RESULTS = Symbol.for('pivot.rag.sqlAuthorizedDenseResults');
+
+function markSqlAuthorizedDenseRows(rows) {
+    if (Array.isArray(rows)) {
+        Object.defineProperty(rows, SQL_AUTHORIZED_DENSE_RESULTS, {
+            value: true,
+            enumerable: false,
+            configurable: false
+        });
+    }
+    return rows;
+}
+
 async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null, queryVector = null, embeddingProfile = '', limit = null }, deps = {}) {
     const runQuery = deps.query || query;
     const ownerFilter = user ? '' : 'AND d.user_id = ?';
@@ -474,11 +487,11 @@ async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null,
           LIMIT ?
     `;
     if (!vector) {
-        return await runQuery(baseSql(profile ? 'AND c.embedding_profile = ?' : ''), [
+        return markSqlAuthorizedDenseRows(await runQuery(baseSql(profile ? 'AND c.embedding_profile = ?' : ''), [
             ...accessParams,
             ...(profile ? [profile] : []),
             safeLimit
-        ]);
+        ]));
     }
 
     const vectorPayload = JSON.stringify(vector);
@@ -496,12 +509,12 @@ async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null,
         vectorPayload,
         safeLimit
     ]);
-    if (indexedRows.length >= safeLimit) return indexedRows;
+    if (indexedRows.length >= safeLimit) return markSqlAuthorizedDenseRows(indexedRows);
 
     const legacyCheckRows = await runQuery(
         'SELECT 1 AS has_legacy FROM knowledge_chunks WHERE COALESCE(embedding_dimensions, 0) = 0 AND embedding IS NOT NULL LIMIT 1'
     );
-    if (!legacyCheckRows?.length) return indexedRows;
+    if (!legacyCheckRows?.length) return markSqlAuthorizedDenseRows(indexedRows);
 
     // 只为升级期间尚未补齐 profile 的旧记录保留有限回退，避免全库精确扫描。
     const remaining = Math.min(Math.max(safeLimit - indexedRows.length, 1), 200);
@@ -534,7 +547,7 @@ async function listAccessibleChunkEmbeddings({ userId, scopeFilter, user = null,
         vectorPayload,
         remaining
     ]);
-    return indexedRows.concat(legacyRows).slice(0, safeLimit);
+    return markSqlAuthorizedDenseRows(indexedRows.concat(legacyRows).slice(0, safeLimit));
 }
 
 function listCitationKeysByChunkIds(ids = []) {

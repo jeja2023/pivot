@@ -393,11 +393,15 @@ async function executeKnowledgeEvaluationRun(runId = null, deps = {}) {
     const id = claim.id;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, ...(deps.signal ? [deps.signal] : [])]);
+    let renewing = false;
     const heartbeat = setInterval(() => {
+        if (renewing) return;
+        renewing = true;
         void execute(`UPDATE knowledge_eval_runs SET lease_until = NOW() + INTERVAL '2 minutes', updated_at = NOW()
             WHERE id = ? AND status = 'running' AND lease_id = ? AND lease_until > NOW()`, [id, lease])
             .then(changed => { if (!changed) controller.abort(new Error('评测已由其他执行器接管。')); })
-            .catch(error => controller.abort(error));
+            .catch(error => controller.abort(error))
+            .finally(() => { renewing = false; });
     }, 20_000);
     heartbeat.unref?.();
     const withLease = fn => transaction(async trx => {
@@ -474,6 +478,7 @@ async function startKnowledgeEvaluation(user, body = {}) {
             }), JSON.stringify(cases)
         ]);
     });
+    activeEvaluationPoll?.wake();
     return { id: Number(run.id), status: 'queued', name: run.name };
 }
 
@@ -613,15 +618,21 @@ async function getKnowledgeGapReport(userId, { limit = 30 } = {}) {
     return { latestRunId: latest?.id ? Number(latest.id) : null, missedCases, negativeFeedback };
 }
 
+let activeEvaluationPoll = null;
+
 function recoverKnowledgeEvaluationRuns() {
     const controller = new AbortController();
     const poll = createDatabasePoll(
         () => controller.signal.aborted ? null : executeKnowledgeEvaluationRun(null, { signal: controller.signal }),
-        (error, info) => require('../logger').logger.warn({ code: error.code, ...info }, '知识库评测队列读取失败'));
+        (error, info) => require('../logger').logger.warn({ code: error.code, ...info }, '知识库评测队列读取失败'),
+        undefined,
+        { idleBackoff: { baseMs: 1500, maxMs: 15000, idleThreshold: 2, isIdle: result => !result } }
+    );
+    activeEvaluationPoll = poll;
     const timer = setInterval(poll.tick, 1500);
     timer.unref?.();
     void poll.tick();
-    return { async stop() { clearInterval(timer); controller.abort(); await poll.pending(); } };
+    return { async stop() { clearInterval(timer); if (activeEvaluationPoll === poll) activeEvaluationPoll = null; controller.abort(); await poll.pending(); } };
 }
 
 module.exports = {

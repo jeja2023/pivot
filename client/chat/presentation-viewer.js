@@ -15,6 +15,17 @@
     }
     const registry = new Map();
     const sandboxStages = new WeakMap();
+    let rootObserver = null;
+    function syncRootObserver() {
+        if (registry.size > 0 && !rootObserver && typeof scope.MutationObserver === 'function') {
+            const scheduleCleanup = typeof scope.Pivot?.rafThrottle === 'function' ? scope.Pivot.rafThrottle(cleanup) : cleanup;
+            rootObserver = new scope.MutationObserver(scheduleCleanup);
+            rootObserver.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-theme'] });
+        } else if (registry.size === 0 && rootObserver) {
+            rootObserver.disconnect();
+            rootObserver = null;
+        }
+    }
     function dispose(root) {
         const active = registry.get(root);
         if (!active) return;
@@ -26,9 +37,11 @@
             sandboxStages.delete(root);
             root.remove();
         }
+        syncRootObserver();
     }
     function track(root, api) {
         registry.set(root, api);
+        syncRootObserver();
         return api;
     }
     function sandboxHost(frame) {
@@ -216,8 +229,8 @@
     }
     function cleanup() {
         for (const [root, api] of registry) if (!api.valid()) dispose(root);
+        syncRootObserver();
     }
-    new scope.MutationObserver(cleanup).observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-theme'] });
     document.addEventListener('pivot:chat-session-changing', () => {
         for (const root of registry.keys()) dispose(root);
     });

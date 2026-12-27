@@ -170,7 +170,7 @@
                         if (cleanupTimer) window.clearTimeout(cleanupTimer);
                         return;
                     }
-                    if (event.source !== iframe.contentWindow) return;
+                    if (event.origin !== 'null' || event.source !== iframe.contentWindow) return;
                     if (event.data?.type !== 'pivot-sandbox-ready' || event.data?.token !== token) return;
                     window.removeEventListener('message', onReady);
                     if (cleanupTimer) window.clearTimeout(cleanupTimer);
@@ -186,7 +186,29 @@
                 return;
             }
 
-            PivotSafeHtml.setSrcdoc(iframe, fullDoc);
+            // 未加载完整离线沙箱运行时（如公开分享页）时，强制剥离文档自定义 CSP/base 并注入无外联 CSP。
+            const strictOfflineCsp = [
+                "default-src 'none'",
+                "script-src 'unsafe-inline'",
+                "style-src 'unsafe-inline'",
+                'img-src data: blob:',
+                'font-src data: blob:',
+                'media-src data: blob:',
+                "connect-src 'none'",
+                "frame-src 'none'",
+                "object-src 'none'",
+                "form-action 'none'",
+                "base-uri 'none'"
+            ].join('; ');
+            const strippedDoc = fullDoc
+                .replace(/<meta\b[^>]*http-equiv\s*=\s*['"]?content-security-policy['"]?[^>]*>/gi, '')
+                .replace(/<base\b[^>]*>/gi, '');
+            const cspMetaTag = `<meta http-equiv="Content-Security-Policy" content="${strictOfflineCsp}">`;
+            const hardenedDoc = /<head\b[^>]*>/i.test(strippedDoc)
+                ? strippedDoc.replace(/<head\b[^>]*>/i, match => `${match}\n  ${cspMetaTag}`)
+                : `${cspMetaTag}\n${strippedDoc}`;
+
+            PivotSafeHtml.setSrcdoc(iframe, hardenedDoc);
             iframe.onload = () => {
                 loading.style.opacity = '0';
                 setTimeout(() => loading.remove(), 250);

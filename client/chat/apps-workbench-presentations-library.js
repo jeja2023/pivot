@@ -115,7 +115,14 @@
             tr.append(tdIdx, tdTitle, tdTpl, tdVer, tdSt, tdRole, tdTime, tdAct); tableBody.appendChild(tr);
             if (!archived && doc.coverAssetRef) {
                 apiFetch(API + '/assets/content/by-ref?ref=' + encodeURIComponent(doc.coverAssetRef) + '&presentationId=' + encodeURIComponent(doc.id)).then(res => res.ok ? res.blob() : null).then(blob => {
-                    if (!blob || !tr.isConnected) return; const url = URL.createObjectURL(blob); state.coverUrls.set(doc.id, url); dot.style.backgroundImage = 'url(\"' + url + '\")'; dot.style.backgroundSize = 'cover'; dot.style.backgroundPosition = 'center';
+                    if (!blob || !tr.isConnected) return;
+                    const prevUrl = state.coverUrls.get(doc.id);
+                    const url = URL.createObjectURL(blob);
+                    if (prevUrl && prevUrl !== url) URL.revokeObjectURL(prevUrl);
+                    state.coverUrls.set(doc.id, url);
+                    dot.style.backgroundImage = 'url(\"' + url + '\")';
+                    dot.style.backgroundSize = 'cover';
+                    dot.style.backgroundPosition = 'center';
                 }).catch(() => { });
             }
         });

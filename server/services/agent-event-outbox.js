@@ -158,12 +158,21 @@ function createAgentEventOutboxDispatcher({
     let timer = null;
     let nextCleanupAt = 0;
     const poll = createDatabasePoll(async () => {
-        await dispatchBatch({ workerId: safeWorkerId, publish });
+        const result = await dispatchBatch({ workerId: safeWorkerId, publish });
+        let retired = 0;
         if (Date.now() >= nextCleanupAt) {
-            const retired = await retireEvents();
+            retired = await retireEvents();
             nextCleanupAt = Date.now() + (retired >= 500 ? 5000 : OUTBOX_CLEANUP_INTERVAL_MS);
         }
-    }, (error, info) => logger.warn?.({ err: info.pgPhase ? error.message : error, workerId: safeWorkerId, ...info }, 'Agent 事件 outbox 投递失败'));
+        return Boolean((result?.claimed || 0) > 0 || (result?.delivered || 0) > 0 || retired > 0);
+    }, (error, info) => logger.warn?.({ err: info.pgPhase ? error.message : error, workerId: safeWorkerId, ...info }, 'Agent 事件 outbox 投递失败'), undefined, {
+        idleBackoff: {
+            baseMs: safeInterval,
+            maxMs: Math.min(Math.max(safeInterval * 8, 5000), 10000),
+            idleThreshold: 2,
+            isIdle: active => !active
+        }
+    });
     return {
         start() {
             if (timer) return timer;
@@ -177,7 +186,8 @@ function createAgentEventOutboxDispatcher({
             timer = null;
             await poll.pending();
         },
-        tick: poll.tick,
+        tick: options => poll.tick({ force: true, ...(options && typeof options === 'object' ? options : {}) }),
+        wake: poll.wake,
         workerId: safeWorkerId
     };
 }

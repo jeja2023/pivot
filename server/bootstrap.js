@@ -1,3 +1,5 @@
+require('./services/observability');
+require('./services/data-analysis/bi/security-journal');
 const {
     recoverStaleKnowledgeDocumentIndexes,
     startKnowledgeIngestionWorker,
@@ -169,7 +171,6 @@ function startBackgroundServices({
         startMemoryOutcomeMetricsRunner: () => startManagedRunner(() => createMemoryOutcomeMetricsRunner({ logger })),
         startAnalysisRefreshRunner,
         startAsyncQueryRunner,
-        startLegacyStreamingRunner: () => require('./services/agent-runtime/streaming-service').startHeartbeat(),
         stopLegacyStreamingRunner: () => require('./services/agent-runtime/streaming-service').cleanup(),
         startMindmapExportRunner: () => require('./services/mindmaps/exports').start(),
         startTransactionRunner: () => require('./services/data-analysis/transactions').start(),
@@ -221,7 +222,6 @@ function startBackgroundServices({
         }
     }
     startManaged(dependencies.startGpuMonitor, 'GPU 监控服务启动失败');
-    runWhileRunning(dependencies.startLegacyStreamingRunner, logger, '流式交互服务启动失败');
     startManaged(dependencies.startMindmapExportRunner, '思维导图导出服务启动失败');
     startManaged(dependencies.startTransactionRunner, '资金交易分析服务启动失败');
     startManaged(dependencies.startModelEndpointMonitor, '模型端点监控服务启动失败');

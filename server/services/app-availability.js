@@ -1,6 +1,6 @@
 const { query } = require('../db/client');
 const { isSuperAdmin } = require('../permissions');
-const { setAppSettingAsync } = require('./app-settings');
+const { getAppSettingValue, setAppSettingAsync } = require('./app-settings');
 
 const APPS = Object.freeze({
     mindmaps: { name: '思维导图', hint: '梳理大纲、方案与结构化脑图', pinnable: true },
@@ -17,9 +17,20 @@ const settingKey = id => `app_enabled:${id}`;
 const defaultAppPins = Object.entries(APPS).filter(([, app]) => app.defaultPin).sort((a, b) => a[1].defaultPin - b[1].defaultPin).map(([id]) => id);
 const isPinnableApp = id => Object.hasOwn(APPS, id) && APPS[id].pinnable;
 
-async function getAppAvailability(db = { query }) {
+async function getAppAvailability(db = null) {
     const ids = Object.keys(APPS);
-    const rows = await db.query(`SELECT key, value FROM app_settings WHERE key IN (${ids.map(() => '?').join(', ')})`, ids.map(settingKey));
+    if (!db) {
+        // 默认优先复用 app-settings 内存缓存，避免首页与高频接口反复直查 app_settings 表。
+        const hasCachedAny = ids.some(id => getAppSettingValue(settingKey(id)) !== undefined);
+        if (hasCachedAny) {
+            return ids.map(id => {
+                const value = getAppSettingValue(settingKey(id));
+                return { id, ...APPS[id], enabled: value === undefined || value === 'true' };
+            });
+        }
+    }
+    const executor = db || { query };
+    const rows = await executor.query(`SELECT key, value FROM app_settings WHERE key IN (${ids.map(() => '?').join(', ')})`, ids.map(settingKey));
     const settings = new Map(rows.map(row => [row.key, row.value]));
     // 旧安装没有开关记录时保留原有入口；已写入的异常值不放开应用。
     return ids.map(id => ({ id, ...APPS[id], enabled: !settings.has(settingKey(id)) || settings.get(settingKey(id)) === 'true' }));

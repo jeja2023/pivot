@@ -121,7 +121,7 @@ function applyRerankResults(candidates, ranks) {
 }
 
 // 仅接收已经过权限过滤和初步召回的有限候选；失败时返回原顺序，不能中断检索。
-async function rerankCandidates(query, candidates, { config = getRerankConfig(), source = 'rag', request = safeJsonPost } = {}) {
+async function rerankCandidates(query, candidates, { config = getRerankConfig(), source = 'rag', request = safeJsonPost, user = { role: 'admin' } } = {}) {
     const list = Array.isArray(candidates) ? candidates.filter(Boolean) : [];
     if (!config?.enabled || !config?.http?.url || !String(query || '').trim() || !list.length) {
         return { candidates: list, applied: false, reason: 'not_configured' };
@@ -134,7 +134,7 @@ async function rerankCandidates(query, candidates, { config = getRerankConfig(),
     if (!texts.some(Boolean)) return { candidates: list, applied: false, reason: 'empty_candidates' };
     try {
         const response = await request(resolveRerankUrl(config.http.url), buildRerankPayload(query, texts, config), {
-            user: { role: 'admin' },
+            user,
             headers: {
                 Authorization: config.http.apiKey ? `Bearer ${config.http.apiKey}` : undefined,
                 'Content-Type': 'application/json'
@@ -166,7 +166,7 @@ async function rerankCandidates(query, candidates, { config = getRerankConfig(),
     }
 }
 
-async function testRerankConnection({ apiUrl = '', apiKey = '', model = '', protocol = 'tei', candidateLimit = 3, timeoutMs = 5000, resetCircuit = true } = {}) {
+async function testRerankConnection({ apiUrl = '', apiKey = '', model = '', protocol = 'tei', candidateLimit = 3, timeoutMs = 5000, resetCircuit = true } = {}, { user = { role: 'admin' } } = {}) {
     const config = {
         enabled: true,
         http: {
@@ -183,7 +183,7 @@ async function testRerankConnection({ apiUrl = '', apiKey = '', model = '', prot
     const result = await rerankCandidates('劳动合同试用期最长多久', [
         { text: '劳动合同试用期最长不得超过六个月。' },
         { text: '用人单位应当按月支付工资。' }
-    ], { config, source: 'rerank_connection_test' });
+    ], { config, source: 'rerank_connection_test', user });
     return result.applied
         ? { success: true, ranked: result.count, protocol: config.http.protocol }
         : { success: false, error: result.error || '重排序服务未返回有效结果。' };

@@ -806,10 +806,13 @@ async function runKnowledgeSourceSync({ runId = null, deps = {} } = {}) {
     if (!run) return null;
     const controller = new AbortController();
     const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30 * 60 * 1000), ...(deps.signal ? [deps.signal] : [])]);
+    let renewing = false;
     const heartbeat = setInterval(() => {
+        if (renewing) return;
+        renewing = true;
         void refreshSyncLease(run).then(changed => {
             if (!changed) controller.abort(new Error('同步执行权已失效。'));
-        }).catch(error => controller.abort(error));
+        }).catch(error => controller.abort(error)).finally(() => { renewing = false; });
     }, 20_000);
     heartbeat.unref?.();
     try {

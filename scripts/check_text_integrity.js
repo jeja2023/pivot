@@ -11,6 +11,7 @@ const ignoredDirs = new Set([
     // 运行证据包含冻结源码与模型原始载荷，按生成归档保留，不重复当作当前源码检查。
     'output',
     '.venv-speech',
+    '.pytest_cache',
     'data',
     'logs',
     'uploads',

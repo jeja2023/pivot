@@ -1,5 +1,5 @@
 /* NVIDIA GPU VRAM monitor and adaptive AI concurrency protection */
-const { exec } = require('child_process');
+const { execFile } = require('child_process');
 const { aiSemaphore } = require('./concurrency');
 const { logger } = require('../logger');
 const { getBeijingTimestamp } = require('../time');
@@ -69,16 +69,15 @@ const state = {
 
 function getGpuMemoryUsage() {
     return new Promise((resolve) => {
-        const command = [
-            'nvidia-smi',
+        const args = [
             '--query-gpu=index,name,memory.used,memory.total,utilization.gpu,temperature.gpu',
             '--format=csv,noheader,nounits'
-        ].join(' ');
+        ];
 
-        exec(command, { timeout: 5000 }, (err, stdout) => {
+        execFile('nvidia-smi', args, { timeout: 5000, windowsHide: true }, (err, stdout) => {
             if (err) {
                 let msg = err.message;
-                if (msg.includes('not recognized') || msg.includes('not found') || err.code === 127) {
+                if (err.code === 'ENOENT' || msg.includes('not recognized') || msg.includes('not found') || err.code === 127) {
                     msg = '找不到 nvidia-smi 命令，请检查驱动是否安装或容器 GPU 透传是否正确配置';
                 }
                 return resolve({ error: msg, gpus: [] });

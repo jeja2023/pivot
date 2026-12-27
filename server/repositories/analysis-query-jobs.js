@@ -4,11 +4,11 @@ const { query, queryOne, execute, transaction } = require('../db/client');
 const budget = require('./analysis-runtime-budget');
 const owner = `dataset:${require('node:os').hostname()}:${process.pid}:${require('node:crypto').randomUUID()}`;
 
-async function create({ id, userId, datasetId, sql, limit, sourceVersion }) {
+async function create({ id, userId, datasetId, sql, limit, sourceVersion, pivot = null }) {
     await transaction(async trx => {
         await budget.schedulingLock(trx); await budget.expireQueued(trx); await budget.assertQueue(trx, userId);
-        await trx.execute(`INSERT INTO analysis_query_jobs (id, user_id, dataset_id, sql_text, requested_limit, source_version, status, progress, attempts, max_attempts, next_run_at, created_at, updated_at,deadline_at,queue_deadline_at)
-            VALUES (?, ?, ?, ?, ?, ?, 'queued', 0, 0, 3, NOW(), NOW(), NOW(),NOW()+INTERVAL '300 seconds',NOW()+INTERVAL '300 seconds')`, [id, userId, datasetId, sql, limit, sourceVersion]);
+        await trx.execute(`INSERT INTO analysis_query_jobs (id, user_id, dataset_id, sql_text, requested_limit, source_version, query_ast_json, status, progress, attempts, max_attempts, next_run_at, created_at, updated_at,deadline_at,queue_deadline_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?::jsonb, 'queued', 0, 0, 3, NOW(), NOW(), NOW(),NOW()+INTERVAL '300 seconds',NOW()+INTERVAL '300 seconds')`, [id, userId, datasetId, sql, limit, sourceVersion, JSON.stringify(pivot ? { operation: 'pivot', config: pivot } : {})]);
     });
     return get(userId, id);
 }
@@ -24,7 +24,10 @@ async function resultMetadata(row) {
 }
 
 async function list(userId, datasetId, limit) {
-    return query(`SELECT * FROM analysis_query_jobs WHERE user_id = ? AND execution_kind = 'dataset_sql' ${datasetId ? 'AND dataset_id = ?' : ''} ORDER BY created_at DESC, id DESC LIMIT ?`, datasetId ? [userId, datasetId, limit] : [userId, limit]);
+    return query(`SELECT id, dataset_id, status, progress, attempts, max_attempts, requested_limit, source_version,
+        result_columns_json, CASE WHEN query_ast_json->>'operation' = 'pivot' THEN '[]'::jsonb ELSE result_preview_json END AS result_preview_json,
+        result_file_path, result_row_count, result_truncated, last_error, created_at, started_at, completed_at, query_ast_json
+        FROM analysis_query_jobs WHERE user_id = ? AND execution_kind = 'dataset_sql' ${datasetId ? 'AND dataset_id = ?' : ''} ORDER BY created_at DESC, id DESC LIMIT ?`, datasetId ? [userId, datasetId, limit] : [userId, limit]);
 }
 
 async function cancel(userId, id, { cause = 'user' } = {}) {
@@ -44,16 +47,17 @@ async function renew(job) {
     return budget.renew(job);
 }
 
-async function finish(job, result, artifact) {
+async function finish(job, result, artifact, checkSource = null) {
     return transaction(async trx => {
+        if (checkSource) await checkSource(trx);
         const row = await trx.queryOne(`UPDATE analysis_query_jobs SET status = 'succeeded', progress = 100, result_columns_json = ?::jsonb,
             result_preview_json = ?::jsonb, result_row_count = ?, result_truncated = ?, result_file_path = ?, completed_at = NOW(), locked_at = NULL, last_error = '', updated_at = NOW()
             WHERE id = ? AND status = 'running' AND attempts = ? AND execution_epoch=? AND lease_owner=? AND lease_expires_at>NOW() AND execution_deadline_at>NOW() AND cancel_requested_at IS NULL RETURNING id`,
         [JSON.stringify(result.columns), JSON.stringify(result.previewRows), result.rowCount, result.truncated, result.filePath, job.id, job.attempts, job.execution_epoch, job.lease_owner]);
         if (!row) return false;
         await trx.execute(`INSERT INTO analysis_artifacts (id, user_id, dataset_id, type, title, content, file_path, metadata_json, created_at)
-            VALUES (?, ?, ?, 'async_query', ?, '', ?, ?::jsonb, NOW())`,
-        [artifact.id, job.user_id, job.dataset_id, artifact.title, result.filePath, JSON.stringify(artifact.metadata)]);
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?::jsonb, NOW())`,
+        [artifact.id, job.user_id, job.dataset_id, artifact.type || 'async_query', artifact.title, artifact.content || '', result.filePath, JSON.stringify(artifact.metadata)]);
         return true;
     });
 }

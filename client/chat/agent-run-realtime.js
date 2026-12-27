@@ -166,7 +166,7 @@ function updateAgentAutoRefresh() {
         agentRefreshTimerIntervalMs = 0;
         return;
     }
-    const intervalMs = agentRealtimeConnected ? 5000 : 2500;
+    const intervalMs = agentRealtimeConnected ? 15000 : 2500;
     if (agentRefreshTimer && (!modalOpen || agentRefreshTimerIntervalMs !== intervalMs)) {
         clearInterval(agentRefreshTimer);
         agentRefreshTimer = null;

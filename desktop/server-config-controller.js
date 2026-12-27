@@ -63,8 +63,11 @@ function createServerConfigController(options = {}) {
     }
 
     ipcMain.handle('pivot-server-config:close', async (event) => {
-        const window = BrowserWindow.fromWebContents(event.sender);
-        if (window && !window.isDestroyed()) window.close();
+        if (!serverConfigWindow || serverConfigWindow.isDestroyed()) return true;
+        if (event?.sender !== serverConfigWindow.webContents || event?.senderFrame !== event?.sender?.mainFrame) {
+            return false;
+        }
+        serverConfigWindow.close();
         return true;
     });
 
@@ -167,8 +170,13 @@ function createServerConfigController(options = {}) {
         return { success: true };
     });
 
+    function isServerConfigSender(webContents) {
+        return Boolean(serverConfigWindow && !serverConfigWindow.isDestroyed() && webContents === serverConfigWindow.webContents);
+    }
+
     return {
-        showServerConfigDialog
+        showServerConfigDialog,
+        isServerConfigSender
     };
 }
 

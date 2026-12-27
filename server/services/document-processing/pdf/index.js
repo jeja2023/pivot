@@ -14,7 +14,7 @@ const {
 
 const { extractPdfTextByPage, withPdfRenderer } = require('../../../document-text');
 const { extractPdfTextWithPageFallback } = require('../text-extraction');
-const { createCjkFontkit, getCjkFontBuffer, verifyCjkFont } = require('../../document-rendering/cjk-fonts');
+const { createCjkFontkit, getCjkFontBufferAsync, verifyCjkFontAsync } = require('../../document-rendering/cjk-fonts');
 const { copyFormPages } = require('./copy-pages');
 const { visiblePage, renderWidth } = require('./geometry');
 const { OUTPUT_TYPES, isImageExtension, isPdfExtension } = require('../constants');
@@ -477,10 +477,11 @@ async function imagesToPdf({ job, file, files, config, onProgress, isCancelled }
 }
 
 async function getCjkFont(pdf) {
-    const check = verifyCjkFont();
+    const check = await verifyCjkFontAsync();
     if (!check.available) throw pdfError(`中文 PDF 字体不可用：${check.reason}`, 'PDF_FONT_UNAVAILABLE', 503);
+    const fontBuffer = await getCjkFontBufferAsync();
     pdf.registerFontkit(createCjkFontkit());
-    return pdf.embedFont(getCjkFontBuffer(), { subset: true });
+    return pdf.embedFont(fontBuffer, { subset: true });
 }
 
 function textPosition(page, text, font, size, position = 'center', margin = 36) {
@@ -851,7 +852,7 @@ async function getPdfPathMetrics(filePath, options = {}) {
 }
 
 async function getPdfToolCapabilities() {
-    const font = verifyCjkFont();
+    const font = await verifyCjkFontAsync();
     const [qpdf, verapdf] = await Promise.all([getQpdfHealth(), getVeraPdfHealth()]);
     return {
         operations: Object.entries(PDF_OPERATION_META).map(([id, meta]) => ({

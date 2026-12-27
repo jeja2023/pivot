@@ -24,9 +24,14 @@ async function runQualityTask(id, user, input, deps = {}) {
     const lease = deps.store ? null : randomUUID();
     if (lease && !await repository.claim(id, user, lease)) return;
     const controller = store.beginExecution(id), signal = controller.signal;
-    const heartbeat = lease && setInterval(() => repository.renew(id, user, lease).then(held => {
-        if (!held) controller.abort();
-    }).catch(error => controller.abort(error)), 10_000);
+    let renewing = false;
+    const heartbeat = lease && setInterval(() => {
+        if (renewing) return;
+        renewing = true;
+        repository.renew(id, user, lease).then(held => {
+            if (!held) controller.abort();
+        }).catch(error => controller.abort(error)).finally(() => { renewing = false; });
+    }, 10_000);
     heartbeat?.unref?.();
     const publish = deps.publish || ((taskId, owner, value) => {
         const { proposal, ...progress } = value;

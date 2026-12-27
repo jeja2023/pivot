@@ -10,8 +10,10 @@ const { insertPendingRequest } = require('./agent-approval-persistence');
 const { buildAgentResumeContext } = require('./agent-checkpoints');
 const { resolveCredentialSecret } = require('./workflow-credentials');
 const {
+    getBuiltinServiceTypeFromUrl,
     getRequiredBuiltinConfigAsync
 } = require('./builtin-mcp-common');
+const { getAccessibleMcpServer } = require('./mcp-client');
 const {
     buildImPayload,
     sendIm,
@@ -418,11 +420,20 @@ async function notifyApprovers(row, token = '') {
 async function maybeSendApprovalIm(row, token, run, user) {
     const input = parseJson(row.input_json, {});
     const serverId = Number.parseInt(input.imServerId ?? input.im_server_id ?? input.im_server ?? 0, 10);
-    if (!serverId) return;
+    if (!serverId || !user?.id) return;
     try {
-        const server = await queryOne("SELECT * FROM mcp_servers WHERE id = ? AND status != 'deleted'", [serverId]);
-        if (!server) return;
-        const { config, secret } = await getRequiredBuiltinConfigAsync(server, 'im');
+        // 仅允许当前任务所有者调用其有权访问且处于启用状态的内置即时消息服务，避免跨用户越权或复用停用通道。
+        const server = await getAccessibleMcpServer(serverId, user);
+        if (!server || server.status !== 'active' || getBuiltinServiceTypeFromUrl(server.base_url) !== 'im') {
+            logger.warn({ serverId, requestId: row.id, userId: user.id }, '工作流审批即时消息服务无权访问或已停用，已跳过发送');
+            return;
+        }
+        const builtin = await getRequiredBuiltinConfigAsync(server, 'im');
+        if (builtin.status !== 'active') {
+            logger.warn({ serverId, requestId: row.id, userId: user.id }, '工作流审批即时消息配置已停用，已跳过发送');
+            return;
+        }
+        const { config, secret } = builtin;
         const targetType = String(input.imTargetType || input.im_target_type || input.targetType || 'user').toLowerCase() === 'group'
             ? 'group'
             : 'user';
@@ -458,14 +469,14 @@ async function maybeSendApprovalIm(row, token, run, user) {
 
 async function createApprovalRequest({ run, user, node, input, key }) {
     const levels = await normalizeApprovalLevels(input, user);
-    if (!levels.length) throw invalid('Approval node has no valid approver.', 400);
+    if (!levels.length) throw invalid('审批节点未配置有效审批人。', 400);
     const now = getBeijingTimestamp();
     const timeoutMs = resolveApprovalTimeoutMs(input);
     const expiresAt = timeoutMs ? getBeijingTimestamp(new Date(Date.now() + timeoutMs)) : null;
     const callbackCredential = String(input.callbackCredential || input.callback_credential || '').trim();
     const callbackSecret = await resolveCallbackSecretSlug(callbackCredential, user);
     if (callbackCredential && !callbackSecret) {
-        throw invalid('Callback credential is unavailable or cannot be decrypted.', 403);
+        throw invalid('审批回调凭据不可用或无法解密。', 403);
     }
     const requestId = crypto.randomUUID();
     const summary = input.summary === undefined || input.summary === null
@@ -511,7 +522,7 @@ async function createApprovalRequest({ run, user, node, input, key }) {
     if (!changes) {
         const existing = await getRequestByRunKey(run.id, 'approval', key);
         if (existing) return { row: existing, token: '', created: false };
-        throw invalid('Approval request could not be created.', 409);
+        throw invalid('审批请求创建失败，请重试。', 409);
     }
     return { row: await getRequestById(requestId), token: callbackToken, created: true };
 }
@@ -595,7 +606,7 @@ async function createDelayRequest({ run, node, input, key }) {
     if (!changes) {
         const existing = await getRequestByRunKey(run.id, 'delay', key);
         if (existing) return { row: existing, created: false };
-        throw invalid('Delay request could not be created.', 409);
+        throw invalid('延时请求创建失败，请重试。', 409);
     }
     return { row: await getRequestById(requestId), created: true };
 }
@@ -676,9 +687,9 @@ async function applyApprovalDecision(row, actor, approve = true, comment = '', o
     const levelMode = String(level.mode || 'any').trim().toLowerCase() === 'all' ? 'all' : 'any';
     const actorKeys = options.system && approve ? requirementKeys : actorRequirementKeys(actor, level);
     let matchedKeys = options.system && approve ? requirementKeys : options.callbackRequirementKey ? [String(options.callbackRequirementKey)] : actorKeys.filter(key => requirementKeys.includes(key));
-    if (options.callbackRequirementKey && !requirementKeys.includes(String(options.callbackRequirementKey))) throw invalid('Approval callback is not bound to the current approval requirement.', 403);
+    if (options.callbackRequirementKey && !requirementKeys.includes(String(options.callbackRequirementKey))) throw invalid('审批回调与当前审批要求不匹配。', 403);
     if (approve && !matchedKeys.length && !isSuperAdmin(actor) && !options.system) {
-        throw invalid('Current user is not a designated approver for this level.', 403);
+        throw invalid('当前用户不是本级指定的审批人。', 403);
     }
     decisions.push({
         level: levelNumber,
@@ -771,7 +782,7 @@ async function applyApprovalDecision(row, actor, approve = true, comment = '', o
 async function decideWorkflowApprovalRequest(requestId, user, body = {}) {
     const row = await getRequestById(requestId);
     if (!row || row.request_type !== 'approval') return null;
-    if (!canUserDecide(row, user)) throw invalid('Current user is not a designated approver for this level.', 403);
+    if (!canUserDecide(row, user)) throw invalid('当前用户不是本级指定的审批人。', 403);
     const approve = body.approve !== false && String(body.decision || body.action || 'approve').toLowerCase() !== 'reject';
     return await applyApprovalDecision(row, user, approve, body.comment || body.reason || '');
 }
@@ -779,7 +790,7 @@ async function decideWorkflowApprovalRequest(requestId, user, body = {}) {
 async function verifyCallbackSignature(row, token, payload = {}, headers = {}) {
     if (!row.callback_signature_required) return;
     const secret = await getRequestSecret(row);
-    if (!secret) throw invalid('Approval callback signature secret is unavailable.', 403);
+    if (!secret) throw invalid('审批回调签名密钥不可用。', 403);
     const decision = normalizeCallbackDecision(payload);
     const nonce = String(row.callback_nonce || '').trim();
     const supplied = String(
@@ -792,7 +803,7 @@ async function verifyCallbackSignature(row, token, payload = {}, headers = {}) {
     const left = Buffer.from(supplied);
     const right = Buffer.from(expected);
     if (left.length !== right.length || !crypto.timingSafeEqual(left, right)) {
-        throw invalid('Approval callback signature is invalid.', 403);
+        throw invalid('审批回调签名无效。', 403);
     }
 }
 
@@ -815,7 +826,7 @@ async function handleImApprovalCallback(token, payload = {}, headers = {}) {
     if (!row) return null;
     const suppliedRequestId = String(payload.approvalRequestId || payload.requestId || '').trim();
     if (suppliedRequestId && suppliedRequestId !== String(row.id)) {
-        throw invalid('Approval callback requestId does not match the token.', 403);
+        throw invalid('审批回调请求标识与令牌不匹配。', 403);
     }
     await verifyCallbackSignature(row, safeToken, payload, headers);
     const decision = normalizeCallbackDecision(payload);

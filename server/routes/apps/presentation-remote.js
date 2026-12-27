@@ -4,13 +4,17 @@
  * 演示文稿远程投屏公开读取路由（含独立限流保护）。
  */
 const rateLimit = require('express-rate-limit');
+const { getClientIp } = require('../../http');
+const { createRateLimitStore } = require('../../services/rate-limit-store');
 const { getPresentationRemoteState, getPresentationRemoteAsset } = require('../../services/presentations/presentation-service');
 const { loadCatalog: loadIconCatalog } = require('../../services/presentations/presentation-icons');
 
 function registerPresentationRemoteRoutes(router, { asyncHandler, contentDisposition }) {
     const remoteStateLimiter = rateLimit({
+        store: createRateLimitStore('apps:presentation-remote'),
         windowMs: 60 * 1000,
         max: 240,
+        keyGenerator: req => getClientIp(req),
         standardHeaders: true,
         legacyHeaders: false,
         message: { error: '远程演示访问过于频繁，请稍后重试。', code: 'PRESENTATION_REMOTE_RATE_LIMITED' }
@@ -34,6 +38,7 @@ function registerPresentationRemoteRoutes(router, { asyncHandler, contentDisposi
         res.setHeader('Content-Type', asset.mimeType);
         res.setHeader('Content-Disposition', contentDisposition(asset.filename));
         res.setHeader('Cache-Control', 'private, no-store');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
         res.send(asset.buffer);
     }));
 }

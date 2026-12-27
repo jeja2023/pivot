@@ -15,8 +15,13 @@ test('进程退出后的加密消费记录可恢复，重复恢复不重复计�
     const record = { deliveryId:id,userId:987654321,modelId:987654322,tokenCount:17,inputTokens:10,outputTokens:7,source:'恢复回归',createdAt:'2026-11-17 12:00:00' };
     const child = spawnSync(process.execPath,['-e',"require('./server/services/critical-write-journal').save('modelUsageEvents',JSON.parse(process.argv[1])).then(()=>process.exit(0)).catch(()=>process.exit(1))",JSON.stringify(record)],{cwd:path.resolve(__dirname,'..'),env:process.env,encoding:'utf8'});
     assert.equal(child.status,0,child.stderr);
-    const file=path.join(process.env.DATA_DIR,'critical-write-journal','modelUsageEvents',id+'.json');
-    assert.equal((await fs.readFile(file,'utf8')).includes('恢复回归'),false);
+    const walDir = path.join(process.env.DATA_DIR, 'critical-write-journal', 'wal');
+    const walFiles = (await fs.readdir(walDir)).filter(name => name.startsWith('modelUsageEvents-') && name.endsWith('.wal'));
+    assert.ok(walFiles.length >= 1);
+    for (const walName of walFiles) {
+        const walText = await fs.readFile(path.join(walDir, walName), 'utf8');
+        assert.equal(walText.includes('恢复回归'), false);
+    }
     const queue=require('../server/services/db-write-queue'),journal=require('../server/services/critical-write-journal');
     try {
         await queue.recoverCriticalWrites();await queue.flushAllWrites();
@@ -40,7 +45,8 @@ test('进程退出后的加密消费记录可恢复，重复恢复不重复计�
         if (orphanRow.user_id === null) assert.equal(orphanRow.audit_meta?.orphanedUserId, 987654329);
         assert.equal((await queryOne('SELECT COUNT(*) AS n FROM audit_logs WHERE action=?', ['正常后续审计_' + id])).n, 1);
         assert.equal(queue.getQueueDiagnostics().auditLogs.dropped,0);
-        await assert.rejects(fs.access(file));
+        const remainingWals = (await fs.readdir(walDir).catch(() => [])).filter(name => name.startsWith('modelUsageEvents-') && name.endsWith('.wal'));
+        assert.equal(remainingWals.length, 0);
     }finally{
         await queue.flushAllWrites();
         await execute('DELETE FROM model_usage_events WHERE delivery_id=?',[id]);

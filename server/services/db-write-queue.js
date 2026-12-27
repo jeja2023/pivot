@@ -117,6 +117,14 @@ const pgQueueDropped = {
     mcpCallLogs: 0,
     modelUsageEvents: 0,
 };
+const pgQueueQuarantined = {
+    auditLogs: 0,
+    apiCallLogs: 0,
+    mcpCallLogs: 0,
+    modelUsageEvents: 0,
+};
+const CRITICAL_POISON_MAX_ATTEMPTS = 3;
+const MAX_TRACKED_USER_REVISIONS = 50000;
 const pgQueueLastError = {
     auditLogs: null,
     apiCallLogs: null,
@@ -134,6 +142,30 @@ let pgFlushTimer = null;
 let pgFlushTimerDelayMs = 0;
 let pgFlushing = null;
 let modelUsageRevision = 0, modelUsageWrite = null;
+const modelUsageUserRevisions = new Map();
+const modelUsageInFlightByUser = new Map();
+
+function normalizeUsageUserId(userId) {
+    const uid = Number(userId);
+    return Number.isSafeInteger(uid) && uid > 0 ? uid : 0;
+}
+
+function getUserModelUsageRevision(userId) {
+    const uid = normalizeUsageUserId(userId);
+    if (!uid) return modelUsageRevision;
+    return modelUsageUserRevisions.get(uid) || 0;
+}
+
+function bumpModelUsageRevision(userId) {
+    modelUsageRevision += 1;
+    const uid = normalizeUsageUserId(userId);
+    if (!uid) return;
+    if (modelUsageUserRevisions.size >= MAX_TRACKED_USER_REVISIONS && !modelUsageUserRevisions.has(uid)) {
+        const oldestKey = modelUsageUserRevisions.keys().next().value;
+        if (oldestKey !== undefined) modelUsageUserRevisions.delete(oldestKey);
+    }
+    modelUsageUserRevisions.set(uid, (modelUsageUserRevisions.get(uid) || 0) + 1);
+}
 const PG_BASE_RETRY_DELAY_MS = Math.max(FLUSH_INTERVAL_MS, 10);
 const PG_MAX_RETRY_DELAY_MS = Math.max(PG_BASE_RETRY_DELAY_MS * 16, 1000);
 let pgRetryDelayMs = PG_BASE_RETRY_DELAY_MS;
@@ -189,7 +221,7 @@ function pgEnqueue(queueName, item) {
     }
     item.enqueuedAt ||= Date.now();
     queue.push(item);
-    if (queueName === 'modelUsageEvents') modelUsageRevision++;
+    if (queueName === 'modelUsageEvents') bumpModelUsageRevision(item.userId);
     const occupancy = queue.length / Math.max(1, QUEUE_LIMITS[queueName]);
     if (occupancy >= QUEUE_HIGH_WATERMARK) {
         if (!pgQueueHighWaterAlerted.has(queueName)) {
@@ -213,7 +245,12 @@ function enqueueCritical(queueName, item) {
         criticalPending.delete(deliveryId);
         pgEnqueue(queueName, saved);
     });
-    criticalPending.set(deliveryId, { queueName, pending, enqueuedAt: record.enqueuedAt });
+    criticalPending.set(deliveryId, {
+        queueName,
+        userId: queueName === 'modelUsageEvents' ? normalizeUsageUserId(record.userId) : 0,
+        pending,
+        enqueuedAt: record.enqueuedAt
+    });
     pending.catch(error => {
         if (queueName === 'modelUsageEvents') usagePersistenceFailure = true;
         criticalPending.delete(deliveryId); markQueueError(queueName, error);
@@ -240,17 +277,27 @@ async function recoverCriticalWrites() {
     criticalRecoveryRequired = true;
     const revision = criticalRecoveryRevision;
     let recovered = 0;
-    criticalRecovery = journal().recover(async (name, item) => {
-        if (pgQueues[name].some(queued => queued.deliveryId === item.deliveryId) || criticalPending.has(item.deliveryId) || criticalInFlight.has(item.deliveryId)) return true;
-        if (await require('../repositories/critical-writes').exists(name, item.deliveryId)) {
-            await journal().remove(name, item.deliveryId);
-            return true;
+    const queued = new Map();
+    for (const kind of criticalKinds) queued.set(kind, new Set(pgQueues[kind].map(item => item.deliveryId)));
+    criticalRecovery = journal().recover(async (name, items) => {
+        const known = queued.get(name);
+        const busy = id => known.has(id) || criticalPending.has(id) || criticalInFlight.has(id);
+        const candidates = items.filter(item => !busy(item.deliveryId));
+        if (!candidates.length) return true;
+        const saved = await require('../repositories/critical-writes').existingIds(name, candidates.map(item => item.deliveryId));
+        if (saved.size) {
+            const result = await journal().removeBatch(name, [...saved]);
+            if (result.failed) throw new Error('关键写入回执清理失败，将在恢复时复核。');
         }
-        if (pgQueues[name].length >= QUEUE_LIMITS[name]) return false;
-        pgEnqueue(name, name === 'auditLogs' ? restoreAuditTime(item) : item);
-        recovered += 1;
+        for (const item of candidates) {
+            if (saved.has(item.deliveryId) || busy(item.deliveryId)) continue;
+            if (pgQueues[name].length >= QUEUE_LIMITS[name]) return false;
+            pgEnqueue(name, name === 'auditLogs' ? restoreAuditTime(item) : item);
+            known.add(item.deliveryId);
+            recovered++;
+        }
         return true;
-    }).then(complete => {
+    }, { batchSize: 250 }).then(complete => {
         criticalRecoveryRequired = !complete || revision !== criticalRecoveryRevision;
         return recovered;
     }).finally(() => { criticalRecovery = null; });
@@ -384,9 +431,27 @@ async function pgFlushQueue(queueName) {
     const singleSql = `INSERT INTO "${spec.table}" (${spec.columns.map(c => `"${c}"`).join(', ')}) VALUES (${spec.fields.map((_, i) => `$${i + 1}`).join(', ')})${conflict}`;
     let pool = null;
     let finishUsageWrite;
+    const batchUsageUserIds = new Set();
+    let batchUsagePromise = null;
     if (queueName === 'modelUsageEvents') {
         modelUsageRevision++;
-        modelUsageWrite = new Promise(resolve => { finishUsageWrite = resolve; });
+        for (const item of batch) {
+            const uid = normalizeUsageUserId(item.userId);
+            if (uid) {
+                batchUsageUserIds.add(uid);
+                bumpModelUsageRevision(uid);
+            }
+        }
+        batchUsagePromise = new Promise(resolve => { finishUsageWrite = resolve; });
+        modelUsageWrite = batchUsagePromise;
+        for (const uid of batchUsageUserIds) {
+            let set = modelUsageInFlightByUser.get(uid);
+            if (!set) {
+                set = new Set();
+                modelUsageInFlightByUser.set(uid, set);
+            }
+            set.add(batchUsagePromise);
+        }
     }
 
     try {
@@ -394,11 +459,19 @@ async function pgFlushQueue(queueName) {
         pool = getPgPool();
         await runPgWriteQuery(pool, sql, params);
         if (criticalKinds.has(queueName)) {
-            for (const item of batch) await journal().remove(queueName, item.deliveryId).catch(error => {
+            // 批量删除回执并对同一目录仅执行一次 syncDirectory，消除每批 100-1000 次串行目录 fsync。
+            try {
+                const cleanup = await journal().removeBatch(queueName, batch.map(item => item.deliveryId));
+                if (cleanup.failed > 0) {
+                    criticalRecoveryRequired = true;
+                    criticalRecoveryRevision++;
+                    logger.warn({ queueName, failed: cleanup.failed, removed: cleanup.removed }, '关键写入已提交，部分磁盘回执等待幂等恢复');
+                }
+            } catch (error) {
                 criticalRecoveryRequired = true;
                 criticalRecoveryRevision++;
                 logger.warn({ code: error.code, queueName }, '关键写入已提交，磁盘回执等待幂等恢复');
-            });
+            }
         }
         markQueueSuccess(queueName);
         return batch.length;
@@ -440,6 +513,80 @@ async function pgFlushQueue(queueName) {
             return flushedCount;
         }
         if (criticalKinds.has(queueName)) {
+            const alreadyRetriedPoison = isUnrecoverable && batch.some(item => Number(item._poisonAttempts || 0) >= 1);
+            if (isUnrecoverable && alreadyRetriedPoison) {
+                let flushedCount = 0;
+                const retryLater = [];
+                for (let index = 0; index < batch.length; index += 1) {
+                    const item = batch[index];
+                    try {
+                        const singleParams = spec.fields.map(f => sanitizeQueueValue(f, item[f]));
+                        await runPgWriteQuery(pool, singleSql, singleParams);
+                        await journal().remove(queueName, item.deliveryId).catch(error => {
+                            criticalRecoveryRequired = true;
+                            criticalRecoveryRevision++;
+                            logger.warn({ code: error.code, queueName }, '关键写入已提交，磁盘回执等待幂等恢复');
+                        });
+                        flushedCount += 1;
+                    } catch (singleErr) {
+                        if (isAuditUserForeignKeyError(queueName, singleErr) && item.userId != null) {
+                            try {
+                                const preserved = withOrphanedAuditUser(item);
+                                const fallbackParams = spec.fields.map(f => sanitizeQueueValue(f, preserved[f]));
+                                await runPgWriteQuery(pool, singleSql, fallbackParams);
+                                await journal().remove(queueName, item.deliveryId).catch(() => {
+                                    criticalRecoveryRequired = true;
+                                    criticalRecoveryRevision++;
+                                });
+                                flushedCount += 1;
+                                continue;
+                            } catch (_) {
+                                // 置空后仍失败，交由下方统一毒丸判定处理。
+                            }
+                        }
+                        if (!isUnrecoverableDbError(singleErr)) {
+                            queue.unshift(...retryLater, item, ...batch.slice(index + 1));
+                            markQueueError(queueName, singleErr);
+                            throw singleErr;
+                        }
+                        const attempts = Number(item._poisonAttempts || 0) + 1;
+                        item._poisonAttempts = attempts;
+                        if (attempts < CRITICAL_POISON_MAX_ATTEMPTS) {
+                            retryLater.push(item);
+                            continue;
+                        }
+                        // 连续多次触发不可恢复数据库错误：将毒丸记录加密移入死信区并告警，防止单条脏数据永久拖垮全站配额服务。
+                        const activeJournal = journal();
+                        if (typeof activeJournal.quarantine === 'function') {
+                            await activeJournal.quarantine(queueName, item, singleErr).catch(qErr => {
+                                logger.error({ code: qErr?.code, queueName, deliveryId: item.deliveryId }, '关键写入毒丸隔离落盘失败');
+                            });
+                        } else {
+                            await activeJournal.remove(queueName, item.deliveryId).catch(() => {});
+                        }
+                        pgQueueQuarantined[queueName] += 1;
+                        logger.error({ code: singleErr?.code, queueName, deliveryId: item.deliveryId }, '关键写入单条记录多次触发不可恢复数据错误，已隔离至加密死信区');
+                        void require('./audit-health').reportAuditAlert(
+                            `poison-${queueName}`,
+                            '关键写入队列检测到不可恢复异常记录并已隔离至死信区，请运维核查',
+                            { queueName, deliveryId: item.deliveryId, code: singleErr?.code || '' },
+                            true
+                        );
+                    }
+                }
+                if (retryLater.length > 0) {
+                    queue.unshift(...retryLater);
+                    markQueueError(queueName, err);
+                    throw err;
+                }
+                markQueueSuccess(queueName);
+                return flushedCount;
+            }
+            if (isUnrecoverable) {
+                for (const item of batch) {
+                    item._poisonAttempts = Number(item._poisonAttempts || 0) + 1;
+                }
+            }
             queue.unshift(...batch);
             markQueueError(queueName, err);
             throw err;
@@ -481,7 +628,19 @@ async function pgFlushQueue(queueName) {
     } finally {
         writing.delete(queueName);
         if (criticalKinds.has(queueName)) batch.forEach(item => criticalInFlight.delete(item.deliveryId));
-        if (finishUsageWrite) { modelUsageRevision++; modelUsageWrite = null; finishUsageWrite(); }
+        if (finishUsageWrite) {
+            modelUsageRevision++;
+            for (const uid of batchUsageUserIds) {
+                bumpModelUsageRevision(uid);
+                const set = modelUsageInFlightByUser.get(uid);
+                if (set) {
+                    set.delete(batchUsagePromise);
+                    if (set.size === 0) modelUsageInFlightByUser.delete(uid);
+                }
+            }
+            if (modelUsageWrite === batchUsagePromise) modelUsageWrite = null;
+            finishUsageWrite();
+        }
     }
 }
 
@@ -584,7 +743,7 @@ function pgQueueDiagnostics() {
         const lastFailure = persistenceFailures.get(name);
         return [name, {
             pending: queue.length + (pending?.count || 0) + (batch?.count || 0),
-            oldestMs: Math.max(0, now - oldest), dropped: pgQueueDropped[name] || 0, max: QUEUE_LIMITS[name],
+            oldestMs: Math.max(0, now - oldest), dropped: pgQueueDropped[name] || 0, quarantined: pgQueueQuarantined[name] || 0, max: QUEUE_LIMITS[name],
             lastError: pgQueueLastError[name], lastSuccessAt: pgQueueLastSuccessAt[name],
             durable: criticalKinds.has(name), recoveryPending: criticalKinds.has(name) && criticalRecoveryRequired,
             persistenceFailed: name === 'modelUsageEvents' ? usagePersistenceFailure : Boolean(lastFailure && lastFailure >= (Date.parse(pgQueueLastSuccessAt[name]) || 0)),
@@ -643,11 +802,24 @@ function getPendingModelUsageTotal(userId, modelId, datePrefix) {
     return pgPendingModelUsageTotal(userId, modelId, datePrefix);
 }
 
-async function readModelUsageSnapshot(readUsage) {
+async function readModelUsageSnapshot(readUsage, options = {}) {
+    const uid = normalizeUsageUserId(options?.userId);
     for (let attempt = 0; attempt < 8; attempt++) {
-        await Promise.all([...criticalPending.values()].filter(entry => entry.queueName === 'modelUsageEvents').map(entry => entry.pending));
+        const pendingForScope = [...criticalPending.values()]
+            .filter(entry => entry.queueName === 'modelUsageEvents' && (!uid || !entry.userId || entry.userId === uid))
+            .map(entry => entry.pending);
+        if (pendingForScope.length > 0) await Promise.all(pendingForScope);
         if (criticalRecoveryRequired || usagePersistenceFailure) throw Object.assign(new Error('消费记录尚未确认，请联系管理员检查存储并恢复记录。'), { code: 'MODEL_USAGE_RECOVERING', status: 503 });
-        // 只等待正在写入的用量批次，不等待审计或 MCP 日志；避免批次已移出队列却尚未落库的空窗。
+        // 当提供 userId 时只等待该用户的在途用量写入并比对用户级版本号，避免高并发下其他用户持续写用量导致自旋 503。
+        if (uid) {
+            const inFlight = modelUsageInFlightByUser.get(uid);
+            if (inFlight && inFlight.size > 0) await Promise.all([...inFlight]);
+            const revision = getUserModelUsageRevision(uid);
+            const usage = await readUsage();
+            const activeAfter = modelUsageInFlightByUser.get(uid);
+            if (revision === getUserModelUsageRevision(uid) && (!activeAfter || activeAfter.size === 0)) return usage;
+            continue;
+        }
         if (modelUsageWrite) await modelUsageWrite;
         const revision = modelUsageRevision;
         const usage = await readUsage();

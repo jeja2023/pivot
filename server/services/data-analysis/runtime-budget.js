@@ -26,9 +26,15 @@ async function withRuntimeBudget(fn, { userId, job: supplied = null } = {}) {
         const queued = await repository.createLegacy(Number(userId));
         try {
             const end = Date.now() + 120000;
+            let retryDelayMs = 100;
             while (!job && Date.now() < end) {
                 job = await transaction(trx => repository.claim(trx, { owner, kinds: ['legacy_operation'], jobId: queued.id }));
-                if (!job) await new Promise(resolve => setTimeout(resolve, 100));
+                if (!job) {
+                    const remaining = end - Date.now();
+                    if (remaining <= 0) break;
+                    await new Promise(resolve => setTimeout(resolve, Math.min(retryDelayMs, remaining)));
+                    retryDelayMs = Math.min(retryDelayMs * 2, 1000);
+                }
             }
             if (!job) throw Object.assign(new Error('分析排队已超时，请稍后重试。'), { status: 429, code: 'ANALYSIS_MODEL_QUEUE_EXPIRED' });
         } catch (error) { await repository.abandonLegacy(queued.id).catch(() => {}); throw error; }

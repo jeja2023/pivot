@@ -1,3 +1,4 @@
+/* global BroadcastChannel */
 // 持久任务进度统一读取、实时触发与退避恢复；模型流不决定业务完成状态。
 (function initializeChatTaskController() {
     const entries = new Map();
@@ -12,6 +13,21 @@
     let channelSource = null;
     let channelRetryTimer = null;
     let channelFeedAvailable = false;
+    const REALTIME_CHANNEL_NAME = 'pivot-realtime-events-v1';
+    const LEADER_HEARTBEAT_MS = 2000;
+    const LEADER_LEASE_MS = 6500;
+    const LEADER_ELECTION_DELAY_MS = 160;
+    const tabId = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    const REALTIME_EVENT_TYPES = ['agent.event', 'agent.run', 'agent.notification', 'agent.streaming', 'agent.channel', 'chat.session_title', 'chat.context_compacted', 'chat.turn_state', 'chat.inbox_changed',
+        'presentation.updated', 'presentation.comments', 'presentation.collaborators', 'presentation.access_revoked'];
+    let bus = null;
+    let tabRole = 'none';
+    let leaderId = null;
+    let leaderSeenAt = 0;
+    let electionTimer = null;
+    let heartbeatTimer = null;
+    let monitorTimer = null;
+    const remoteChannelFollowers = new Map();
     const isSourceClosed = target => Boolean(target && target.readyState === (window.EventSource?.CLOSED ?? 2));
     const recentChannelIds = new Map();
     const channelDeliveryKey = event => {
@@ -57,13 +73,13 @@
     }
 
     function scheduleRealtimeRecovery(delayOverride = null) {
-        if (!currentUser || !needsSource() || realtimeRecovering || realtimeRecoveryTimer) return;
+        if (!currentUser || !needsSource() || tabRole === 'follower' || realtimeRecovering || realtimeRecoveryTimer) return;
         const delay = typeof delayOverride === 'number'
             ? Math.max(0, delayOverride)
             : (realtimeRecoveryAttempts === 0 ? 150 : Math.min(30000, 1500 * Math.pow(2, Math.min(realtimeRecoveryAttempts - 1, 4))));
         realtimeRecoveryTimer = setTimeout(async () => {
             realtimeRecoveryTimer = null;
-            if (!currentUser || !needsSource()) { clearRealtimeRecovery(); return; }
+            if (!currentUser || !needsSource() || tabRole === 'follower') { clearRealtimeRecovery(); return; }
             realtimeRecovering = true;
             realtimeRecoveryAttempts += 1;
             let shouldRetry = false;
@@ -71,11 +87,11 @@
                 if (typeof window.Pivot.api?.refreshAccessToken === 'function') {
                     await window.Pivot.api.refreshAccessToken({ proactive: true });
                 }
-                if (currentUser && needsSource()) {
+                if (currentUser && needsSource() && tabRole !== 'follower') {
                     if (isSourceClosed(source)) { source?.close(); source = null; }
                     if (isSourceClosed(channelSource)) { channelSource?.close(); channelSource = null; }
                     syncSource({ skipPreRefresh: true });
-                    if (channelFeedAvailable && channelListeners.size && !channelSource) openChannelSource();
+                    syncChannelSource();
                 }
             } catch (error) {
                 if (error?.sessionInvalid) clearRealtimeRecovery();
@@ -83,24 +99,78 @@
             } finally {
                 realtimeRecovering = false;
             }
-            if (shouldRetry && currentUser && needsSource()) scheduleRealtimeRecovery();
+            if (shouldRetry && currentUser && needsSource() && tabRole !== 'follower') scheduleRealtimeRecovery();
         }, delay);
     }
 
-    function closeSource() {
-        clearRealtimeRecovery();
-        source?.close();
-        source = null;
-        realtimeReady = false;
+    function clearBusTimers() {
+        if (electionTimer) clearTimeout(electionTimer);
+        electionTimer = null;
+        const clearInt = window.clearInterval || (typeof clearInterval === 'function' ? clearInterval : null);
+        if (heartbeatTimer && clearInt) clearInt(heartbeatTimer);
+        heartbeatTimer = null;
+        if (monitorTimer && clearInt) clearInt(monitorTimer);
+        monitorTimer = null;
+    }
+
+    function postBus(kind, extra = {}) {
+        if (!bus || !currentUser?.id) return;
+        try { bus.postMessage({ userId: String(currentUser.id), from: tabId, kind, ...extra }); } catch (_) {}
+    }
+
+    function hasChannelDemand() {
+        const now = Date.now();
+        for (const [followerId, seenAt] of remoteChannelFollowers) {
+            if (now - seenAt > LEADER_LEASE_MS) remoteChannelFollowers.delete(followerId);
+        }
+        return channelListeners.size > 0 || remoteChannelFollowers.size > 0;
+    }
+
+    function closeLocalChannelSource() {
         channelSource?.close();
         channelSource = null;
-        channelFeedAvailable = false;
         if (channelRetryTimer) clearTimeout(channelRetryTimer);
         channelRetryTimer = null;
     }
 
+    function closeLocalStreams() {
+        clearRealtimeRecovery();
+        source?.close();
+        source = null;
+        realtimeReady = false;
+        closeLocalChannelSource();
+    }
+
+    function syncChannelSource() {
+        if (tabRole === 'follower') {
+            closeLocalChannelSource();
+            postBus('follower.channel_demand', { active: channelListeners.size > 0 });
+            return;
+        }
+        if (tabRole !== 'leader') return;
+        if (channelFeedAvailable && hasChannelDemand()) {
+            if (isSourceClosed(channelSource)) closeLocalChannelSource();
+            if (!channelSource && source) openChannelSource();
+        } else {
+            closeLocalChannelSource();
+        }
+    }
+
+    function closeSource() {
+        const previousRole = tabRole;
+        clearBusTimers();
+        tabRole = 'none';
+        leaderId = null;
+        leaderSeenAt = 0;
+        remoteChannelFollowers.clear();
+        if (previousRole === 'leader') postBus('leader.release');
+        else if (previousRole === 'follower') postBus('follower.channel_demand', { active: false });
+        closeLocalStreams();
+        channelFeedAvailable = false;
+    }
+
     function openChannelSource() {
-        if (!channelFeedAvailable || !channelListeners.size || channelSource || !currentUser?.id) return;
+        if (tabRole !== 'leader' || !channelFeedAvailable || !hasChannelDemand() || channelSource || !currentUser?.id) return;
         const storageKey = `pivot_channel_cursor_${String(currentUser.id)}`;
         let initialCursorPending = true;
         let heldEvents = [];
@@ -109,10 +179,17 @@
         channelSource = new EventSource(`${API_BASE}/events/channels${after}`, { withCredentials: true });
         const saveCursor = event => { if (/^\d{1,19}$/.test(event.lastEventId || '')) try { sessionStorage.setItem(storageKey, event.lastEventId); } catch (_) {} };
         function processChannel(event) {
+            if (remoteChannelFollowers.size > 0) {
+                postBus('sse.event', { eventType: 'agent.channel', data: event.data, lastEventId: event.lastEventId || '' });
+            }
+            if (channelListeners.size === 0) {
+                if (remoteChannelFollowers.size > 0) saveCursor(event);
+                return;
+            }
             if (deliverChannel('agent.channel', event, true)) saveCursor(event);
             else {
                 channelSource?.close(); channelSource = null;
-                if (channelListeners.size && !channelRetryTimer) channelRetryTimer = setTimeout(() => { channelRetryTimer = null; openChannelSource(); }, 1000);
+                if (hasChannelDemand() && !channelRetryTimer) channelRetryTimer = setTimeout(() => { channelRetryTimer = null; openChannelSource(); }, 1000);
             }
         }
         channelSource.addEventListener('channel.connected', event => {
@@ -134,13 +211,105 @@
         };
     }
 
-    function syncSource({ skipPreRefresh = false } = {}) {
-        if (!currentUser || !needsSource()) return closeSource();
+    function dispatchRealtimeEvent(type, event, { fromRelay = false } = {}) {
+        if (!fromRelay && tabRole === 'leader') {
+            postBus('sse.event', { eventType: type, data: event?.data ?? '{}', lastEventId: event?.lastEventId ?? '' });
+        }
+        if (type === 'connected') {
+            realtimeReady = true;
+            clearRealtimeRecovery();
+            try {
+                channelFeedAvailable = JSON.parse(event?.data || '{}').channelFeed === true;
+                syncChannelSource();
+            } catch (_) {}
+            listeners.forEach(listener => listener('connected', event));
+            for (const entry of entries.values()) if (current(entry)) schedule(entry, 50);
+            return;
+        }
+        if (type === 'realtime.resync') {
+            listeners.forEach(listener => listener('realtime.resync', event));
+            for (const entry of entries.values()) if (current(entry)) schedule(entry, 50);
+            return;
+        }
+        if (type === 'error') {
+            realtimeReady = false;
+            listeners.forEach(listener => listener('error', event));
+            for (const entry of entries.values()) {
+                if (!current(entry) || entry.state.connection === 'forbidden' || model().isTerminal(entry.state.run.status)) continue;
+                // 实时连接断开时用 HTTP 确认状态，只有状态接口失败才显示连接异常。
+                if (!entry.timer && !entry.inFlight) schedule(entry, 2500);
+            }
+            return;
+        }
+        if (type === 'agent.channel') deliverChannel(type, event);
+        else listeners.forEach(listener => listener(type, event));
+        let payload;
+        try { payload = JSON.parse(event?.data || '{}'); } catch (_) { return; }
+        const runId = String(payload.runId || payload.run?.id || payload.notification?.run_id || '');
+        const entry = entries.get(runId);
+        if (!entry || !current(entry)) return;
+        if (type === 'agent.streaming') return handleStreaming(payload);
+        // 持久原始事件可能含模型上下文，仅用标识触发白名单进度读取。
+        if (type === 'agent.event' && !/^(?:run\.|tool\.|approval\.|control\.|transaction\.|sandbox\.denied$)/.test(String(payload.eventType || ''))) return;
+        if (type === 'agent.event' && Number(payload.eventSeq || 0) <= entry.state.highWater) return;
+        schedule(entry, 180);
+    }
+
+    function becomeFollower(newLeaderId, ready, channelFeed) {
+        clearBusTimers();
+        closeLocalStreams();
+        remoteChannelFollowers.clear();
+        tabRole = 'follower';
+        leaderId = newLeaderId;
+        leaderSeenAt = Date.now();
+        channelFeedAvailable = Boolean(channelFeed);
+        const setInt = window.setInterval || (typeof setInterval === 'function' ? setInterval : null);
+        if (setInt) {
+            monitorTimer = setInt(() => {
+                if (tabRole !== 'follower') return;
+                if (!currentUser || !needsSource()) { closeSource(); return; }
+                if (Date.now() - leaderSeenAt > LEADER_LEASE_MS) {
+                    clearBusTimers();
+                    tabRole = 'none';
+                    leaderId = null;
+                    leaderSeenAt = 0;
+                    syncSource();
+                } else if (channelListeners.size > 0) {
+                    postBus('follower.channel_demand', { active: true });
+                }
+            }, LEADER_HEARTBEAT_MS);
+        }
+        if (channelListeners.size > 0) postBus('follower.channel_demand', { active: true });
+        if (ready && !realtimeReady) {
+            realtimeReady = true;
+            listeners.forEach(listener => listener('connected', { data: JSON.stringify({ channelFeed: channelFeedAvailable, relayed: true }) }));
+        }
+    }
+
+    function openLeaderRealtime({ skipPreRefresh = false } = {}) {
+        if (!currentUser || !needsSource() || !window.EventSource) return;
+        tabRole = 'leader';
+        leaderId = tabId;
+        leaderSeenAt = Date.now();
+        if (bus && !heartbeatTimer) {
+            const setInt = window.setInterval || (typeof setInterval === 'function' ? setInterval : null);
+            if (setInt) {
+                heartbeatTimer = setInt(() => {
+                    if (tabRole !== 'leader' || !currentUser || !needsSource()) return;
+                    postBus('leader.heartbeat', { ready: realtimeReady, channelFeed: channelFeedAvailable });
+                    syncChannelSource();
+                }, LEADER_HEARTBEAT_MS);
+            }
+            postBus('leader.ack', { ready: realtimeReady, channelFeed: channelFeedAvailable });
+        }
         if (isSourceClosed(source)) {
             source.close();
             source = null;
         }
-        if (source || !window.EventSource || !currentUser) return;
+        if (source) {
+            syncChannelSource();
+            return;
+        }
         if (!skipPreRefresh && (window.Pivot.api?.isTokenNearExpiry?.() || window.Pivot.api?.isTokenRefreshing?.())) {
             scheduleRealtimeRecovery(0);
             return;
@@ -149,48 +318,22 @@
         source = realtime;
         realtime.addEventListener('connected', event => {
             if (source !== realtime) return;
-            realtimeReady = true;
-            clearRealtimeRecovery();
-            try {
-                channelFeedAvailable = JSON.parse(event.data || '{}').channelFeed === true;
-                if (channelFeedAvailable) openChannelSource();
-                else { channelSource?.close(); channelSource = null; if (channelRetryTimer) clearTimeout(channelRetryTimer); channelRetryTimer = null; }
-            } catch (_) {}
-            listeners.forEach(listener => listener('connected', event));
-            for (const entry of entries.values()) if (current(entry)) schedule(entry, 50);
+            dispatchRealtimeEvent('connected', event);
+            postBus('leader.ack', { ready: true, channelFeed: channelFeedAvailable });
         });
         realtime.addEventListener('realtime.resync', event => {
             if (source !== realtime) return;
-            listeners.forEach(listener => listener('realtime.resync', event));
-            for (const entry of entries.values()) if (current(entry)) schedule(entry, 50);
+            dispatchRealtimeEvent('realtime.resync', event);
         });
-        for (const type of ['agent.event', 'agent.run', 'agent.notification', 'agent.streaming', 'agent.channel', 'chat.session_title', 'chat.context_compacted', 'chat.turn_state', 'chat.inbox_changed',
-            'presentation.updated', 'presentation.comments', 'presentation.collaborators', 'presentation.access_revoked']) {
+        for (const type of REALTIME_EVENT_TYPES) {
             realtime.addEventListener(type, event => {
                 if (source !== realtime) return;
-                if (type === 'agent.channel') deliverChannel(type, event);
-                else listeners.forEach(listener => listener(type, event));
-                let payload;
-                try { payload = JSON.parse(event.data || '{}'); } catch (_) { return; }
-                const runId = String(payload.runId || payload.run?.id || payload.notification?.run_id || '');
-                const entry = entries.get(runId);
-                if (!entry || !current(entry)) return;
-                if (type === 'agent.streaming') return handleStreaming(payload);
-                // 持久原始事件可能含模型上下文，仅用标识触发白名单进度读取。
-                if (type === 'agent.event' && !/^(?:run\.|tool\.|approval\.|control\.|transaction\.|sandbox\.denied$)/.test(String(payload.eventType || ''))) return;
-                if (type === 'agent.event' && Number(payload.eventSeq || 0) <= entry.state.highWater) return;
-                schedule(entry, 180);
+                dispatchRealtimeEvent(type, event);
             });
         }
         realtime.onerror = event => {
             if (source !== realtime) return;
-            realtimeReady = false;
-            listeners.forEach(listener => listener('error', event));
-            for (const entry of entries.values()) {
-                if (!current(entry) || entry.state.connection === 'forbidden' || model().isTerminal(entry.state.run.status)) continue;
-                // 实时连接断开时用 HTTP 确认状态，只有状态接口失败才显示连接异常。
-                if (!entry.timer && !entry.inFlight) schedule(entry, 2500);
-            }
+            dispatchRealtimeEvent('error', event);
             // 浏览器在 401 等鉴权失败时会永久关闭 EventSource；此时主动走令牌续期并重建连接。
             if (isSourceClosed(realtime)) {
                 realtime.close();
@@ -198,6 +341,114 @@
                 scheduleRealtimeRecovery();
             }
         };
+    }
+
+    function handleBusMessage(message) {
+        const msg = message?.data;
+        if (!msg || !currentUser?.id || msg.userId !== String(currentUser.id) || msg.from === tabId) return;
+        if (msg.kind === 'leader.probe') {
+            if (tabRole === 'leader') {
+                if (msg.wantsChannel) {
+                    remoteChannelFollowers.set(msg.from, Date.now());
+                    syncChannelSource();
+                }
+                postBus('leader.ack', { ready: realtimeReady, channelFeed: channelFeedAvailable });
+            }
+            return;
+        }
+        if (msg.kind === 'leader.ack' || msg.kind === 'leader.heartbeat') {
+            leaderSeenAt = Date.now();
+            if (tabRole === 'electing') {
+                becomeFollower(msg.from, msg.ready, msg.channelFeed);
+            } else if (tabRole === 'leader') {
+                // 并发选举冲突时按词典序较小者留任主连接，另一标签自动让出并关闭重复流。
+                if (msg.from < tabId) becomeFollower(msg.from, msg.ready, msg.channelFeed);
+                else postBus('leader.ack', { ready: realtimeReady, channelFeed: channelFeedAvailable });
+            } else if (tabRole === 'follower') {
+                leaderId = msg.from;
+                channelFeedAvailable = Boolean(msg.channelFeed);
+                if (msg.ready && !realtimeReady) {
+                    realtimeReady = true;
+                    listeners.forEach(listener => listener('connected', { data: JSON.stringify({ channelFeed: channelFeedAvailable, relayed: true }) }));
+                }
+            } else {
+                leaderId = msg.from;
+                channelFeedAvailable = Boolean(msg.channelFeed);
+            }
+            return;
+        }
+        if (msg.kind === 'leader.release') {
+            if (leaderId === msg.from) {
+                leaderId = null;
+                leaderSeenAt = 0;
+                if (tabRole === 'follower' && needsSource()) {
+                    clearBusTimers();
+                    tabRole = 'none';
+                    syncSource();
+                }
+            }
+            return;
+        }
+        if (msg.kind === 'follower.channel_demand') {
+            if (tabRole === 'leader') {
+                if (msg.active) remoteChannelFollowers.set(msg.from, Date.now());
+                else remoteChannelFollowers.delete(msg.from);
+                syncChannelSource();
+            }
+            return;
+        }
+        if (msg.kind === 'sse.event') {
+            if (tabRole === 'follower' && msg.from === leaderId) {
+                leaderSeenAt = Date.now();
+                dispatchRealtimeEvent(msg.eventType, { data: msg.data, lastEventId: msg.lastEventId || '' }, { fromRelay: true });
+            }
+        }
+    }
+
+    function ensureBus() {
+        if (bus || typeof BroadcastChannel !== 'function') return bus;
+        try {
+            bus = new BroadcastChannel(REALTIME_CHANNEL_NAME);
+            bus.onmessage = handleBusMessage;
+        } catch (_) {
+            bus = null;
+        }
+        return bus;
+    }
+
+    function syncSource({ skipPreRefresh = false } = {}) {
+        if (!currentUser || !needsSource()) return closeSource();
+        if (!window.EventSource) return;
+        const activeBus = ensureBus();
+        if (!activeBus) {
+            openLeaderRealtime({ skipPreRefresh });
+            return;
+        }
+        if (tabRole === 'leader') {
+            openLeaderRealtime({ skipPreRefresh });
+            return;
+        }
+        if (tabRole === 'follower') {
+            if (leaderId && Date.now() - leaderSeenAt <= LEADER_LEASE_MS) {
+                syncChannelSource();
+                return;
+            }
+            clearBusTimers();
+            tabRole = 'none';
+            leaderId = null;
+        }
+        if (tabRole === 'electing') return;
+        if (leaderId && Date.now() - leaderSeenAt <= LEADER_LEASE_MS) {
+            becomeFollower(leaderId, realtimeReady, channelFeedAvailable);
+            return;
+        }
+        tabRole = 'electing';
+        postBus('leader.probe', { wantsChannel: channelListeners.size > 0 });
+        electionTimer = setTimeout(() => {
+            electionTimer = null;
+            if (tabRole !== 'electing' || !currentUser || !needsSource()) return;
+            openLeaderRealtime({ skipPreRefresh });
+        }, LEADER_ELECTION_DELAY_MS);
     }
 
     function schedule(entry, milliseconds) {
@@ -551,10 +802,10 @@
         listeners.add(listener);
         if (channel) channelListeners.add(listener);
         syncSource();
-        if (channel && source && !channelSource) openChannelSource();
+        if (channel) syncChannelSource();
         return () => {
             listeners.delete(listener); channelListeners.delete(listener);
-            if (!channelListeners.size) { channelSource?.close(); channelSource = null; if (channelRetryTimer) clearTimeout(channelRetryTimer); channelRetryTimer = null; }
+            if (channel) syncChannelSource();
             syncSource();
         };
     }
@@ -562,26 +813,18 @@
     // 首次登录前已订阅的收件箱和对话恢复事件也需要建立连接。
     document.addEventListener('pivot:app-shown', syncSource);
     document.addEventListener('pivot:auth-refreshed', () => {
-        if (!currentUser || !needsSource()) return;
+        if (!currentUser || !needsSource() || tabRole === 'follower') return;
         clearRealtimeRecovery();
         if (isSourceClosed(source)) { source.close(); source = null; }
         if (!source) syncSource();
-        if (channelFeedAvailable && channelListeners.size && (!channelSource || isSourceClosed(channelSource))) {
-            channelSource?.close();
-            channelSource = null;
-            openChannelSource();
-        }
+        syncChannelSource();
     });
     document.addEventListener('visibilitychange', () => {
-        if (!document.hidden && currentUser && needsSource()) {
+        if (!document.hidden && currentUser && needsSource() && tabRole !== 'follower') {
             const needsPreRefresh = Boolean(window.Pivot.api?.isTokenNearExpiry?.() || window.Pivot.api?.isTokenRefreshing?.());
             if (needsPreRefresh) {
                 // 休眠或后台切回前台且令牌已临近/超过有效期：先关闭旧连接阻断浏览器原生抢跑重连，完成续期后再建新流。
-                source?.close();
-                source = null;
-                realtimeReady = false;
-                channelSource?.close();
-                channelSource = null;
+                closeLocalStreams();
                 scheduleRealtimeRecovery(0);
             } else if (!source || isSourceClosed(source)) {
                 if (isSourceClosed(source)) { source.close(); source = null; }
@@ -595,6 +838,7 @@
         }
     });
     window.addEventListener('pagehide', closeSource);
+    window.addEventListener('beforeunload', closeSource);
     function activeSummary() {
         const api = window.Pivot.moduleApi('chat.taskState');
         if (!api?.isTerminal) return null;

@@ -1,6 +1,7 @@
 'use strict';
 
 const { query, queryOne } = require('../../db/client');
+const { runWithOptionalPgAdvisoryLock } = require('../../db/advisory-lock');
 const { getBeijingTimestamp } = require('../../time');
 
 const MIN_EVALUATED_SAMPLES = 30;
@@ -165,12 +166,18 @@ async function refreshMemoryOutcomePeriods(deps = {}) {
     return { users: results.filter(Boolean).length, periods: results };
 }
 
-function createMemoryOutcomeMetricsRunner({ pollIntervalMs = 6 * 60 * 60 * 1000, logger = console, deps = {} } = {}) {
+function createMemoryOutcomeMetricsRunner({ pollIntervalMs = 6 * 60 * 60 * 1000, logger = console, deps = {}, advisoryLock = null, useAdvisoryLock = true } = {}) {
     const interval = Math.min(Math.max(Number.parseInt(pollIntervalMs, 10) || 6 * 60 * 60 * 1000, 60000), 24 * 60 * 60 * 1000);
     let timer = null;
     const runOnce = async () => {
-        try { return await refreshMemoryOutcomePeriods(deps); }
-        catch (error) { logger.warn?.({ err: error.message }, '长期记忆效用周期指标刷新失败'); return null; }
+        try {
+            const enabled = useAdvisoryLock !== false && !deps.query && Boolean(process.env.DATABASE_URL);
+            return await runWithOptionalPgAdvisoryLock(
+                'memory_outcome_metrics',
+                () => refreshMemoryOutcomePeriods(deps),
+                { enabled, advisoryLock }
+            );
+        } catch (error) { logger.warn?.({ err: error.message }, '长期记忆效用周期指标刷新失败'); return null; }
     };
     let inFlight = null;
     const trackedRun = () => {

@@ -51,6 +51,18 @@ function renameTagValue(existingTags, fromTag, toTag) {
     return [...new Set(current.map(tag => (tag === fromTag ? toTag : tag)).filter(Boolean))].slice(0, 8).join(',');
 }
 
+async function batchUpdateSessionTags(trx, userId, rows, computeTags, now) {
+    if (!rows.length) return;
+    const ids = rows.map(row => String(row.id));
+    const tags = rows.map(row => computeTags(row.tags));
+    await trx.execute(`
+        UPDATE sessions AS s
+        SET tags = v.tags, updated_at = ?
+        FROM (SELECT UNNEST(?::text[]) AS id, UNNEST(?::text[]) AS tags) AS v
+        WHERE s.id = v.id AND s.user_id = ? AND s.deleted_at IS NULL
+    `, [now, ids, tags, userId]);
+}
+
 const SESSION_SORT_EXPR = 'COALESCE(s.updated_at, s.created_at)';
 const SESSION_SORT_DATE_EXPR = `substr(${SESSION_SORT_EXPR}::text, 1, 10)`;
 
@@ -120,8 +132,7 @@ function createSessionsRouter({
             SELECT s.*,
             ${SESSION_SORT_DATE_EXPR} AS sort_day,
             ${SESSION_SORT_EXPR} AS sort_time,
-            ${SESSION_HAS_BRANCHES_EXPR} AS has_branches,
-            (SELECT COUNT(*) FROM messages m WHERE m.session_id = s.id AND m.deleted_at IS NULL) as msg_count
+            ${SESSION_HAS_BRANCHES_EXPR} AS has_branches
             FROM sessions s
             WHERE s.user_id = ? AND ${SESSION_ARCHIVED_EXPR} = ? AND s.deleted_at IS NULL
         `;
@@ -165,6 +176,8 @@ function createSessionsRouter({
 
         const rows = await query(queryStr, params);
         const sessions = rows.slice(0, limit);
+        const msgCounts = await sessionsRepository.countMessagesBySessionIds(sessions.map(item => item.id));
+        sessions.forEach(item => { item.msg_count = msgCounts.get(String(item.id)) || 0; });
         const hasMore = rows.length > limit;
         const nextCursor = hasMore ? encodeSessionCursor(sessions[sessions.length - 1]) : null;
 
@@ -463,13 +476,11 @@ function createSessionsRouter({
             });
             const copiedMessages = rewriteChatAttachmentLinks(history, refs);
             copiedCount = copiedMessages.length;
-            for (const message of copiedMessages) {
-                await trx.execute(`
-                    INSERT INTO messages (
-                        session_id, user_id, role, content, token_count, context_token_count, is_summary, context_archived,
-                        compressed_at, model_id, created_at, route_metadata, agent_run_id, usage_recorded_separately
-                    ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)
-                `, [
+            // 分批多行插入，避免长会话分叉在事务内产生 N 次串行往返。
+            for (let offset = 0; offset < copiedMessages.length; offset += 100) {
+                const chunk = copiedMessages.slice(offset, offset + 100);
+                const placeholders = chunk.map(() => '(?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, TRUE)').join(', ');
+                const values = chunk.flatMap(message => [
                     newSessionId,
                     req.user.id,
                     message.role,
@@ -484,6 +495,12 @@ function createSessionsRouter({
                     message.route_metadata || '{}',
                     message.agent_run_id || null
                 ]);
+                await trx.execute(`
+                    INSERT INTO messages (
+                        session_id, user_id, role, content, token_count, context_token_count, is_summary, context_archived,
+                        compressed_at, model_id, created_at, route_metadata, agent_run_id, usage_recorded_separately
+                    ) VALUES ${placeholders}
+                `, values);
             }
         });
         if (!copiedCount) return res.status(409).json({ error: '分叉消息已变化，请刷新会话后重试。' });
@@ -624,22 +641,25 @@ function createSessionsRouter({
     (function () {
       function safeMarkdownToHtml(text) {
         var cleaned = String(text || '');
-        if (window.marked && typeof window.marked.parse === 'function') {
+        if (window.marked && typeof window.marked.parse === 'function'
+            && window.DOMPurify && typeof window.DOMPurify.sanitize === 'function') {
           try {
             var html = window.marked.parse(cleaned, { breaks: true, gfm: true });
-            if (window.DOMPurify) {
-              return window.DOMPurify.sanitize(html, { ADD_ATTR: ['target', 'rel'] });
-            }
-            return html;
+            return window.DOMPurify.sanitize(html, {
+              ADD_ATTR: ['target', 'rel'],
+              FORBID_TAGS: ['style', 'script', 'iframe', 'object', 'embed', 'form']
+            });
           } catch (e) {
-            // marked 解析失败时退回到纯文本
+            // marked 或 DOMPurify 异常时严格回退到转义纯文本
           }
         }
-        // 兜底：转义后保留换行
+        // DOMPurify 不可用或解析失败时 fail-closed：转义后仅保留换行
         return cleaned
           .replace(/&/g, '&amp;')
           .replace(/</g, '&lt;')
           .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;')
           .replace(/\\n/g, '<br>');
       }
       var dataEl = document.getElementById('pivot-print-data');
@@ -712,12 +732,7 @@ function createSessionsRouter({
         if (rows.length === 0) return res.status(404).json({ error: '未找到匹配的会话记录' });
 
         const now = getBeijingTimestamp();
-        await transaction(async trx => {
-            for (const row of rows) {
-                await trx.execute('UPDATE sessions SET tags = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
-                    [applyTagOperation(row.tags, nextTags, operation), now, row.id, req.user.id]);
-            }
-        });
+        await transaction(trx => batchUpdateSessionTags(trx, req.user.id, rows, value => applyTagOperation(value, nextTags, operation), now));
         logAction(req, '批量更新对话标签', `数量: ${rows.length}，操作: ${operation}，标签: ${nextTags.join(',') || '-'}`);
         res.json({ success: true, affected: rows.length, operation, tags: nextTags.join(',') });
     }));
@@ -736,12 +751,7 @@ function createSessionsRouter({
         `, [req.user.id, `%,${fromTag},%`]);
 
         const now = getBeijingTimestamp();
-        await transaction(async trx => {
-            for (const row of rows) {
-                await trx.execute('UPDATE sessions SET tags = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
-                    [renameTagValue(row.tags, fromTag, toTag), now, row.id, req.user.id]);
-            }
-        });
+        await transaction(trx => batchUpdateSessionTags(trx, req.user.id, rows, value => renameTagValue(value, fromTag, toTag), now));
         logAction(req, '重命名对话标签', `标签: ${fromTag} -> ${toTag}，影响: ${rows.length}`);
         res.json({ success: true, affected: rows.length, fromTag, toTag });
     }));
@@ -757,12 +767,7 @@ function createSessionsRouter({
         `, [req.user.id, `%,${tag},%`]);
 
         const now = getBeijingTimestamp();
-        await transaction(async trx => {
-            for (const row of rows) {
-                await trx.execute('UPDATE sessions SET tags = ?, updated_at = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
-                    [applyTagOperation(row.tags, [tag], 'remove'), now, row.id, req.user.id]);
-            }
-        });
+        await transaction(trx => batchUpdateSessionTags(trx, req.user.id, rows, value => applyTagOperation(value, [tag], 'remove'), now));
         logAction(req, '删除对话标签', `标签: ${tag}，影响: ${rows.length}`);
         res.json({ success: true, affected: rows.length, tag });
     }));

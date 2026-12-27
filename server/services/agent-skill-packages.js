@@ -47,9 +47,46 @@ function verifyPackageSignature(digest, signature, publicKey, algorithm = 'RSA-S
     } catch (error) { return { verified: false, reason: error.message }; }
 }
 
+const MAX_SKILL_COMPRESSION_RATIO = 100;
+const RATIO_CHECK_MIN_BYTES = 1024 * 1024;
+
+async function readZipEntryStreamWithLimit(file, { maxBytes, compressedSize = 0, maxCompressionRatio = MAX_SKILL_COMPRESSION_RATIO } = {}) {
+    const stream = file.stream();
+    const chunks = [];
+    let actualBytes = 0;
+    try {
+        for await (const chunk of stream) {
+            const piece = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+            actualBytes += piece.length;
+            if (actualBytes > maxBytes) {
+                stream.destroy();
+                const err = new Error('Skill 包实际解压大小超过限制。');
+                err.status = 413;
+                err.code = 'SKILL_PACKAGE_UNPACKED_TOO_LARGE';
+                throw err;
+            }
+            if (compressedSize > 0 && actualBytes > RATIO_CHECK_MIN_BYTES && actualBytes / compressedSize > maxCompressionRatio) {
+                stream.destroy();
+                const err = new Error('Skill 包压缩比异常，已拒绝解压。');
+                err.status = 413;
+                err.code = 'SKILL_PACKAGE_COMPRESSION_RATIO';
+                throw err;
+            }
+            chunks.push(piece);
+        }
+        return Buffer.concat(chunks, actualBytes);
+    } catch (error) {
+        try { stream.destroy(); } catch (_) {}
+        throw error;
+    }
+}
+
 async function readSkillPackage(zipPath, options = {}) {
     const stat = await fsp.stat(zipPath);
-    if (stat.size > (Number(options.maxPackageBytes) || MAX_PACKAGE_BYTES)) throw new Error('Skill 包超过大小限制。');
+    const maxPackageBytes = Number(options.maxPackageBytes) || MAX_PACKAGE_BYTES;
+    const maxUnpackedBytes = Number(options.maxUnpackedBytes) || MAX_UNPACKED_BYTES;
+    const maxCompressionRatio = Number(options.maxCompressionRatio) || MAX_SKILL_COMPRESSION_RATIO;
+    if (stat.size > maxPackageBytes) throw new Error('Skill 包超过大小限制。');
     const directory = await unzipper.Open.file(zipPath);
     const entries = [];
     const names = new Set();
@@ -65,16 +102,23 @@ async function readSkillPackage(zipPath, options = {}) {
             throw new Error(`Skill 包禁止包含符号链接条目：${name}`);
         }
         const declaredSize = Number(file.uncompressedSize);
-        if (Number.isFinite(declaredSize) && declaredSize >= 0 && totalBytes + declaredSize > (Number(options.maxUnpackedBytes) || MAX_UNPACKED_BYTES)) {
+        if (Number.isFinite(declaredSize) && declaredSize >= 0 && totalBytes + declaredSize > maxUnpackedBytes) {
             throw new Error('Skill 包解压后超过大小限制。');
         }
-        const data = await file.buffer();
+        const compressedSize = Math.max(0, Number(file.compressedSize ?? file.vars?.compressedSize ?? 0) || 0);
+        // 流式限流读取真实解压字节数，防止篡改 ZIP 中央目录头 uncompressedSize 触发 Zip Bomb OOM。
+        const remainingBytes = Math.max(0, maxUnpackedBytes - totalBytes);
+        const data = await readZipEntryStreamWithLimit(file, {
+            maxBytes: remainingBytes,
+            compressedSize,
+            maxCompressionRatio
+        });
         totalBytes += data.length;
-        if (totalBytes > (Number(options.maxUnpackedBytes) || MAX_UNPACKED_BYTES)) throw new Error('Skill 包解压后超过大小限制。');
+        if (totalBytes > maxUnpackedBytes) throw new Error('Skill 包解压后超过大小限制。');
         entries.push({
             name,
             data,
-            compressedSize: Number(file.compressedSize) || 0,
+            compressedSize,
             uncompressedSize: Number.isFinite(declaredSize) ? declaredSize : data.length,
             externalFileAttributes: Number(file.externalFileAttributes) || 0
         });

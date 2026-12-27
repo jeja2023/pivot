@@ -298,10 +298,15 @@ function registerOfficialWritingRoutes({ router, authMiddleware, logAction, save
                 return res.status(e.statusCode).json({ error: { message: e.message, type: 'server_overloaded', code: e.code } });
             }
             const errorMsg = e.response?.data?.error?.message || e.message;
-            logger.error({ err: errorMsg, model: modelCfg.name }, '公文写作 AI 转发失败');
+            logger.error({ err: errorMsg, status: e.response?.status || 500, model: modelCfg.name }, '公文写作 AI 转发失败');
             if (providerPending) recordModelFailure(modelCfg, e, { signal });
             if (!res.headersSent) {
-                res.status(e.response?.status || 500).json({ error: { message: errorMsg, type: 'api_error' } });
+                const status = Number(e.response?.status) || 500;
+                const publicMsg = status === 401 || status === 403 ? '模型服务鉴权失败，请联系管理员检查模型配置。'
+                    : status === 404 ? '所选模型或服务端点不可用，请检查模型配置。'
+                        : status === 429 ? '模型服务当前请求过于频繁，请稍后重试。'
+                            : '模型服务暂时不可用，请稍后重试或联系管理员。';
+                res.status(status >= 400 && status < 600 ? status : 500).json({ error: { message: publicMsg, type: 'api_error' } });
             } else if (!res.writableEnded) {
                 res.end();
             }

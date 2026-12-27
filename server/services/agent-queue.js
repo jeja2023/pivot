@@ -192,11 +192,16 @@ function createAgentQueue({
     function startLockRenewal(runId, userId) {
         activeRunUsers.set(runId, userId);
         stopLockRenewal(runId);
+        let renewing = false;
         const timer = setInterval(async () => {
+            if (renewing) return;
+            renewing = true;
             try {
                 await renewRunLock(runId);
             } catch (err) {
                 logger.warn({ err: err.message, runId }, '智能体运行锁续期失败');
+            } finally {
+                renewing = false;
             }
         }, lockRenewIntervalMs);
         timer.unref?.();

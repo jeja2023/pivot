@@ -26,7 +26,7 @@ const {
 } = require('pdf-lib');
 const { computeIrDigest } = require('../document-ir');
 const { formatChineseDate } = require('./official-styles');
-const { FONT_SUBSET_NAME, createCjkFontkit, getCjkFontBuffer, isCjkFontAvailable } = require('./cjk-fonts');
+const { FONT_SUBSET_NAME, createCjkFontkit, getCjkFontBufferAsync, isCjkFontAvailable } = require('./cjk-fonts');
 const layout = require('./pdf-text-layout');
 
 /** 渲染器语义版本。改版式必须升版本，否则历史 rendition 不可复现（§7.3 去重键）。 */
@@ -556,7 +556,7 @@ async function renderPdf(ir, options = {}) {
         throw renderFailure('PDF 渲染要求传入规范化后的 Document IR（至少包含 meta 与 blocks）。', 'PDF_IR_INVALID', 422);
     }
     if (ir.doc_type === 'official_document') return require('./official-pdf').renderOfficialPdf(ir, options, applyDeterministicMetadata);
-    const fontBuffer = getCjkFontBuffer();
+    const fontBuffer = await getCjkFontBufferAsync();
     const doc = await PDFDocument.create();
     doc.registerFontkit(createCjkFontkit());
     const font = await doc.embedFont(fontBuffer, { subset: true, customName: FONT_SUBSET_NAME });

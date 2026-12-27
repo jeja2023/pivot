@@ -11,8 +11,9 @@ const LEASE_MS = Math.max(30_000, Math.min(TIMEOUT_MS, 60_000));
 const error = (message, status = 400, code = 'ANALYSIS_ASYNC_QUERY_INVALID') => Object.assign(new Error(message), { status, code });
 
 function record(row) {
-    return { id: row.id, datasetId: row.dataset_id, status: row.status, progress: Number(row.progress || 0), attempts: Number(row.attempts || 0), maxAttempts: Number(row.max_attempts || 0),
-        requestedLimit: Number(row.requested_limit || 0), columns: jsonParse(row.result_columns_json, []), previewRows: jsonParse(row.result_preview_json, []),
+    const pivot = row.query_ast_json?.operation === 'pivot';
+    return { ...(pivot ? { kind: 'pivot' } : {}), id: row.id, datasetId: row.dataset_id, status: row.status, progress: Number(row.progress || 0), attempts: Number(row.attempts || 0), maxAttempts: Number(row.max_attempts || 0),
+        requestedLimit: Number(row.requested_limit || 0), columns: jsonParse(row.result_columns_json, []), previewRows: pivot ? [] : jsonParse(row.result_preview_json, []),
         rowCount: Number(row.result_row_count || 0), truncated: Boolean(row.result_truncated), hasFile: Boolean(row.result_file_path),
         lastError: row.last_error || '', createdAt: row.created_at, startedAt: row.started_at || null, completedAt: row.completed_at || null };
 }
@@ -23,11 +24,44 @@ async function readable(user, row, datasets = new Map()) {
         if (!datasets.has(row.dataset_id)) datasets.set(row.dataset_id, await getDatasetForUser(user, row.dataset_id));
         const dataset = datasets.get(row.dataset_id);
         if (!Number(row.source_version) || Number(row.source_version) !== Number(dataset.source_version || 1)) throw error('来源数据或字段权限已变化，请重新运行查询。');
+        if (result.kind === 'pivot' && result.status === 'succeeded') {
+            const [pivot] = jsonParse(row.result_preview_json, []);
+            if (pivot) {
+                await checkPivotSource(user, row, dataset);
+                result.pivot = pivot;
+            }
+        }
     } catch (_) {
         result.columns = []; result.previewRows = []; result.hasFile = false; result.rowCount = 0;
         result.resultUnavailable = true; result.resultUnavailableReason = '来源数据或字段权限已变化，或旧任务缺少来源版本，请重新运行查询。';
     }
     return result;
+}
+
+async function checkPivotSource(user, job, dataset, trx) {
+    if (Number(job.source_version) !== Number(dataset.source_version || 1)) throw error('来源数据已变化，请重新生成透视表。', 409, 'ANALYSIS_SOURCE_CHANGED');
+    const { rowField, colField, valueField } = job.query_ast_json.config;
+    await require('./governance').assertDatasetFieldsAccessible(user, dataset, [rowField, colField, valueField], trx);
+}
+
+// 数据集透视共用后台查询的准入、租约、取消和重试。只持久化已校验的字段键和展示参数。
+async function createPivotJob(user, datasetId, input) {
+    const { row, config } = await require('./query-pivot').preparePivot(user, datasetId, input);
+    if (!['none', 'row', 'column', 'total'].includes(config.percentMode)) throw error('百分比模式无效，请重新选择。');
+    return record(await repository.create({ id: analysisId('query_job'), userId: user.id, datasetId,
+        sql: '', limit: config.rowLimit, sourceVersion: Number(row.source_version || 1), pivot: config }));
+}
+
+async function executePivotJob(owner, job) {
+    const publishPivot = async (artifact, result) => {
+        const data = { columns: [], previewRows: [result], rowCount: result.rows.length, truncated: result.truncated, filePath: '' };
+        const committed = await repository.finish(job, data, { ...artifact, id: analysisId('art') }, async trx => {
+            const current = await getDatasetForUser(owner, job.dataset_id, { executor: trx });
+            await checkPivotSource(owner, job, current, trx);
+        });
+        if (!committed) throw error('任务已取消或执行权已失效，请重新提交。', 409);
+    };
+    await require('./query-pivot').runPivot(owner, job.dataset_id, job.query_ast_json.config, publishPivot);
 }
 
 async function createAsyncQueryJob({ user, datasetId, sql, limit = 50_000 }) {
@@ -105,6 +139,7 @@ async function executeClaimedJob(job) {
     const dataset = await getDatasetForUser(owner, job.dataset_id);
     const sourceVersion = Number(dataset.source_version || 1);
     if (!Number(job.source_version) || Number(job.source_version) !== sourceVersion) throw error('来源数据或字段权限已变化，请重新创建查询。', 409, 'ANALYSIS_SOURCE_CHANGED');
+    if (job.query_ast_json?.operation === 'pivot') return executePivotJob(owner, job);
     const allowedColumns = await require('./governance').getAccessibleDatasetColumns(owner, dataset);
     if (!allowedColumns.length) throw error('当前共享权限没有可查询字段，请联系数据集所有者。', 403);
     const outputDir = resolveInside(exportRoot, String(owner.id));
@@ -126,9 +161,10 @@ async function executeClaimedJob(job) {
             timer.unref?.();
             try {
                 const run = sql => withDuckTimeout(connection, () => connection.run(sql), TIMEOUT_MS);
+                const safeSql = require('./sql-validation').validateUserSql(job.sql_text);
                 await run(`CREATE TABLE data AS SELECT ${require('./query-pivot').buildQuerySelectList(dataset, allowedColumns)} FROM read_parquet(${sqlLiteral(getDatasetPaths(dataset).parquetPath)})`);
                 cleanupSandbox = await require('./duckdb-sandbox').lockDuckExternalAccess(connection, { allowedPaths: [outputPath], spillDirectory });
-                await run(`CREATE TABLE result AS SELECT * FROM (${job.sql_text}) AS _q LIMIT ${Number(job.requested_limit) + 1}`);
+                await run(`CREATE TABLE result AS SELECT * FROM (\n${safeSql}\n) AS _q LIMIT ${Number(job.requested_limit) + 1}`);
                 const reader = await withDuckTimeout(connection, () => connection.runAndReadAll('SELECT * FROM result LIMIT 0'), TIMEOUT_MS);
                 const size = (await withDuckTimeout(connection, () => connection.runAndReadAll('SELECT COUNT(*) AS n FROM result'), TIMEOUT_MS)).getRowObjectsJson()[0];
                 await run(`COPY (SELECT * FROM result LIMIT ${Number(job.requested_limit)}) TO ${sqlLiteral(outputPath)} (FORMAT PARQUET, COMPRESSION ZSTD)`);
@@ -198,4 +234,4 @@ function startAsyncQueryRunner({ intervalMs = readTypedEnv('DATA_ANALYSIS_ASYNC_
     return instance;
 }
 
-module.exports = { downloadQueryCsv, createAsyncQueryJob, getAsyncQueryJob, listAsyncQueryJobs, cancelAsyncQueryJob, processAsyncQueryJobs, startAsyncQueryRunner };
+module.exports = { createPivotJob, downloadQueryCsv, createAsyncQueryJob, getAsyncQueryJob, listAsyncQueryJobs, cancelAsyncQueryJob, processAsyncQueryJobs, startAsyncQueryRunner };

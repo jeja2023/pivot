@@ -33,11 +33,12 @@ test('项目 Python 基线在主镜像、语音镜像和离线依赖准备中一
     const nodeImage = dockerfile.match(/^ARG NODE_IMAGE=(.+)$/m)?.[1];
     const mainImage = dockerfile.match(/^ARG PYTHON_IMAGE=(.+)$/m)?.[1];
     const speechImage = speechDockerfile.match(/^ARG SPEECH_PYTHON_IMAGE=(.+)$/m)?.[1];
-    assert.ok(nodeImage?.endsWith('node:22-bookworm'));
-    assert.match(dockerfile, /ARG RUNTIME_NODE_IMAGE=node:22\.23\.4-bookworm-slim/);
+    assert.match(nodeImage, /^node:22\.23\.4-bookworm@sha256:[a-f0-9]{64}$/);
+    assert.match(dockerfile, /ARG RUNTIME_NODE_IMAGE=node:22\.23\.4-bookworm-slim@sha256:[a-f0-9]{64}$/m);
     assert.match(dockerfile, /FROM \$\{RUNTIME_NODE_IMAGE\} AS python-base/);
-    assert.ok(mainImage?.endsWith(`python:${baseline}-bookworm`));
-    assert.ok(speechImage?.endsWith(`python:${baseline}-bookworm`));
+    assert.ok(mainImage?.split('@')[0].endsWith(`python:${baseline}-bookworm`));
+    assert.match(mainImage, /@sha256:[a-f0-9]{64}$/);
+    assert.equal(speechImage, mainImage);
     assert.match(dockerfile, /FROM python-base AS speech-recognition/);
     assert.match(dockerfile, /FROM python-base AS runtime-base/);
     assert.match(dockerfile, /PIVOT_AGENT_PYTHON=\/usr\/local\/bin\/python3\.12/);

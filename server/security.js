@@ -73,10 +73,12 @@ function decryptSecret(value, context = 'pivot.secret') {
                 const fallback = crypto.createDecipheriv('aes-256-gcm', getEncryptionKey(), Buffer.from(ivText, 'base64url'));
                 fallback.setAAD(Buffer.from('pivot.secret', 'utf8'));
                 fallback.setAuthTag(Buffer.from(tagText, 'base64url'));
-                return Buffer.concat([fallback.update(Buffer.from(encryptedText, 'base64url')), fallback.final()]).toString('utf8');
+                const plain = Buffer.concat([fallback.update(Buffer.from(encryptedText, 'base64url')), fallback.final()]).toString('utf8');
+                logger.warn({ context: String(context || '') }, '检测到历史默认上下文加密凭据，建议尽快重新保存以升级为字段绑定上下文');
+                return plain;
             } catch (_) {}
         }
-        throw new Error('密钥解密失败，请检查 DATA_ENCRYPTION_KEY 或 JWT_SECRET 是否一致。');
+        throw new Error('密钥解密失败，请检查 DATA_ENCRYPTION_KEY 配置是否一致。');
     }
 }
 
@@ -160,6 +162,35 @@ function isNat64WellKnownPrefix(bytes) {
     return Boolean(bytes && bytes[0] === 0 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b && bytes.slice(4, 12).every(byte => byte === 0));
 }
 
+function isNat64LocalPrefix(bytes) {
+    return Boolean(bytes && bytes[0] === 0 && bytes[1] === 0x64 && bytes[2] === 0xff && bytes[3] === 0x9b && bytes[4] === 0 && bytes[5] === 1);
+}
+
+function isAwsIpv6Metadata(bytes) {
+    return Boolean(
+        bytes
+        && bytes[0] === 0xfd && bytes[1] === 0x00 && bytes[2] === 0x0e && bytes[3] === 0xc2
+        && bytes.slice(4, 14).every(byte => byte === 0)
+        && bytes[14] === 0x02 && bytes[15] === 0x54
+    );
+}
+
+function isIpv6Multicast(bytes) {
+    return Boolean(bytes && bytes[0] === 0xff);
+}
+
+function extract6to4Ipv4(bytes) {
+    if (!bytes || bytes[0] !== 0x20 || bytes[1] !== 0x02) return '';
+    return `${bytes[2]}.${bytes[3]}.${bytes[4]}.${bytes[5]}`;
+}
+
+function extractTeredoIpv4Addresses(bytes) {
+    if (!bytes || bytes[0] !== 0x20 || bytes[1] !== 0x01 || bytes[2] !== 0 || bytes[3] !== 0) return [];
+    const serverIpv4 = `${bytes[4]}.${bytes[5]}.${bytes[6]}.${bytes[7]}`;
+    const clientIpv4 = `${bytes[12] ^ 0xff}.${bytes[13] ^ 0xff}.${bytes[14] ^ 0xff}.${bytes[15] ^ 0xff}`;
+    return [serverIpv4, clientIpv4];
+}
+
 function isPrivateHost(hostname) {
     const host = normalizeHostForPolicy(hostname);
     if (['localhost', '127.0.0.1', '::1', '0.0.0.0'].includes(host)) return true;
@@ -172,13 +203,24 @@ function isPrivateHost(hostname) {
             parts[0] === 127 ||
             (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) ||
             (parts[0] === 172 && parts[1] >= 16 && parts[1] <= 31) ||
+            (parts[0] === 192 && parts[1] === 0 && parts[2] === 0) ||
             (parts[0] === 192 && parts[1] === 168) ||
+            (parts[0] === 198 && (parts[1] === 18 || parts[1] === 19)) ||
             (parts[0] === 169 && parts[1] === 254) ||
+            parts[0] >= 224 ||
             parts[0] === 0;
     }
     if (ipType === 6) {
         const bytes = parseIpv6Bytes(host);
-        return isIpv6LoopbackOrUnspecified(bytes) || isIpv6PrivateOrLinkLocal(bytes) || isNat64WellKnownPrefix(bytes);
+        if (isIpv6LoopbackOrUnspecified(bytes) || isIpv6PrivateOrLinkLocal(bytes)
+            || isNat64WellKnownPrefix(bytes) || isNat64LocalPrefix(bytes) || isIpv6Multicast(bytes)) {
+            return true;
+        }
+        const embedded6to4 = extract6to4Ipv4(bytes);
+        if (embedded6to4 && isPrivateHost(embedded6to4)) return true;
+        const teredoAddresses = extractTeredoIpv4Addresses(bytes);
+        if (teredoAddresses.some(addr => isPrivateHost(addr))) return true;
+        return false;
     }
     return false;
 }
@@ -193,11 +235,21 @@ function isSensitiveOutboundHost(hostname) {
         return parts[0] === 0 ||
             parts[0] === 127 ||
             (parts[0] === 100 && parts[1] >= 64 && parts[1] <= 127) ||
-            (parts[0] === 169 && parts[1] === 254);
+            (parts[0] === 169 && parts[1] === 254) ||
+            parts[0] >= 224;
     }
     if (ipType === 6) {
         const bytes = parseIpv6Bytes(host);
-        return isIpv6LoopbackOrUnspecified(bytes) || isNat64WellKnownPrefix(bytes) || Boolean(bytes && bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80);
+        if (isIpv6LoopbackOrUnspecified(bytes) || isAwsIpv6Metadata(bytes)
+            || isNat64WellKnownPrefix(bytes) || isNat64LocalPrefix(bytes) || isIpv6Multicast(bytes)
+            || Boolean(bytes && bytes[0] === 0xfe && (bytes[1] & 0xc0) === 0x80)) {
+            return true;
+        }
+        const embedded6to4 = extract6to4Ipv4(bytes);
+        if (embedded6to4 && isSensitiveOutboundHost(embedded6to4)) return true;
+        const teredoAddresses = extractTeredoIpv4Addresses(bytes);
+        if (teredoAddresses.some(addr => isSensitiveOutboundHost(addr))) return true;
+        return false;
     }
     return false;
 }
@@ -286,7 +338,7 @@ function createSafeLookup(options = {}) {
 }
 
 function hasSecretEncryptionKey() {
-    return Boolean(String(process.env.DATA_ENCRYPTION_KEY || process.env.JWT_SECRET || '').trim());
+    return Boolean(String(process.env.DATA_ENCRYPTION_KEY || '').trim());
 }
 
 function deriveEncryptionKey(source) {
@@ -317,11 +369,48 @@ function decryptSecretWithKey(value, source, context = 'pivot.encryption-rotatio
     return Buffer.concat([decipher.update(Buffer.from(encryptedText, 'base64url')), decipher.final()]).toString('utf8');
 }
 
+function createSafeAgentClass(BaseAgent) {
+    return class SafeOutboundAgent extends BaseAgent {
+        constructor(agentOptions, outboundPolicy) {
+            super(agentOptions);
+            this._pivotOutboundPolicy = outboundPolicy;
+        }
+
+        createConnection(connectOptions, callback) {
+            if (process.env.ALLOW_SENSITIVE_OUTBOUND_URLS !== 'true') {
+                const rawHost = String(connectOptions?.host || connectOptions?.hostname || connectOptions?.servername || '').trim();
+                const normalizedHost = rawHost.replace(/^\[|\]$/g, '');
+                if (normalizedHost) {
+                    try {
+                        // Node.js net.Socket.connect 对 IP 字面量会跳过自定义 lookup 回调，
+                        // 必须在真正建立底层连接前强制按安全策略校验 IP 字面量与主机名。
+                        if (net.isIP(normalizedHost) !== 0) {
+                            assertSafeResolvedAddress(normalizedHost, normalizedHost, this._pivotOutboundPolicy);
+                        } else {
+                            assertSafeOutboundHostname(normalizedHost, this._pivotOutboundPolicy);
+                        }
+                    } catch (safeErr) {
+                        if (typeof callback === 'function') {
+                            process.nextTick(() => callback(safeErr));
+                            return undefined;
+                        }
+                        throw safeErr;
+                    }
+                }
+            }
+            return super.createConnection(connectOptions, callback);
+        }
+    };
+}
+
+const SafeHttpAgent = createSafeAgentClass(http.Agent);
+const SafeHttpsAgent = createSafeAgentClass(https.Agent);
+
 function createSafeHttpAgents(options = {}) {
     const lookup = createSafeLookup(options);
     return {
-        httpAgent: new http.Agent({ keepAlive: false, lookup }),
-        httpsAgent: new https.Agent({ keepAlive: false, lookup })
+        httpAgent: new SafeHttpAgent({ keepAlive: false, lookup }, options),
+        httpsAgent: new SafeHttpsAgent({ keepAlive: false, lookup }, options)
     };
 }
 

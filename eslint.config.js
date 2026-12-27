@@ -744,6 +744,7 @@ module.exports = [
             'node_modules/**',
             '.codex-tmp/**',
             '.tmp/**',
+            '.pytest_cache/**',
             'output/**',
             'artifacts/**',
             'data/**',

@@ -749,8 +749,14 @@ ragRouter.post('/settings/test-rerank', authMiddleware, connectionTestLimiter, a
         await assertSafeOutboundUrl(apiUrl, req.user);
     }
     if (!apiUrl) return res.status(400).json({ success: false, error: '未配置重排序服务地址。' });
-    const rawKey = req.body?.apiKey;
-    const apiKey = (!rawKey || rawKey === '********') ? savedConfig.apiKey : rawKey.trim();
+    const sameOrigin = (() => {
+        try { return Boolean(apiUrl && savedConfig.url && new URL(apiUrl).origin === new URL(savedConfig.url).origin); }
+        catch (_) { return false; }
+    })();
+    const rawKey = String(req.body?.apiKey || '').trim();
+    const apiKey = (!rawKey || rawKey === '********')
+        ? (isUsingSavedUrl || sameOrigin ? savedConfig.apiKey : '')
+        : rawKey;
     const model = req.body?.model || savedConfig.model;
     const protocol = req.body?.protocol || savedConfig.protocol;
     const candidateLimit = req.body?.candidateLimit || savedConfig.candidateLimit;
@@ -762,7 +768,7 @@ ragRouter.post('/settings/test-rerank', authMiddleware, connectionTestLimiter, a
         protocol,
         candidateLimit,
         timeoutMs
-    });
+    }, { user: isUsingSavedUrl ? { role: 'admin' } : req.user });
     auditRagAction(req, '重排序模型连接测试', { apiUrl: isUsingSavedUrl ? '********' : apiUrl, protocol, success: result.success === true });
     return res.status(result.success ? 200 : 502).json(result);
 }));

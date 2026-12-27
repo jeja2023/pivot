@@ -106,4 +106,31 @@ function createApprovalHelpers({
     return { approvalInputHash, isApprovalGranted, shouldPauseForApproval, maybePauseForApproval };
 }
 
-module.exports = { approvalInputHash, assertApprovalBinding, createApprovalHelpers };
+function buildRecoveredPendingApproval(pending = {}, { now, parseJsonObject, getTimestamp } = {}) {
+    const checkpointState = typeof parseJsonObject === 'function' ? parseJsonObject(pending.state, {}) : {};
+    const hasCheckpointInput = Object.prototype.hasOwnProperty.call(checkpointState, 'input')
+        && checkpointState.input !== undefined;
+    const pendingInput = hasCheckpointInput && checkpointState.input && typeof checkpointState.input === 'object'
+        ? checkpointState.input
+        : {};
+    const pendingKey = String(pending.operation_key || pending.tool_name || '').trim();
+    // 优先按真实工具入参计算与审批决策一致的 v2 输入摘要，确保用户批准恢复后能匹配后续执行授权、不再卡死。
+    const pendingInputHash = hasCheckpointInput
+        ? approvalInputHash(pendingInput)
+        : (String(pending.input_hash || checkpointState.inputHash || '').trim() || approvalInputHash(pendingInput));
+    const timestamp = typeof getTimestamp === 'function' ? getTimestamp : () => now;
+    return {
+        tool: pending.tool_name,
+        key: pendingKey,
+        title: pending.tool_name,
+        operationKey: pending.operation_key,
+        input: pendingInput,
+        inputHash: pendingInputHash,
+        hashVersion: 2,
+        requestedAt: now,
+        expiresAt: timestamp(new Date(Date.now() + 24 * 60 * 60 * 1000)),
+        recovery: true
+    };
+}
+
+module.exports = { approvalInputHash, assertApprovalBinding, buildRecoveredPendingApproval, createApprovalHelpers };

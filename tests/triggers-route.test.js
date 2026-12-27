@@ -20,7 +20,7 @@ function loadTriggersRouter(dispatchWebhookTrigger) {
         exports: module.exports,
         require(request) {
             if (request === 'express') return { Router: () => router };
-            if (request === '../http') return { asyncHandler: handler => handler };
+            if (request === '../http') return { asyncHandler: handler => handler, getClientIp: req => req.forwardedIp || req.ip };
             if (request === '../logger') return { logger: { warn() {} } };
             if (request === '../services/agent-triggers') {
                 return { dispatchWebhookTrigger, MAX_WEBHOOK_PAYLOAD_BYTES: 1024 };

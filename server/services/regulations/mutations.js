@@ -662,29 +662,35 @@ async function embedRegulationArticles(articles, {
     }
 }
 
-async function recoverRegulationArticleEmbeddings({ limit = 20 } = {}) {
+async function recoverRegulationArticleEmbeddings({ limit = 20, staleMinutes = 15 } = {}) {
     const safeLimit = Math.min(Math.max(Number.parseInt(limit, 10) || 20, 1), 200);
-    const versions = await query(`
-        SELECT v.id, v.document_id, v.uploaded_by_user, v.embedding_profile, v.index_attempts, v.index_max_attempts
-        FROM regulation_versions v
-        JOIN regulation_documents d ON d.id = v.document_id
-        WHERE d.deleted_at IS NULL AND d.status <> 'archived'
-          AND (v.index_status = 'indexing'
-            OR (v.index_status = 'retry_wait' AND (v.index_next_retry_at IS NULL OR v.index_next_retry_at <= (NOW() AT TIME ZONE 'Asia/Shanghai'))))
-          AND COALESCE(v.index_attempts, 0) < COALESCE(NULLIF(v.index_max_attempts, 0), ${REGULATION_INDEX_MAX_ATTEMPTS})
-        ORDER BY v.updated_at ASC, v.id ASC
-        LIMIT ?
-    `, [safeLimit]);
+    const staleCutoff = getBeijingTimestamp(new Date(Date.now() - Math.min(Math.max(Number.parseInt(staleMinutes, 10) || 15, 1), 240) * 60 * 1000));
+    const now = getBeijingTimestamp();
+    // 先收口已达重试上限且心跳超时的卡死 indexing 版本，降级为 lexical_ready 并提示人工重建。
+    await execute(`UPDATE regulation_versions v SET index_status = 'lexical_ready',
+        index_error = CASE WHEN COALESCE(v.index_error, '') = '' THEN '向量索引任务多次中断且已达到自动重试上限，已降级为关键词检索，请人工重建索引。' ELSE v.index_error END,
+        index_next_retry_at = NULL, updated_at = ?
+        FROM regulation_documents d
+        WHERE d.id = v.document_id AND d.deleted_at IS NULL AND d.status <> 'archived'
+          AND v.index_status = 'indexing' AND (v.updated_at IS NULL OR v.updated_at <= ?)
+          AND COALESCE(v.index_attempts, 0) >= COALESCE(NULLIF(v.index_max_attempts, 0), ${REGULATION_INDEX_MAX_ATTEMPTS})`, [now, staleCutoff]);
+    // 使用 SKIP LOCKED 仅认领真正超时的 indexing 或到期的 retry_wait，避免并发重复计算在途任务。
+    const versions = await transaction(async trx => {
+        const claimed = await trx.query(`SELECT v.id, v.document_id, v.uploaded_by_user, v.embedding_profile, v.index_attempts, v.index_max_attempts
+            FROM regulation_versions v JOIN regulation_documents d ON d.id = v.document_id
+            WHERE d.deleted_at IS NULL AND d.status <> 'archived'
+              AND ((v.index_status = 'indexing' AND (v.updated_at IS NULL OR v.updated_at <= ?))
+                OR (v.index_status = 'retry_wait' AND (v.index_next_retry_at IS NULL OR v.index_next_retry_at <= (NOW() AT TIME ZONE 'Asia/Shanghai'))))
+              AND COALESCE(v.index_attempts, 0) < COALESCE(NULLIF(v.index_max_attempts, 0), ${REGULATION_INDEX_MAX_ATTEMPTS})
+            ORDER BY v.updated_at ASC, v.id ASC LIMIT ? FOR UPDATE OF v SKIP LOCKED`, [staleCutoff, safeLimit]);
+        if (claimed.length) await trx.execute("UPDATE regulation_versions SET index_status = 'indexing', updated_at = ? WHERE id = ANY(?::bigint[])", [now, claimed.map(item => item.id)]);
+        return claimed;
+    });
     const target = getRegulationEmbeddingTarget();
     let recovered = 0;
     for (const version of versions) {
         const articles = await query('SELECT id, content FROM regulation_articles WHERE version_id = ? ORDER BY sort_order, id', [version.id]);
-        await embedRegulationArticles(articles, {
-            source: 'regulations_recovery',
-            versionId: version.id,
-            embeddingProfile: target.profile,
-            embeddingConfig: target.config
-        });
+        await embedRegulationArticles(articles, { source: 'regulations_recovery', versionId: version.id, embeddingProfile: target.profile, embeddingConfig: target.config });
         recovered += 1;
     }
     return { scanned: versions.length, recovered };

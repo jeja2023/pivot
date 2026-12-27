@@ -108,7 +108,7 @@
     }
 
     function renewBrowserPair() {
-        if (!window.pivotDesktop) void touch();
+        if (!window.pivotDesktop && !document.hidden) void touch();
     }
 
     window.Pivot.exposeModule('local.helper', { create, status, revoke, touch });

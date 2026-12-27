@@ -47,6 +47,8 @@ const DEFAULT_FONT_DIR = path.resolve(__dirname, '../../../assets/fonts/cjk');
 
 let cachedResult = null;
 let cachedBuffer = null;
+let pendingAsyncSelfcheck = null;
+let cacheEpoch = 0;
 
 function readEnv(key) {
     return String(process.env[key] || '').trim();
@@ -63,14 +65,7 @@ function buildFailure(reason, extra = {}) {
     };
 }
 
-/** 在目录内确定性选取字体：优先 OFL 的思源 / Noto 系列，其余按文件名排序取第一个。 */
-function pickFontFromDir(dir) {
-    let entries;
-    try {
-        entries = fs.readdirSync(dir, { withFileTypes: true });
-    } catch (error) {
-        return { fontPath: '', reason: `字体资产目录不可读：${dir}，原因：${error.message}。` };
-    }
+function pickFontCandidateFromEntries(dir, entries) {
     const candidates = entries
         .filter(entry => entry.isFile() && ALLOWED_FONT_EXTENSIONS.includes(path.extname(entry.name).toLowerCase()))
         .map(entry => entry.name)
@@ -82,6 +77,43 @@ function pickFontFromDir(dir) {
     return { fontPath: path.join(dir, preferred || candidates[0]), reason: '' };
 }
 
+/** 在目录内确定性选取字体：优先 OFL 的思源 / Noto 系列，其余按文件名排序取第一个。 */
+function pickFontFromDir(dir) {
+    let entries;
+    try {
+        entries = fs.readdirSync(dir, { withFileTypes: true });
+    } catch (error) {
+        return { fontPath: '', reason: `字体资产目录不可读：${dir}，原因：${error.message}。` };
+    }
+    return pickFontCandidateFromEntries(dir, entries);
+}
+
+async function pickFontFromDirAsync(dir) {
+    let entries;
+    try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+    } catch (error) {
+        return { fontPath: '', reason: `字体资产目录不可读：${dir}，原因：${error.message}。` };
+    }
+    return pickFontCandidateFromEntries(dir, entries);
+}
+
+function buildFontPathInDir(dir, configuredFile) {
+    const fontPath = path.resolve(dir, configuredFile);
+    const relative = path.relative(dir, fontPath);
+    if (relative.startsWith('..') || path.isAbsolute(relative)) {
+        return { fontPath: '', reason: `PIVOT_PDF_FONT_FILE 指向了字体资产目录之外的路径：${configuredFile}。请改用绝对路径或目录内的文件名。` };
+    }
+    return { fontPath, reason: '' };
+}
+
+function missingDirReason(configuredDir, dir) {
+    const hint = configuredDir
+        ? `配置的字体资产目录不存在：${dir}。`
+        : `未配置 PIVOT_PDF_FONT_DIR / PIVOT_PDF_FONT_FILE，且默认字体资产目录不存在：${dir}。`;
+    return `${hint}请把 OFL 授权的中文字体随部署包放入该目录后重启服务。`;
+}
+
 /** 解析配置指向的字体文件路径。返回空路径表示未配置或目录缺失，属于预期的能力下线路径。 */
 function resolveConfiguredFont() {
     const configuredFile = readEnv('PIVOT_PDF_FONT_FILE');
@@ -90,19 +122,25 @@ function resolveConfiguredFont() {
     }
     const configuredDir = readEnv('PIVOT_PDF_FONT_DIR');
     const dir = configuredDir ? path.resolve(configuredDir) : DEFAULT_FONT_DIR;
-    if (!fs.existsSync(dir)) {
-        const hint = configuredDir
-            ? `配置的字体资产目录不存在：${dir}。`
-            : `未配置 PIVOT_PDF_FONT_DIR / PIVOT_PDF_FONT_FILE，且默认字体资产目录不存在：${dir}。`;
-        return { fontPath: '', reason: `${hint}请把 OFL 授权的中文字体随部署包放入该目录后重启服务。` };
-    }
+    if (!fs.existsSync(dir)) return { fontPath: '', reason: missingDirReason(configuredDir, dir) };
     if (!configuredFile) return pickFontFromDir(dir);
-    const fontPath = path.resolve(dir, configuredFile);
-    const relative = path.relative(dir, fontPath);
-    if (relative.startsWith('..') || path.isAbsolute(relative)) {
-        return { fontPath: '', reason: `PIVOT_PDF_FONT_FILE 指向了字体资产目录之外的路径：${configuredFile}。请改用绝对路径或目录内的文件名。` };
+    return buildFontPathInDir(dir, configuredFile);
+}
+
+async function resolveConfiguredFontAsync() {
+    const configuredFile = readEnv('PIVOT_PDF_FONT_FILE');
+    if (configuredFile && path.isAbsolute(configuredFile)) {
+        return { fontPath: path.resolve(configuredFile), reason: '' };
     }
-    return { fontPath, reason: '' };
+    const configuredDir = readEnv('PIVOT_PDF_FONT_DIR');
+    const dir = configuredDir ? path.resolve(configuredDir) : DEFAULT_FONT_DIR;
+    try {
+        await fs.promises.access(dir);
+    } catch (_) {
+        return { fontPath: '', reason: missingDirReason(configuredDir, dir) };
+    }
+    if (!configuredFile) return pickFontFromDirAsync(dir);
+    return buildFontPathInDir(dir, configuredFile);
 }
 
 /**
@@ -140,47 +178,22 @@ function loadFontFace(buffer, faceName) {
     return { font: selectVariation(first), faceName: String(first.postscriptName || '') };
 }
 
-function runSelfcheck() {
-    cachedBuffer = null;
-    const resolved = resolveConfiguredFont();
-    if (!resolved.fontPath) return buildFailure(resolved.reason);
-    const fontPath = resolved.fontPath;
-    const extension = path.extname(fontPath).toLowerCase();
-    if (!ALLOWED_FONT_EXTENSIONS.includes(extension)) {
-        return buildFailure(`字体文件扩展名 ${extension || '(空)'} 不受支持，只接受 ${ALLOWED_FONT_EXTENSIONS.join(' / ')}。`, { fontPath });
-    }
-    let stat;
-    try {
-        stat = fs.statSync(fontPath);
-    } catch (error) {
-        return buildFailure(`字体文件不存在或不可访问：${fontPath}，原因：${error.message}。`, { fontPath });
-    }
-    if (!stat.isFile()) return buildFailure(`字体路径不是普通文件：${fontPath}。`, { fontPath });
-    if (!stat.size) return buildFailure(`字体文件为空：${fontPath}。`, { fontPath });
-    if (stat.size > MAX_FONT_BYTES) {
-        return buildFailure(`字体文件体积 ${stat.size} 字节超过上限 ${MAX_FONT_BYTES} 字节，疑为配置错误。`, { fontPath, sizeBytes: stat.size });
-    }
-    let buffer;
-    try {
-        buffer = fs.readFileSync(fontPath);
-    } catch (error) {
-        return buildFailure(`字体文件读取失败：${fontPath}，原因：${error.message}。`, { fontPath, sizeBytes: stat.size });
-    }
+function validateFontBuffer(fontPath, buffer) {
     const sha256 = crypto.createHash('sha256').update(buffer).digest('hex');
     const expected = readEnv('PIVOT_PDF_FONT_SHA256').toLowerCase();
     const measured = { fontPath, sha256, sizeBytes: buffer.length };
     if (expected) {
         if (!/^[0-9a-f]{64}$/.test(expected)) {
-            return buildFailure(`PIVOT_PDF_FONT_SHA256 不是 64 位小写十六进制摘要，当前取值长度为 ${expected.length}。`, measured);
+            return { result: buildFailure(`PIVOT_PDF_FONT_SHA256 不是 64 位小写十六进制摘要，当前取值长度为 ${expected.length}。`, measured), buffer: null };
         }
         if (expected !== sha256) {
-            return buildFailure(`字体文件 SHA-256 校验不一致：期望 ${expected}，实际 ${sha256}。字体资产可能被替换或传输损坏。`, measured);
+            return { result: buildFailure(`字体文件 SHA-256 校验不一致：期望 ${expected}，实际 ${sha256}。字体资产可能被替换或传输损坏。`, measured), buffer: null };
         }
     } else {
         logger.warn({ fontPath, sha256 }, '字体资产未配置 PIVOT_PDF_FONT_SHA256，完整性未锁定，建议在部署配置中补齐摘要。');
     }
     const face = loadFontFace(buffer, readEnv(FONT_FACE_ENV_KEY));
-    if (face.error) return buildFailure(face.error, measured);
+    if (face.error) return { result: buildFailure(face.error, measured), buffer: null };
     const missing = REQUIRED_CODE_POINTS.filter(codePoint => {
         try {
             return !face.font.hasGlyphForCodePoint(codePoint);
@@ -190,17 +203,92 @@ function runSelfcheck() {
     });
     if (missing.length) {
         const points = missing.map(codePoint => `U+${codePoint.toString(16).toUpperCase()}`).join('、');
-        return buildFailure(`字体缺少必需的中文字形（${points}），继续渲染只会得到空白或方块，已按 fail-closed 策略下线。`, { ...measured, faceName: face.faceName });
+        return { result: buildFailure(`字体缺少必需的中文字形（${points}），继续渲染只会得到空白或方块，已按 fail-closed 策略下线。`, { ...measured, faceName: face.faceName }), buffer: null };
     }
-    cachedBuffer = buffer;
     return {
-        available: true,
-        reason: '字体自检通过。',
-        fontPath,
-        sha256,
-        sizeBytes: buffer.length,
-        faceName: face.faceName
+        result: {
+            available: true,
+            reason: '字体自检通过。',
+            fontPath,
+            sha256,
+            sizeBytes: buffer.length,
+            faceName: face.faceName
+        },
+        buffer
     };
+}
+
+function validateFontStat(fontPath, stat) {
+    if (!stat.isFile()) return buildFailure(`字体路径不是普通文件：${fontPath}。`, { fontPath });
+    if (!stat.size) return buildFailure(`字体文件为空：${fontPath}。`, { fontPath });
+    if (stat.size > MAX_FONT_BYTES) {
+        return buildFailure(`字体文件体积 ${stat.size} 字节超过上限 ${MAX_FONT_BYTES} 字节，疑为配置错误。`, { fontPath, sizeBytes: stat.size });
+    }
+    return null;
+}
+
+function runSelfcheck() {
+    const resolved = resolveConfiguredFont();
+    if (!resolved.fontPath) return { result: buildFailure(resolved.reason), buffer: null };
+    const fontPath = resolved.fontPath;
+    const extension = path.extname(fontPath).toLowerCase();
+    if (!ALLOWED_FONT_EXTENSIONS.includes(extension)) {
+        return { result: buildFailure(`字体文件扩展名 ${extension || '(空)'} 不受支持，只接受 ${ALLOWED_FONT_EXTENSIONS.join(' / ')}。`, { fontPath }), buffer: null };
+    }
+    let stat;
+    try {
+        stat = fs.statSync(fontPath);
+    } catch (error) {
+        return { result: buildFailure(`字体文件不存在或不可访问：${fontPath}，原因：${error.message}。`, { fontPath }), buffer: null };
+    }
+    const statFailure = validateFontStat(fontPath, stat);
+    if (statFailure) return { result: statFailure, buffer: null };
+    let buffer;
+    try {
+        buffer = fs.readFileSync(fontPath);
+    } catch (error) {
+        return { result: buildFailure(`字体文件读取失败：${fontPath}，原因：${error.message}。`, { fontPath, sizeBytes: stat.size }), buffer: null };
+    }
+    return validateFontBuffer(fontPath, buffer);
+}
+
+async function runSelfcheckAsync() {
+    const resolved = await resolveConfiguredFontAsync();
+    if (!resolved.fontPath) return { result: buildFailure(resolved.reason), buffer: null };
+    const fontPath = resolved.fontPath;
+    const extension = path.extname(fontPath).toLowerCase();
+    if (!ALLOWED_FONT_EXTENSIONS.includes(extension)) {
+        return { result: buildFailure(`字体文件扩展名 ${extension || '(空)'} 不受支持，只接受 ${ALLOWED_FONT_EXTENSIONS.join(' / ')}。`, { fontPath }), buffer: null };
+    }
+    let stat;
+    try {
+        stat = await fs.promises.stat(fontPath);
+    } catch (error) {
+        return { result: buildFailure(`字体文件不存在或不可访问：${fontPath}，原因：${error.message}。`, { fontPath }), buffer: null };
+    }
+    const statFailure = validateFontStat(fontPath, stat);
+    if (statFailure) return { result: statFailure, buffer: null };
+    let buffer;
+    try {
+        buffer = await fs.promises.readFile(fontPath);
+    } catch (error) {
+        return { result: buildFailure(`字体文件读取失败：${fontPath}，原因：${error.message}。`, { fontPath, sizeBytes: stat.size }), buffer: null };
+    }
+    return validateFontBuffer(fontPath, buffer);
+}
+
+function commitSelfcheckOutcome(outcome, expectedEpoch) {
+    if (expectedEpoch !== cacheEpoch) return Object.freeze(outcome.result);
+    if (cachedResult) return cachedResult;
+    cachedBuffer = outcome.buffer;
+    cachedResult = Object.freeze(outcome.result);
+    if (!cachedResult.available) {
+        recordFontSelfcheckFailure();
+        logger.error({ fontPath: cachedResult.fontPath, reason: cachedResult.reason }, 'CJK 字体自检失败，PDF 渲染能力已显式下线，请检查字体资产配置。');
+    } else {
+        logger.info({ fontPath: cachedResult.fontPath, sha256: cachedResult.sha256, sizeBytes: cachedResult.sizeBytes, faceName: cachedResult.faceName }, 'CJK 字体自检通过，PDF 渲染能力可用。');
+    }
+    return cachedResult;
 }
 
 /**
@@ -209,21 +297,33 @@ function runSelfcheck() {
  */
 function verifyCjkFont() {
     if (cachedResult) return cachedResult;
-    const result = runSelfcheck();
-    cachedResult = Object.freeze(result);
-    if (!result.available) {
-        recordFontSelfcheckFailure();
-        logger.error({ fontPath: result.fontPath, reason: result.reason }, 'CJK 字体自检失败，PDF 渲染能力已显式下线，请检查字体资产配置。');
-    } else {
-        logger.info({ fontPath: result.fontPath, sha256: result.sha256, sizeBytes: result.sizeBytes, faceName: result.faceName }, 'CJK 字体自检通过，PDF 渲染能力可用。');
-    }
-    return cachedResult;
+    const epoch = cacheEpoch;
+    return commitSelfcheckOutcome(runSelfcheck(), epoch);
+}
+
+/**
+ * 异步执行 CJK 字体自检，避免首次读取十几 MB 字体文件阻塞 Node.js 事件循环。
+ * 并发调用共享同一次在途检查，完成后写入与同步入口一致的缓存。
+ */
+async function verifyCjkFontAsync() {
+    if (cachedResult) return cachedResult;
+    if (pendingAsyncSelfcheck) return pendingAsyncSelfcheck;
+    const epoch = cacheEpoch;
+    const current = runSelfcheckAsync()
+        .then(outcome => commitSelfcheckOutcome(outcome, epoch))
+        .finally(() => {
+            if (pendingAsyncSelfcheck === current) pendingAsyncSelfcheck = null;
+        });
+    pendingAsyncSelfcheck = current;
+    return current;
 }
 
 /** 清空自检缓存。部署期替换字体资产、或测试切换环境变量后调用。 */
 function resetCjkFontCache() {
+    cacheEpoch += 1;
     cachedResult = null;
     cachedBuffer = null;
+    pendingAsyncSelfcheck = null;
 }
 
 function isCjkFontAvailable() {
@@ -242,6 +342,13 @@ function fontUnavailableError(reason) {
 /** 取字体字节。不可用时抛 503 中文错误，绝不回退到可能渲染成乱码的替代字体。 */
 function getCjkFontBuffer() {
     const result = verifyCjkFont();
+    if (!result.available || !cachedBuffer) throw fontUnavailableError(result.reason);
+    return cachedBuffer;
+}
+
+/** 异步取字体字节，适用于 PDF 渲染热路径，避免首次加载同步阻塞事件循环。 */
+async function getCjkFontBufferAsync() {
+    const result = await verifyCjkFontAsync();
     if (!result.available || !cachedBuffer) throw fontUnavailableError(result.reason);
     return cachedBuffer;
 }
@@ -276,8 +383,10 @@ module.exports = {
     MAX_FONT_BYTES,
     createCjkFontkit,
     getCjkFontBuffer,
+    getCjkFontBufferAsync,
     getCjkFontFaceName,
     isCjkFontAvailable,
     resetCjkFontCache,
-    verifyCjkFont
+    verifyCjkFont,
+    verifyCjkFontAsync
 };

@@ -703,9 +703,10 @@ function createPresentationsRouter({ authMiddleware, logAction, uploadLimiter, u
     }));
     router.delete('/apps/presentations/:id', authMiddleware, asyncHandler(async (req, res) => {
         const permanent = String(req.query?.permanent || '').toLowerCase() === 'true';
+        const expectedVersion = req.body?.expectedVersion ?? req.query?.expectedVersion;
         const deleted = permanent
-            ? await purgePresentation(req.user, req.params.id)
-            : await deletePresentation(req.user, req.params.id);
+            ? await purgePresentation(req.user, req.params.id, { expectedVersion })
+            : await deletePresentation(req.user, req.params.id, { expectedVersion });
         if (!deleted) return res.status(404).json({ error: permanent ? '未找到可删除的演示文稿或无权访问。' : '演示文稿不存在或无权访问。' });
         writeLog(req, permanent ? '彻底删除PPT演示文稿' : '归档PPT演示文稿', `文稿: ${req.params.id}`);
         return res.json({ success: true, permanent });

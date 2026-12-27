@@ -713,7 +713,11 @@
                 window.setTimeout(updateSelectionPopover, 10);
             });
             container.addEventListener('scroll', hideSelectionPopover, { passive: true });
-            if (typeof window.MutationObserver === 'function') {
+            if (typeof window.Pivot?.observeMessageContainer === 'function') {
+                window.Pivot.observeMessageContainer(container, () => {
+                    syncAllProcessTimelines();
+                });
+            } else if (typeof window.MutationObserver === 'function') {
                 const observer = new window.MutationObserver(() => {
                     syncAllProcessTimelines();
                 });

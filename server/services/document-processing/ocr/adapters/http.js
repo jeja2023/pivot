@@ -61,6 +61,7 @@ async function buildSafeOcrRequestOptions(baseUrl, { timeoutMs, maxContentLength
         timeout: timeoutMs,
         maxContentLength,
         proxy: false,
+        maxRedirects: 0,
         ...createSafeHttpAgents(outboundOptions)
     };
 }
@@ -162,7 +163,6 @@ async function recognizePage(imagePath, options = {}) {
             ...(useVl ? { engine: VL_ENGINE } : {})
         }, {
             ...requestOptions,
-            ...(useVl ? { maxRedirects: 0 } : {}),
             maxBodyLength: requestBodyMaxBytes,
             headers: {
                 Accept: 'application/json',
@@ -196,7 +196,6 @@ async function checkAvailability(options = {}) {
         const requestOptions = await buildSafeOcrRequestOptions(serviceUrl, { timeoutMs: getHealthTimeoutMs(), maxContentLength: 1024 * 1024, useVl, serviceOverride: options.serviceUrl });
         const response = await axios.get(`${serviceUrl}/health`, {
             ...requestOptions,
-            ...(useVl ? { maxRedirects: 0 } : {}),
             headers: { Accept: 'application/json' },
             validateStatus: status => status >= 200 && status < 300
         });

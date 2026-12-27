@@ -395,7 +395,7 @@ async function getModelDailyUsageAsync(userId, modelId) {
         const todayPrefix = getBeijingTimestamp().slice(0, 10);
         const consumed = await require('../repositories/model-consumption').dailyUsage(userId, modelId, todayPrefix);
         return consumed + getPendingModelUsageTotal(userId, modelId, todayPrefix);
-    });
+    }, { userId });
 }
 
 const getModelDailyUsage = getModelDailyUsageAsync;
