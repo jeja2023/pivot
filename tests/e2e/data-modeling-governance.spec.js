@@ -105,6 +105,8 @@ test('目录通过统一分页器跨页检索，服务端筛选后的总数与�
     await openModeling(page, 'directory-governance.csv');
     assert.match(process.env.PG_TEST_SCHEMA || '', /^pivot_e2e_/);
     const { execute } = require('../../server/db/client');
+    // A1 解耦后 client.js 不再反向 require security-journal；直写 analysis_data_models 前需显式注册提交后落盘钩子。
+    require('../../server/services/data-analysis/bi/security-journal');
     const modelId = await page.evaluate(() => window.Pivot.legacy.PivotDataAnalysis.modeling.state.selected.id);
     await execute(`INSERT INTO analysis_data_models(id,user_id,name,description,version,model_kind,definition_json,semantic_hash,business_owner,maintenance_contact,updated_at)
         SELECT ?||n,user_id,'分页模型'||n,'浏览器目录验证',version,model_kind,definition_json,semantic_hash,business_owner,maintenance_contact,NOW()-n*INTERVAL '1 second'

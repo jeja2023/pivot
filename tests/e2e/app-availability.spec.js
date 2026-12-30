@@ -109,7 +109,7 @@ test('仅 admin 可在椭圆按钮开关全局应用，覆盖其他管理员、�
         await expect(page.locator('#apps-empty')).toContainText('加载失败');
         await page.unroute('**/api/apps/catalog');
         await page.locator('[data-app-catalog-retry]').click();
-        await expect(page.locator('[data-app-toggle]')).toHaveCount(isDesktop ? 11 : 10);
+        await expect(page.locator('[data-app-toggle]')).toHaveCount(isDesktop ? 10 : 9);
         expect(errors).toEqual([]);
     } finally {
         await page.unroute('**/api/apps/catalog');

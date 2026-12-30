@@ -10,7 +10,9 @@
             const button = document.createElement('button'); button.type = 'button'; button.className = `presentation-slide-thumb${slide.id === state.selectedSlideId ? ' is-active' : ''}`; button.dataset.presentationSlideId = slide.id;
             const number = document.createElement('span'); number.className = 'presentation-slide-number'; number.textContent = String(index + 1);
             const preview = document.createElement('div'); preview.className = 'presentation-slide-thumb-preview'; preview.style.background = slide.background.fill;
-            const heading = slide.elements.find(element => element.visible !== false && element.type === 'text' && Number(element.style?.fontSize || 0) >= 24);
+            const isHeading = element => element.visible !== false && element.type === 'text' && Number(element.style?.fontSize || 0) >= 24;
+            const heading = slide.elements.find(element => isHeading(element) && !String(element.id || '').startsWith('pivotTemplate_'))
+                || slide.elements.find(isHeading);
             const title = heading?.content?.text || `第 ${index + 1} 页`;
             const previewTitle = document.createElement('strong'); previewTitle.textContent = String(title).slice(0, 30);
             previewTitle.style.color = window.Pivot.moduleApi('apps.presentations.colors').readable(slide.background.fill, heading?.style?.color || '#243746'); preview.appendChild(previewTitle);

@@ -95,12 +95,10 @@ test('独立PPT服务停机时标准AI创建、编辑与PPTX导出继续工作',
     } finally { await member.close(); }
     expect(saved.digest).toBe(plan.digest);
     const deliveryDialog = page.locator('dialog.presentation-delivery-dialog[open]');
-    if (await deliveryDialog.isVisible().catch(() => false)) {
-        await deliveryDialog.getByRole('button', { name: '关闭', exact: true }).click();
-    }
-    if (await page.locator('#presentation-create-modal').isVisible().catch(() => false)) {
-        await page.locator('#presentation-create-modal').getByRole('button', { name: '取消', exact: true }).click();
-    }
+    await expect(page.locator('#presentation-create-modal')).toBeHidden({ timeout: 30000 });
+    await expect(deliveryDialog).toBeVisible({ timeout: 10000 });
+    await deliveryDialog.getByRole('button', { name: '关闭', exact: true }).click();
+    await expect(deliveryDialog).toBeHidden();
     await page.getByRole('button', { name: '智能制作', exact: true }).click();
     await page.locator('#presentation-create-recent-plan').selectOption(plan.id);
     await expect(page.locator('#presentation-outline-review')).toBeVisible();

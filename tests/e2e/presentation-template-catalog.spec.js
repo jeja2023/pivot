@@ -90,7 +90,8 @@ test('统一模板入口保留历史版本，深色封面在画布、缩略图�
         const document = (await response.json()).presentation;
         await page.evaluate(id => window.Pivot.moduleApi('apps.presentations').openPresentation(id), document.id);
         const background = document.content.slides[0].background.fill;
-        const headingId = document.content.slides[0].elements.find(item => item.visible !== false && item.type === 'text' && item.style.fontSize >= 24).id;
+        const headingId = (document.content.slides[0].elements.find(item => item.visible !== false && item.type === 'text' && item.style.fontSize >= 24 && !String(item.id || '').startsWith('pivotTemplate_'))
+            || document.content.slides[0].elements.find(item => item.visible !== false && item.type === 'text' && item.style.fontSize >= 24)).id;
         const colors = await page.locator('#presentation-stage').evaluate((stage, id) => {
             const title = [...stage.querySelectorAll('.presentation-canvas-text')].find(item => item.dataset.presentationElementId === id);
             return { background: window.getComputedStyle(stage).backgroundColor, color: window.getComputedStyle(title).color, border: [...stage.querySelectorAll('.presentation-canvas-shape')].map(shape => window.getComputedStyle(shape).borderTopWidth), hasImage: window.getComputedStyle(stage).backgroundImage };

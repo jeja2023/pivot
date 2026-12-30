@@ -274,3 +274,54 @@ test('历史演示文稿只读查看器使用居中卡片网格、鉴权快照�
     assert.ok(result.revokedCount >= 1, '关闭弹窗应回收 blob URL');
     assert.equal(result.modalRemoved, true);
 });
+
+test('renderSlideList 跳过模板装饰文字层并优先使用正文标题', () => {
+    const vm = require('node:vm');
+    const source = fs.readFileSync('client/chat/apps-workbench-presentation-canvas.js', 'utf8');
+    const list = {
+        children: [],
+        replaceChildren(...nodes) { this.children = nodes; },
+        appendChild(node) { this.children.push(node); }
+    };
+    const makeEl = tag => ({
+        tag,
+        className: '',
+        textContent: '',
+        dataset: {},
+        style: {},
+        children: [],
+        append(...nodes) { this.children.push(...nodes); },
+        appendChild(node) { this.children.push(node); }
+    });
+    const modules = new Map([
+        ['apps.presentations.colors', { readable: (_bg, fg) => fg }]
+    ]);
+    const context = {
+        window: { Pivot: { exposeModule: (name, api) => modules.set(name, api), moduleApi: name => modules.get(name) } },
+        document: {
+            getElementById: id => (id === 'presentation-slide-list' ? list : null),
+            createElement: makeEl
+        },
+        WeakMap
+    };
+    vm.runInNewContext(source, context);
+    modules.get('apps.presentations.canvas').renderSlideList({
+        selectedSlideId: 's1',
+        active: {
+            content: {
+                slides: [{
+                    id: 's1',
+                    layoutId: 'cover',
+                    background: { fill: '#EDE8DF' },
+                    elements: [
+                        { id: 'pivotTemplate_master_hero_design-cover_1_2', visible: true, type: 'text', style: { fontSize: 96, color: '#FFFFFF' }, content: { text: '01' } },
+                        { id: 'title', visible: true, type: 'text', style: { fontSize: 52, color: '#141417' }, content: { text: '瑞士红黑真实标题' } }
+                    ]
+                }]
+            }
+        }
+    }, { layoutLabel: () => '封面' });
+    const titleEl = list.children[0].children[1].children[0];
+    assert.equal(titleEl.textContent, '瑞士红黑真实标题');
+    assert.equal(titleEl.style.color, '#141417');
+});

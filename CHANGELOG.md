@@ -1,3 +1,40 @@
+## [v0.10.32] - 2026-12-30
+
+### 共同恢复屏障补齐、PPT 缩略图标题修复与 CI/E2E 回归修复
+
+#### 数据恢复与迁移
+
+- **为 `knowledge_scope_versions` 补齐共同恢复写入屏障触发器**（[common-recovery-knowledge-scope-versions.js](server/db/migrations/common-recovery-knowledge-scope-versions.js)、[migrations/index.js](server/db/migrations/index.js)、[common-recovery-migration-coverage.test.js](tests/common-recovery-migration-coverage.test.js)）：
+  - 新增迁移 `202612300001_common_recovery_knowledge_scope_versions`，为 `202612270003_knowledge_scope_versions` 创建的 `knowledge_scope_versions` 表挂载语句级 `pivot_common_recovery_write` 触发器（含 `checkPg` 与 `downPg`），避免破坏已发布迁移 ID，同时兼容新库与已升级库。
+  - 在 `common-recovery-migration-coverage.test.js` 中补齐该迁移的 `checkPg` 覆盖断言。
+
+#### 界面缺陷修复（PPT 工作台）
+
+- **修复 PPT 缩略图误取模板装饰编号层问题**（[apps-workbench-presentation-canvas.js](client/chat/apps-workbench-presentation-canvas.js)、[presentation-template-catalog.spec.js](tests/e2e/presentation-template-catalog.spec.js)、[presentation-editor-ux.test.js](tests/presentation-editor-ux.test.js)）：
+  - `renderSlideList` 及模板清晰度 E2E 此前按首个大字号可见文本取标题，在「瑞士红黑」（`swiss-editorial`）封面会误命中红底上的白色装饰编号 `pivotTemplate_master_hero_design-cover_1_2`（`"01"`），导致缩略图显示错误且与整页底色 `#EDE8DF` 计算对比度仅为 `1.22`。
+  - 改为优先选取非 `pivotTemplate_` 装饰层的大字号文本（无正文标题时回退原逻辑），并补充 `renderSlideList` 回归单测。
+
+#### CI 与 E2E 回归修复
+
+- **隔离 E2E 直写受保护表注册安全日志钩子**（[chat-history-navigation.spec.js](tests/e2e/chat-history-navigation.spec.js)、[data-modeling-governance.spec.js](tests/e2e/data-modeling-governance.spec.js)）：
+  - 适配 A1 解耦（`server/db/client.js` 不再反向 `require` `security-journal`），在隔离测试进程直写 `users` / `analysis_data_models` 前显式加载 `server/services/data-analysis/bi/security-journal`，修复 `ANALYSIS_SECURITY_COMMITTED_PENDING` 误报。
+- **知识图谱概览超时测试补充事务内统计信息刷新**（[knowledge-graph-summary.test.js](tests/knowledge-graph-summary.test.js)）：
+  - 批量插入 10,001 条实体与提及后执行 `ANALYZE knowledge_entities, knowledge_entity_mentions`（随 `ROLLBACK` 回滚），避免未分析状态下 `scoped EXISTS` 触发真实 `statement_timeout` 导致后续降级查询报 `25P02`。
+- **同步过期 E2E 断言与消除异步弹窗竞态**（[app-availability.spec.js](tests/e2e/app-availability.spec.js)、[presentation-usability.spec.js](tests/e2e/presentation-usability.spec.js)、[presentation-service-fallback.spec.js](tests/e2e/presentation-service-fallback.spec.js)）：
+  - `app-availability.spec.js` 重试后 `[data-app-toggle]` 数量断言同步为 `isDesktop ? 10 : 9`。
+  - `presentation-usability.spec.js` 画布双击断言对齐就地编辑 `.presentation-inline-text-editor` 并按 `Escape` 提交后再新增页面。
+  - `presentation-service-fallback.spec.js` 显式等待新建弹窗关闭与交付记录弹窗弹出并关闭，消除遮挡「智能制作」按钮的竞态。
+- **收敛已统一创建入口后的两项 PPT E2E**（[presentation-storyline.spec.js](tests/e2e/presentation-storyline.spec.js)、[presentation-free-layout.spec.js](tests/e2e/presentation-free-layout.spec.js)）：
+  - `presentation-storyline.spec.js` 迁移至统一「智能制作」（`#presentation-create-ai-btn`）→ 大纲确认 → 交付任务 →「打开文稿」链路，保留全部 `productionProfile` 与故事线面板断言。
+  - `presentation-free-layout.spec.js` 标记为 `test.skip` 并注明原因（`v0.10.8` 已下线标准初稿入口且受 `presentation-workbench-contract.test.js` 约束，`#presentation-outline-free-layout` 当前不可达），保留用例待后续决定是否接入「智能制作」。
+
+#### 验证与未检查范围
+
+- 本地已通过：相关文件 `eslint`（0 错误 / 0 警告）、`node scripts/check_architecture_boundaries.js`、迁移清单唯一性检查（280 条）、`a1-db-client-decoupling` / `presentation-workbench-contract` / `presentation-editor-ux` / `presentation-creation-client` 单测（含新增 `renderSlideList` 断言）。
+- 本地未配置 `DATABASE_URL`，未直接实跑 PostgreSQL 集成测试与全量 Playwright E2E；提交推送后需以 CI 结果确认全量回归（含 `common-recovery-migration-coverage`、`knowledge-graph-summary` 及修复后的 E2E 用例）。
+
+升级前请阅读[部署与回退说明](docs/生产环境离线部署.md#v01032-升级与回退)。
+
 ## [v0.10.31] - 2026-12-27
 
 ### 关键日志恢复、后台透视与离线备份加密

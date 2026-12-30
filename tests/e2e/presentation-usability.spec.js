@@ -184,7 +184,10 @@ test('易用性 · 画布双击、快捷键、对象选择及表格图表的候�
     await expect(one('undo-btn')).toBeDisabled();
     await expect(one('redo-btn')).toBeDisabled();
     await one('stage').locator('[data-presentation-element-id="title"]').dblclick();
-    await expect(one('element-text')).toBeFocused();
+    const inlineEditor = one('stage').locator('.presentation-inline-text-editor');
+    await expect(inlineEditor).toBeFocused();
+    await inlineEditor.press('Escape');
+    await expect(inlineEditor).toHaveCount(0);
     await one('add-slide-btn').click();
     const slides = one('slide-list').locator('[data-presentation-slide-id]');
     await expect(slides).toHaveCount(2);

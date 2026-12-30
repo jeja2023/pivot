@@ -2,6 +2,8 @@
 /* global window -- 浏览器执行上下文 */
 const { test, expect } = require('@playwright/test');
 const { queryOne, execute } = require('../../server/db/client');
+// A1 解耦后 client.js 不再反向 require security-journal；隔离测试直写 users 前需显式注册提交后落盘钩子。
+require('../../server/services/data-analysis/bi/security-journal');
 const { seedAttachmentDraft } = require('../fixtures/chat-attachment-draft');
 
 async function expectWorkspaceClose(dialog) {

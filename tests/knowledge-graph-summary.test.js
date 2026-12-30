@@ -121,6 +121,8 @@ test('完整统计超时后只返回授权范围的有界计数，不伪造质�
             await execute(`INSERT INTO knowledge_relations (user_id, source_entity_id, target_entity_id, source_doc_id, status, source_state)
                 VALUES (?, ?, ?, ?, 'active','active'), (?, ?, ?, ?, 'pending','active'), (?, ?, ?, ?, 'pending','inactive')`,
             [owner.id, a.id, b.id, doc.id, owner.id, b.id, a.id, doc.id, owner.id, a.id, b.id, doc.id]);
+            // 批量插入 10001 条实体与提及后刷新事务内统计信息，避免未分析状态下 scoped EXISTS 误选嵌套全表扫描触发超时。
+            await client.query('ANALYZE knowledge_entities, knowledge_entity_mentions');
             const summary = await getGraphSummary(owner, scope);
             assert.equal(summary.partial, true);
             assert.deepEqual(summary.capped, { entities: true, mentions: true, relations: false, pending: false });

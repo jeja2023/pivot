@@ -257,7 +257,8 @@ const migrationModules = [
     require('./artifact-share-tokens'),
     require('./rate-limit-fillfactor'),
     require('./knowledge-scope-versions'),
-    require('./knowledge-owner-cache')
+    require('./knowledge-owner-cache'),
+    require('./common-recovery-knowledge-scope-versions')
 ];
 
 module.exports = migrationModules

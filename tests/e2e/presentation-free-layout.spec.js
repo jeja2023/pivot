@@ -2,7 +2,9 @@
 /* global window */
 const { test, expect } = require('@playwright/test');
 
-test('标准初稿仅在主动开启后生成自由排版候选，应用、撤销和导出沿用工作台', async ({ page }) => {
+test.skip('标准初稿仅在主动开启后生成自由排版候选，应用、撤销和导出沿用工作台', async ({ page }) => {
+    // v0.10.8 (8b56ff10) 已统一收敛到「智能制作」并下线标准初稿入口（受 presentation-workbench-contract.test.js 约束），
+    // #presentation-outline-free-layout 在当前界面不可达；保留用例待后续决定是否将自由排版接入「智能制作」。
     test.setTimeout(120000);
     const login = await page.request.post('/api/auth/login', { data: { username: 'admin', password: process.env.DEFAULT_ADMIN_PASSWORD || 'E2eAdmin123' } });
     expect(login.ok()).toBeTruthy();

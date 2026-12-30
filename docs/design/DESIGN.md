@@ -3,13 +3,14 @@
 ## Source of truth
 
 - Status: Active
-- Last refreshed: 2026-12-27
-- Release baseline: v0.10.31（源码，制品以各自构建版本为准）
+- Last refreshed: 2026-12-30
+- Release baseline: v0.10.32（源码，制品以各自构建版本为准）
 - Primary product surfaces: 个人工作台、对话、专业应用、自动化。知识库、工具库、设置和帮助提供支持。
 - 产品定位和架构原则见[项目总纲](../../README.md#架构基线)。新增工作区和跨应用交接遵循[分层混合架构](分层混合架构.md)，交互与界面细节遵循本文。建设顺序与验收目标见[发展路线图](../roadmap.md)。
 - 第二至第四阶段的工作项索引、共享数据计算、输出交付与能力准入遵循[分层混合架构演进契约](分层混合架构演进契约.md)。
 - 公文在共享结果弹窗核对原文和改写，可分别采纳相邻改写句。已发生修订的选区按原文和邻近文本复核。历史版本预览标明恢复正文或一并恢复原材料，服务端在同次请求保存恢复结果与恢复前快照，保存确认后更新编辑器。 [第四阶段交付与验收](../reports/professional-collaboration-phase4.md#v085-收尾复测)
 - Evidence reviewed:
+  - [v0.10.32 共同恢复屏障补齐、PPT 缩略图标题修复与 CI/E2E 回归修复](../../CHANGELOG.md#共同恢复屏障补齐ppt-缩略图标题修复与-cie2e-回归修复)　为 `knowledge_scope_versions` 新增 `202612300001_common_recovery_knowledge_scope_versions` 共同恢复写入屏障触发器并补齐覆盖断言；修复 `renderSlideList` 与模板清晰度校验误命中 `pivotTemplate_` 装饰编号层的问题；同步修复隔离 E2E 安全日志钩子、`knowledge-graph-summary` 统计信息刷新及过期/竞态/已退役入口的 E2E 断言。
   - [v0.10.31 关键日志恢复、后台透视与离线备份加密](../../CHANGELOG.md#关键日志恢复后台透视与离线备份加密)　关键日志先留档再修复尾部，分批恢复保持幂等。个人检索按所有者版本失效，跨账号治理使用全局版本。后台透视与直接透视共用统计口径，任务列表省略结果正文，交付前复核来源及字段。长对话目录按需扩展，历史版本按页读取摘要。
   - [v0.10.30 修复 `safe-html` 数据表格与 SVG 渲染丢失、完成文档提取收口与会话仓储双向解耦](../../CHANGELOG.md#修复-safe-html-数据表格与-svg-渲染丢失完成文档提取收口与会话仓储双向解耦)修复 `client/chat/safe-html.js` 在 `DOMPurify.sanitize(..., { RETURN_DOM_FRAGMENT: true })` 默认 `body` 上下文下剥离 `tr`/`td`/`th`/`thead`/`tbody`/`tfoot`/`col` 与 SVG 子标签的问题（改为动态包裹最小合法父上下文并兼容 foster-parent 提示节点，保留零未消毒 `innerHTML` 与 fail-closed 边界）；完成 `server/services/document-processing/` 以外全部服务层文档提取/渲染收敛至 `document-processing/text-extraction.js`，拆出零 `services/` 依赖的 `repositories/session-knowledge-metadata.js` 打破 `repositories/sessions.js ↔ services/chat-knowledge-history.js` 双向环（两项均固化至架构边界门禁），并确认 `F10` 聊天通用任务入口收口为既有契约测试覆盖的预期行为。
   - [v0.10.29 热点并发与虚拟列表治理、工作流依赖加固、数据分析乐观锁及纵深防御收尾](../../CHANGELOG.md#热点并发与虚拟列表治理工作流依赖加固数据分析乐观锁及纵深防御收尾)补齐工作流全节点凭据/Basic Auth 依赖扫描与删除级联暂停全部关联计划、`message-virtualizer.js` 的 `liveTail` 实时尾部虚拟化保持、个人工作台有界并发（4/2）与会话列表批量分组计数、后台模型队列 50% 上限保护及 Database-MCP 水位空值/ISO 时间戳兼容；同时落地 RAG 稠密候选 SQL 鉴权标记以消除热路径二次数据库往返、数据分析视图/仪表盘/项目/告警原子乐观锁与 PPT `baseVersion`/`expectedVersion` 兼容、9 处次级后台续租定时器重入守卫、PDF 高亮单次读盘 + 64KB 流式复核、DuckDB 默认内存按并发数动态均分、同步 I/O 热路径门禁扩展至 8 个新增服务目标、清理退役 PPT Master 文档推荐与失效测试引用，并将 `presentation-evidence.js` 与 `policy-review/materials.js` 收敛至 `document-processing/text-extraction.js`。

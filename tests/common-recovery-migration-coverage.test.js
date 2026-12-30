@@ -10,11 +10,13 @@ test('全部迁移执行后新增业务表仍受共同恢复屏障保护，未�
     try {
         assert.deepEqual(await repository.coverage(client), []);
         const extra = require('../server/db/migrations/common-recovery-workspace-authorizations');
+        const scopeVersions = require('../server/db/migrations/common-recovery-knowledge-scope-versions');
         const retired = require('../server/db/migrations/modeling-3d-retirement');
         const codeRetired = require('../server/db/migrations/code-workspace-retirement');
         assert.ok(await retired.checkPg(client));
         assert.ok(await codeRetired.checkPg(client));
         assert.ok(await extra.checkPg(client));
+        assert.ok(await scopeVersions.checkPg(client));
         const migration = require('../server/db/migrations/common-recovery-late-tables')[0];
         for (let attempt = 0; attempt < 2; attempt++) await transaction(trx => migration.upPg(trx));
         assert.deepEqual(await repository.coverage(client), []);
