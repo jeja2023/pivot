@@ -42,6 +42,10 @@ test('旧版多层续跑链只展示最新任务，验收状态也可恢复显�
 });
 
 test('隔离历史派发后普通对话直答，旧任务仍可撤权、暂停、原运行续接及取消', async t => {
+    const agentQueue = require('../server/services/agent-runtime').monitoring.getAgentQueue();
+    const enqueuedRuns = [];
+    // 阻止测试内启动进程级真实后台队列轮询，避免遗留的 scheduleProcessQueue 抢走后续用例的 queued 任务。
+    t.mock.method(agentQueue, 'enqueueRun', id => { enqueuedRuns.push(id); });
     const upstream = await startFakeUpstream({ replyChunks: ['普通回答'] });
     const chat = createChatFixture({ prefix: 'legacy_control', upstreamUrl: upstream.url });
     const router = await startChatRouteServer({ fixture: chat, autoAgent: true, legacyAutomationEnabled: false,
@@ -69,8 +73,9 @@ test('隔离历史派发后普通对话直答，旧任务仍可撤权、暂停�
     const continued = await send('继续刚才的任务。', 99999999, 'phase4-continue');
     assert.match(continued.sseText, /交给当前任务继续/);
     run = await readRun();
-    // 验证重新排队仍走当前模型和授权；本样本的历史任务无绑定模型，可能被队列立即取走并失败。
-    assert.notEqual(run.status, 'needs_input');
+    // 续接后已重新排队且仍沿用当前授权范围；入队已拦截，避免后台队列污染同进程后续用例。
+    assert.equal(run.status, 'queued');
+    assert.deepEqual(enqueuedRuns, [runId]);
     assert.equal(run.metadata.chatKnowledgeScope.scope.cleared, true);
     assert.equal((await query('SELECT id FROM agent_runs WHERE session_id=?', [chat.sessionId])).length, 1);
     const cancelId = `${runId}-cancel`;
