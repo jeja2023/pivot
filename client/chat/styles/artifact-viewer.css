@@ -264,6 +264,12 @@ body.dark-mode .chat-result-preview-image {
     }
 }
 
+/* 更多操作菜单展开时禁用抽屉内 iframe 指针事件，避免跨进程沙箱 iframe 滞后吞掉菜单点击。 */
+body.code-more-menu-open .chat-result-preview iframe,
+body.mermaid-more-menu-open .chat-result-preview iframe {
+    pointer-events: none;
+}
+
 /* 对话内紧凑生成文件卡片（HTML 离线沙箱 / SVG / Mermaid 与思维导图） */
 .chat-preview-file-card.code-block,
 .mermaid-card.chat-preview-file-card.code-block {

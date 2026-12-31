@@ -16,7 +16,7 @@
         document.removeEventListener('keydown', preview.onKeydown);
         preview.cleanup?.();
         preview.panel.remove();
-        if (!document.querySelector('.chat-result-preview')) {
+        if (typeof document.querySelector !== 'function' || !document.querySelector('.chat-result-preview')) {
             document.body.classList.remove('chat-result-preview-open');
         }
         if (preview.trigger?.isConnected) preview.trigger.focus();

@@ -115,6 +115,8 @@ async function openHtmlDrawer(page, index = 0) {
 async function openCodeMoreMenu(page) {
     await page.locator('[data-code-more]').click();
     await page.locator('.code-more-menu.is-open').waitFor({ state: 'visible' });
+    // 等待合成器提交菜单与禁用 iframe 指针事件的最新帧，避免跨进程沙箱 iframe 吞掉重叠菜单点击。
+    await page.evaluate(() => new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve))));
 }
 
 async function clickCodeMoreItem(page, selector) {
@@ -795,7 +797,11 @@ test('新增离线库导出图片和 PDF 需要宿主确认且撤销后不能下
         </script>`);
     await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    await page.locator('.code-preview-status', { hasText: '交互预览运行中' }).waitFor();
     const frame = page.frameLocator('.code-preview-frame-interactive');
+    await frame.locator('#png:enabled').waitFor();
+    // 等待新建沙箱 iframe 完成首轮尺寸适配与合成帧提交，避免点击落入过期区域。
+    await page.evaluate(() => new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve))));
     const downloads = [];
     page.on('download', item => downloads.push(item.suggestedFilename()));
     await frame.locator('#png').click();

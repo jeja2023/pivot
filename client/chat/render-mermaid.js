@@ -174,6 +174,7 @@
         if (!activeMoreMenu) return;
         const { menu, host, trigger } = activeMoreMenu;
         activeMoreMenu = null;
+        document.body.classList.remove('mermaid-more-menu-open');
         restoreMoreMenu(menu, host);
         if (trigger) trigger.setAttribute('aria-expanded', 'false');
         if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
@@ -201,6 +202,7 @@
         menu.style.left = `${Math.round(left)}px`;
         menu.style.top = `${Math.round(top)}px`;
         activeMoreMenu = { menu, host, trigger };
+        document.body.classList.add('mermaid-more-menu-open');
         trigger.setAttribute('aria-expanded', 'true');
         menu.querySelector('button:not(:disabled)')?.focus({ preventScroll: true });
     }

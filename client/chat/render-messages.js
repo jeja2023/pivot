@@ -774,6 +774,7 @@ function closeCodeMoreMenu({ restoreFocus = false } = {}) {
     if (!activeCodeMoreMenu) return;
     const { menu, block, trigger } = activeCodeMoreMenu;
     activeCodeMoreMenu = null;
+    document.body.classList.remove('code-more-menu-open');
     restoreCodeMoreMenu(menu, block);
     if (trigger) trigger.setAttribute('aria-expanded', 'false');
     if (restoreFocus && trigger?.isConnected) trigger.focus({ preventScroll: true });
@@ -819,6 +820,7 @@ function openCodeMoreMenu(trigger, block) {
     menu.style.top = `${Math.round(top)}px`;
 
     activeCodeMoreMenu = { menu, block, trigger };
+    document.body.classList.add('code-more-menu-open');
     trigger.setAttribute('aria-expanded', 'true');
     menu.querySelector('button:not([hidden])')?.focus({ preventScroll: true });
 }

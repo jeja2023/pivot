@@ -36,7 +36,7 @@
     }
 
     function syncBodyOpenClass() {
-        if (!document.querySelector('.chat-result-preview')) {
+        if (typeof document.querySelector !== 'function' || !document.querySelector('.chat-result-preview')) {
             document.body.classList.remove('chat-result-preview-open');
         }
     }
