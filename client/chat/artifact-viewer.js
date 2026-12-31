@@ -61,7 +61,7 @@
             this.openedId = String(id || 'preview');
             this.openedAccount = this.account();
             this.modalEl.classList.add('active');
-            document.body.classList.add('chat-result-preview-open');
+            document.body?.classList?.add('chat-result-preview-open');
             this.modalEl.querySelector('#pivot-artifact-action-close')?.focus();
         }
 
@@ -360,10 +360,10 @@
             this.clearContent();
             this.openedId = '';
             this.isFullscreen = false;
-            this.drawerEl?.classList.remove('fullscreen');
-            this.modalEl?.classList.remove('active', 'is-fullscreen');
+            this.drawerEl?.classList?.remove('fullscreen');
+            this.modalEl?.classList?.remove('active', 'is-fullscreen');
             if (typeof document.querySelector !== 'function' || !document.querySelector('.chat-result-preview')) {
-                document.body.classList.remove('chat-result-preview-open');
+                document.body?.classList?.remove('chat-result-preview-open');
             }
             if (restoreFocus && this.returnFocus?.isConnected) this.returnFocus.focus({ preventScroll: true });
             this.returnFocus = null;

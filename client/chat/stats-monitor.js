@@ -286,9 +286,6 @@ const loadMonitorSummary = async function(options = {}) {
         const queueTimeoutSec = Math.round(Number(concurrency.queueTimeoutMs || 900000) / 1000);
         const gpuActiveStatus = gpu.status === 'error' ? '过载熔断' : (concurrencyActive >= concurrencyEffectiveMax && concurrencyEffectiveMax > 0 ? '峰值排队' : gpuProtectionStatus);
 
-        const aiMeterWidth = concurrencyEffectiveMax > 0 ? Math.min(100, Math.round((concurrencyActive / concurrencyEffectiveMax) * 100)) : 0;
-        const aiStatusClass = aiMeterWidth > 85 ? 'is-danger' : (aiMeterWidth > 65 ? 'is-warning' : '');
-
         const queueMeterWidth = concurrencyMaxQueue > 0 ? Math.min(100, Math.round((concurrencyQueued / concurrencyMaxQueue) * 100)) : 0;
         const queueStatusClass = queueMeterWidth > 80 ? 'is-danger' : (queueMeterWidth > 50 ? 'is-warning' : '');
 
@@ -373,16 +370,7 @@ const loadMonitorSummary = async function(options = {}) {
                     <strong title="负载熔断百分比">${escapeHtml(`${gpuRejectThreshold}%`)}</strong>
                 </div>
             </div>`,
-            `<div class="monitor-row monitor-split-row">
-                <div>
-                    <span>AI 并发</span>
-                    <div class="monitor-meter-cell" title="${formatMetricNumber(concurrencyActive)} / ${formatMetricNumber(concurrencyEffectiveMax)} (${aiMeterWidth}%)">
-                        <strong>${formatMetricNumber(concurrencyActive)} / ${formatMetricNumber(concurrencyEffectiveMax)} (${aiMeterWidth}%)</strong>
-                        <div class="monitor-meter-track">
-                            <div class="monitor-meter-fill ${aiStatusClass}" data-meter-rate="${aiMeterWidth}"></div>
-                        </div>
-                    </div>
-                </div>
+            `<div class="monitor-row monitor-split-row monitor-single-row">
                 <div>
                     <span>排队缓冲</span>
                     <div class="monitor-meter-cell" title="交互请求最多排队 ${queueTimeoutSec} 秒 · ${formatMetricNumber(concurrencyQueued)} / ${formatMetricNumber(concurrencyMaxQueue)} (${queueMeterWidth}%)">

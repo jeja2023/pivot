@@ -496,10 +496,19 @@ test('离线沙箱全屏脱离抽屉裁剪，退出保留运行状态并恢复�
     await show(page, 'html', '<button id="counter">0</button><script>const button = document.getElementById("counter"); button.onclick = () => button.textContent = Number(button.textContent) + 1;</script>');
     await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    await page.locator('.code-preview-status', { hasText: '交互预览运行中' }).waitFor();
     const frame = page.locator('.code-preview-frame-interactive');
     const counter = page.frameLocator('.code-preview-frame-interactive').locator('#counter');
+    await counter.waitFor({ state: 'visible' });
+    // 等待沙箱脚本完成装载与首轮尺寸适配帧提交，避免跨进程 iframe 点击早于事件绑定或落入过期命中区。
+    await page.frameLocator('.code-preview-frame-interactive').locator('html').evaluate(() => (
+        document.readyState === 'complete'
+            ? undefined
+            : new Promise(resolve => window.addEventListener('load', resolve, { once: true }))
+    ));
+    await page.evaluate(() => new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve))));
     await counter.click();
-    assert.equal(await counter.textContent(), '1');
+    await counter.filter({ hasText: '1' }).waitFor({ timeout: 5000 });
 
     for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 844 });
@@ -1192,8 +1201,11 @@ test('对话离线沙箱恢复六种三维模型导出，经宿主确认下载�
     await show(page, 'html', source);
     await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    await page.locator('.code-preview-status', { hasText: '交互预览运行中' }).waitFor();
     const frame = page.frameLocator('.code-preview-frame-interactive');
     assert.equal(await frame.locator('output:not(:empty)').textContent({ timeout: 14000 }), 'ready');
+    // 等待模块就绪触发的尺寸调整与合成帧提交，避免跨进程 iframe 吞掉首轮按钮点击。
+    await page.evaluate(() => new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve))));
     const downloads = [];
     page.on('download', item => downloads.push(item.suggestedFilename()));
     await frame.locator('#bad').click();

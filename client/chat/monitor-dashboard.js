@@ -13,6 +13,13 @@
         const http = data.http || {};
         const health = data.health || {};
         const concurrency = data.concurrency || {};
+        const gpu = data.gpu || {};
+        const aiActive = concurrency.active == null ? null : Number(concurrency.active);
+        const aiMax = Number(concurrency.effectiveMax ?? concurrency.max ?? 0) || 0;
+        const aiQueued = Number(concurrency.queued || 0);
+        const aiWarning = gpu.status === 'error'
+            ? 'critical'
+            : (aiQueued > 0 || (aiActive != null && aiMax > 0 && aiActive >= aiMax) || Boolean(gpu.overloaded) || Boolean(gpu.throttled));
         const open = Array.isArray(data.observability?.openByType) ? data.observability.openByType : null;
         const alerts = open?.reduce((sum, item) => sum + Number(item.count || 0), 0);
         const statuses = { ok: '正常', degraded: '需关注', error: '异常' };
@@ -22,7 +29,7 @@
             ['HTTP 请求', number(http.requests), '本实例 · 启动以来'],
             ['HTTP 5xx 错误率', http.requests > 0 ? `${(Number(http.errorRate || 0) * 100).toFixed(2)}%` : unknown, '本实例 · 启动以来', Number(http.errorRate) > 0.05],
             ['HTTP P95', http.requests > 0 ? (http.p95LatencyMs == null ? unknown : http.p95LatencyMs > 0 ? ms(http.p95LatencyMs) : '> 10 s') : unknown, '本实例 · 启动以来 · 直方图估算'],
-            ['AI 并发', concurrency.active == null ? unknown : `${number(concurrency.active)} / ${number(concurrency.effectiveMax ?? concurrency.max)}`, `本实例 · 排队 ${number(concurrency.queued)}`]
+            ['AI 并发', concurrency.active == null ? unknown : `${number(concurrency.active)} / ${number(concurrency.effectiveMax ?? concurrency.max)}`, `本实例 · 排队 ${number(concurrency.queued)}`, aiWarning]
         ];
         set('monitor-summary-grid', cards.map(([label, value, hint, warning]) => `<div class="monitor-card${warning === 'critical' ? ' is-critical' : warning ? ' is-warning' : ''}"><span>${escapeHtml(label)}</span><strong>${escapeHtml(value)}</strong><small>${escapeHtml(hint)}</small></div>`).join(''));
         const runtime = data.runtime || {};

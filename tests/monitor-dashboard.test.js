@@ -75,6 +75,10 @@ test('系统资源的磁盘与进程指标按卡片宽度从双列切换到单�
 
         const routing = page.locator('#monitor-services-panel #monitor-routing-quality');
         await expect(routing).toContainText('路由平均耗时');
+        const gpuPanel = page.locator('#monitor-gpu-list');
+        await expect(gpuPanel).toContainText('排队缓冲');
+        await expect(gpuPanel).not.toContainText('AI 并发');
+        await expect(page.locator('#monitor-summary-grid')).toContainText('AI 并发');
         await expect(page.locator('#monitor-quality-tab, #decision-review-feedback-panel, #monitor-failure-modal')).toHaveCount(0);
         const disk = page.locator('#monitor-resource-list .monitor-row').filter({ hasText: '硬盘空间' });
         const process = page.locator('#monitor-resource-list .monitor-row').filter({ hasText: 'CPU 累计耗时' });
@@ -131,4 +135,83 @@ test('服务与资源展示路由聚合指标，未取得数据时不能报告�
     assert.match(routing.html, /路由错误<\/span><strong>暂无数据/);
     api.render({ chatRouting: { rows: [] } });
     assert.match(routing.html, /路由错误<\/span><strong>0/);
+});
+
+test('顶部 AI 并发概览卡随饱和、排队与熔断状态切换提示级别', () => {
+    const { api, elements } = fixture();
+    api.render({ concurrency: { active: 0, effectiveMax: 2, queued: 0 }, gpu: { status: 'ok' } });
+    assert.match(elements.get('monitor-summary-grid').html, /class="monitor-card"><span>AI 并发<\/span><strong>0 \/ 2<\/strong>/);
+
+    api.render({ concurrency: { active: 2, effectiveMax: 2, queued: 0 }, gpu: { status: 'ok' } });
+    assert.match(elements.get('monitor-summary-grid').html, /class="monitor-card is-warning"><span>AI 并发<\/span><strong>2 \/ 2<\/strong>/);
+
+    api.render({ concurrency: { active: 0, effectiveMax: 2, queued: 1 }, gpu: { status: 'ok' } });
+    assert.match(elements.get('monitor-summary-grid').html, /class="monitor-card is-warning"><span>AI 并发<\/span><strong>0 \/ 2<\/strong>/);
+
+    api.render({ concurrency: { active: 1, effectiveMax: 1, queued: 0 }, gpu: { status: 'error' } });
+    assert.match(elements.get('monitor-summary-grid').html, /class="monitor-card is-critical"><span>AI 并发<\/span><strong>1 \/ 1<\/strong>/);
+});
+
+test('GPU 与并发保护面板不再重复渲染 AI 并发条目，仅保留排队缓冲与保护阈值', async () => {
+    const elements = new Map();
+    const modules = {};
+    const makeElement = id => ({
+        id,
+        html: '',
+        style: {},
+        querySelectorAll: () => [],
+        classList: { toggle() {}, add() {}, remove() {} }
+    });
+    const context = {
+        API_BASE: '/api',
+        isAdminUser: () => true,
+        authHeaders: () => ({}),
+        apiFetch: async () => ({
+            ok: true,
+            json: async () => ({
+                http: {},
+                concurrency: { active: 1, effectiveMax: 1, configuredMax: 2, queued: 3, maxQueue: 20, queueTimeoutMs: 900000 },
+                gpu: { available: false, status: 'ok', throttled: true, thresholds: { safe: 0.85, critical: 0.95, reject: 0.98 }, intervalMs: 15000 }
+            })
+        }),
+        renderMonitorEndpointLists() {},
+        describeMonitorRoute: route => String(route || ''),
+        escapeHtml: value => String(value),
+        formatMetricNumber: value => String(value),
+        formatBytes: value => `${value} B`,
+        formatDuration: value => `${value} 秒`,
+        formatDateToCN: value => String(value || ''),
+        formatHealthStatus: value => String(value || ''),
+        showToast() {},
+        setInterval: () => 1,
+        clearInterval() {},
+        AbortController,
+        document: {
+            getElementById(id) {
+                if (!elements.has(id)) elements.set(id, makeElement(id));
+                return elements.get(id);
+            },
+            querySelectorAll: () => [],
+            addEventListener() {}
+        },
+        PivotSafeHtml: { setHtml: (el, html) => { el.html = html; } },
+        window: {
+            Pivot: {
+                legacy: {},
+                exposeModule: (name, api) => { modules[name] = api; },
+                moduleApi: name => modules[name] || { render() {}, refresh: async () => {} }
+            }
+        }
+    };
+    vm.runInNewContext(source, context);
+    vm.runInNewContext(fs.readFileSync(path.join(__dirname, '../client/chat/stats-monitor.js'), 'utf8'), context);
+    await modules['settings.monitor'].loadMonitorSummary({ propagateErrors: true });
+    const summaryHtml = elements.get('monitor-summary-grid').html;
+    const gpuHtml = elements.get('monitor-gpu-list').html;
+    assert.match(summaryHtml, /<span>AI 并发<\/span><strong>1 \/ 1<\/strong>/);
+    assert.doesNotMatch(gpuHtml, /<span>AI 并发<\/span>/);
+    assert.match(gpuHtml, /<span>排队缓冲<\/span>/);
+    assert.match(gpuHtml, /3 \/ 20 \(15%\)/);
+    assert.match(gpuHtml, /<span>动态上限<\/span>/);
+    assert.match(gpuHtml, /1\/2/);
 });

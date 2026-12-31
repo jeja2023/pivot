@@ -1,3 +1,22 @@
+## [v0.10.39] - 2026-12-31
+
+### 系统监控 AI 并发去重与 CI 回归测试稳定性修复
+
+- **移除系统监控页面重复的 `AI 并发` 展示**（[monitor-dashboard.js](client/chat/monitor-dashboard.js)、[stats-monitor.js](client/chat/stats-monitor.js)、[monitor-dashboard.test.js](tests/monitor-dashboard.test.js)）：
+  - 系统监控由双页签合并为单页后，顶部 6 张概览卡与下方「GPU 与并发保护」面板同时渲染 `AI 并发`。现保留顶部概览卡作为唯一 `AI 并发` 实时展示（`active / effectiveMax` 与 `本实例 · 排队 N`），并按原进度条语义补齐饱和/排队/过载/降档警告态（`is-warning`）与过载熔断严重态（`is-critical`）。
+  - 移除「GPU 与并发保护」面板中重复的 `AI 并发` 进度条及其未使用的 `aiMeterWidth` / `aiStatusClass` 变量，将 `排队缓冲`（`queued / maxQueue` 容量进度条）调整为整行 `monitor-single-row` 展示，完整保留 `保护状态`、`动态上限`（生效/配置上限）、`熔断阈值`、`显存水位`、`探针周期`、`活跃端点`、`超时保护` 与本机 GPU 卡片。
+- **修复 `ArtifactViewer` 精简 DOM 兼容与沙箱跨进程点击竞争**（[artifact-viewer.js](client/chat/artifact-viewer.js)、[code-preview-browser.test.js](tests/code-preview-browser.test.js)）：
+  - 为 `ArtifactViewer.begin()` 与 `close()` 中新增的 `document.body?.classList?.add/remove('chat-result-preview-open')` 与 `this.drawerEl?.classList?.remove('fullscreen')` 补齐可选链守卫，修复 [artifact-viewer-state.test.js](tests/artifact-viewer-state.test.js) 精简 VM 桩下的 4 项报错。
+  - 在 [code-preview-browser.test.js](tests/code-preview-browser.test.js) 的「离线沙箱全屏脱离抽屉裁剪」与「对话离线沙箱恢复六种三维模型导出」用例中，补齐「交互预览运行中」状态、`document.readyState === 'complete'` / `output` 就绪与双 `requestAnimationFrame` 合成帧等待，并将计数器断言改为带重试的 `filter({ hasText: '1' }).waitFor()`，消除 OOPIF 尺寸调整引起的点击竞争。
+
+#### 验证与范围
+
+- 通过 [artifact-viewer-state.test.js](tests/artifact-viewer-state.test.js)（4/4）与 [monitor-dashboard.test.js](tests/monitor-dashboard.test.js) 非浏览器用例（5/5，覆盖顶部 `AI 并发` 状态切换、`#monitor-gpu-list` 去重、`排队缓冲` 与降档 `动态上限 1/2`）。
+- 已通过改动文件 ESLint（0 错误）、`node scripts/check_development_standards.js --changed` 与 `npm run check:safe-html`。
+- 因本机诊断环境 Playwright `chromium.launch` 超时，未在本机实跑 `code-preview-browser.test.js` 两条浏览器用例与 `monitor-dashboard.test.js` 浏览器用例，也未运行全量 `npm test` 与隔离 PostgreSQL `npm run test:e2e`，推送后由 GitHub Actions CI 复验。
+
+参见[升级与回退说明](docs/生产环境离线部署.md#v01039-升级与回退)。
+
 ## [v0.10.38] - 2026-12-31
 
 ### 对话内上传附件、ECharts 图表、任务 PDF 与交互空间统一右侧非模态抽屉预览
