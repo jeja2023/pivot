@@ -68,6 +68,13 @@ test('同会话后发先答时两轮分别读取并保存自己的问题，重�
         const replay = await postChat(server.port, requests[0]);
         assert.equal(replay.findEvent(event => event.role === 'assistant').content, '答复' + questions[0]);
         assert.deepEqual(seen, [questions[1], questions[0]]);
+        const { messages } = await sessions.listMessagePage(sessionId, userId);
+        assert.equal(messages.length, 4);
+        for (const [index, pair] of pairs.entries()) {
+            const round = messages.filter(row => row.chat_request_id === requests[index].clientRequestId);
+            assert.deepEqual(round.map(row => Number(row.id)), pair);
+            assert.ok(round.every(row => Number(row.source_user_message_id) === pair[0]));
+        }
     } finally {
         release();
         await first.catch(() => {});

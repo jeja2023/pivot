@@ -18,6 +18,28 @@ function fixture() {
 }
 function latch() { let release; return { promise: new Promise(resolve => { release = resolve; }), release: () => release() }; }
 
+test('请求标识可在回执前关联历史，已结束的中断不会把旧问题移到新问题之后', async () => {
+    const { api, mounts } = fixture();
+    const content = () => ({ dataset: {}, closest: () => ({ dataset: {} }) });
+    const wait = latch();
+    let entry;
+    const running = api.run(async current => {
+        entry = current;
+        api.bind(current, { requestId: 'first', user: content(), assistant: content(), needsReconciliation: true });
+        await wait.promise;
+    });
+    const user = { id: 12, role: 'user', chat_request_id: 'first', content: '同一问题' };
+    const later = { ...user, id: 13, chat_request_id: 'second' };
+    api.restore('a', [user, later, { id: 14, role: 'assistant', chat_request_id: 'second' }]);
+    assert.equal(entry.userMessageId, 12);
+    assert.equal(mounts(), 1);
+    wait.release();
+    await running;
+    api.restore('a', [user, later]);
+    assert.equal(mounts(), 1);
+    assert.equal(api.reconcile('a', { request_key: 'first', user_message_id: 12, assistant_message_id: 15 }), false);
+});
+
 test('不同会话同时生成，切换不会取消原请求，后台完成不清除当前停止按钮', async () => {
     const { api, legacy, hidden } = fixture();
     const a = new AbortController(), b = new AbortController();
@@ -71,6 +93,6 @@ test('历史先返回完整答案而保存通知尚未到达时，不再挂载�
     api.restore('a', [{ id: 10, role: 'user' }, { id: 11, role: 'assistant', content: '已保存答案' }]);
     assert.equal(mounts(), 0);
     api.restore('a', [{ id: 10, role: 'user' }, { id: 20, role: 'user' }, { id: 21, role: 'assistant' }]);
-    assert.equal(mounts(), 2, '其它用户消息之后的回答不能冒充当前生成的保存结果');
+    assert.equal(mounts(), 1, '已落库的提问保留原位，另一个问题的答案不能冒充当前回答');
     wait.release(); await task;
 });

@@ -434,7 +434,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
     const myController = generation.controller || new AbortController();
     myController.pivotVoiceRequestId = ephemeralVoice ? voiceSessionId : '';
     generations.bind(generation, {
-        phase: 'sending', sessionId: requestSessionId, controller: myController, user: userMsgEl, userText: displayContent, assistant: staged ? null : aiMsgEl, ephemeralVoice, regenerate: shouldRegenerate,
+        phase: 'sending', sessionId: requestSessionId, controller: myController, user: userMsgEl, assistant: staged ? null : aiMsgEl, ephemeralVoice, regenerate: shouldRegenerate,
         restore() {
             if (agentRunId) return;
             if (fullAiContent) applyAssistantMessageHtml(textBody, renderAiMessage(fullAiContent, !generation.finished));
@@ -452,7 +452,7 @@ async function runSendMessage(shouldRegenerate, regenerateMessageId = null, opti
     });
     const retry = (retryOverrides = null) => sendState.retry(request, generation, options.onRequest, retryOverrides);
     generation.retry = retry;
-    options.onRequest?.(retry);
+    options.onRequest?.(retry, generation);
     try {
         const response = await apiFetch(API_BASE + '/chat', {
             method: 'POST',

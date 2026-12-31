@@ -45,7 +45,7 @@ async function fixture(run, { viewport = { width: 1280, height: 900 } } = {}) {
         <link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.shell.css">
         ${['/common/vendor/marked.min.js', '/common/vendor/purify.min.js', '/chat/pivot-core.js', '/chat/safe-html.js', '/common/code-formats.js',
         '/common/sandbox-edition.js', '/common/sandbox-library-catalog.js', '/common/sandbox-office.js', '/common/sandbox-presentation.js', '/common/chat-presentation.js', '/chat/presentation-viewer.js', '/chat/render-presentation.js',
-        '/common/chat-office.js', '/common/official-writing-format.js', '/common/sandbox-documents.js', '/chat/office-viewer.js', '/chat/render-office.js', '/common/sandbox-delivery.js', '/common/sandbox-preview-telemetry.js', '/common/sandbox-offline-runtime.js', '/chat/render-code-preview.js', '/chat/artifact-renderer.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js'].map(src => `<script defer src="${src}"></script>`).join('')}
+        '/common/chat-office.js', '/common/official-writing-format.js', '/common/sandbox-documents.js', '/chat/office-viewer.js', '/chat/render-office.js', '/common/sandbox-delivery.js', '/common/sandbox-preview-telemetry.js', '/common/sandbox-offline-runtime.js', '/chat/chat-preview-drawer.js', '/chat/render-code-preview.js', '/chat/artifact-renderer.js', '/chat/render-markdown-emphasis.js', '/chat/render.js', '/chat/render-charts.js', '/chat/render-messages.js', '/chat/code-delivery.js', '/fixture.js', '/chat/app/dialogs.js'].map(src => `<script defer src="${src}"></script>`).join('')}
         </head><body><div id="confirm-container" class="modal-overlay hidden"><h2 id="confirm-title"></h2><p id="confirm-message"></p>
             <button id="confirm-ok-btn">确认</button><button id="modal-confirm-cancel">取消</button></div>${inputPromptMarkup}<main class="text-body" id="answer"></main><p id="notice"></p></body></html>`));
     app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
@@ -58,6 +58,7 @@ async function fixture(run, { viewport = { width: 1280, height: 900 } } = {}) {
         await page.waitForFunction(() => (
             window.Pivot?.moduleApi('chat.codeFormats')?.extensionForLanguage
             && window.Pivot?.moduleApi('chat.codeDelivery')?.downloadCodeBlock
+            && typeof window.Pivot?.legacy?.showConfirm === 'function'
             && window.pivotDesktop?.getDeliveryStatus
         ));
         await run({ page, calls });
@@ -106,6 +107,11 @@ test('对话文稿在桌面与窄屏直接预览，支持键盘翻页、讲稿�
     assert.match(await page.locator('.chat-ppt-block').textContent(), /1 至 40 页/);
 }));
 
+async function openHtmlDrawer(page, index = 0) {
+    await page.locator('[data-code-preview-open]').nth(index).click();
+    await page.locator('.code-preview-drawer').waitFor({ state: 'visible' });
+}
+
 async function openCodeMoreMenu(page) {
     await page.locator('[data-code-more]').click();
     await page.locator('.code-more-menu.is-open').waitFor({ state: 'visible' });
@@ -116,25 +122,30 @@ async function clickCodeMoreItem(page, selector) {
     await page.locator(`.code-more-menu.is-open ${selector}`).click();
 }
 
-test('HTML/HTM 静态预览隔离脚本、网络、表单和页面样式，保留原始源码下载', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+test('HTML/HTM 静态预览在对话内显示紧凑文件卡片，点击后于右侧抽屉隔离脚本并支持关闭销毁', { timeout: 60000 }, async () => fixture(async ({ page }) => {
     const outbound = []; const errors = [];
     page.on('request', request => { if (!request.url().startsWith(new URL(page.url()).origin) && !request.url().startsWith('blob:')) outbound.push(request.url()); });
     page.on('pageerror', error => errors.push(error.message));
     const source = '<!doctype html><html><head><style>body{background:lightblue;color:navy}h1{font-size:28px} .box{border:2px solid navy;padding:24px}</style></head><body><div class="box"><h1>静态页面示例</h1><p>中文、样式与布局</p></div><script>parent.document.body.textContent="被覆盖";fetch("https://example.com/leak")</script><img src="https://example.com/a.png" onerror="alert(1)"><iframe src="/fixture.js"></iframe><form action="/leak"><input autofocus><button>提交</button></form><a href="https://example.com/leak">外部链接</a></body></html>';
     await show(page, 'HTM', source);
-    await page.waitForFunction(() => document.querySelector('.code-preview-status').textContent.includes('脚本和外部资源未加载'));
-    const frame = page.locator('.code-preview-frame');
+    // 对话中默认仅显示紧凑文件卡片，不直接展开内嵌 iframe
+    assert.equal(await page.locator('.chat-preview-file-card').count(), 1);
+    assert.equal(await page.locator('.chat-preview-file-name').textContent(), '静态页面示例.html');
+    assert.equal(await page.locator('.code-preview-frame').count(), 0);
+    await openHtmlDrawer(page);
+    await page.waitForFunction(() => document.querySelector('.code-preview-drawer .code-preview-status')?.textContent.includes('脚本和外部资源未加载'));
+    const frame = page.locator('.code-preview-drawer .code-preview-frame');
     assert.equal(await frame.getAttribute('sandbox'), '');
     assert.equal(await frame.evaluate(element => element.contentDocument), null);
-    const preview = page.frameLocator('.code-preview-frame');
+    const preview = page.frameLocator('.code-preview-drawer .code-preview-frame');
     assert.equal(await preview.locator('h1').textContent(), '静态页面示例');
     assert.equal(await preview.locator('h1').evaluate(element => getComputedStyle(element).color), 'rgb(0, 0, 128)');
     assert.equal(await preview.locator('script,iframe,form,input,button,[href],[src]').count(), 0);
     assert.ok((await frame.getAttribute('srcdoc')).includes("default-src 'none'"));
     assert.equal(await page.locator('#answer h1').count(), 0);
-    await page.locator('[data-code-view="source"]').click();
-    assert.equal(await page.locator('.code-preview-source').isVisible(), true);
-    assert.equal(await page.locator('code').textContent(), source);
+    await page.locator('.code-preview-drawer [data-code-view="source"]').click();
+    assert.equal(await page.locator('.code-preview-drawer .code-preview-source').isVisible(), true);
+    assert.equal(await page.locator('.code-preview-drawer .code-preview-source code').textContent(), source);
     const filenameInput = answerInputPrompt(page, '页面.htm', '代码.html');
     const [downloaded] = await Promise.all([
         page.waitForEvent('download', { timeout: 30000 }),
@@ -144,14 +155,17 @@ test('HTML/HTM 静态预览隔离脚本、网络、表单和页面样式，保�
     await filenameInput;
     assert.equal(await fs.readFile(await downloaded.path(), 'utf8'), source);
     assert.equal(await page.locator('.code-save-local-btn').count(), 0);
-    await page.locator('[data-code-view="preview"]').click();
+    await page.locator('.code-preview-drawer [data-code-view="preview"]').click();
     await fs.mkdir(path.resolve('output/code-preview'), { recursive: true });
     for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 844 });
-        const bounds = await page.locator('.code-block').evaluate(element => ({ width: element.clientWidth, content: element.scrollWidth }));
+        const bounds = await page.locator('.code-preview-drawer').evaluate(element => ({ width: element.clientWidth, content: element.scrollWidth }));
         assert.ok(bounds.content <= bounds.width + 2, JSON.stringify(bounds));
         await page.screenshot({ path: path.resolve(`output/code-preview/html-${width}.png`), fullPage: true });
     }
+    await page.getByRole('button', { name: '关闭预览' }).click();
+    assert.equal(await page.locator('.code-preview-drawer').count(), 0);
+    assert.equal(page.frames().length, 1);
     assert.deepEqual(outbound, []); assert.deepEqual(errors, []);
 }));
 
@@ -184,21 +198,27 @@ test('CSV/TSV、配置和语言别名可原样下载，未知语言按 TXT 保�
 test('HTML 流式等待与超限反馈保留源码，移除节点、切换账号和迟到下载不恢复旧内容', { timeout: 60000 }, async () => fixture(async ({ page, calls }) => {
     await show(page, 'html', '<h1>接收中', true);
     assert.equal(await page.locator('.code-preview-frame').count(), 0);
-    assert.match(await page.locator('.code-preview-status').textContent(), /正在接收/);
+    assert.equal(await page.locator('[data-code-preview-open]').isDisabled(), true);
+    assert.match(await page.locator('.chat-preview-file-desc').textContent(), /正在接收/);
     await show(page, 'html', '<h1>完整页面</h1>');
+    await openHtmlDrawer(page);
     await page.frameLocator('.code-preview-frame').locator('h1').waitFor();
     await page.evaluate(() => { document.getElementById('answer').replaceChildren(); });
     assert.equal(page.frames().length, 1);
+    assert.equal(await page.locator('.code-preview-drawer').count(), 0);
     await show(page, 'html', '<p>' + '大'.repeat(750000) + '</p>');
+    await openHtmlDrawer(page);
     assert.match(await page.locator('.code-preview-status').textContent(), /超过大小限制/);
     assert.equal(await page.locator('.code-preview-frame').count(), 0);
     await show(page, 'html', '<h1>旧账号</h1>');
+    await openHtmlDrawer(page);
     await page.frameLocator('.code-preview-frame').locator('h1').waitFor();
     let release; const held = new Promise(resolve => { release = resolve; });
     await page.route('**/api/agents/code-renditions', async route => { await held; await route.continue(); });
     const filenameInput = answerInputPrompt(page, '页面.html'); await clickCodeMoreItem(page, '.code-download-btn'); await filenameInput;
     await page.evaluate(() => { window.Pivot.legacy.currentUser = { id: 2 }; document.body.setAttribute('data-theme', 'dark'); });
     await page.waitForFunction(() => document.getElementById('answer').textContent.includes('账号已切换'));
+    assert.equal(await page.locator('.code-preview-drawer').count(), 0);
     assert.equal(await page.locator('.code-preview-frame').count(), 0);
     release(); await page.unrouteAll({ behavior: 'wait' });
     assert.equal(calls.filter(call => call.route === 'delivery').length, 0);
@@ -246,6 +266,7 @@ test('HTML 静态预览按实际内容自适应宽高并缩放宽幅页面，避
     </body></html>`;
     await page.setViewportSize({ width: 1280, height: 800 });
     await show(page, 'html', tallHtml);
+    await openHtmlDrawer(page);
     await page.waitForFunction(() => document.querySelector('.code-preview-status')?.textContent.includes('脚本和外部资源未加载'));
 
     const frame = page.locator('.code-preview-frame');
@@ -269,10 +290,11 @@ test('HTML 静态预览按实际内容自适应宽高并缩放宽幅页面，避
     </style></head><body><div class="poster"><h1>宽幅仪表盘</h1><p>固定 1200px 宽度海报示例</p></div></body></html>`;
     await page.setViewportSize({ width: 900, height: 800 });
     await show(page, 'html', wideHtml);
+    await openHtmlDrawer(page);
     await page.waitForFunction(() => document.querySelector('.code-preview-status')?.textContent.includes('脚本和外部资源未加载'));
 
     const wideMetrics = await page.evaluate(() => {
-        const block = document.querySelector('.code-block');
+        const block = document.querySelector('.code-preview-drawer');
         const f = document.querySelector('.code-preview-frame');
         return {
             blockClientW: block.clientWidth,
@@ -290,10 +312,11 @@ test('HTML 静态预览按实际内容自适应宽高并缩放宽幅页面，避
     assert.ok(wideScroll.scrollWidth <= wideScroll.clientWidth + 2, `宽幅缩放后横向不应出现滚动条: ${JSON.stringify(wideScroll)}`);
 
     // 3. 切换源码再切回预览仍保持自适应高度，且无测量残留节点和外部请求
-    await page.locator('[data-code-view="source"]').click();
-    await page.locator('[data-code-view="preview"]').click();
+    const beforeToggleHeight = await page.locator('.code-preview-stage').evaluate(el => Math.round(el.getBoundingClientRect().height));
+    await page.locator('.code-preview-drawer [data-code-view="source"]').click();
+    await page.locator('.code-preview-drawer [data-code-view="preview"]').click();
     const afterToggleHeight = await page.locator('.code-preview-stage').evaluate(el => Math.round(el.getBoundingClientRect().height));
-    assert.ok(afterToggleHeight >= 300, `切回预览后应保持完整高度，实际=${afterToggleHeight}`);
+    assert.ok(afterToggleHeight >= 220 && Math.abs(afterToggleHeight - beforeToggleHeight) <= 2, `切回预览后应保持完整比例高度，切前=${beforeToggleHeight}，切后=${afterToggleHeight}`);
     assert.equal(await page.evaluate(() => document.documentElement.querySelectorAll(':scope > div[aria-hidden="true"]').length), 0);
     assert.deepEqual(outbound, []);
     assert.deepEqual(errors, []);
@@ -343,6 +366,7 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
     </body></html>`;
 
     await show(page, 'html', threeHtml);
+    await openHtmlDrawer(page);
     // 1. 默认仍保持静态安全预览，不执行脚本、不外联，且给出明确脚本提示遮罩而非黑屏
     await page.waitForFunction(() => document.querySelector('.code-preview-status')?.textContent.includes('脚本和外部资源未加载'));
     const staticFrame = page.locator('.code-preview-frame');
@@ -359,7 +383,7 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
     await page.keyboard.press('Escape');
     for (const width of [390, 1280]) {
         await page.setViewportSize({ width, height: 844 });
-        const bounds = await page.locator('.code-block').boundingBox();
+        const bounds = await page.locator('.code-preview-drawer').boundingBox();
         assert.ok(bounds.x >= 0 && bounds.x + bounds.width <= width + 1);
         const action = await runButton.boundingBox();
         assert.ok(action.x >= bounds.x && action.x + action.width <= bounds.x + bounds.width + 1);
@@ -417,6 +441,7 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
         <script>document.getElementById('res').textContent = 'CHART:' + typeof window.Chart;</script>
     </body></html>`;
     await show(page, 'html', mixedHtml);
+    await openHtmlDrawer(page);
     assert.equal(await runButton.count(), 1);
     assert.equal(await page.locator('.code-preview-script-notice').count(), 0);
     await page.locator('.code-preview-actions [data-code-sandbox="run"]').click();
@@ -430,6 +455,7 @@ test('内网离线沙箱：纯脚本 Three.js 页默认展示提示遮罩，点�
 test('交互画布按实际尺寸适配桌面及手机，保留边距且无双向滚动条', { timeout: 60000 }, async () => fixture(async ({ page }) => {
     await page.evaluate(() => { document.getElementById('answer').style.width = 'min(810px,100%)'; });
     await show(page, 'html', '<!doctype html><style>body{padding:10px 16px;display:flex;justify-content:center}</style><canvas width="960" height="600"></canvas><script>document.querySelector("canvas").getContext("2d")</script>');
+    await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
     const canvas = page.frameLocator('.code-preview-frame-interactive').locator('canvas');
     await canvas.waitFor();
@@ -452,11 +478,12 @@ test('交互画布按实际尺寸适配桌面及手机，保留边距且无双�
     await page.waitForFunction(() => document.querySelector('.code-preview-frame-interactive').clientHeight === 320);
 }));
 
-test('离线沙箱全屏脱离消息容器裁剪，退出保留运行状态并恢复内嵌尺寸', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+test('离线沙箱全屏脱离抽屉裁剪，退出保留运行状态并恢复右侧抽屉尺寸', { timeout: 60000 }, async () => fixture(async ({ page }) => {
     await page.evaluate(() => {
         Object.assign(document.getElementById('answer').style, { width: 'min(520px, 100%)', transform: 'translateY(0)', overflow: 'hidden' });
     });
     await show(page, 'html', '<button id="counter">0</button><script>const button = document.getElementById("counter"); button.onclick = () => button.textContent = Number(button.textContent) + 1;</script>');
+    await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
     const frame = page.locator('.code-preview-frame-interactive');
     const counter = page.frameLocator('.code-preview-frame-interactive').locator('#counter');
@@ -486,7 +513,8 @@ test('离线沙箱全屏脱离消息容器裁剪，退出保留运行状态并�
         await page.waitForFunction(() => {
             const preview = document.querySelector('.code-preview-panel').getBoundingClientRect();
             const iframe = document.querySelector('.code-preview-frame-interactive').getBoundingClientRect();
-            return !document.fullscreenElement && preview.width <= 520 && iframe.height < window.innerHeight;
+            const expectedMax = window.innerWidth > 700 ? Math.min(880, window.innerWidth * 0.5) + 2 : window.innerWidth + 2;
+            return !document.fullscreenElement && preview.width <= expectedMax && iframe.height < window.innerHeight;
         });
         assert.equal(await counter.textContent(), '1');
     }
@@ -496,10 +524,63 @@ test('离线沙箱全屏脱离消息容器裁剪，退出保留运行状态并�
     await page.waitForFunction(() => !document.fullscreenElement && document.querySelector('.code-preview-frame')?.getAttribute('sandbox') === '');
 }));
 
+test('右侧抽屉支持在多个 HTML 文件卡片间切换、关闭立即销毁并在重开时重新加载', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+    await page.evaluate(() => {
+        const root = document.getElementById('answer');
+        const md = [
+            '第一个页面：',
+            '```html',
+            '<title>计数器甲</title><button id="c1">0</button><script>const b=document.getElementById("c1");b.onclick=()=>b.textContent=Number(b.textContent)+1;</script>',
+            '```',
+            '第二个页面：',
+            '```html',
+            '<title>看板乙</title><h1>看板乙正文</h1>',
+            '```'
+        ].join('\n');
+        window.Pivot.html.setHtml(root, window.Pivot.legacy.renderMarkdown(md));
+        window.Pivot.legacy.renderPivotCharts(root);
+    });
+    assert.deepEqual(await page.locator('.chat-preview-file-name').allTextContents(), ['计数器甲.html', '看板乙.html']);
+    assert.equal(await page.locator('.code-preview-drawer').count(), 0);
+
+    // 1. 打开第一个卡片并运行沙箱，点击计数变为 1
+    await openHtmlDrawer(page, 0);
+    assert.equal(await page.locator('.chat-result-preview-title').textContent(), '计数器甲.html');
+    assert.equal(await page.locator('.chat-preview-file-card').nth(0).evaluate(el => el.classList.contains('is-preview-active')), true);
+    await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    const c1 = page.frameLocator('.code-preview-frame-interactive').locator('#c1');
+    await c1.click();
+    assert.equal(await c1.textContent(), '1');
+
+    // 2. 点击第二个卡片，立即销毁第一个沙箱并切换右侧抽屉内容
+    await openHtmlDrawer(page, 1);
+    assert.equal(await page.locator('.chat-result-preview-title').textContent(), '看板乙.html');
+    assert.equal(await page.locator('.chat-preview-file-card').nth(0).evaluate(el => el.classList.contains('is-preview-active')), false);
+    assert.equal(await page.locator('.chat-preview-file-card').nth(1).evaluate(el => el.classList.contains('is-preview-active')), true);
+    assert.equal(await page.locator('.code-preview-frame-interactive').count(), 0);
+    assert.equal(await page.frameLocator('.code-preview-frame').locator('h1').textContent(), '看板乙正文');
+
+    // 3. 按 Esc 关闭抽屉，释放全部 iframe 并恢复触发卡片焦点；重新打开卡片甲并运行后状态重置为 0
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.code-preview-drawer').count(), 0);
+    assert.equal(page.frames().length, 1);
+    assert.equal(await page.locator('[data-code-preview-open]').nth(1).evaluate(el => el === document.activeElement), true);
+
+    await openHtmlDrawer(page, 0);
+    await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    assert.equal(await page.frameLocator('.code-preview-frame-interactive').locator('#c1').textContent(), '0');
+
+    // 4. 会话切换事件自动关闭抽屉并销毁沙箱
+    await page.evaluate(() => document.dispatchEvent(new window.CustomEvent('pivot:chat-session-changing')));
+    assert.equal(await page.locator('.code-preview-drawer').count(), 0);
+    assert.equal(page.frames().length, 1);
+}));
+
 test('离线沙箱将源码语法错误与已映射的库分开提示，保留源码和重新运行入口', { timeout: 60000 }, async () => fixture(async ({ page }) => {
     const source = `<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
 <script>document.body.appendChild(document.createTextNode('示例');</script>`;
     await show(page, 'html', source);
+    await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
     const banner = page.locator('.code-preview-banner.is-error');
     const feedback = await banner.textContent({ timeout: 15000 });
@@ -508,7 +589,7 @@ test('离线沙箱将源码语法错误与已映射的库分开提示，保留�
     assert.doesNotMatch(feedback, /Failed to execute 'write'/);
     assert.equal(await page.getByRole('button', { name: '重新运行' }).isVisible(), true);
     await page.getByRole('button', { name: '源码', exact: true }).click();
-    assert.equal(await page.locator('.code-preview-source code').textContent(), source);
+    assert.equal(await page.locator('.code-preview-drawer .code-preview-source code').textContent(), source);
 }));
 
 test('离线沙箱播放交互（100vh/innerHeight 舞台叠字幕与视口裁剪动画）不会把预览区不断拉高', { timeout: 60000 }, async () => fixture(async ({ page }) => {
@@ -548,6 +629,7 @@ test('离线沙箱播放交互（100vh/innerHeight 舞台叠字幕与视口裁�
     </body></html>`;
 
     await show(page, 'html', storyboardHtml);
+    await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
     const frame = page.frameLocator('.code-preview-frame-interactive');
     const playBtn = frame.locator('#play');
@@ -583,6 +665,7 @@ test('离线沙箱播放交互（100vh/innerHeight 舞台叠字幕与视口裁�
         </script>
     </body></html>`;
     await show(page, 'html', lockedHtml);
+    await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
     const lockedPlay = page.frameLocator('.code-preview-frame-interactive').locator('#play');
     await lockedPlay.waitFor({ state: 'visible' });
@@ -606,6 +689,7 @@ async function verifySandboxPair(page, source, check) {
     };
     observe(page);
     await show(page, 'html', source);
+    await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
     const frame = page.frameLocator('.code-preview-frame-interactive');
     const offlinePage = await page.context().newPage();
@@ -709,6 +793,7 @@ test('新增离线库导出图片和 PDF 需要宿主确认且撤销后不能下
             document.getElementById('png').disabled=false;
             document.getElementById('pdf').disabled=false;
         </script>`);
+    await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
     const frame = page.frameLocator('.code-preview-frame-interactive');
     const downloads = [];
@@ -774,17 +859,20 @@ test('历史 PptxGenJS 下载按钮先打开本地预览，返回网页、撤销
         if (request.url().includes('/api/apps/presentations')) outbound.push(request.url());
     });
     page.on('pageerror', error => errors.push(error.message));
-    const source = `<button id="old">生成PPT文件</button>
+    const source = `<button id="old" disabled>生成PPT文件</button>
         <script src="pptxgenjs"></script><script>
-        document.querySelector('#old').onclick=async()=>{
+        const oldBtn = document.querySelector('#old');
+        oldBtn.onclick=async()=>{
             const doc = new PptxGenJS();
             const first = doc.addSlide();
             first.addText('旧版文稿',{x:1,y:1,w:5,h:1});
             first.addShape(doc.ShapeType.rect,{x:1,y:2,w:3,h:1,fill:{color:'23A993'}});
             doc.addSlide().addTable([['季度','进度'],['一季度','完成']],{x:1,y:1,w:6,h:3});
             await doc.writeFile({fileName:'历史文稿.pptx'});
-        };</script>`;
+        };
+        oldBtn.disabled = false;</script>`;
     await show(page, 'html', source);
+    await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
     const frame = page.frameLocator('.code-preview-frame-interactive');
     const generate = frame.locator('#old');
@@ -1087,6 +1175,7 @@ test('对话离线沙箱恢复六种三维模型导出，经宿主确认下载�
         document.querySelector('output').textContent = 'ready';
     </script>`;
     await show(page, 'html', source);
+    await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
     const frame = page.frameLocator('.code-preview-frame-interactive');
     assert.equal(await frame.locator('output:not(:empty)').textContent({ timeout: 14000 }), 'ready');

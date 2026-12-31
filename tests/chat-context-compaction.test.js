@@ -1,12 +1,15 @@
 'use strict';
 
 const express = require('express');
+const { setTimeout: delay } = require('node:timers/promises');
 const { assert, test } = require('./security-helpers');
 const { query, queryOne, execute } = require('../server/db/client');
-const { createChatFixture, startFakeUpstream } = require('./security-chat/chat-route-harness');
+const { createChatFixture, startFakeUpstream, startChatRouteServer, postChat, writeSseChunks } = require('./security-chat/chat-route-harness');
 const { estimateMessagesTokens, getModelContextBudget } = require('../server/services/context-budget');
 const { registerChatSessionContextRoutes } = require('../server/routes/chat-session-context');
-const { compactBeforeSend, previewCompaction, startCompaction } = require('../server/services/chat-context-compaction');
+const { compactBeforeSend, previewCompaction, startCompaction, getCompactionJob, sessionCompaction } = require('../server/services/chat-context-compaction');
+const { acquireModelCapacity } = require('../server/services/model-runtime');
+const { persistAssistantTurn } = require('../server/services/chat-persistence');
 const { getAccessibleModelAsync } = require('../server/services/models');
 const { getContext } = require('../server/llm');
 
@@ -31,9 +34,9 @@ async function fixtureWithHistory(title, handler, modelColumns = {}) {
     return { ...fixture, model, close: async () => { await upstream.close(); fixture.cleanup(); } };
 }
 
-function answer(response, text = '早期已确认金额 120 元，需要继续核对合同。') {
+function answer(response, text = '早期已确认金额 120 元，需要继续核对合同。', finishReason = 'stop', extra = {}) {
     response.writeHead(200, { 'Content-Type': 'application/json' });
-    response.end(JSON.stringify({ choices: [{ message: { content: text }, finish_reason: 'stop' }] }));
+    response.end(JSON.stringify({ choices: [{ message: { content: text }, finish_reason: finishReason }], ...extra }));
 }
 
 async function startContextApi(actor) {
@@ -222,4 +225,217 @@ test('自动压缩只短等，后台完成后同一会话只归档一次', async
         assert.equal((await manual.job.promise).compressed, true);
         assert.equal((await activeMessages(fixture)).filter(row => Number(row.is_summary)).length, 1);
     } finally { await fixture.close(); }
+});
+
+const smallModel = { context_window_tokens: 6400, max_input_tokens: 4000, max_tokens: 360, max_concurrent: 1 };
+
+async function seedEarlyTurn(fixture) {
+    await addMessage(fixture, 'user', '甲'.repeat(500));
+    await addMessage(fixture, 'assistant', '乙'.repeat(400));
+}
+
+async function waitForJob(fixture, id) {
+    for (let i = 0; i < 150; i++) {
+        const job = getCompactionJob(fixture.sessionId, fixture.userId, id);
+        if (job && job.status !== 'running') return job;
+        await delay(20);
+    }
+    assert.fail('压缩任务未结束');
+}
+
+test('手动压缩逐批拒绝异常结束、过滤、截断及错误正文，不覆盖已存在的摘要', async () => {
+    let reason, extra;
+    const fixture = await fixtureWithHistory('compact_invalid', (_body, response) => answer(response, '部分回复。', reason, extra), smallModel);
+    const { sessionId, userId, user, model } = fixture;
+    try {
+        await seedEarlyTurn(fixture);
+        await addMessage(fixture, 'user', '近期消息');
+        await addMessage(fixture, 'system', '【短期会话记忆摘要】：此前确认总额为120元。', 1);
+        const before = await activeMessages(fixture);
+        const { preview } = await previewCompaction(sessionId, userId, model);
+        for ([reason, extra] of [['content_filter'], ['safety'], ['error'], ['length'], ['max_tokens'], ['tool_calls'],
+            ['stop', { status: 'incomplete' }], ['stop', { error: { message: '模型返回错误' } }]]) {
+            const { job } = startCompaction(sessionId, userId, model, { user, force: true, selectionId: preview.selectionId });
+            assert.equal((await job.promise).code, 'COMPACTION_SUMMARY_INVALID', reason);
+            assert.deepEqual(await activeMessages(fixture), before);
+        }
+        reason = 'end_turn';
+        extra = {};
+        assert.ok((await startCompaction(sessionId, userId, model, { user, force: true }).job.promise).compressed);
+    } finally { await fixture.close(); }
+});
+
+test('回复落库达到九成时自动压缩，运行和完成通知按会话返回，异常结束保留原文', async t => {
+    const publish = t.mock.method(require('../server/services/realtime-events'), 'publishUserEvent');
+    for (const [total, reason] of [[3598, 'stop'], [3600, 'stop'], [3602, 'error']]) {
+        let calls = 0;
+        const fixture = await fixtureWithHistory('compact_early', (_body, response) => {
+            calls++;
+            answer(response, reason === 'stop' ? '确认合同金额为120元。' : '未能正常生成。', reason);
+        }, smallModel);
+        const { sessionId, userId, model, user } = fixture;
+        try {
+            await seedEarlyTurn(fixture);
+            const latest = await addMessage(fixture, 'user', '丙'.repeat(400));
+            await persistAssistantTurn({ sessionId, userId, user, userMessageId: latest.id, modelCfg: model,
+                assistantContent: '丁'.repeat((total - 2600) / 2), skipTitleGeneration: true,
+                skipMemoryExtraction: true, scheduleContextCompaction: true });
+            const { job, started } = startCompaction(sessionId, userId, model, { user, early: true });
+            assert.equal(started, false);
+            const result = await job.promise;
+            const events = publish.mock.calls.map(call => call.arguments).filter(([id, , data]) => id === userId && data.sessionId === sessionId);
+            const state = sessionCompaction(sessionId, userId);
+            assert.equal(sessionCompaction(sessionId, userId + 1), null);
+            if (total < 3600) {
+                assert.equal(result.reason, 'threshold_not_reached');
+                assert.equal(calls, 0);
+                assert.equal(state, null);
+                assert.equal(events.length, 0);
+                continue;
+            }
+            assert.equal(calls, 1);
+            assert.equal(state.automatic, true);
+            assert.equal(state.id, job.id);
+            assert.equal(state.status, reason === 'stop' ? 'completed' : 'failed');
+            assert.deepEqual(events.map(([, , data]) => data.compaction.status), ['running', state.status]);
+            assert.equal(events[0][1], 'chat.context_compaction');
+            assert.equal(events[1][1], reason === 'stop' ? 'chat.context_compacted' : 'chat.context_compaction');
+            const active = await activeMessages(fixture);
+            if (reason === 'stop') {
+                assert.ok(result.compressed && state.releasedTokens > 0);
+                assert.equal(active.length, 3);
+                assert.ok(active.at(-1).content.includes('120元'));
+            } else {
+                assert.equal(result.code, 'COMPACTION_SUMMARY_INVALID');
+                assert.equal(active.length, 4);
+                assert.ok(active.every(row => !Number(row.is_summary)));
+            }
+        } finally { await fixture.close(); }
+    }
+});
+
+test('发送时恰好达到阈值会自动压缩，摘要与最新提问一并返回', async () => {
+    const fixture = await fixtureWithHistory('compact_exact', (_body, response) => answer(response), smallModel);
+    try {
+        await seedEarlyTurn(fixture);
+        const current = await addMessage(fixture, 'user', '丙'.repeat(1100));
+        const history = await getContext(fixture.sessionId, fixture.userId, fixture.model,
+            { user: fixture.user, maxMessageId: current.id, restoreArchivedHistory: false });
+        assert.ok(history.some(row => row.is_summary && row.content.includes('120 元')));
+        assert.equal(history.at(-1).content, '丙'.repeat(1100));
+    } finally { await fixture.close(); }
+});
+
+test('发送前只读预览不改变取消策略，短等超时释放单并发名额且保留原文', { timeout: 12000 }, async () => {
+    let began;
+    const started = new Promise(resolve => { began = resolve; });
+    const fixture = await fixtureWithHistory('compact_preview', () => began(), smallModel);
+    const { sessionId, userId, user, model } = fixture;
+    const api = await startContextApi({ value: user });
+    try {
+        await seedEarlyTurn(fixture);
+        await addMessage(fixture, 'user', '丙'.repeat(1200));
+        const waiting = compactBeforeSend(sessionId, userId, model, { user });
+        await started;
+        const endpoint = api.url + '/sessions/' + sessionId;
+        const { job } = await (await fetch(endpoint + '/compact?modelId=' + model.id)).json();
+        const { contextMeta } = await (await fetch(endpoint + '/context?modelId=' + model.id)).json();
+        assert.equal(contextMeta.compaction.id, job.id);
+        assert.ok(job.automatic);
+        assert.equal(await waiting, undefined);
+        assert.equal((await waitForJob(fixture, job.id)).status, 'cancelled');
+        const release = await acquireModelCapacity(model, { timeoutMs: 500 });
+        release();
+        assert.equal((await activeMessages(fixture)).length, 3);
+    } finally { await api.close(); await fixture.close(); }
+});
+
+test('单并发模型优先接收交互请求，自动压缩让位，手动压缩在空闲后继续且只归档一次', { timeout: 15000 }, async () => {
+    for (const force of [false, true]) {
+        let began, calls = 0;
+        const started = new Promise(resolve => { began = resolve; });
+        const fixture = await fixtureWithHistory('compact_yield', (_body, response) => {
+            if (++calls === 1) began();
+            else answer(response);
+        }, smallModel);
+        const { sessionId, userId, user, model } = fixture;
+        try {
+            await seedEarlyTurn(fixture);
+            await addMessage(fixture, 'user', '丙'.repeat(950));
+            const { job } = startCompaction(sessionId, userId, model, { user, early: !force, force });
+            await started;
+            const same = startCompaction(sessionId, userId, model, { user, force: true });
+            assert.equal(same.started, false);
+            assert.equal(same.job.id, job.id);
+            const release = await acquireModelCapacity(model, { timeoutMs: 800 });
+            try {
+                assert.equal(calls, 1);
+                assert.equal((await activeMessages(fixture)).length, 3);
+                await addMessage(fixture, 'assistant', '新回答不能被旧压缩任务归档。');
+            } finally { release(); }
+            const result = await job.promise;
+            const rows = await activeMessages(fixture);
+            assert.ok(rows.some(row => row.content.includes('新回答')));
+            assert.equal(rows.filter(row => Number(row.is_summary)).length, force ? 1 : 0);
+            assert.equal(calls, force ? 2 : 1);
+            if (force) assert.equal(result.compressed, true);
+            else assert.equal(result.reason, 'yielded');
+        } finally { await fixture.close(); }
+    }
+});
+
+test('压缩总时限中止未响应的模型，释放名额并允许手动重试', { timeout: 10000 }, async t => {
+    const timeouts = require('../server/services/model-timeouts');
+    const limit = t.mock.method(timeouts, 'auxiliaryTimeoutMs', () => 1000);
+    let calls = 0;
+    const fixture = await fixtureWithHistory('compact_timeout', (_body, response) => {
+        if (++calls > 1) answer(response);
+    }, smallModel);
+    const { sessionId, userId, user, model } = fixture;
+    try {
+        await seedEarlyTurn(fixture);
+        await addMessage(fixture, 'user', '近期问题');
+        const start = () => startCompaction(sessionId, userId, model, { user, force: true }).job.promise;
+        assert.equal((await start()).code, 'MEMORY_COMPRESSION_TIMEOUT');
+        assert.equal((await activeMessages(fixture)).length, 3);
+        assert.equal(calls, 1);
+        limit.mock.restore();
+        assert.equal((await start()).compressed, true);
+    } finally { await fixture.close(); }
+});
+
+test('单并发手动压缩期间真实聊天请求先得到回答，继续压缩不覆盖新消息', { timeout: 20000 }, async () => {
+    let began;
+    const started = new Promise(resolve => { began = resolve; });
+    const order = [];
+    const fixture = await fixtureWithHistory('compact_chat', (body, response) => {
+        if (body.stream) {
+            order.push('聊天');
+            return writeSseChunks(response, { chunks: ['已收到新问题。'] });
+        }
+        if (body.messages[0].content.includes('整理当前会话的短期记忆')) {
+            order.push('压缩');
+            if (order.length === 1) return began();
+        }
+        answer(response);
+    }, { max_concurrent: 1, context_window_tokens: 32000 });
+    const { sessionId, userId, modelId, model, user } = fixture;
+    const server = await startChatRouteServer({ fixture });
+    try {
+        await seedEarlyTurn(fixture);
+        await addMessage(fixture, 'user', '保留最近一轮');
+        await addMessage(fixture, 'assistant', '最近一轮的回复');
+        const { preview } = await previewCompaction(sessionId, userId, model);
+        const { job } = startCompaction(sessionId, userId, model, { force: true, user, selectionId: preview.selectionId });
+        await started;
+        const result = await postChat(server.port, { sessionId, modelId, content: '请解释新问题。', clientRequestId: 'send-during-compaction',
+            chatMode: 'normal', autoRouteEnabled: false, ragEnabled: false, mcpEnabled: false });
+        assert.equal(result.errorEvent, undefined);
+        assert.ok((await job.promise).compressed);
+        assert.deepEqual(order, ['压缩', '聊天', '压缩']);
+        const rows = await activeMessages(fixture);
+        assert.deepEqual(rows.filter(row => !Number(row.is_summary)).map(row => row.content),
+            ['保留最近一轮', '最近一轮的回复', '请解释新问题。', '已收到新问题。']);
+        assert.equal(rows.filter(row => Number(row.is_summary)).length, 1);
+    } finally { await server.close(); await fixture.close(); }
 });

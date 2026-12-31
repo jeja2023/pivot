@@ -514,12 +514,13 @@ test('仅思考无正文的助手回复保留折叠思考过程、展示原因�
     assert.match(fallbackCalls[0].statusHint, /调低至「高」/);
 });
 
-test('代码块与 HTML 预览顶栏统一为纯图标并折叠低频操作至更多菜单，表格采用悬停悬浮图标胶囊', () => {
+test('代码块顶栏统一为纯图标，HTML 预览渲染为紧凑文件卡片，表格采用悬停悬浮图标胶囊', () => {
     const { context, pivot } = loadChatUiModules();
     pivot.exposeModule('chat.codeFormats', {
         extensionForLanguage: lang => (String(lang || '').toLowerCase() === 'html' ? 'html' : '')
     });
     pivot.exposeModule('chat.codePreview', {
+        cardMarkup: (source, { pending = false } = {}) => `<section class="code-block code-preview-block chat-preview-file-card" data-code-preview data-code-language="html" data-code-pending="${pending ? 'true' : 'false'}"><button type="button" class="btn-secondary chat-preview-file-trigger" data-code-preview-open="1"><span class="chat-preview-file-name">预览.html</span><span class="chat-preview-file-badge">HTML</span></button><pre class="code-preview-source hidden"><code>${source}</code></pre></section>`,
         markup: () => '<div class="code-preview-panel"><div class="code-preview-header"><p class="code-preview-status"></p><div class="code-preview-actions"></div></div></div>'
     });
 
@@ -535,16 +536,13 @@ test('代码块与 HTML 预览顶栏统一为纯图标并折叠低频操作至�
     assert.match(jsHtml, /code-download-btn[^>]*><span>下载文件<\/span>/);
     assert.doesNotMatch(jsHtml, /code-save-local-btn/);
 
-    // 2. HTML 预览卡片：顶栏为纯图标 预览 / 源码 / 复制 / 更多，下载离线版收纳在更多菜单
+    // 2. HTML 预览卡片：对话内输出紧凑文件卡片，点击后再于右侧抽屉展开预览与源码操作
     const htmlCard = context.renderMarkdown('```html\n<!doctype html><h1>预览</h1>\n```');
-    const htmlToolbarMatch = htmlCard.match(/<div class="code-toolbar">([\s\S]*?)<\/div>\s*<div class="code-more-menu"/);
-    assert.ok(htmlToolbarMatch, 'HTML 预览卡片应输出独立工具栏与同级更多操作菜单');
-    assert.match(htmlToolbarMatch[1], /code-icon-btn"[^>]*data-code-view="preview"[^>]*aria-label="预览"/);
-    assert.match(htmlToolbarMatch[1], /code-icon-btn"[^>]*data-code-view="source"[^>]*aria-label="源码"/);
-    assert.match(htmlToolbarMatch[1], /code-icon-btn code-copy-btn/);
-    assert.match(htmlToolbarMatch[1], /code-icon-btn code-more-btn/);
-    assert.doesNotMatch(htmlToolbarMatch[1], /<span>复制<\/span>|下载源码|保存到本机/);
-    assert.match(htmlCard, /code-download-offline-btn[^>]*data-code-sandbox="download-offline"[^>]*hidden/);
+    assert.match(htmlCard, /class="code-block code-preview-block chat-preview-file-card"/);
+    assert.match(htmlCard, /data-code-preview-open="1"/);
+    assert.match(htmlCard, /class="chat-preview-file-name">预览\.html<\/span>/);
+    assert.match(htmlCard, /class="code-preview-source hidden"/);
+    assert.doesNotMatch(htmlCard, /class="code-preview-panel"/);
 
     // 3. 表格工具条：取消文本按钮，输出纯图标复制按钮，样式改为悬停悬浮胶囊且表头吸顶 top: 0
     const tableHtml = context.renderMarkdown('| 列A | 列B |\n| --- | --- |\n| 1 | 2 |');

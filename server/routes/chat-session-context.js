@@ -4,7 +4,7 @@ const { asyncHandler } = require('../http');
 const { getSessionContextMeta } = require('../llm');
 const { getAccessibleModelAsync } = require('../services/models');
 const { getChatSessionContext } = require('../repositories/sessions');
-const { describeJob, getCompactionJob, previewCompaction, startCompaction } = require('../services/chat-context-compaction');
+const { describeJob, getCompactionJob, previewCompaction, sessionCompaction, startCompaction } = require('../services/chat-context-compaction');
 
 function validModelId(value) {
     return value == null || value === '' || (/^[1-9]\d*$/.test(String(value)) && Number.isSafeInteger(Number(value)));
@@ -13,7 +13,8 @@ function validModelId(value) {
 async function contextForSessionRequest(req) {
     const modelId = validModelId(req.query?.modelId) ? Number(req.query?.modelId) || null : null;
     const model = await getAccessibleModelAsync(modelId, req.user);
-    return getSessionContextMeta(req.params.id, req.user.id, model);
+    const meta = await getSessionContextMeta(req.params.id, req.user.id, model);
+    return { ...meta, compaction: sessionCompaction(req.params.id, req.user.id) };
 }
 
 async function findCompressionModel(req, res, value) {

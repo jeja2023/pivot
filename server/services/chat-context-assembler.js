@@ -14,7 +14,6 @@ const {
     retrieveChatKnowledgeQueries,
     summarizeRagContextSources
 } = require('./chat-rag-context');
-const { saveUserMessage } = require('./chat-messages');
 const { buildVisionHistory, limitVisionImages } = require('./chat-vision');
 const { appendChatVideo } = require('./chat-video');
 const { listCachedMcpTools } = require('./mcp-client');
@@ -137,7 +136,7 @@ async function assembleChatContext({
     signal = null
 }) {
     require('./chat-intent-fallback').restrictIntentFallbackState(state);
-    let { sessionId, userId, modelId, modelContent, ragEnabled, ragScope, mcpEnabled, mcpToolAllowlist } = state;
+    let { sessionId, userId, modelContent, ragEnabled, ragScope, mcpEnabled, mcpToolAllowlist } = state;
     const requestPrompt = currentUserText(modelContent);
     const command = currentRequestText(requestPrompt);
     let catalogQuestion = isKnowledgeCatalogQuestion(command);
@@ -248,7 +247,7 @@ async function assembleChatContext({
         scope: state.ragScope || {},
         routeOverrides: state.routeOverrides || {}
     });
-    if (capabilityDecision) {
+    if (capabilityDecision && !state.routeOverrides?.excludeTools) {
         taskState.toolIntent = { ...taskState.toolIntent, requiresTool: capabilityDecision.tools !== 'none', requestedCapabilities: capabilityDecision.requestedCapabilities,
             ...(Array.isArray(state.automaticReadCapabilities) ? { automaticReadScope: { capabilities: capabilityDecision.requestedCapabilities,
                 excludeKnowledge: requestScope.excludeKnowledge, excludeWeb: requestScope.excludeWeb, excludeData: requestScope.excludeData === true, sourceMessageId: state.intentDecision?.sourceMessageId || null } } : {}) };
@@ -368,7 +367,9 @@ async function assembleChatContext({
         if (!ragRoutingRequested) return { toolAnswer: toolNotice, routePlan, historyKnowledgeEvidence };
         history.unshift({ role: 'system', content: '本轮未执行所选工具。仅根据知识库证据回答可核实的部分，系统将另行显示工具状态。' });
     }
-    if (capabilityDecision?.tools === 'read_only' && !routePlan.execution?.tools?.shouldPlan) {
+    if (state.sessionToolsDisabled && detectExplicitMcpCapabilityIntent(requestPrompt)) {
+        history.unshift({ role: 'system', content: '当前会话按用户要求关闭了工具调用。不得声称已执行操作或虚构结果。如果请求必须实际执行，请说明限制，并提示可发送“重新允许使用工具”。' });
+    } else if (toolRoutingRequested && capabilityDecision?.tools === 'read_only' && !routePlan.execution?.tools?.shouldPlan) {
         history = [{ role: 'system', content: '本轮需要业务数据，但在当前权限、只读范围和工具状态下未取得可执行的数据来源。不得虚构查询结果；说明需要连接、授权或补充业务来源，保留本轮问题。' }, ...history];
     }
     if (shouldClarify) {
@@ -546,12 +547,7 @@ async function assembleChatContext({
     if (visionHistory.length === 0) {
         req.log.warn({ sessionId, userId }, '检测到空的消息历史，尝试补救');
         if (modelContent) {
-            req.log.info({ sessionId }, '执行补救措施：将丢失的用户消息存入数据库并加入当前上下文');
-            try {
-                if (!state.editMessageId) await saveUserMessage({ sessionId, userId, content: modelContent, modelId });
-            } catch (dbErr) {
-                req.log.error({ err: dbErr.message }, '补救消息入库失败');
-            }
+            // 用户消息由回合认领事务写入。空历史只补齐模型输入，不能再次插入提问。
             const rescuedHistory = limitVisionImages(await buildVisionHistory([{ role: 'user', content: modelContent }], getRequestOrigin(req, publicUrl), userId, sessionId));
             visionHistory.push(...rescuedHistory);
         } else {

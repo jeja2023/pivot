@@ -52,6 +52,8 @@ test('服务与资源展示模型排队和推理，窄屏确认停止时只提�
     const list = page.locator('#monitor-requests-list'), buttons = list.getByRole('button');
     await expect(list).toBeHidden();
     await page.locator('#monitor-requests-toggle').click();
+    const description = page.locator('#monitor-requests-body .monitor-panel-description');
+    await expect(description).toContainText('同时到期时先记录提示或告警');
     await expect(buttons).toHaveCount(2);
     await expect(list).toContainText('30 分 20 秒');
     await expect(list).toContainText('超长等待');
@@ -60,6 +62,7 @@ test('服务与资源展示模型排队和推理，窄屏确认停止时只提�
     await expect(list.locator('b')).toHaveCount(0);
     for (const width of [1440, 390, 320]) {
         await page.setViewportSize({ width, height: 844 });
+        assert.ok(await description.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
         assert.ok(await list.evaluate(el => el.scrollWidth <= el.clientWidth + 1));
     }
     await buttons.first().click();

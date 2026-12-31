@@ -2,6 +2,7 @@
 
 const { listAgentCapabilities } = require('./agent-capability-registry');
 const { currentUserText, currentRequestText } = require('./chat-request-constraints');
+const { toolHistoryContent } = require('./chat-tool-history');
 
 function compactText(value, limit) {
     const text = String(value || '');
@@ -46,10 +47,10 @@ function buildChatIntentContext(input = {}) {
         prompt, requestContext,
         currentTime: new Date().toISOString(), timezone: 'Asia/Shanghai',
         history: history.map(item => {
-            const summary = describeTextContext(item.content, 2400);
+            const summary = describeTextContext(toolHistoryContent(item), 2400);
             return { id: item.id, role: item.role, content: summary.text,
                 ...(!summary.complete ? { contextIncomplete: true, constraintExcerpts: summary.constraintExcerpts } : {}) };
-        }),
+        }).filter(item => item.role !== 'assistant' || item.content),
         tasks: tasks.map(item => ({ id: item.id, status: item.status, active: item.active === true, goal: compactText(item.goal, 1600),
             constraints: strings(item.constraints), deliverables: strings(item.deliverables), requiredCapabilities: strings(item.requiredCapabilities),
             businessScope: Object.fromEntries(['timeRange', 'region', 'audience', 'format'].filter(field => typeof item.businessScope?.[field] === 'string').map(field => [field, compactText(item.businessScope[field], 240)])),

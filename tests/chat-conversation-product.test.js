@@ -100,6 +100,29 @@ test('并发请求、租约失效和内容冲突均保持用户消息幂等', as
     await ledger.releaseTurn(recovered);
 });
 
+test('工具开关按会话隔离，旧回合中断后重试不能覆盖新的禁用或恢复选择', async () => {
+    const { user, sessionId } = await fixture('tool-preference');
+    const other = await fixture('other-preference');
+    const base = { userId: user.id, sessionId, inputHash: 'e'.repeat(64), modelId: null };
+    const disable = { ...base, requestKey: 'disable-tools', content: '本会话不使用工具', toolPreference: 'disabled' };
+    const restore = { ...base, requestKey: 'restore-tools', content: '恢复使用工具', toolPreference: 'allowed' };
+    const claim = async (input, expected) => {
+        const turn = await ledger.claimTurn(input);
+        assert.equal(turn.sessionToolsDisabled, expected);
+        await ledger.releaseTurn(turn);
+        return turn.user_message_id;
+    };
+    const first = await claim(disable, true);
+    await claim({ ...base, sessionId: other.sessionId, requestKey: 'other-chat', content: '另一个会话' }, false);
+    await assert.rejects(ledger.claimTurn({ ...restore, userId: user.id + 99999 }), { code: 'FORBIDDEN' });
+    await claim({ ...base, requestKey: 'follow-up', content: '接着说' }, true);
+    const second = await claim(restore, false);
+    assert.equal(await claim(disable, false), first);
+    await claim({ ...disable, requestKey: 'disable-again' }, true);
+    assert.equal(await claim(restore, true), second);
+    await claim({ ...base, requestKey: 'next-question', content: '接着说' }, true);
+});
+
 test('助手答案落库后进程中断，重试从消息唯一关联恢复且不会产生两份答案', async () => {
     const { user, sessionId } = await fixture('assistant-crash-recovery');
     const input = { userId: user.id, sessionId, requestKey: 'answer-recovery', inputHash: 'd'.repeat(64), content: '问答', modelId: null };

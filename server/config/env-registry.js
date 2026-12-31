@@ -9,7 +9,8 @@ const ROOT = path.resolve(__dirname, '../..');
 
 const ENV_CONFIG_REGISTRY = Object.freeze({
     PIVOT_PPT_PIPELINE_CONCURRENCY: { group: 'PPT 制作', type: 'integer', defaultValue: 1, min: 1, max: 6, description: '单份演示文稿蓝图逐页填槽的并发路数，自部署模型建议从单路开始，云端 API 可调至 4-6 路。' },
-    MODEL_AUXILIARY_TIMEOUT_MS: { group: '模型服务', type: 'integer', defaultValue: 120000, min: 1000, max: 600000, description: '辅助模型等待时间（毫秒），用于标题、意图判断、记忆抽取、动作审查、经验提取、向量生成和能力验证。' },
+    MODEL_AUXILIARY_TIMEOUT_MS: { group: '模型服务', type: 'integer', defaultValue: 120000, min: 1000, max: 600000, description: '辅助模型等待时间（毫秒），用于标题、意图判断、上下文压缩、记忆抽取、动作审查、经验提取、向量生成和能力验证。' },
+    PIVOT_CHAT_STREAM_STALL_MS: { group: '模型服务', type: 'integer', defaultValue: 600000, min: 1000, max: 86400000, description: '普通对话主模型连续无有效输出的等待上限（毫秒）。从首次向上游发送请求时开始，新增正文或思考内容重新计时，保活消息不重置。与监控同时到期时先记录提示或告警。' },
     PIVOT_AGENT_EMPTY_SEARCH_LIMIT: { group: '工具发现', type: 'integer', defaultValue: 4, min: 2, max: 12, description: '同一目标、目录和用户修订下累计空搜索次数上限；业务调用成功或用户修订后重置，达到上限暂停等待选择工具。' },
     PIVOT_TTS_ENDPOINT: { group: '语音合成', type: 'string', defaultValue: '', description: '管理员批准的统一离线 WAV 语音合成端点，例如 http://tts:8502/speech；浏览器不能指定目标。' },
     PIVOT_TTS_CREDENTIAL: { group: '语音合成', type: 'string', defaultValue: '', description: '统一朗读服务的受控凭据引用；仅有凭据使用权限的账号可以朗读，留空关闭服务。' },

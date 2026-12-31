@@ -1,3 +1,102 @@
+## [v0.10.36] - 2026-12-31
+
+### 对话内 HTML 离线沙箱、SVG 与 Mermaid 思维导图右侧抽屉预览
+
+- **对话区紧凑生成文件卡片**（[render.js](client/chat/render.js)、[render-code-preview.js](client/chat/render-code-preview.js)、[render-mermaid.js](client/chat/render-mermaid.js)）：
+  - 对话中的 `html` / `htm` 离线沙箱、`svg` 矢量图及 `mermaid` / `mmd`（含 `mindmap` 思维导图、流程图、时序图、类图、状态图、实体关系图、甘特图、饼图等）不再在消息气泡内直接展开大块预览画布，统一展示为紧凑文件卡片。
+  - 自动从源码提取语义文件名与类型徽标（HTML 提取 `<title>` / `<h1>` / `<h2>`；SVG 提取 `<title>`；Mermaid 识别图形类型及 `mindmap` 根节点 / `title` / YAML frontmatter 标题）；流式接收未闭合期间禁用打开并显示生成状态；已有任务结果文件时的折叠补充源码（`.mermaid-supplement`）保持不变。
+  - 未点击图形卡片前不再预先创建离屏渲染 iframe 或 Blob URL，降低长对话内存与渲染开销。
+- **统一右侧非模态分屏抽屉与关闭即销毁**（[chat-preview-drawer.js](client/chat/chat-preview-drawer.js)、[chat-task-actions.js](client/chat/chat-task-actions.js)、[chat-ux-interactions.js](client/chat/chat-ux-interactions.js)、[chat-ux-advanced.js](client/chat/chat-ux-advanced.js)、[message-virtualizer.js](client/chat/message-virtualizer.js)）：
+  - 抽离共享右侧非模态分屏抽屉模块 `chat.previewDrawer`（复用 `.chat-result-preview` 桌面 50% 分屏、移动端 100% 宽度、桌面端标题栏偏移与深浅色样式），与任务结果文件预览、知识来源抽屉和对话目录互斥切换，左侧对话区保持可继续滚动与输入。
+  - HTML 抽屉默认进入无脚本、无外联的严格静态预览（`iframe sandbox=""` + CSP），并将固定宽幅页最小缩放下限调整至 `0.25` 以适配分屏/窄屏宽度；保留「离线沙箱运行 / 切回静态 / 重新运行 / 全屏 / 预览与源码切换 / 复制源码 / 下载源码 / 下载离线版」及 PptxGenJS / Office / 三维模型导出确认链路。
+  - SVG 与 Mermaid 抽屉支持按需隔离渲染、预览/源码切换、缩放（缩小/适应窗口/放大）、复制源码、下载 SVG（带派生文件名）、下载源码、错误重试与深浅色主题联动重绘。
+  - 关闭抽屉（点击「关闭预览」或按 `Esc`）、切换其他文件卡片、切换会话/账号、删除对应消息或离开页面时，立即销毁沙箱 iframe、断开观察器、退出全屏并释放 Blob URL，重新点击卡片后按全新状态加载。
+- **样式与菜单层级同步**（[artifact-viewer.css](client/chat/styles/artifact-viewer.css)、[mermaid.css](client/chat/styles/base/mermaid.css)、[markdown.css](client/chat/styles/base/markdown.css)、[chat-ux-enhancements.css](client/chat/styles/base/chat-ux-enhancements.css)、[chat.shell.css](client/chat/chat.shell.css)、[render-messages.js](client/chat/render-messages.js)、[code-delivery.js](client/chat/code-delivery.js)）：
+  - 文件卡片图标采用纯 CSS Mask 与全局语义变量实现（对话 DOM 零 `<svg>` 注入）；将 `.code-more-menu` 叠放层级提升至 `z-index: 6400`，确保抽屉顶栏「更多操作」菜单不被右侧抽屉遮挡。
+
+#### 验证与范围
+
+- 通过 Playwright Chromium 真实浏览器测试：[HTML 离线沙箱与右侧抽屉](tests/code-preview-browser.test.js)（29/29）、[Mermaid/思维导图与 SVG 抽屉](tests/mermaid-preview-browser.test.js)（11/11）、[DOCX 右侧预览](tests/docx-preview-browser.test.js)及 8 组相关交互/样式/安全回归套件全部通过，并通过桌面 1280px 与移动端 390px 浅暗色截图复核布局。
+- 已通过 `npm run build:chat-css`、改动文件 ESLint、开发规范增量检查、`check:safe-html`、`check:window-globals`、`check:governance`、`check:test-locations`、`check:chat-assets` 与 `typecheck`。
+- 已同步适配 [chat-attachment.spec.js](tests/e2e/chat-attachment.spec.js) 端到端用例，未在隔离完整服务中运行全量 `npm run test:e2e`。对话内 ECharts 图表、`pivot-word`/`pivot-excel`/`pivot-ppt` 文稿卡片与用户上传附件预览弹窗保持原有展示方式。
+
+参见[查看回答里的网页与图形](使用帮助.md#27-查看与保存回答里的成果)和[升级与回退说明](docs/生产环境离线部署.md#v01036-升级与回退)。
+
+## [v0.10.35] - 2026-12-31
+
+### 手动与自动压缩上下文
+
+- **压缩时可以继续提问**　输入框上方会区分手动和自动压缩，显示运行状态和结果，成功后提示释放的 Token 数。压缩期间禁用同一会话的重复压缩操作。提示不会写入聊天记录或发给模型。
+- **聊天请求优先**　模型有空闲名额时，聊天和压缩可以并行。名额不足时，自动压缩让位，手动压缩会在原时限内重试被中断的批次一次。查看预览不再改变自动压缩的取消策略。
+- **修复自动触发边界**　普通回复保存后，用量恰好达到有效阈值的 90% 也会尝试压缩。发送前达到 100% 时同样会尝试，最多等待压缩 1.5 秒。
+- **保护原文和已有摘要**　逐批检查模型的结束状态。即使返回了正文，只要出现内容过滤、截断或异常结束，就停止本次压缩，保留原文与此前的摘要。压缩超时后可重试。
+- **修复压缩后创建分支失败**　未指定分支起点时，从最后一条可见消息创建分支。新分支保留截点前的归档原文，排除内部摘要。
+
+#### 验证与范围
+
+- [压缩流程](tests/chat-context-compaction.test.js)、[历史分支](tests/chat-history-workflows-http.test.js)、[桌面和移动端交互](tests/chat-ux-enhancements.test.js)等 14 个测试文件分批共通过 275 项。两个文件首次因 PostgreSQL 测试进程启动超时未能加载，单独复跑的 18 项全部通过。
+- 已通过类型检查、相关文件 ESLint 和增量开发规范检查。使用本地 PostgreSQL 与模拟模型验证，未运行全量测试、真实模型或生产多节点压力测试。
+
+参见[长对话管理与继续提问](使用帮助.md#25-阅读核对修改与整理对话)和[升级与回退说明](docs/生产环境离线部署.md#v01035-升级与回退)。
+
+## [v0.10.34] - 2026-12-31
+
+### HTML 网页附件上传、正文提取优化与安全阅读预览
+
+- **放开聊天前端 HTML 上传**（[chat-shell.html](client/chat/partials/workspaces/chat-shell.html)、[engine-attachments.js](client/chat/engine-attachments.js)、[attachments.js](server/routes/attachments.js)）：
+  - 在对话文件选择器、文件夹选择器、运行时 `accept` 补齐与前端后缀白名单中补齐 `.html` / `.htm`（`text/html`），支持通过选择文件、目录、拖拽及粘贴添加网页文件；其余非白名单类型继续拦截。
+  - 附件列表的「文档」筛选兼容 `.html` / `.htm` 后缀；服务端原文件访问仍强制返回 `Content-Disposition: attachment` 与 `X-Content-Type-Options: nosniff`，不直接执行上传网页脚本。
+- **优化统一文档底座 HTML 正文提取**（[html-text.js](server/html-text.js)、[document-text.js](server/document-text.js)）：
+  - 新增 `server/html-text.js`，复用现有 `parse5` 依赖以显式栈迭代遍历 DOM（防止超深嵌套导致调用栈溢出），自动剥离 `<script>`、`<style>`、`<noscript>`、`<template>`、`<svg>`、`<canvas>`、`<iframe>` 及 `hidden` / `display: none` 隐藏节点。
+  - 自动解码 HTML5 实体，保留文档 `<title>`（正文开头未重复时置顶）、标题/段落换行、列表换行、表格制表符分列、`<pre>` 缩进与非空 `<img alt>` 描述；兼容 UTF-8 BOM、UTF-16 BOM、`<meta charset>` 声明及未声明编码的 GB18030/GBK 中文网页，单文件解析上限 16 MB（超限返回 `413`）。
+  - 在 `extractDocumentText` 中对 `.html`/`.htm`、`text/html`、`application/xhtml+xml` 统一接入新提取器，对话附件读取、知识库（RAG）切片和法规库条文解析同步受益。
+- **新增附件安全网页阅读与源码切换预览**（[attachment-preview.js](client/chat/attachment-preview.js)、[attachments.css](client/chat/styles/base/attachments.css)、[chat.shell.css](client/chat/chat.shell.css)）：
+  - 附件预览弹窗将 HTML/HTM 归为 `HTML 网页` 类型，默认进入「安全阅读」模式，并提供工具栏在「安全阅读」与「查看源码」之间切换。
+  - 安全阅读采用多层隔离：流式有界读取（上限 2 MB，兼容 UTF-8/BOM/GBK）→ `DOMPurify` 严格消毒（禁脚本、表单、内嵌帧与元标签）→ `DOMParser` 二次净化（清除外部 CSS `@import`/`@font-face`/`url(...)`、外部 `href` 仅保留页内 `#锚点`、外部 `src` 仅保留光栅 `data:image/(png|jpeg|gif|webp|bmp);base64`）→ 注入严格文档 CSP（`default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'`）→ 通过 `PivotSafeHtml.setSrcdoc` 渲染至空沙箱 `<iframe sandbox="" referrerpolicy="no-referrer">`。
+  - 针对含脚本页、纯脚本动态页、超过 2 MB 或组件未就绪场景提供清晰中文提示，并自动降级为前 12,000 字转义源码预览与原文件下载。
+
+#### 验证与范围
+
+- 新增并运行 [html-document-support.test.js](tests/html-document-support.test.js) 及 6 组相关文档/附件/安全回归测试，21/21 全部通过（含 Playwright 真实 Chromium 浏览器安全阅读、零脚本执行、零外联请求、GBK 编码、2 MB 超限降级、纯脚本页提示与移动端布局校验）。
+- 已通过全量 `npm run check`（25 项门禁，含 `build:chat-css`、`check:safe-html`、`check:window-globals`、`check:architecture`、`check:dead-exports`）、`npm run check:standards:changed`、`npm run lint`（0 错误）、`npm run typecheck` 与 `npm run check:test-locations`。
+- 未运行全量 PostgreSQL `npm test` 与全量 `npm run test:e2e`。知识库原文件接口与法规库原件页内预览仍仅支持 PDF 内联渲染，HTML 原件保持受控下载。
+
+参见[上传普通文档与 HTML 安全阅读](使用帮助.md#23-上传文件图片与短视频提问)和[部署与回退说明](docs/生产环境离线部署.md#v01034-升级与回退)。
+
+## [v0.10.33] - 2026-12-31
+
+### 对话排队发送与输入框预览
+
+- 排队的消息开始发送时立即从待发列表移除，释放一个名额。每个会话最多排队 5 条，后续消息仍按顺序逐条发送。清空队列不会中止已发出的请求。
+- 输入框上沿改为单行消息预览，显示附件、待发数量和取消按钮。更多菜单支持编辑普通待发消息、复制文本和清空队列。
+- 发送失败时保留重试入口，等待工具授权时保留原选择。刷新后，服务端仍在处理的消息不再被列为待重发。主动停止已受理的回复也不会让原问题重新入队。
+
+### 普通对话工具误判与授权后续答修复
+
+- **减少误触发授权**。粘贴含 `Failed to read … property from 'Window'` 的沙箱报错时，系统不再把 `Window` 识别为数据库表名。明确的查表请求仍按原有权限处理。
+- **授权后继续回答**。点击「允许并继续」后，如果自动规划没有选中合适的工具，或返回了候选目录外的工具名，系统会保留原问题并继续流式回答能独立完成的部分。未执行的工具不会列入「已使用工具」。指定工具缺少参数、审批拒绝或失效时仍会给出具体提示。
+- **尊重本轮选择**。选择「直接回答」或输入「不使用工具，继续」可跳过本轮工具调用。重新生成时仍遵守原消息中明确的工具限制。
+- **区分功能咨询和实际操作**。询问已生成 HTML 的保存、分享行为时直接回答。普通问答没有匹配工具时不再显示黄色提示，也不向回答模型追加未匹配说明。旧答复中的固定状态说明仅在构造模型上下文时过滤，聊天原文和实际验证限制保留。
+- **会话级选择**。输入“后续都不要使用工具”后，在当前会话持续禁用工具，刷新和重连后仍然有效。输入“重新允许使用工具”后恢复原有权限和审批流程。升级前的旧会话默认沿用原有设置，不从历史内容推断授权。
+- **恢复原提问**。历史先于保存回执返回时，按账号、会话、请求和消息标识核对原位置。中止后重试不再把旧提问追加到会话末尾，主动发送的相同文字仍是独立消息。空历史补救只修复本次模型输入。
+
+### 修复模型停止推理后普通对话仍显示生成中
+
+- 收到模型报错或流式结束标记后，Pivot 主动结束接收并释放并发名额。上游保持 HTTP 连接时，网页也能退出等待状态。
+- 普通对话默认连续 10 分钟没有新增正文或思考内容时结束本轮，并提示重试。排队不计时，保活包和空增量不会延长等待。已显示的部分回答标记为未完成，系统不会因静默自动重发请求。
+- **监控与无进度保护同时到期**。两者从首次向模型发送请求时开始计时。若无进度截止恰逢推理满 10 分钟或 30 分钟，先提交对应的监控提示或告警，再中断请求。每档只记录一次。监控写入失败或告警发送缓慢不会阻止名额释放。
+- 可通过 `PIVOT_CHAT_STREAM_STALL_MS` 调整等待时间。详见[等待设置与故障排查](docs/deployment/日志审计与运维.md#普通对话停在思考中或生成中)。
+
+#### 验证与范围
+
+针对工具选择和消息恢复，本地隔离环境下通过 430 项相关测试，覆盖[已有代码咨询与执行请求](tests/chat-mcp-planner.test.js)、[会话隔离和旧请求重试](tests/chat-conversation-product.test.js)、[并发发送与历史配对](tests/chat-send-order-http.test.js)和[历史先于保存通知返回](tests/chat-generations.test.js)。Chromium 中通过 11 项[会话历史与恢复测试](tests/e2e/chat-history-workflows.spec.js)，包括刷新后禁用仍有效、恢复工具和主动再次发送相同内容。升级不会合并已存在的同文记录，也不会从过去的对话自动设置工具开关。
+
+本地隔离 PostgreSQL 环境下通过 325 项相关测试，覆盖[同时到期的执行顺序和超时边界](tests/chat-stream-transport.test.js)、[监控事件落库](tests/model-request-monitor.test.js)、[会话释放与审计](tests/chat-turn-audit.test.js)、[工具规划与续答](tests/chat-mcp-planner.test.js)、[对话路由](tests/chat-adaptive-routing.test.js)和[本轮限制](tests/chat-route-correction.test.js)等场景。长时边界使用模拟时钟验证。Chromium 中验证了[监控页面与停止操作](tests/monitor-model-requests-browser.test.js)，并模拟仅返回思考内容后报错、只发保活和同一会话继续发送，确认网页恢复发送按钮并能收到下一轮正常回复。
+
+`npm run check`、类型检查及改动文件的 ESLint 均通过。测试使用模拟模型，未连接生产端点，未运行全量回归。本次未调整 HTML 沙箱的存储权限。
+
+参见[工具授权与追问](使用帮助.md#工具授权与追问要点)和[部署与回退说明](docs/生产环境离线部署.md#v01033-升级与回退)。
+
 ## [v0.10.32] - 2026-12-30
 
 ### 共同恢复屏障补齐、PPT 缩略图标题修复与 CI/E2E 回归修复

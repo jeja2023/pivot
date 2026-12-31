@@ -2,6 +2,7 @@
 
 const crypto = require('crypto');
 const repository = require('../repositories/chat-conversation-turns');
+const { sessionToolPreference } = require('./chat-request-constraints');
 const { resolveChatProject } = require('./chat-preference-context');
 const { writeChatErrorSse } = require('./chat-errors');
 
@@ -52,6 +53,8 @@ async function beginChatTurn({ req, res, state, modelCfg, writeSse, onStopReques
         content: state.modelContent, modelId: modelCfg.id, mode: state.chatMode, ragScope: state.ragScope, routeOverrides: state.routeOverrides, mcpToolAllowlist: state.mcpToolAllowlist, ragEnabled: state.ragEnabled, mcpEnabled: state.mcpEnabled
     })).digest('hex');
     const turn = await repository.claimTurn({
+        toolPreference: !state.regenerate && !state.editMessageId && state.chatMode === 'normal'
+            ? sessionToolPreference(state.modelContent) : '',
         userId: state.userId,
         sessionId: state.sessionId,
         requestKey,

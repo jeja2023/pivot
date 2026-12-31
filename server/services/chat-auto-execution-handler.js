@@ -17,7 +17,7 @@ const { getChatAutoRouteConfig, getChatIntentConfig, chatIntentApplies } = requi
 const { createChatIntentBudget } = require('./chat-intent-budget');
 const { ACTIVE_STATUSES } = require('./agent-validators');
 const { getAgentRunTitle } = require('./agent-runtime/metadata');
-const { currentUserText } = require('./chat-request-constraints');
+const { currentUserText, isExistingArtifactQuestion } = require('./chat-request-constraints');
 const { inferChatApplication } = require('./chat-application-intent');
 
 async function decideAutomaticChatExecution(options = {}, deps = {}) {
@@ -68,6 +68,9 @@ async function decideWithinIntentBudget({
     }
     // 停止与遗忘属于用户控制权，关闭自动执行开关也不能使其失效。
     if (['control', 'memory'].includes(initial.action)) return initial;
+    if (routeOverrides.excludeTools || (!routeOverrides.tools?.length && isExistingArtifactQuestion(intentPrompt))) {
+        return { action: 'direct_answer', requiredCapabilities: [], reasonCode: routeOverrides.excludeTools ? 'tools_excluded' : 'artifact_question' };
+    }
     // 附件直答只能跳过语义模型，不能跳过对活动任务的显式纠正与来源撤销。
     if (requestScope.directSourceAnswer) return (deps.resolveChatIntent || resolveChatIntent)({ prompt: intentPrompt, providedSources, requestScope,
         sourceLength: modelContent.length, user, modelCfg, sessionId, userMessageId, signal });
@@ -121,7 +124,7 @@ async function decideWithinIntentBudget({
 async function handleAutomaticTaskControl(options = {}, deps = {}) {
     const { decision, sessionId, userId, user, userMessageId, modelCfg, visibleContent,
         persistAssistantResponse, writeSse, finishChatTrace, log, turn, projectId, modelContent } = options;
-    if (!['control', 'memory', 'clarify', 'continue_run', 'acknowledge_correction'].includes(decision?.action)) return { handled: false, decision };
+    if (!['control', 'memory', 'clarify', 'continue_run', 'acknowledge_correction', 'tool_preference'].includes(decision?.action)) return { handled: false, decision };
     let content = '';
     try {
         if (decision.action === 'continue_run') {
@@ -145,6 +148,16 @@ async function handleAutomaticTaskControl(options = {}, deps = {}) {
                         completedWork: { runId: result.previousRun.id, goal: result.previousRun.goal, answer: String(result.previousRun.final_answer || '').slice(0, 8000), workingState: prior.workingState || null }, reasonCode: 'completed_task_followup' } };
                 }
             }
+        }
+        if (decision.action === 'tool_preference') {
+            if (turn?.sessionToolsDisabled && decision.correction) {
+                const applied = await applyChatRouteCorrection({ correction: decision.correction, intentPrompt: currentUserText(modelContent),
+                    sessionId, userId, user, userMessageId, sessionsRepository: options.sessionsRepository, signal: options.signal, log, writeSse }, deps);
+                content = applied.question || '';
+            }
+            content ||= turn?.sessionToolsDisabled
+                ? '已关闭本会话的工具调用。需要恢复时，请说“重新允许使用工具”。'
+                : '本会话已恢复按需使用工具，仍遵守原有权限和审批要求。';
         }
         if (decision.action === 'acknowledge_correction') {
             const applied = await applyChatRouteCorrection({ correction: decision.correction, intentPrompt: currentUserText(modelContent),
@@ -183,8 +196,8 @@ async function handleAutomaticTaskControl(options = {}, deps = {}) {
     }
     const { assistantMessageResult, assistantMessageId } = await persistAssistantResponse({
         sessionId, userId, userMessageId, user, modelCfg, visibleContent, assistantContent: content, assistantTokens: estimateTokens(content),
-        skipMemoryExtraction: ['memory', 'control', 'continue_run', 'acknowledge_correction'].includes(decision.action),
-        skipTitleGeneration: ['control', 'continue_run', 'acknowledge_correction'].includes(decision.action)
+        skipMemoryExtraction: ['memory', 'control', 'continue_run', 'acknowledge_correction', 'tool_preference'].includes(decision.action),
+        skipTitleGeneration: ['control', 'continue_run', 'acknowledge_correction', 'tool_preference'].includes(decision.action)
     });
     writeSse?.(JSON.stringify({ type: 'message_saved', role: 'assistant', messageId: assistantMessageId || assistantMessageResult?.lastInsertRowid, content, modelName: modelCfg.name || '' }));
     writeSse?.('[DONE]');

@@ -3,11 +3,16 @@ const { explicitContinuationTarget, explicitContinuationUpdate } = require('./ch
 const { getConversationTasks } = require('./chat-task-continuation');
 const { detectChatRouteCorrection } = require('./chat-route-correction');
 const { getTurnStatus } = require('../repositories/chat-conversation-turns');
+const { sessionToolPreference } = require('./chat-request-constraints');
 
 async function resolveExistingChatTaskAction({ prompt, sessionId, userId, legacyAutomationEnabled, requestKey }, deps = {}) {
     const control = detectChatTaskControl(prompt);
     if (control) return control;
     const correction = detectChatRouteCorrection(prompt);
+    const preference = sessionToolPreference(prompt);
+    if (preference && !/[，,。！？!?；;\n]/u.test(prompt.trim().replace(/[。！!]+$/u, ''))) {
+        return { action: 'tool_preference', reasonCode: 'session_tool_preference', correction };
+    }
     if (correction?.sourceRevocation) return { action: 'acknowledge_correction', correction, reasonCode: 'source_revocation',
         ...(correction.routeOverrides.excludeRag ? { knowledgeScope: { collectionIds: [], tagNames: [], cleared: true } } : {}) };
     if (!explicitContinuationUpdate(prompt)) return null;

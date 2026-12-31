@@ -113,7 +113,8 @@ async function withAgentModelConcurrency(modelCfg, operation, options = {}) {
     try {
         // 决策器等短时调用会用 signal 取消排队；必须把信号继续传给全局和
         // 端点两层信号量，否则超时请求仍可能在队列中占住后续模型吞吐。
-        releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass });
+        releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass,
+            interactiveDependency: options.source === 'chat_intent' });
         providerStartedAt = Date.now();
         if (options.usageRef) options.usageRef.providerStartedAt = providerStartedAt;
         const result = await operation(provider, { ...options, signal });

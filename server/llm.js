@@ -367,9 +367,12 @@ function contentHasContextValue(content) {
     return false;
 }
 
+const { toolHistoryContent } = require('./services/chat-tool-history');
+
 function getMessageContentForContext(message = {}) {
     const content = message.content ?? '';
-    return message.role === 'assistant' ? stripThoughtContentFromContent(content) : content;
+    if (message.role !== 'assistant') return content;
+    return toolHistoryContent({ role: message.role, content: stripThoughtContentFromContent(content) });
 }
 
 function getMessageTextForContext(message = {}) {
@@ -613,7 +616,7 @@ async function getContext(sessionId, userId, modelCfg, options = {}) {
 
     const { getModelContextBudget, estimateMessageTokens } = require('./services/context-budget');
     const budget = getModelContextBudget(modelCfg);
-    if (!historical && contextMeta.totalTokens > contextMeta.effectiveThreshold) {
+    if (!historical && contextMeta.totalTokens >= contextMeta.effectiveThreshold) {
         const result = await require('./services/chat-context-compaction').compactBeforeSend(sessionId, userId, modelCfg, { user: options.user });
         if (result?.compressed) {
             options.onCompacted?.();

@@ -358,6 +358,7 @@ async function handleAssistantTraceAction(event) {
         const buttons = action.closest('[data-chat-trace-item]')?.querySelectorAll?.('[data-chat-trace-action]') || [action];
         const label = action.textContent;
         let saved = false;
+        let restoreQueuedConsent;
         try {
             for (const button of buttons) button.disabled = true;
             const overrides = JSON.parse(action.dataset.chatTraceRouteOverrides || 'null');
@@ -369,6 +370,7 @@ async function handleAssistantTraceAction(event) {
             if (generations.busy?.()) return showToast('请等当前发送结束后再继续。', 'info');
             action.textContent = '正在继续…';
             card?.classList.add('hidden');
+            restoreQueuedConsent = window.Pivot.moduleApi('chat.uxComposer')?.suspendQueuedConsent?.(session, messageId);
             const kind = authorize ? 'mcp_authorized' : 'mcp_skipped';
             saved = action._retryContinuation ? await action._retryContinuation()
                 : await window.Pivot.moduleApi('chat.execution').continueMcpRouteMessage(messageId,
@@ -383,6 +385,7 @@ async function handleAssistantTraceAction(event) {
             showToast(error.message || '继续处理失败，请重试。', 'error');
         } finally {
             if (!saved) {
+                restoreQueuedConsent?.();
                 card?.classList.remove('hidden');
                 for (const button of buttons) button.disabled = false;
                 action.textContent = label;
@@ -891,13 +894,15 @@ async function refreshCurrentContextUsage(sessionId = currentSessionId) {
     if (!targetSessionId || !window.Pivot.legacy.updateContextUsage) return null;
     if (String(currentSessionId || '') !== targetSessionId) return null;
     const seq = ++contextUsageRefreshSeq;
+    const owner = window.Pivot.legacy.currentUser?.id;
     const selectedModel = () => document.getElementById('model-selector')?.value || '';
     const modelId = selectedModel();
     try {
         const modelParam = modelId ? `?modelId=${encodeURIComponent(modelId)}` : '';
         const res = await apiFetch(`${API_BASE}/sessions/${encodeURIComponent(targetSessionId)}/context${modelParam}`);
         const data = await res.json().catch(() => ({}));
-        if (seq !== contextUsageRefreshSeq || String(currentSessionId || '') !== targetSessionId || selectedModel() !== modelId) return null;
+        if (seq !== contextUsageRefreshSeq || owner !== window.Pivot.legacy.currentUser?.id
+            || String(currentSessionId || '') !== targetSessionId || selectedModel() !== modelId) return null;
         if (res.ok) {
             window.Pivot.legacy.updateContextUsage(data.contextMeta || null);
             return data.contextMeta || null;

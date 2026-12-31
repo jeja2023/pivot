@@ -7,7 +7,7 @@ function codeDeliveryError(message) {
 }
 
 async function downloadCodeBlock(button) {
-    const block = button?.closest?.('.code-block')
+    const block = button?.closest?.('.code-block, [data-code-preview-drawer], [data-mermaid-drawer]')
         || button?.closest?.('.code-more-menu')?._codeBlock
         || button?.closest?.('.mermaid-more-menu')?._mermaidCard;
     let code = block?.querySelector('code')?.textContent || '';

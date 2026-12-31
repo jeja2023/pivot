@@ -221,7 +221,10 @@ function handleChatContextCompacted(event) {
     try { payload = JSON.parse(event.data || '{}'); } catch (_) { return; }
     const sessionId = String(payload?.sessionId || '');
     if (sessionId && sessionId === String(window.Pivot.legacy.currentSessionId || '')) {
-        void window.Pivot.legacy.refreshCurrentContextUsage?.(sessionId);
+        window.Pivot.moduleApi('chat.contextCompaction')?.sync?.(payload.compaction);
+        if (!payload.compaction || payload.compaction.status === 'completed') {
+            void window.Pivot.legacy.refreshCurrentContextUsage?.(sessionId);
+        }
     }
 }
 
@@ -241,7 +244,6 @@ window.Pivot.legacy.initAgentRealtime = function() {
             else if (type === 'error') { agentRealtimeConnected = false; updateAgentAutoRefresh(); }
             else if (type === 'agent.streaming') handleAgentStreamingEvent(event);
             else if (type === 'chat.session_title') handleChatSessionTitleEvent(event);
-            else if (type === 'chat.context_compacted') handleChatContextCompacted(event);
             else if (type === 'agent.run' || type === 'agent.notification' || type === 'agent.channel') handleAgentRealtimeEvent(event);
         }, { channel: true });
         agentRealtimeSource = { close: unsubscribe };
@@ -256,6 +258,7 @@ window.Pivot.legacy.initAgentRealtime = function() {
     agentRealtimeSource.addEventListener('agent.channel', handleAgentRealtimeEvent);
     agentRealtimeSource.addEventListener('agent.streaming', handleAgentStreamingEvent);
     agentRealtimeSource.addEventListener('chat.session_title', handleChatSessionTitleEvent);
+    agentRealtimeSource.addEventListener('chat.context_compaction', handleChatContextCompacted);
     agentRealtimeSource.addEventListener('chat.context_compacted', handleChatContextCompacted);
     agentRealtimeSource.onerror = () => {
         agentRealtimeConnected = false;

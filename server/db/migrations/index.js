@@ -258,7 +258,8 @@ const migrationModules = [
     require('./rate-limit-fillfactor'),
     require('./knowledge-scope-versions'),
     require('./knowledge-owner-cache'),
-    require('./common-recovery-knowledge-scope-versions')
+    require('./common-recovery-knowledge-scope-versions'),
+    require('./chat-session-tool-preference')
 ];
 
 module.exports = migrationModules

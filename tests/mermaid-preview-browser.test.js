@@ -51,7 +51,7 @@ async function fixture(run) {
     app.get('/', (_req, res) => res.send(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
         <link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.shell.css">
         <script defer src="/common/vendor/marked.min.js"></script><script defer src="/common/vendor/purify.min.js"></script><script defer src="/fixture.js"></script><script defer src="/chat/safe-html.js"></script>
-        <script defer src="/common/code-formats.js"></script><script defer src="/common/svg-animation-policy.js"></script><script defer src="/chat/mermaid-svg.js"></script><script defer src="/chat/mermaid-runtime.js"></script><script defer src="/chat/render-mermaid.js"></script><script defer src="/chat/render-markdown-emphasis.js"></script>
+        <script defer src="/common/code-formats.js"></script><script defer src="/common/svg-animation-policy.js"></script><script defer src="/chat/chat-preview-drawer.js"></script><script defer src="/chat/mermaid-svg.js"></script><script defer src="/chat/mermaid-runtime.js"></script><script defer src="/chat/render-mermaid.js"></script><script defer src="/chat/render-markdown-emphasis.js"></script>
         <script defer src="/chat/render.js"></script><script defer src="/chat/render-charts.js"></script><script defer src="/chat/render-messages.js"></script><script defer src="/chat/code-delivery.js"></script>
         <script defer src="/chat/chat-task-state.js"></script><script defer src="/chat/chat-task-render.js"></script><script defer src="/chat/chat-task-controller.js"></script><script defer src="/chat/app/dialogs.js"></script>
         </head><body>${inputPromptMarkup}<main class="text-body" id="answer"></main></body></html>`));
@@ -87,26 +87,36 @@ async function show(page, text = source, streaming = false, diagramResultFiles =
     }, { text, streaming, diagramResultFiles });
 }
 
+async function openMermaidDrawer(page, index = 0) {
+    await page.locator('[data-mermaid-open]').nth(index).click();
+    await page.locator('.mermaid-preview-drawer').waitFor({ state: 'visible' });
+}
+
 async function waitMermaidReady(page, timeout = 30000) {
-    await page.locator('[data-mermaid-action="expand"]:enabled').waitFor({ timeout });
+    await page.locator('.mermaid-preview-drawer [data-mermaid-zoom="in"]:enabled').waitFor({ timeout });
     await page.waitForFunction(() => {
-        const downloadBtn = document.querySelector('[data-mermaid-action="download-svg"]');
+        const downloadBtn = document.querySelector('.mermaid-preview-drawer [data-mermaid-action="download-svg"]');
         return Boolean(downloadBtn && !downloadBtn.disabled);
     }, { timeout });
 }
 
 async function clickMermaidMoreItem(page, action) {
-    await page.locator('[data-mermaid-more]').click();
+    await page.locator('.mermaid-preview-drawer [data-mermaid-more]').click();
     await page.locator('.mermaid-more-menu.is-open').waitFor({ state: 'visible' });
     await page.locator(`.mermaid-more-menu.is-open [data-mermaid-action="${action}"]`).click();
 }
 
-test('截图流程图默认预览，源码切换、复制、下载 SVG 与源码保存分别工作', { timeout: 90000 }, async () => fixture(async ({ page, calls }) => {
+test('流程图在对话内显示紧凑文件卡片，点击后在右侧抽屉按需渲染、缩放、切换源码与下载', { timeout: 90000 }, async () => fixture(async ({ page, calls }) => {
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await show(page, '流程图已生成\n\n```mermaid\n' + source + '\n```');
+    // 未点击文件卡片前不创建离屏渲染 iframe，对话区保持简洁
+    assert.equal(await page.locator('.chat-preview-file-card').count(), 1);
+    assert.equal(await page.locator('.chat-preview-file-name').textContent(), '流程图.mmd');
+    assert.equal(await page.locator('iframe.mermaid-render-host').count(), 0);
+    await openMermaidDrawer(page);
     await waitMermaidReady(page, 30000);
-    assert.equal(await page.locator('.mermaid-image').isVisible(), true);
-    assert.equal(await page.locator('.mermaid-source').isVisible(), false);
+    assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-image').isVisible(), true);
+    assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-source').isVisible(), false);
     assert.equal(await page.locator('iframe.mermaid-render-host').getAttribute('sandbox'), 'allow-scripts');
     assert.equal(await page.locator('iframe.mermaid-render-host').evaluate(frame => frame.contentDocument), null);
     const resource = await page.request.get(new URL('/common/mermaid-assets/runtime.js', page.url()).href);
@@ -115,16 +125,17 @@ test('截图流程图默认预览，源码切换、复制、下载 SVG 与源码
     const ordinary = await page.request.get(new URL('/chat/render.js', page.url()).href);
     assert.equal(ordinary.headers()['cross-origin-resource-policy'], 'same-origin');
     assert.equal(ordinary.headers()['access-control-allow-origin'], undefined);
-    await page.locator('[data-mermaid-action="source"]').click();
-    assert.equal(await page.locator('.mermaid-source').isVisible(), true);
-    assert.equal(await page.locator('.mermaid-source code').textContent(), source);
-    await page.locator('[data-mermaid-action="copy-source"]').click();
-    await page.waitForFunction(() => document.querySelector('[data-mermaid-action="copy-source"]').textContent.includes('已复制'));
-    assert.match(await page.locator('[data-mermaid-action="copy-source"]').textContent(), /已复制/);
-    await page.locator('[data-mermaid-action="preview"]').click();
+    await page.locator('.mermaid-preview-drawer [data-mermaid-action="source"]').click();
+    assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-source').isVisible(), true);
+    assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-source code').textContent(), source);
+    await page.locator('.mermaid-preview-drawer [data-mermaid-action="copy-source"]').click();
+    await page.waitForFunction(() => document.querySelector('.mermaid-preview-drawer [data-mermaid-action="copy-source"]')?.textContent.includes('已复制'));
+    assert.match(await page.locator('.mermaid-preview-drawer [data-mermaid-action="copy-source"]').textContent(), /已复制/);
+    await page.locator('.mermaid-preview-drawer [data-mermaid-action="preview"]').click();
     const downloading = page.waitForEvent('download');
     await clickMermaidMoreItem(page, 'download-svg');
     const download = await downloading;
+    assert.equal(download.suggestedFilename(), '流程图.svg');
     const svg = await fs.readFile(await download.path(), 'utf8');
     assert.match(svg, /<svg/); assert.match(svg, /用户登录/); assert.match(svg, /验证账号/); assert.match(svg, /开始/);
     assert.doesNotMatch(svg, /foreignObject|<script|onload=|href="https?:/i);
@@ -134,56 +145,57 @@ test('截图流程图默认预览，源码切换、复制、下载 SVG 与源码
         clickMermaidMoreItem(page, 'save-source')
     ]);
     await filenameInput;
-    await page.waitForFunction(() => !document.querySelector('[data-mermaid-action="save-source"]').disabled);
+    await page.waitForFunction(() => !document.querySelector('.mermaid-preview-drawer [data-mermaid-action="save-source"]')?.disabled);
     assert.equal(sourceDownload.suggestedFilename(), '流程图源码.txt');
     assert.equal(await fs.readFile(await sourceDownload.path(), 'utf8'), source);
     assert.equal(calls[0].body.content, source); assert.equal(calls[0].body.filename, '流程图源码.txt');
     assert.equal(calls[0].body.language, 'mermaid');
     await fs.mkdir(path.resolve('output/mermaid-preview'), { recursive: true });
     await page.screenshot({ path: path.resolve('output/mermaid-preview/light.png'), fullPage: true, animations: 'disabled' });
-    const toolbarHeights = await page.locator('.mermaid-toolbar [data-mermaid-action]').evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().height)));
-    assert.ok(toolbarHeights.length > 0 && toolbarHeights.every(height => height <= 28), `图形工具栏按钮高度过大: ${JSON.stringify(toolbarHeights)}`);
+    const toolbarHeights = await page.locator('.mermaid-preview-drawer .mermaid-icon-btn').evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().height)));
+    assert.ok(toolbarHeights.length > 0 && toolbarHeights.every(height => height <= 28), `抽屉顶栏按钮高度过大: ${JSON.stringify(toolbarHeights)}`);
     for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 844 });
-        const bounds = await page.locator('.mermaid-card').evaluate(element => ({ content: element.scrollWidth, width: element.clientWidth }));
+        const bounds = await page.locator('.mermaid-preview-drawer').evaluate(element => ({ content: element.scrollWidth, width: element.clientWidth }));
         assert.ok(bounds.content <= bounds.width + 2, JSON.stringify(bounds));
-        await page.locator('[data-mermaid-action="expand"]').click();
-        await page.locator('[data-mermaid-viewer="in"]').click();
-        assert.equal(await page.locator('.mermaid-viewer img').getAttribute('width') !== null, true);
-        await page.locator('[data-mermaid-viewer="reset"]').click();
-        assert.equal(await page.locator('.mermaid-viewer img').getAttribute('width'), null);
-        const viewerHeights = await page.locator('.mermaid-viewer-actions [data-mermaid-viewer]').evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().height)));
-        assert.ok(viewerHeights.length > 0 && viewerHeights.every(height => height <= 30), `放大预览操作按钮高度过大: ${JSON.stringify(viewerHeights)}`);
-        assert.equal(await page.locator('.mermaid-viewer .workspace-modal-header').evaluate(header => {
-            const box = header.getBoundingClientRect();
-            return [...header.querySelectorAll('button')].every(button => {
-                const bounds = button.getBoundingClientRect();
-                return bounds.top >= box.top && bounds.bottom <= box.bottom && bounds.right <= box.right;
-            });
-        }), true);
+        await page.locator('.mermaid-preview-drawer [data-mermaid-zoom="in"]').click();
+        assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-image').getAttribute('width') !== null, true);
+        await page.locator('.mermaid-preview-drawer [data-mermaid-zoom="reset"]').click();
+        assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-image').getAttribute('width'), null);
+        const zoomHeights = await page.locator('.mermaid-drawer-zoom-actions [data-mermaid-zoom]').evaluateAll(buttons => buttons.map(button => Math.round(button.getBoundingClientRect().height)));
+        assert.ok(zoomHeights.length > 0 && zoomHeights.every(height => height <= 30), `缩放操作按钮高度过大: ${JSON.stringify(zoomHeights)}`);
         if (width === 390) await page.screenshot({ path: path.resolve('output/mermaid-preview/mobile-viewer.png'), fullPage: true, animations: 'disabled' });
-        await page.keyboard.press('Escape');
-        assert.equal(await page.locator('.mermaid-viewer').count(), 0);
     }
     await page.screenshot({ path: path.resolve('output/mermaid-preview/mobile.png'), fullPage: true, animations: 'disabled' });
-    const lightSource = await page.locator('.mermaid-image').getAttribute('src');
+    const lightSource = await page.locator('.mermaid-preview-drawer .mermaid-image').getAttribute('src');
     await page.emulateMedia({ colorScheme: 'dark' });
-    await page.waitForFunction(previous => document.querySelector('.mermaid-image').src !== previous && !document.querySelector('[data-mermaid-action="download-svg"]').disabled, lightSource);
+    await page.waitForFunction(previous => document.querySelector('.mermaid-preview-drawer .mermaid-image')?.src !== previous && !document.querySelector('.mermaid-preview-drawer [data-mermaid-action="download-svg"]')?.disabled, lightSource);
     await waitMermaidReady(page, 20000);
     await page.screenshot({ path: path.resolve('output/mermaid-preview/dark-mobile.png'), fullPage: true, animations: 'disabled' });
+    // 关闭右侧抽屉立即释放 Blob URL 并恢复触发按钮焦点
+    await page.evaluate(() => {
+        window.closedRevoked = [];
+        const original = URL.revokeObjectURL.bind(URL);
+        URL.revokeObjectURL = url => { window.closedRevoked.push(url); original(url); };
+    });
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.mermaid-preview-drawer').count(), 0);
+    assert.ok(await page.evaluate(() => window.closedRevoked.length > 0));
+    assert.equal(await page.locator('[data-mermaid-open]').evaluate(button => button === document.activeElement), true);
     assert.deepEqual(errors, []);
 }));
 
 test('绘图资源失败立即显示错误，重试重新加载并完成预览', { timeout: 90000 }, async () => fixture(async ({ page }) => {
     await page.route('**/common/mermaid-assets/runtime.js', route => route.abort());
     await show(page, '```mermaid\n' + source + '\n```');
+    await openMermaidDrawer(page);
     await page.locator('.mermaid-retry:not(.hidden)').waitFor({ timeout: 10000 });
     assert.match(await page.locator('.mermaid-status').textContent(), /加载失败/);
     assert.equal(await page.locator('[data-mermaid-action="download-svg"]').isDisabled(), true);
     await page.unroute('**/common/mermaid-assets/runtime.js');
     await page.locator('[data-mermaid-action="retry"]').click();
     await waitMermaidReady(page, 30000);
-    assert.equal(await page.locator('.mermaid-image').isVisible(), true);
+    assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-image').isVisible(), true);
 }));
 
 test('已有 SVG 结果时正文只保留折叠源码和复制，展开也不恢复重复按钮', { timeout: 90000 }, async () => fixture(async ({ page }) => {
@@ -208,6 +220,7 @@ test('已有 SVG 结果时正文只保留折叠源码和复制，展开也不恢
     assert.ok(bounds.content <= bounds.width + 2);
     await page.screenshot({ path: path.resolve('output/mermaid-preview/result-file-source-mobile.png'), fullPage: true, animations: 'disabled' });
     await show(page, '```mermaid\n' + source + '\n```');
+    await openMermaidDrawer(page);
     await waitMermaidReady(page);
     assert.equal(await page.locator('.mermaid-supplement').count(), 0);
 }));
@@ -234,23 +247,28 @@ test('真实任务呈现保留结果文件入口，文件就绪或失效时同�
         window.diagramTaskEntry.state.artifacts = [];
         window.Pivot.moduleApi('chat.tasks').renderEntry(window.diagramTaskEntry);
     });
-    await waitMermaidReady(page, 30000);
     assert.equal(await page.locator('.mermaid-supplement').count(), 0);
+    await openMermaidDrawer(page);
+    await waitMermaidReady(page, 30000);
 }));
 
 test('流式未闭合代码等待完成，语法失败可以重试，切换账号和移除节点释放预览', { timeout: 90000 }, async () => fixture(async ({ page }) => {
     await show(page, '```mermaid\nflowchart TD\nA -->', true);
     assert.equal(await page.locator('[data-mermaid-card]').getAttribute('data-mermaid-pending'), 'true');
+    assert.equal(await page.locator('[data-mermaid-open]').isDisabled(), true);
     assert.equal(await page.locator('iframe.mermaid-render-host').count(), 0);
     await show(page, '```mermaid\n' + source + '\n```', true);
+    await openMermaidDrawer(page);
     await waitMermaidReady(page, 30000);
     await show(page, '```mermaid\nflowchart TD\nA[未闭合\n```');
+    await openMermaidDrawer(page);
     await page.locator('.mermaid-retry:not(.hidden)').waitFor({ timeout: 20000 });
     assert.match(await page.locator('.mermaid-status').textContent(), /语法|失败/);
     await page.locator('[data-mermaid-action="retry"]').click();
     await page.locator('.mermaid-retry:not(.hidden)').waitFor({ timeout: 20000 });
     assert.equal(await page.locator('[data-mermaid-action="download-svg"]').isDisabled(), true);
     await show(page, '```mermaid\n' + source + '\n```');
+    await openMermaidDrawer(page);
     await waitMermaidReady(page, 20000);
     await page.evaluate(() => {
         window.revoked = []; const original = URL.revokeObjectURL.bind(URL);
@@ -259,10 +277,13 @@ test('流式未闭合代码等待完成，语法失败可以重试，切换账�
     });
     await page.waitForFunction(() => window.revoked.length > 0);
     assert.equal(await page.locator('.mermaid-card').count(), 0);
+    assert.equal(await page.locator('.mermaid-preview-drawer').count(), 0);
     await show(page, '```mermaid\n' + source + '\n```');
+    await openMermaidDrawer(page);
     await waitMermaidReady(page);
     await page.evaluate(() => { window.Pivot.legacy.currentUser = { id: 2 }; document.body.classList.add('changed-account'); });
-    await page.waitForFunction(() => document.querySelector('.mermaid-card').textContent.includes('账号已切换'));
+    await page.waitForFunction(() => document.querySelector('.mermaid-card')?.textContent.includes('账号已切换'));
+    assert.equal(await page.locator('.mermaid-preview-drawer').count(), 0);
     assert.equal(await page.locator('.mermaid-image').count(), 0);
 }));
 
@@ -276,69 +297,77 @@ test('图形安全检查拒绝外链和动态 SVG，自定义指令不能扩大�
     });
     assert.ok(rejected.every(value => !value.includes('https://example.com')));
     await show(page, '```mermaid\n%%{init: {"securityLevel":"loose","themeCSS":"@import url(https://example.com/evil.css)"}}%%\n' + source + '\n```');
+    await openMermaidDrawer(page);
     await waitMermaidReady(page, 30000);
     assert.deepEqual(outbound, []);
     assert.equal(await page.locator('#answer svg').count(), 0);
 }));
 
-test('时序、类、状态、实体关系、甘特、饼图和思维导图使用同一预览入口', { timeout: 90000 }, async () => fixture(async ({ page }) => {
+test('时序、类、状态、实体关系、甘特、饼图和思维导图显示各自类型名称并在右侧抽屉预览', { timeout: 90000 }, async () => fixture(async ({ page }) => {
     const diagrams = [
-        'sequenceDiagram\n用户->>系统: 提交登录\n系统-->>用户: 登录成功',
-        'classDiagram\n用户 --> 订单\nclass 用户 {\n+登录()\n}',
-        'stateDiagram-v2\n[*] --> 等待\n等待 --> 完成\n完成 --> [*]',
-        'erDiagram\nCUSTOMER ||--o{ ORDER : places',
-        'gantt\ntitle 项目计划\ndateFormat YYYY-MM-DD\nsection 开发\n设计 :a1, 2026-11-05, 2d',
-        'pie title 任务分布\n"已完成" : 8\n"待处理" : 2',
-        'mindmap\n  root((项目))\n    需求\n    开发'
+        { code: 'sequenceDiagram\n用户->>系统: 提交登录\n系统-->>用户: 登录成功', badge: '时序图', filename: '时序图.mmd' },
+        { code: 'classDiagram\n用户 --> 订单\nclass 用户 {\n+登录()\n}', badge: '类图', filename: '类图.mmd' },
+        { code: 'stateDiagram-v2\n[*] --> 等待\n等待 --> 完成\n完成 --> [*]', badge: '状态图', filename: '状态图.mmd' },
+        { code: 'erDiagram\nCUSTOMER ||--o{ ORDER : places', badge: '实体关系图', filename: '实体关系图.mmd' },
+        { code: 'gantt\ntitle 项目计划\ndateFormat YYYY-MM-DD\nsection 开发\n设计 :a1, 2026-11-05, 2d', badge: '甘特图', filename: '项目计划.mmd' },
+        { code: 'pie title 任务分布\n"已完成" : 8\n"待处理" : 2', badge: '饼图', filename: '任务分布.mmd' },
+        { code: 'mindmap\n  root((项目))\n    需求\n    开发', badge: '思维导图', filename: '项目.mmd' }
     ];
-    for (const definition of diagrams) {
-        await show(page, '```mermaid\n' + definition + '\n```');
-        await page.waitForFunction(() => !document.querySelector('[data-mermaid-action="download-svg"]').disabled || !document.querySelector('.mermaid-retry').classList.contains('hidden'));
-        assert.equal(await page.locator('[data-mermaid-action="download-svg"]').isDisabled(), false, definition + '\n' + await page.locator('.mermaid-status').textContent());
+    for (const item of diagrams) {
+        await show(page, '```mermaid\n' + item.code + '\n```');
+        assert.equal(await page.locator('.chat-preview-file-badge').textContent(), item.badge);
+        assert.equal(await page.locator('.chat-preview-file-name').textContent(), item.filename);
+        await openMermaidDrawer(page);
+        await page.waitForFunction(() => !document.querySelector('.mermaid-preview-drawer [data-mermaid-action="download-svg"]')?.disabled || !document.querySelector('.mermaid-preview-drawer .mermaid-retry')?.classList.contains('hidden'));
+        assert.equal(await page.locator('.mermaid-preview-drawer [data-mermaid-action="download-svg"]').isDisabled(), false, item.code + '\n' + await page.locator('.mermaid-status').textContent());
+        await page.getByRole('button', { name: '关闭预览' }).click();
     }
 }));
 
-test('SVG 小白兔默认安全预览，支持源码、下载和桌面窄屏放大，不再展示已下线的本机受控保存', { timeout: 90000 }, async () => fixture(async ({ page }) => {
+test('SVG 小白兔在对话内显示紧凑文件卡片，点击后在右侧抽屉安全预览、源码切换、缩放与下载', { timeout: 90000 }, async () => fixture(async ({ page }) => {
     const rabbit = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 400 400"><title>小白兔</title><g fill="white" stroke="#999"><ellipse cx="170" cy="95" rx="25" ry="65"/><ellipse cx="230" cy="95" rx="25" ry="65"/><ellipse cx="200" cy="285" rx="90" ry="85"/><circle cx="200" cy="200" r="70"/></g><g fill="black"><circle cx="178" cy="190" r="6"/><circle cx="222" cy="190" r="6"/></g><ellipse cx="200" cy="218" rx="8" ry="6" fill="pink"/></svg>';
     const errors = []; page.on('pageerror', error => errors.push(error.message));
     await show(page, '```SVG\n' + rabbit + '\n```');
+    assert.equal(await page.locator('.chat-preview-file-name').textContent(), '小白兔.svg');
+    assert.equal(await page.locator('.chat-preview-file-badge').textContent(), 'SVG');
+    assert.equal(await page.locator('.mermaid-preview-drawer').count(), 0);
+    await openMermaidDrawer(page);
     await waitMermaidReady(page);
-    assert.equal(await page.locator('.mermaid-image').isVisible(), true);
+    assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-image').isVisible(), true);
     assert.equal(await page.locator('#answer svg, iframe.mermaid-render-host').count(), 0);
-    await page.locator('[data-mermaid-action="source"]').click();
-    assert.equal(await page.locator('code').textContent(), rabbit);
-    await page.locator('[data-mermaid-action="copy-source"]').click();
-    await page.waitForFunction(() => document.querySelector('[data-mermaid-action="copy-source"]').textContent.includes('已复制'));
-    await page.locator('[data-mermaid-action="preview"]').click();
+    await page.locator('.mermaid-preview-drawer [data-mermaid-action="source"]').click();
+    assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-source code').textContent(), rabbit);
+    await page.locator('.mermaid-preview-drawer [data-mermaid-action="copy-source"]').click();
+    await page.waitForFunction(() => document.querySelector('.mermaid-preview-drawer [data-mermaid-action="copy-source"]')?.textContent.includes('已复制'));
+    await page.locator('.mermaid-preview-drawer [data-mermaid-action="preview"]').click();
     const downloading = page.waitForEvent('download');
     await clickMermaidMoreItem(page, 'download-svg');
     const downloaded = await downloading;
-    assert.equal(downloaded.suggestedFilename(), '图形.svg');
+    assert.equal(downloaded.suggestedFilename(), '小白兔.svg');
     const svg = await fs.readFile(await downloaded.path(), 'utf8');
     assert.match(svg, /小白兔/); assert.match(svg, /width="400"/);
     assert.equal(await page.locator('[data-mermaid-action="save-source"]').count(), 0);
     await fs.mkdir(path.resolve('output/svg-preview'), { recursive: true });
     for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 844 });
-        const bounds = await page.locator('.mermaid-card').evaluate(element => ({ width: element.clientWidth, content: element.scrollWidth }));
+        const bounds = await page.locator('.mermaid-preview-drawer').evaluate(element => ({ width: element.clientWidth, content: element.scrollWidth }));
         assert.ok(bounds.content <= bounds.width + 2, JSON.stringify(bounds));
         await page.screenshot({ path: path.resolve(`output/svg-preview/rabbit-${width}.png`), fullPage: true });
-        await page.locator('[data-mermaid-action="expand"]').click();
-        await page.locator('[data-mermaid-viewer="in"]').click();
-        assert.equal(await page.locator('.mermaid-viewer img').isVisible(), true);
-        assert.equal(await page.locator('.mermaid-viewer .workspace-modal-header').evaluate(header => [...header.querySelectorAll('button')].every(button => button.getBoundingClientRect().right <= header.getBoundingClientRect().right)), true);
-        await page.keyboard.press('Escape');
-        assert.equal(await page.locator('[data-mermaid-action="expand"]').evaluate(button => button === document.activeElement), true);
+        await page.locator('.mermaid-preview-drawer [data-mermaid-zoom="in"]').click();
+        assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-image').getAttribute('width') !== null, true);
+        await page.locator('.mermaid-preview-drawer [data-mermaid-zoom="reset"]').click();
+        assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-image').getAttribute('width'), null);
     }
-    const lightUrl = await page.locator('.mermaid-image').getAttribute('src');
+    const lightUrl = await page.locator('.mermaid-preview-drawer .mermaid-image').getAttribute('src');
     await page.emulateMedia({ colorScheme: 'dark' });
     await page.waitForFunction(previous => {
-        const image = document.querySelector('.mermaid-image');
-        return image.src !== previous && image.complete && image.naturalWidth > 0 && !image.classList.contains('hidden');
+        const image = document.querySelector('.mermaid-preview-drawer .mermaid-image');
+        return image && image.src !== previous && image.complete && image.naturalWidth > 0 && !image.classList.contains('hidden');
     }, lightUrl);
     await page.screenshot({ path: path.resolve('output/svg-preview/rabbit-dark-mobile.png'), fullPage: true });
     await page.evaluate(() => { window.Pivot.legacy.currentUser = { id: 2 }; document.body.classList.add('changed-account'); });
-    await page.waitForFunction(() => document.querySelector('.mermaid-card').textContent.includes('账号已切换'));
+    await page.waitForFunction(() => document.querySelector('.mermaid-card')?.textContent.includes('账号已切换'));
+    assert.equal(await page.locator('.mermaid-preview-drawer').count(), 0);
     assert.deepEqual(errors, []);
 }));
 
@@ -346,8 +375,10 @@ test('SVG 支持固定宽高、流式等待、结果文件去重并释放旧图�
     const svg = '<svg width="200px" height="100"><rect width="200" height="100" fill="pink"/></svg>';
     await show(page, '```svg\n<svg width="200"', true);
     assert.equal(await page.locator('[data-mermaid-card]').getAttribute('data-mermaid-pending'), 'true');
-    assert.equal(await page.locator('.mermaid-image').getAttribute('src'), null);
+    assert.equal(await page.locator('[data-mermaid-open]').isDisabled(), true);
+    assert.equal(await page.locator('.mermaid-preview-drawer').count(), 0);
     await show(page, '```svg\n' + svg + '\n```', true);
+    await openMermaidDrawer(page);
     await waitMermaidReady(page);
     const downloading = page.waitForEvent('download');
     await clickMermaidMoreItem(page, 'download-svg');
@@ -359,6 +390,7 @@ test('SVG 支持固定宽高、流式等待、结果文件去重并释放旧图�
     });
     await show(page, '```svg\n' + svg + '\n```', false, true);
     await page.waitForFunction(() => window.revoked.length > 0);
+    assert.equal(await page.locator('.mermaid-preview-drawer').count(), 0);
     assert.equal(await page.locator('.mermaid-supplement').count(), 1);
     assert.deepEqual(await page.locator('[data-mermaid-action]').evaluateAll(buttons => buttons.map(button => button.dataset.mermaidAction)), ['copy-source']);
     await show(page, '```xml\n' + svg + '\n```');
@@ -379,23 +411,26 @@ test('非法或含危险动态属性的 SVG 保留源码和错误反馈，不能
         base + '<rect></svg>', '<svg viewBox="0 0 40000 10"/>', '<svg width="100%" height="100%"/>'
     ]) {
         await show(page, '```svg\n' + svg + '\n```');
+        await openMermaidDrawer(page);
         await page.locator('.mermaid-retry:not(.hidden)').waitFor();
-        assert.equal(await page.locator('[data-mermaid-action="download-svg"]').isDisabled(), true);
+        assert.equal(await page.locator('.mermaid-preview-drawer [data-mermaid-action="download-svg"]').isDisabled(), true);
         assert.equal(await page.locator('[data-mermaid-action="save-source"]').count(), 0);
-        assert.equal(await page.locator('code').textContent(), svg);
+        assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-source code').textContent(), svg);
         assert.equal(await page.locator('#answer svg').count(), 0);
+        await page.getByRole('button', { name: '关闭预览' }).click();
     }
     assert.deepEqual(calls, []); assert.deepEqual(outbound, []);
 }));
 
-test('声明式 SVG 动画在隔离图片中持续播放，下载保留动画且不再渲染已下线的保存到本机', { timeout: 60000 }, async () => fixture(async ({ page }) => {
+test('声明式 SVG 动画在右侧抽屉隔离图片中持续播放，下载保留动画且不再渲染已下线的保存到本机', { timeout: 60000 }, async () => fixture(async ({ page }) => {
     const errors = []; const outbound = [];
     page.on('pageerror', error => errors.push(error.message));
     page.on('request', request => { if (!request.url().startsWith(new URL(page.url()).origin) && !request.url().startsWith('blob:')) outbound.push(request.url()); });
     const svg = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 120"><defs><path id="track" d="M 30 100 L 210 100"/></defs><rect width="240" height="120" fill="white"/><style>@keyframes drift{from{transform:translateX(0px)}to{transform:translateX(30px)}}.cloud{animation:drift 1s linear infinite alternate}</style><circle class="cloud" cx="60" cy="20" r="8" fill="blue"/><g><animateTransform attributeName="transform" type="translate" values="0 0;0 8;0 0" dur="1s" repeatCount="indefinite"/><circle cx="20" cy="70" r="12" fill="red"><animate attributeName="cx" values="20;220;20" dur="1.4s" repeatCount="indefinite"/></circle></g><circle r="5"><set attributeName="fill" to="green" begin="0s"/><animateMotion dur="2s" repeatCount="indefinite"><mpath href="#track"/></animateMotion></circle></svg>';
     await show(page, '```svg\n' + svg + '\n```');
+    await openMermaidDrawer(page);
     await waitMermaidReady(page);
-    const image = page.locator('.mermaid-image');
+    const image = page.locator('.mermaid-preview-drawer .mermaid-image');
     assert.equal(await page.locator('#answer svg').count(), 0);
     const first = await image.screenshot({ animations: 'allow' });
     await page.waitForTimeout(260);
@@ -414,10 +449,12 @@ test('声明式 SVG 动画在隔离图片中持续播放，下载保留动画且
     await fs.mkdir(path.resolve('output/svg-animation'), { recursive: true });
     for (const width of [1280, 390]) {
         await page.setViewportSize({ width, height: 844 });
-        await page.locator('[data-mermaid-action="expand"]').click();
-        assert.equal(await page.locator('.mermaid-viewer img').isVisible(), true);
+        await page.locator('.mermaid-preview-drawer [data-mermaid-zoom="in"]').click();
+        assert.equal(await page.locator('.mermaid-preview-drawer .mermaid-image').isVisible(), true);
         await page.screenshot({ path: path.resolve(`output/svg-animation/preview-${width}.png`), fullPage: true });
-        await page.keyboard.press('Escape');
+        await page.locator('.mermaid-preview-drawer [data-mermaid-zoom="reset"]').click();
     }
+    await page.keyboard.press('Escape');
+    assert.equal(await page.locator('.mermaid-preview-drawer').count(), 0);
     assert.deepEqual(errors, []); assert.deepEqual(outbound, []);
 }));

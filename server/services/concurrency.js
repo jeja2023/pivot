@@ -23,6 +23,7 @@ class ConcurrencySemaphore {
         this.currentConcurrent = 0;
         this.queue = [];
         this.backgroundQueue = [];
+        this.yieldControllers = new Set();
         this.rejectingNewRequests = false;
         this.rejectReason = '';
     }
@@ -44,6 +45,11 @@ class ConcurrencySemaphore {
             rejectingNewRequests: this.rejectingNewRequests,
             reason: this.rejectReason
         }, nextEnabled ? 'AI 请求保护已开启' : 'AI 请求保护已恢复');
+    }
+
+    grant(yieldController) {
+        this.currentConcurrent += 1;
+        if (yieldController) this.yieldControllers.add(yieldController);
     }
 
     async acquire(options = {}) {
@@ -70,7 +76,7 @@ class ConcurrencySemaphore {
         }
 
         if (this.currentConcurrent < this.maxConcurrent) {
-            this.currentConcurrent += 1;
+            this.grant(options.yieldController);
             return;
         }
 
@@ -100,6 +106,7 @@ class ConcurrencySemaphore {
                 timer: null,
                 onAbort: null,
                 signal,
+                yieldController: options.yieldController,
                 queueClass: isBackground ? 'background' : 'interactive'
             };
 
@@ -125,6 +132,14 @@ class ConcurrencySemaphore {
             if (Number.isFinite(queueTimeoutMs)) item.timer = setTimeout(item.expire, queueTimeoutMs);
 
             targetQueue.push(item);
+            // 只在前台请求确实排队时中止一个愿意让位的后台调用。名额仍由原持有方在 finally 中归还。
+            if (!isBackground || options.interactiveDependency) {
+                for (const controller of this.yieldControllers) {
+                    if (controller.signal.aborted) continue;
+                    controller.abort();
+                    break;
+                }
+            }
             const position = isBackground ? this.queue.length + this.backgroundQueue.length : this.queue.length;
             const queueInfo = {
                 position,
@@ -165,7 +180,8 @@ class ConcurrencySemaphore {
         return queued.length;
     }
 
-    release() {
+    release(yieldController) {
+        if (yieldController) this.yieldControllers.delete(yieldController);
         this.currentConcurrent = Math.max(0, this.currentConcurrent - 1);
         this.drainQueue();
     }
@@ -180,7 +196,7 @@ class ConcurrencySemaphore {
             if (Date.now() >= item.expiresAt) { item.expire(); continue; }
             clearTimeout(item.timer);
             item.signal?.removeEventListener?.('abort', item.onAbort);
-            this.currentConcurrent += 1;
+            this.grant(item.yieldController);
             item.resolve();
         }
     }

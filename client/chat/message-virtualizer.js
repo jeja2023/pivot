@@ -41,7 +41,9 @@
         const wrappedLines = Math.max(explicitLines, Math.ceil(visibleText.length / (record?.role === 'assistant' ? 68 : 88)));
         const fenceCount = (visibleText.match(/```/g) || []).length;
         const codeBonus = Math.floor(fenceCount / 2) * 140;
-        const previewBonus = /```(?:html|mermaid|mmd|svg|pivot-echart)\b/i.test(visibleText) ? 260 : 0;
+        const previewBonus = /```pivot-echart\b/i.test(visibleText)
+            ? 260
+            : (/```(?:html|htm|mermaid|mmd|svg)\b/i.test(visibleText) ? 84 : 0);
         const thoughtBonus = hasThought ? 48 : 0;
         return Math.min(2000, 82 + wrappedLines * 22 + codeBonus + previewBonus + thoughtBonus) + MESSAGE_GAP_PX;
     }
@@ -456,6 +458,7 @@
     function stop({ clear = true } = {}) {
         if (!state) return;
         suspend();
+        window.Pivot.moduleApi?.('chat.previewDrawer')?.closeForVirtualizerStop?.();
         window.Pivot.legacy.teardownPivotCharts?.(state.container);
         if (clear) PivotSafeHtml.setHtml(state.container, '');
         state = null;
@@ -533,6 +536,9 @@
         state.records[index] = updated;
         const nextKey = recordKey(updated);
         state.heights.delete(prevKey);
+        if (patch.content !== undefined) {
+            window.Pivot.moduleApi?.('chat.previewDrawer')?.closeForMessage?.(prevKey);
+        }
         if (nextKey !== prevKey) {
             const ui = state.uiStates.get(prevKey);
             if (ui) {
@@ -558,6 +564,7 @@
         const key = recordKey(removed);
         state.heights.delete(key);
         state.uiStates.delete(key);
+        window.Pivot.moduleApi?.('chat.previewDrawer')?.closeForMessage?.(key);
         const mounted = state.container.querySelector(`.message[data-virtual-message-key="${key}"]`);
         if (mounted) {
             window.Pivot.legacy.teardownPivotCharts?.(mounted);

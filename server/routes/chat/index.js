@@ -1,4 +1,4 @@
-const { trackModelRequest, modelDataReceived, adminStop } = require('../../services/model-request-monitor');
+const { trackChatStream, chatStreamStop, readChatStream } = require('../../services/chat-stream-transport');
 /* 对话接口路由 */
 const express = require('express');
 const { asyncHandler } = require('../../http');
@@ -66,6 +66,7 @@ const {
 const { registerChatAuxiliaryRoutes } = require('./auxiliary');
 const { controlVoiceSessionAgentRun } = require('./voice-task-control');
 const { registerChatRequestLocalBridge } = require('./local-bridge');
+const { applyChatToolRestrictions } = require('../../services/chat-route-correction');
 
 const SLOW_CHAT_TRACE_MS = Math.max(Number.parseInt(process.env.PIVOT_SLOW_CHAT_MS || '45000', 10) || 45000, 1000);
 const {
@@ -109,7 +110,6 @@ function createChatRouter({
 
     router.post('/chat', authMiddleware, chatLimiter, asyncHandler(async (req, res) => {
         const chatState = buildChatRequestState(req);
-        const mcpAuthorized = chatState.mcpEnabled;
         let {
             regenerate,
             mcpEnabled,
@@ -372,13 +372,6 @@ function createChatRouter({
             finishChatTrace('completed', { mode: 'agent_validation' });
             return endResponse();
         }
-        if (mcpEnabled && !taskControl) {
-            const localBridgeDevice = registerChatRequestLocalBridge(req);
-            if (localBridgeDevice) {
-                req.log.info({ deviceId: localBridgeDevice.deviceId, grants: localBridgeDevice.grants }, '聊天请求已同步桌面端本机执行器');
-            }
-        }
-
         let userMessageId = regenerationUserMessageId;
         try {
             chatState.resumable = req.body.resumeOnDisconnect === true && !regenerate && !isEdit && !ephemeralVoice
@@ -396,6 +389,13 @@ function createChatRouter({
                 require('../../services/request-context').getRequestContext().operationId = conversationTurn.id;
             }
             if (conversationTurn?.handled) return endResponse();
+            mcpEnabled = applyChatToolRestrictions(chatState, conversationTurn?.sessionToolsDisabled ?? preflight.session?.chat_tools_disabled);
+            if (mcpEnabled && !taskControl) {
+                const localBridgeDevice = registerChatRequestLocalBridge(req);
+                if (localBridgeDevice) {
+                    req.log.info({ deviceId: localBridgeDevice.deviceId, grants: localBridgeDevice.grants }, '聊天请求已同步桌面端本机执行器');
+                }
+            }
             if (conversationTurn?.user_message_id) {
                 userMessageId = Number(conversationTurn.user_message_id);
                 userMessagePersisted = true;
@@ -408,6 +408,7 @@ function createChatRouter({
             return endResponse();
         }
         try {
+        const mcpAuthorized = mcpEnabled;
         let knowledgeSelection;
         try {
             if (!taskControl) knowledgeSelection = await require('../../services/chat-knowledge-selection').resolveChatKnowledgeSelection(chatState, req.user, userMessageId);
@@ -433,6 +434,9 @@ function createChatRouter({
             user: req.user, userMessageId, modelCfg, signal: abortController.signal,
             projectId: chatState.projectId, writeSse, sessionsRepository, log: req.log
         }));
+        if (chatState.routeOverrides?.excludeTools && ['continue_run', 'agent_run'].includes(automaticExecution.action)) {
+            automaticExecution = { action: 'clarify', reasonCode: 'tools_excluded', question: '工具调用已关闭，未启动或续接任务。需要恢复时，请说“重新允许使用工具”。' };
+        }
         automaticExecution.projectId = chatState.projectId;
         automaticExecution.modelId = modelCfg.id;
         if (knowledgeSelection) automaticExecution.knowledgeScope = knowledgeSelection.scope;
@@ -490,7 +494,7 @@ function createChatRouter({
         logAction(req, audit.action, audit.detail, { result: 'accepted', objectType: 'sessions', objectId: sessionId,
             operationId: conversationTurn?.id, immediate: true });
 
-        const useChatAgent = chatMode === 'agent' || automaticExecution.action === 'agent_run';
+        const useChatAgent = !chatState.routeOverrides?.excludeTools && (chatMode === 'agent' || automaticExecution.action === 'agent_run');
         const chatDocument = !useChatAgent && !ephemeralVoice && !automaticExecution.textOnlyFallback
             && (require('../../services/chat-presentation-intent').chatPresentationIntent(modelContent) === 'slides'
                 || require('../../services/chat-office-intent').chatOfficeIntent(modelContent));
@@ -685,7 +689,10 @@ function createChatRouter({
         }
 
         // --- 进入并发控制 ---
-        monitored = trackModelRequest(modelCfg, { user: req.user, source: 'chat', taskId: conversationTurn?.id || sessionId, signal: abortController.signal });
+        monitored = trackChatStream(modelCfg, {
+            user: req.user, taskId: conversationTurn?.id || sessionId, signal: abortController.signal,
+            log: req.log, watchProgress: chatMode === 'normal' && !ephemeralVoice
+        });
         const modelSignal = monitored.signal;
         const endStoppedRequest = async () => {
             const { code, message } = modelSignal.reason;
@@ -705,7 +712,7 @@ function createChatRouter({
             releaseQuota = await require('../../services/model-daily-quota').ensureModelQuota(req.user, streamModel, visionHistory, streamModel.max_tokens || 1200, { signal: modelSignal, inputEstimate });
         } catch (e) {
             releaseSemaphore();
-            if (adminStop(modelSignal)) return endStoppedRequest();
+            if (chatStreamStop(modelSignal)) return endStoppedRequest();
             if (e.code === 'REQUEST_ABORTED') { await releaseChatTurn(conversationTurn, req.log); return endResponse(); }
             const code = e.code || 'INSUFFICIENT_QUOTA';
             await writeChatErrorSse({ writeSse, sessionId, userId, modelId: modelCfg.id, conversationTurnId: conversationTurn?.id || null, error: e.message || '模型今日额度不足以继续调用，请提高额度或切换模型。', code, retryable: Number(e.status || 0) >= 500, persist: shouldPersistError(), log: req.log, onPersisted: saved => settleChatTurnError(conversationTurn, { saved, code, log: req.log }) });
@@ -729,7 +736,7 @@ function createChatRouter({
         } catch (e) {
             releaseQuota();
             releaseSemaphore();
-            if (adminStop(modelSignal)) return endStoppedRequest();
+            if (chatStreamStop(modelSignal)) return endStoppedRequest();
             if (e.code === 'REQUEST_ABORTED') { await releaseChatTurn(conversationTurn, req.log); return endResponse(); }
             const message = e.message || '模型服务当前繁忙，请稍后重试。';
             logAction(req, '模型服务繁忙', `${message} 会话: ${sessionId}`);
@@ -776,7 +783,7 @@ function createChatRouter({
 
             const ragResponse = createChatRagResponseFlow({ contextResult, routePlan, modelCfg, user: req.user, userId, sessionId, question: modelContent, signal: abortController.signal, releaseSemaphore, writeSse, splitStreamTextForDisplay, log: req.log });
             const modelStream = createChatModelStream({
-                disableChatThinking, usage, writeContent: ragResponse.writeContent,
+                disableChatThinking, usage, writeContent: ragResponse.writeContent, refreshStallTimer: monitored.progress,
                 onJsonFallback: () => req.log.warn({ sessionId }, '上游未按 SSE 流式返回，已按完整 JSON 内容回放')
             });
             const endInterruptedStream = async ({ error, code, retryable = true, content = '' }) => {
@@ -797,6 +804,7 @@ function createChatRouter({
                 }
                 if (code === 'CHAT_CANCELLED') setChatAuditOutcome(req.operationAudit, code);
                 finishChatTrace(code === 'CHAT_CANCELLED' ? 'closed' : 'error', { phase: 'stream', code });
+                await sse.waitForDrain();
                 await endResponse();
             };
             const cancelled = { error: '生成已中止，以上为未完成回复', code: 'CHAT_CANCELLED' };
@@ -816,20 +824,14 @@ function createChatRouter({
                 else void endReplyFailure({ code });
             };
 
-            response.data.on('data', chunk => {
-                if (settling) return;
-                modelDataReceived(modelSignal);
-                try { modelStream.push(chunk); }
-                catch (error) { response.data.destroy(error); }
-            });
-
-            response.data.on('end', async () => {
+            const finishStream = async (stop = null) => {
                 if (!claimSettlement() || abortController.signal.aborted || isDisconnected()) return;
                 let savingReply = false;
                 try {
                     const final = modelStream.finish();
                     let { assistantContent } = final;
-                    const { apiUsage, providerSnapshot, interruption } = final;
+                    const { apiUsage, providerSnapshot } = final;
+                    const interruption = stop ? { error: stop.message, code: stop.code } : final.interruption;
                     const modelUsage = await usage.settle();
                     abortController.signal.throwIfAborted();
                     if (interruption) {
@@ -890,28 +892,22 @@ function createChatRouter({
                     if (e.code === 'CHAT_CANCELLED' || (aborted && conversationTurn?.stopCode === 'CHAT_CANCELLED')) return endInterruptedStream(cancelled);
                     return endReplyFailure(e, { fallback: savingReply ? 'CHAT_SAVE_FAILED' : 'CHAT_FINALIZE_FAILED' });
                 }
-            });
+            };
 
-            response.data.on('error', err => {
+            const failStream = err => {
+                const stop = chatStreamStop(modelSignal);
+                if (stop?.code === 'MODEL_STREAM_STALLED') return finishStream(stop);
                 if (!claimSettlement() || abortController.signal.aborted || isDisconnected()) return;
-                if (adminStop(modelSignal)) {
-                    const { code, message } = modelSignal.reason;
-                    finishChatTrace('error', { phase: 'stream', code });
-                    return void endInterruptedStream({ error: message, code });
-                }
+                if (stop) return endInterruptedStream({ error: stop.message, code: stop.code });
                 if (err.code === 'ECONNRESET' || err.message.includes('aborted')) req.log.warn('流传输提醒: 连接被重置或中止，但可能已完成大部分接收');
                 else req.log.error({ err: err.message }, '流传输错误');
-                void endInterruptedStream({ error: '流传输中断，以上为已生成内容', code: err.code || 'STREAM_INTERRUPTED' });
                 recordModelFailure(modelCfg, err, { signal: abortController.signal });
-                finishChatTrace('error', { phase: 'stream', error: err.message });
-            });
-
-            response.data.on('close', () => {
-                if (!claimSettlement() || abortController.signal.aborted || isDisconnected()) return;
-                void endInterruptedStream({ error: '流传输中断，以上为已生成内容', code: 'STREAM_INTERRUPTED' });
-            });
+                return endInterruptedStream({ error: '流传输中断，以上为已生成内容', code: err.code || 'STREAM_INTERRUPTED' });
+            };
+            return readChatStream({ stream: response.data, modelStream, monitored }).then(finishStream, failStream);
         } catch (e) {
-            if (adminStop(modelSignal)) return endStoppedRequest();
+            monitored.stopWaiting();
+            if (chatStreamStop(modelSignal)) return endStoppedRequest();
             if (['INSUFFICIENT_QUOTA', 'MODEL_USAGE_RECOVERING', 'MODEL_USAGE_SNAPSHOT_BUSY', 'AI_QUEUE_FULL', 'AI_QUEUE_TIMEOUT'].includes(e.code)) {
                 const quotaQueueBusy = e.code === 'AI_QUEUE_FULL' || e.code === 'AI_QUEUE_TIMEOUT';
                 finishChatTrace('error', { phase: 'quota', code: e.code });

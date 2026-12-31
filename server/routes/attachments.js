@@ -336,7 +336,7 @@ function createAttachmentsRouter({
             if (fileType === 'image') {
                 conditions.push("a.file_type LIKE 'image/%'");
             } else if (fileType === 'doc' || fileType === 'document') {
-                conditions.push("(a.file_type LIKE '%pdf%' OR a.file_type LIKE '%word%' OR a.file_type LIKE '%document%' OR a.file_type LIKE '%text%' OR a.file_type LIKE '%sheet%' OR a.file_name ILIKE '%.pdf' OR a.file_name ILIKE '%.docx' OR a.file_name ILIKE '%.doc' OR a.file_name ILIKE '%.txt' OR a.file_name ILIKE '%.xlsx' OR a.file_name ILIKE '%.csv')");
+                conditions.push("(a.file_type LIKE '%pdf%' OR a.file_type LIKE '%word%' OR a.file_type LIKE '%document%' OR a.file_type LIKE '%text%' OR a.file_type LIKE '%sheet%' OR a.file_name ILIKE '%.pdf' OR a.file_name ILIKE '%.docx' OR a.file_name ILIKE '%.doc' OR a.file_name ILIKE '%.txt' OR a.file_name ILIKE '%.xlsx' OR a.file_name ILIKE '%.csv' OR a.file_name ILIKE '%.html' OR a.file_name ILIKE '%.htm')");
             } else if (fileType === 'archive' || fileType === 'zip') {
                 conditions.push("(a.file_type LIKE '%zip%' OR a.file_type LIKE '%tar%' OR a.file_type LIKE '%rar%' OR a.file_type LIKE '%7z%' OR a.file_name ILIKE '%.zip' OR a.file_name ILIKE '%.tar%' OR a.file_name ILIKE '%.gz' OR a.file_name ILIKE '%.7z')");
             } else if (fileType === 'code' || fileType === 'data') {

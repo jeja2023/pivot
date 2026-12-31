@@ -104,11 +104,14 @@ test('窄屏下排队附件与新草稿隔离，接纳前失败沿原请求重�
     await openSession(page, session, model);
     let releaseFirst;
     const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+    let releaseRetry;
+    const retryGate = new Promise(resolve => { releaseRetry = resolve; });
     const requests = [];
     await page.route(url => url.pathname === '/api/chat', async route => {
         requests.push(route.request().postDataJSON());
         if (requests.length === 1) await firstGate;
         if (requests.length === 2) return route.abort();
+        if (requests.length === 3) await retryGate;
         await route.continue();
     });
     const input = page.locator('#user-input');
@@ -133,8 +136,13 @@ test('窄屏下排队附件与新草稿隔离，接纳前失败沿原请求重�
         const turn = await page.request.get('/api/chat/turns/' + requests[1].clientRequestId + '?sessionId=' + session.id);
         return (await turn.json()).turn;
     }).toBeNull();
-    await retry.click();
-    await expect(page.locator('#chat-send-queue-bar')).toBeHidden({ timeout: 20_000 });
+    try {
+        await retry.click();
+        await expect.poll(() => requests.length).toBe(3);
+        await expect(page.locator('.message.user').filter({ hasText: '解释队列中的概念。' })).toHaveCount(1);
+        await expect(page.locator('#chat-send-queue-bar')).toBeHidden();
+    } finally { releaseRetry(); }
+    await expect(page.locator('#stop-btn')).toBeHidden({ timeout: 20_000 });
     expect(requests).toHaveLength(3);
     expect(requests[2]).toEqual(requests[1]);
     expect(requests[2].content).toContain('队列附件正文');
@@ -174,6 +182,64 @@ test('服务端已接纳的请求丢失响应后自动恢复，原页签不重�
     await expect(page.getByRole('button', { name: '重新尝试' })).toHaveCount(0);
     await expect(input).toHaveValue('另一份尚未发送的草稿');
     expect(submitted).toBe(1);
+});
+
+test('会话禁用工具在重新加载后仍有效，恢复工具不丢失历史', async ({ page }) => {
+    test.setTimeout(45_000);
+    test.skip(process.env.PIVOT_E2E_ISOLATED !== 'true', '需要隔离测试环境');
+    const { session, model } = await setup(page, '工具选择持久化');
+    const replies = page.locator('#message-container .message.assistant');
+    const send = async (content, expected) => {
+        await page.locator('#user-input').fill(content);
+        await page.locator('#send-btn').click();
+        await expect(replies.last()).toContainText(expected);
+        await expect(page.locator('#send-btn')).toBeVisible();
+    };
+    await openSession(page, session, model);
+    await send('后续都不要使用工具', '已关闭本会话的工具调用');
+    await openSession(page, session, model);
+    await send('请调用工具检查这句话的语病。', '真实 E2E 流式回答');
+    await expect(replies.last()).not.toContainText('没有匹配');
+    await send('重新允许使用工具', '本会话已恢复按需使用工具');
+    await openSession(page, session, model);
+    await expect(replies).toHaveCount(3);
+    await expect(page.locator('#message-container .message.user')).toHaveCount(3);
+});
+
+test('历史先于发送回执到达时保留原位，主动再发同文仍保留两轮', async ({ page }) => {
+    test.setTimeout(45_000);
+    test.skip(process.env.PIVOT_E2E_ISOLATED !== 'true', '需要隔离测试环境');
+    const { session, model } = await setup(page, '历史与回执乱序');
+    await openSession(page, session, model);
+    let release, saved;
+    const gate = new Promise(resolve => { release = resolve; });
+    const persisted = new Promise(resolve => { saved = resolve; });
+    await page.route(url => url.pathname === '/api/chat', async route => {
+        const response = await route.fetch();
+        saved(await response.text());
+        await gate;
+        await route.fulfill({ response });
+    }, { times: 1 });
+    const question = '你生成的这个html文件，我修改的数据能够保存吗？';
+    const input = page.locator('#user-input');
+    const messages = page.locator('#message-container .message');
+    await input.fill(question);
+    await page.locator('#send-btn').click();
+    try {
+        expect(await persisted).toContain('message_saved');
+        await page.evaluate(id => window.Pivot.legacy.selectSession(id), session.id);
+        await expect(messages).toHaveText([/你生成的这个html文件/, /真实 E2E 流式回答/]);
+    } finally {
+        release();
+    }
+    await expect(page.locator('#send-btn')).toBeVisible();
+    await expect(messages).toHaveCount(2);
+    await input.fill(question);
+    await page.locator('#send-btn').click();
+    await expect(messages).toHaveText([/你生成的这个html文件/, /真实 E2E 流式回答/, /你生成的这个html文件/, /真实 E2E 流式回答/]);
+    await expect(page.locator('#send-btn')).toBeVisible();
+    await page.evaluate(id => window.Pivot.legacy.selectSession(id), session.id);
+    await expect(messages).toHaveCount(4);
 });
 
 test('接纳前失败时保留原稿和已上传附件，重发使用同一标识并只清理原附件', async ({ page }) => {
@@ -293,6 +359,39 @@ test('取消上传后附件复位，队列中的本机文件刷新后可确认�
     await expect(bar).toBeHidden({ timeout: 15_000 });
 });
 
+test('排队消息编辑后按原位发送，已受理后主动停止不会重新入队', async ({ page }) => {
+    test.setTimeout(45_000);
+    test.skip(process.env.PIVOT_E2E_ISOLATED !== 'true', '需要隔离测试环境');
+    const { session, model } = await setup(page, '排队编辑和停止', 'pivot-e2e-slow-response');
+    await openSession(page, session, model);
+    await page.evaluate(async () => {
+        const generations = window.Pivot.moduleApi('chat.generations');
+        void generations.run(() => new Promise(resolve => { window.releaseFirstReply = resolve; }));
+        await window.Pivot.moduleApi('chat.uxComposer').enqueuePendingMessage('原始问题');
+    });
+    const bar = page.locator('#chat-send-queue-bar');
+    await bar.getByLabel('更多排队操作').click();
+    await bar.getByRole('button', { name: '编辑消息' }).click();
+    await page.locator('#input-prompt-textarea').fill('解释一个新概念。');
+    await page.locator('#modal-input-prompt-ok').click();
+    await expect(bar).toContainText('解释一个新概念。');
+    const sent = page.waitForRequest(req => new URL(req.url()).pathname === '/api/chat');
+    await page.evaluate(() => window.releaseFirstReply());
+    const request = (await sent).postDataJSON();
+    expect(request.content).toBe('解释一个新概念。');
+    await expect(page.locator('.message.assistant')).toContainText('开始生成', { timeout: 15_000 });
+    await expect(bar).toBeHidden();
+    await page.locator('#stop-btn').click();
+    await expect(page.locator('#stop-btn')).toBeHidden();
+    await expect.poll(() => page.evaluate(async () => {
+        const { currentUser, currentSessionId } = window.Pivot.legacy;
+        const rows = await window.Pivot.moduleApi('chat.sendRecovery').read(String(currentUser.id), String(currentSessionId));
+        return rows.length;
+    })).toBe(0);
+    await expect(bar).toBeHidden();
+    await expect(page.locator('.message.user')).toHaveCount(1);
+});
+
 test('排队等待工具授权时不冒充失败，续接失败恢复卡片，成功后只推进一条', async ({ page }) => {
     test.setTimeout(50_000);
     test.skip(process.env.PIVOT_E2E_ISOLATED !== 'true', '需要隔离测试环境');
@@ -329,6 +428,7 @@ test('排队等待工具授权时不冒充失败，续接失败恢复卡片，�
     await expect(skip).toBeEnabled();
     await expect(page.locator('[data-chat-trace-action="mcp-consent"]')).toBeEnabled();
     await skip.click();
+    await expect.poll(() => requests.length).toBe(4);
     await expect(bar).toBeHidden({ timeout: 12_000 });
     await expect(skip).toHaveCount(0);
     expect(requests).toHaveLength(4);

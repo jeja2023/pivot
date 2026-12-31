@@ -428,7 +428,7 @@ async function queueChatAttachmentFiles(inputFiles, { emptyMessage = '没有支�
         return { file: item, relativePath: String(item?.webkitRelativePath || '') };
     }).filter(item => item.file);
     if (selectedFiles.length === 0) return { acceptedCount: 0 };
-    const supportedExtension = /\.(png|jpe?g|gif|webp|bmp|pdf|txt|md|csv|docx?|xlsx?|mp4|mkv|webm|mov|m4v|avi)$/i;
+    const supportedExtension = /\.(png|jpe?g|gif|webp|bmp|pdf|txt|md|csv|html?|docx?|xlsx?|mp4|mkv|webm|mov|m4v|avi)$/i;
     const project = window.Pivot.moduleApi?.('chat.workspaceStatus')?.hasBinding?.();
     if (project) {
         for (const item of selectedFiles) {
@@ -559,6 +559,7 @@ for (const id of ['file-input', 'folder-input']) {
     // 已运行的服务可能仍使用启动时加载的对话模板。
     input.accept = [...new Set([
         ...input.accept.split(','),
+        '.html', '.htm', 'text/html',
         '.mp4', '.mkv', '.webm', '.mov', '.m4v', '.avi',
         'video/mp4', 'video/x-matroska', 'video/webm', 'video/quicktime', 'video/x-m4v', 'video/x-msvideo'
     ])].join(',');

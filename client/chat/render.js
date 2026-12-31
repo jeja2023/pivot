@@ -554,6 +554,9 @@ customRenderer.code = (code, infostring, _escaped) => {
         return pivotChartMarkup(code);
     }
     const preview = extension === 'html' ? window.Pivot?.moduleApi?.('chat.codePreview') : null;
+    if (preview?.cardMarkup) {
+        return preview.cardMarkup(code, { language: normalizedLanguage || 'html', pending });
+    }
     const languageLabel = language || '纯文本';
     let codeHtml;
     const wrapProseCode = PROSE_CODE_LANGUAGES.has(normalizedLanguage);

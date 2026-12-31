@@ -115,11 +115,8 @@ test('F8: cleanupExpiredAgentBlobs 仅删除过期且非活跃任务的产物并
     assert.match(maintenance, /pruneExpiredSourceStageFiles/);
 });
 
-test('F11 与 P7: 发送前压缩等待超时会主动中止新建任务且共享单个 MutationObserver 按帧合批', async () => {
-    const compactionSource = read('server/services/chat-context-compaction.js');
-    assert.match(compactionSource, /if \(started && !job\.tracked && job\.controller && !job\.controller\.signal\.aborted\) \{\s*job\.controller\.abort\(\);/);
-    assert.match(compactionSource, /if \(signal\.aborted && !options\.force\) \{[\s\S]*job\.status = 'cancelled'/);
-
+// 发送前压缩超时由 chat-context-compaction.test.js 使用真实慢端点验证。
+test('P7: 共享单个 MutationObserver 按帧合批', async () => {
     let observerInstances = 0;
     let disconnectCount = 0;
     let rafCallbacks = [];

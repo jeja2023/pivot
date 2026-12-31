@@ -108,6 +108,7 @@ let _lastContextUsageMeta = null;
 
 function updateContextUsage(meta = null) {
     _lastContextUsageMeta = meta ? { ...meta } : null;
+    window.Pivot.moduleApi('chat.contextCompaction')?.sync?.(meta?.compaction);
     const pill = document.getElementById('context-usage-pill');
     const ring = document.getElementById('context-usage-ring');
     if (!pill || !ring) return;
@@ -119,7 +120,7 @@ function updateContextUsage(meta = null) {
         pill.classList.add('is-empty');
         pill.dataset.tooltip = '上下文用量: -';
         pill.removeAttribute('title');
-        pill.setAttribute('aria-label', '当前会话上下文用量，点击手动压缩');
+        if (!pill.disabled) pill.setAttribute('aria-label', '当前会话上下文用量，点击手动压缩');
         return;
     }
 
@@ -141,7 +142,7 @@ function updateContextUsage(meta = null) {
     const tooltipText = tooltipParts.join(' | ');
     pill.dataset.tooltip = tooltipText;
     pill.removeAttribute('title');
-    pill.setAttribute('aria-label', tooltipText);
+    if (!pill.disabled) pill.setAttribute('aria-label', tooltipText);
 
     if (status === 'critical') pill.classList.add('is-critical');
     else if (status === 'warn') pill.classList.add('is-warn');

@@ -789,7 +789,7 @@ function openCodeMoreMenu(trigger, block) {
     const menu = block.querySelector(':scope > .code-more-menu');
     if (!menu) return;
 
-    const isPreviewBlock = block.classList.contains('code-preview-block');
+    const isPreviewBlock = block.classList.contains('code-preview-block') || block.hasAttribute('data-code-preview-drawer');
     const wrapBtn = menu.querySelector('[data-code-ux="wrap"]');
     if (wrapBtn) {
         const showWrap = !isPreviewBlock || !block.querySelector('.code-preview-source')?.classList.contains('hidden');
@@ -860,13 +860,13 @@ document.addEventListener('click', async (e) => {
     const moreBtn = target?.closest?.('[data-code-more]');
     if (moreBtn) {
         e.preventDefault();
-        openCodeMoreMenu(moreBtn, moreBtn.closest('.code-block'));
+        openCodeMoreMenu(moreBtn, moreBtn.closest('.code-block, [data-code-preview-drawer]'));
         return;
     }
 
     const wrapItem = target?.closest?.('.code-more-menu [data-code-ux="wrap"]');
     if (wrapItem) {
-        const block = wrapItem.closest('.code-block') || wrapItem.closest('.code-more-menu')?._codeBlock;
+        const block = wrapItem.closest('.code-block, [data-code-preview-drawer]') || wrapItem.closest('.code-more-menu')?._codeBlock;
         if (block) {
             const next = !block.classList.contains('is-soft-wrap');
             block.classList.toggle('is-soft-wrap', next);
@@ -934,7 +934,7 @@ document.addEventListener('click', async (e) => {
     const btn = target?.closest?.('.code-copy-btn');
     if (!btn) return;
 
-    const codeBlock = btn.closest('.code-block');
+    const codeBlock = btn.closest('.code-block, [data-code-preview-drawer]');
     const code = codeBlock ? codeBlock.querySelector('code')?.textContent : '';
     if (!code) return;
 

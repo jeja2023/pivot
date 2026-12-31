@@ -40,6 +40,7 @@
     function createCitationDrawerShell(titleText, trigger) {
         window.Pivot?.moduleApi?.('chat.uxAdvanced')?.setOutlineOpen?.(false, { restoreFocus: false });
         closeCitationDrawer({ restoreFocus: false });
+        window.Pivot?.moduleApi?.('chat.previewDrawer')?.close?.({ restoreFocus: false, reason: 'citation-open' });
         window.Pivot?.moduleApi?.('chat.taskActions')?.closeResultPreview?.();
         const owner = String(window.Pivot?.legacy?.currentUser?.id || '');
         const panel = document.createElement('aside');
@@ -685,6 +686,7 @@
         actions.append(closeBtn, compactBtn);
 
         pop.append(head, track, metrics, hint, actions);
+        window.Pivot.moduleApi('chat.contextCompaction')?.render?.();
         pop.hidden = false;
         return true;
     }

@@ -64,8 +64,16 @@ function buildHint(userId, type, payload) {
     if (type === 'agent.run' && run) return { user, type, payload: { run: { id: run } } };
     if (type === 'agent.notification') return { user, type, payload: { notification: { run_id: run } } };
     if (type === 'chat.inbox_changed') return { user, type, payload: {} };
-    if (type === 'chat.context_compacted' && /^[a-z0-9_-]{1,128}$/i.test(String(source.sessionId || ''))) {
-        return { user, type, payload: { sessionId: String(source.sessionId) } };
+    if (['chat.context_compaction', 'chat.context_compacted'].includes(type) && /^[a-z0-9_-]{1,128}$/i.test(String(source.sessionId || ''))) {
+        const hint = { sessionId: String(source.sessionId) };
+        const job = source.compaction;
+        if (/^[a-f0-9-]{36}$/i.test(job?.id || '') && Number.isSafeInteger(job.startedAt)
+            && ['running', 'completed', 'failed', 'cancelled'].includes(job.status)) {
+            hint.compaction = { id: job.id, status: job.status, automatic: job.automatic === true, startedAt: job.startedAt };
+            if (Number.isSafeInteger(job.finishedAt)) hint.compaction.finishedAt = job.finishedAt;
+            if (Number.isSafeInteger(job.releasedTokens)) hint.compaction.releasedTokens = job.releasedTokens;
+        }
+        return { user, type, payload: hint };
     }
     if (type === 'chat.turn_state' && /^[\w-]{1,128}$/.test(String(source.sessionId || '')) && /^[\w-]{8,128}$/.test(String(source.requestId || ''))) {
         return { user, type, payload: { sessionId: source.sessionId, requestId: source.requestId } };

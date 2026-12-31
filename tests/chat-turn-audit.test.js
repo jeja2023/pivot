@@ -16,6 +16,8 @@ const { runWithRequestContext } = require('../server/services/request-context');
 const { flushAllWrites } = require('../server/services/db-write-queue');
 const { query, queryOne } = require('../server/db/client');
 const turns = require('../server/repositories/chat-conversation-turns');
+const { aiSemaphore } = require('../server/services/concurrency');
+const { listModelRequests } = require('../server/services/model-request-monitor');
 
 // 使用真实停止、删除和审计中间件，控制模型流的首段和结束时机。
 async function startTurn(t, { empty = false, resumable = true, waitForHeaders = false } = {}) {
@@ -73,7 +75,7 @@ async function startTurn(t, { empty = false, resumable = true, waitForHeaders = 
     const [stream] = await opened;
     if (!empty && !waitForHeaders) await read('已生成的部分回复');
     return {
-        warnings, read,
+        warnings, read, stream,
         disconnect: () => reader.cancel(),
         finish: () => stream.end('data: {"choices":[{"delta":{},"finish_reason":"stop"}]}\n\ndata: [DONE]\n\n'),
         async stop() {
@@ -89,7 +91,7 @@ async function startTurn(t, { empty = false, resumable = true, waitForHeaders = 
             const result = await fetch(base + '/messages/' + turn.user_message_id, { method: 'DELETE', signal });
             assert.equal((await result.json()).success, true);
         },
-        async verify(result, reason, saved, webReason = reason) {
+        async verify(result, reason, saved, webReason = reason, webResult = result) {
             const turn = await queryOne('SELECT id FROM chat_conversation_turns WHERE session_id = ? AND user_id = ?', [sessionId, userId]);
             let rows;
             for (let i = 0; i < 100; i++) {
@@ -99,7 +101,7 @@ async function startTurn(t, { empty = false, resumable = true, waitForHeaders = 
                 if (rows.length >= 2) break;
                 await delay(60);
             }
-            assert.deepEqual(rows, [{ source: 'web', result, reason: webReason }, { source: 'worker', result, reason }]);
+            assert.deepEqual(rows, [{ source: 'web', result: webResult, reason: webReason }, { source: 'worker', result, reason }]);
             const row = await queryOne(`SELECT outcome, lease_token, assistant_message_id,
                 (SELECT COUNT(*)::int FROM messages WHERE conversation_turn_id = t.id AND role = 'assistant') AS replies
                 FROM chat_conversation_turns t WHERE id = ?`, [turn.id]);
@@ -111,6 +113,79 @@ async function startTurn(t, { empty = false, resumable = true, waitForHeaders = 
         }
     };
 }
+
+function shortStallLimit(t) {
+    const key = 'PIVOT_CHAT_STREAM_STALL_MS';
+    const previous = process.env[key];
+    process.env[key] = '1000';
+    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+}
+
+async function readUntilClosed(turn) {
+    // 原实现要等 HTTP 响应结束才会处理错误。限制复现时间，避免遗留后台请求。
+    const fallback = setTimeout(() => turn.stream.end(), 3500);
+    try {
+        const closed = turn.stream.closed || once(turn.stream, 'close', { signal: AbortSignal.timeout(5000) });
+        const [text] = await Promise.all([turn.read(), closed]);
+        assert.equal(turn.stream.writableEnded, false, '应由 Pivot 主动关闭未结束的上游响应');
+        assert.equal(aiSemaphore.getStatus().active, 0);
+        assert.equal(listModelRequests().total, 0);
+        return text;
+    } finally { clearTimeout(fallback); }
+}
+
+test('上游在正文前报告错误后只保活，及时关闭请求并保留一条可重试的错误记录', async t => {
+    const turn = await startTurn(t, { empty: true });
+    turn.stream.write('data: {"error":{"message":"上游内部详情"}}\n\n: keep-alive\n\n');
+    const text = await readUntilClosed(turn);
+    assert.match(text, /MODEL_STREAM_ERROR/);
+    assert.match(text, /"retryable":true/);
+    assert.doesNotMatch(text, /上游内部详情/);
+    await turn.verify('failed', 'MODEL_STREAM_ERROR', true);
+});
+
+for (const waitForHeaders of [true, false]) {
+    test('普通对话无进度时解除占用并提示重试，' + (waitForHeaders ? '等待响应头' : '只收到保活和空增量'), async t => {
+        shortStallLimit(t);
+        const turn = await startTurn(t, { empty: true, waitForHeaders });
+        const ping = waitForHeaders ? null : setInterval(() => {
+            turn.stream.write(': ping\n\ndata: {"choices":[{"delta":{"content":""}}]}\n\n');
+        }, 100);
+        t.after(() => clearInterval(ping));
+        const text = await readUntilClosed(turn);
+        const errors = text.split('\n').filter(line => line.startsWith('data: ') && line.includes('"error":'));
+        assert.equal(errors.length, 1);
+        assert.match(errors[0], /"code":"MODEL_STREAM_STALLED"/);
+        assert.match(text, /重试/);
+        assert.match(text, /"retryable":true/);
+        await turn.verify('failed', 'MODEL_STREAM_STALLED', true);
+    });
+}
+
+test('持续生成超过等待上限后停顿，按最后的新内容计时并仅保留一条未完成回复', async t => {
+    shortStallLimit(t);
+    const turn = await startTurn(t);
+    for (let i = 0; i < 4; i++) {
+        await delay(300);
+        turn.stream.write('data: {"choices":[{"delta":{"content":"后续正文"}}]}\n\n');
+    }
+    const text = await readUntilClosed(turn);
+    const partial = text.split('\n').find(line => line.includes('"partial":true'));
+    assert.match(partial, /后续正文后续正文后续正文后续正文/);
+    assert.match(partial, /MODEL_STREAM_STALLED/);
+    assert.match(partial, /重试/);
+    await turn.verify('interrupted', 'MODEL_STREAM_STALLED', true, 'MODEL_STREAM_STALLED', 'failed');
+});
+
+test('网页离开后允许续跑的对话仍会在无进度时停止，不再续租', async t => {
+    shortStallLimit(t);
+    const turn = await startTurn(t, { empty: true });
+    const closed = once(turn.stream, 'close', { signal: AbortSignal.timeout(5000) });
+    await turn.disconnect();
+    await closed;
+    await turn.verify('failed', 'MODEL_STREAM_STALLED', true);
+    assert.equal(aiSemaphore.getStatus().active, 0);
+});
 
 for (const empty of [false, true]) {
     test('主动停止记中断，' + (empty ? '无正文不写错误消息' : '已公开正文只保存一次'), { timeout: 20000 }, async t => {

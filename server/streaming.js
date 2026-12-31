@@ -238,8 +238,11 @@ function createSseEventParser({ onData, onDone } = {}) {
     const decoder = new StringDecoder('utf8');
     let buffer = '';
     let dataLines = [];
+    let eventName = '';
 
     const flushEvent = () => {
+        const name = eventName;
+        eventName = '';
         if (dataLines.length === 0) return;
         const payload = dataLines.join('\n');
         dataLines = [];
@@ -247,7 +250,7 @@ function createSseEventParser({ onData, onDone } = {}) {
             if (typeof onDone === 'function') onDone();
             return;
         }
-        if (typeof onData === 'function') onData(payload);
+        if (typeof onData === 'function') onData(payload, name);
     };
 
     const processLines = (lines) => {
@@ -259,6 +262,8 @@ function createSseEventParser({ onData, onDone } = {}) {
             }
             if (line.startsWith('data:')) {
                 dataLines.push(line.replace(/^data:\s*/, ''));
+            } else if (line.startsWith('event:')) {
+                eventName = line.slice(6).trim();
             }
         }
     };

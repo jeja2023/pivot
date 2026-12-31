@@ -410,6 +410,28 @@ test('解释如何调用具体工具时不触发工具执行候选', async () =>
     assert.equal(plan.execution.tools.shouldPlan, false);
 });
 
+test('英文报错中的 read 和 from 不构成查表指令，明确的查询仍可识别表名', async () => {
+    const { detectStrongDataQueryIntent, buildFallbackDataQueryInput } = require('../server/services/chat-mcp-context');
+    const tool = { fullName: 'mcp.3.db.run_readonly_query', name: 'db.run_readonly_query', description: '查询数据库' };
+    const { router } = routerForTests();
+    const prompt = "沙箱运行异常：Failed to read the 'localStorage' property from 'Window': The document is sandboxed and lacks the 'allow-same-origin' flag.";
+    assert.equal(detectStrongDataQueryIntent(prompt), false);
+    assert.equal(buildFallbackDataQueryInput(prompt, tool), null);
+    for (const content of [prompt, '不使用工具，继续', '这次不调用工具，直接回答']) {
+        assert.equal(detectExplicitMcpCapabilityIntent(content), false, content);
+        for (const mcpEnabled of [false, true]) {
+            const plan = await router.resolveRoutePlan({ prompt: content, user: { id: 7 }, availableMcpTools: [tool],
+                state: { ragEnabled: false, mcpEnabled, autoRouteEnabled: true } });
+            assert.equal(plan.tools.action, 'skip', content);
+            assert.equal(plan.execution.tools.shouldPlan, false);
+        }
+    }
+    for (const query of ['请查询 SELECT * FROM sales_items', 'read from sales_items']) {
+        assert.equal(detectStrongDataQueryIntent(query), true, query);
+        assert.equal(buildFallbackDataQueryInput(query, tool).sql, 'SELECT * FROM sales_items');
+    }
+});
+
 test('未确认 MCP 时只表达待授权状态，不产生工具执行候选', async () => {
     const tool = { fullName: 'mcp.3.db.run_readonly_query', name: 'db.run_readonly_query', description: '查询数据库' };
     const { router } = routerForTests();

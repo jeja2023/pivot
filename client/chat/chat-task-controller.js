@@ -18,7 +18,7 @@
     const LEADER_LEASE_MS = 6500;
     const LEADER_ELECTION_DELAY_MS = 160;
     const tabId = `tab_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
-    const REALTIME_EVENT_TYPES = ['agent.event', 'agent.run', 'agent.notification', 'agent.streaming', 'agent.channel', 'chat.session_title', 'chat.context_compacted', 'chat.turn_state', 'chat.inbox_changed',
+    const REALTIME_EVENT_TYPES = ['agent.event', 'agent.run', 'agent.notification', 'agent.streaming', 'agent.channel', 'chat.session_title', 'chat.context_compaction', 'chat.context_compacted', 'chat.turn_state', 'chat.inbox_changed',
         'presentation.updated', 'presentation.comments', 'presentation.collaborators', 'presentation.access_revoked'];
     let bus = null;
     let tabRole = 'none';

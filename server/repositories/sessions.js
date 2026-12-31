@@ -122,8 +122,10 @@ async function listMessagePage(sessionId, userId, { beforeId = null, aroundMessa
     const hasAroundId = !hasBeforeId && Number.isSafeInteger(normalizedAroundId) && normalizedAroundId > 0;
 
     let rows = await query(`
-        SELECT m.*, COALESCE(md.name, md.model_name, '') AS model_name, md.model_name AS model_api_name
+        SELECT m.*, t.request_key AS chat_request_id, t.user_message_id AS source_user_message_id,
+            COALESCE(md.name, md.model_name, '') AS model_name, md.model_name AS model_api_name
         FROM messages m
+        LEFT JOIN chat_conversation_turns t ON t.id = m.conversation_turn_id AND t.user_id = m.user_id AND t.session_id = m.session_id
         LEFT JOIN models md ON md.id = m.model_id
         WHERE m.session_id = ?
           AND m.user_id = ?
@@ -139,8 +141,10 @@ async function listMessagePage(sessionId, userId, { beforeId = null, aroundMessa
     // 短距离跳转保留与最新页之间的记录，较早的目标使用有界窗口。
     if (hasAroundId && messages.length && Number(messages[0].id) > normalizedAroundId) {
         const aroundRows = await query(`
-            SELECT m.*, COALESCE(md.name, md.model_name, '') AS model_name, md.model_name AS model_api_name
+            SELECT m.*, t.request_key AS chat_request_id, t.user_message_id AS source_user_message_id,
+                COALESCE(md.name, md.model_name, '') AS model_name, md.model_name AS model_api_name
             FROM messages m
+            LEFT JOIN chat_conversation_turns t ON t.id = m.conversation_turn_id AND t.user_id = m.user_id AND t.session_id = m.session_id
             LEFT JOIN models md ON md.id = m.model_id
             WHERE m.session_id = ?
               AND m.user_id = ?
@@ -204,7 +208,7 @@ function getSessionIdForUser(sessionId, userId) {
 }
 
 function getChatSessionContext(sessionId, userId) {
-    return queryOne('SELECT id, system_prompt FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [sessionId, userId]);
+    return queryOne('SELECT id, system_prompt, chat_tools_disabled FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL', [sessionId, userId]);
 }
 
 function listSessionTagValues(userId) {

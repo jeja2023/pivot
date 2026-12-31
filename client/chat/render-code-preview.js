@@ -1,7 +1,9 @@
-/* HTML 源码默认在无脚本、无网络、无同源权限的静态文档中预览；用户显式点击后可切入无同源、禁外联的离线交互沙箱。 */
+/* 对话内 HTML 仅展示紧凑文件卡片；点击后在右侧抽屉默认以无脚本静态文档预览，用户显式点击后再切入隔离离线交互沙箱，关闭抽屉立即销毁实例。 */
 (function () {
     'use strict';
-    const cards = new Map();
+    const knownCards = new Map();
+    let active = null;
+
     const MIN_PREVIEW_HEIGHT = 160;
     const DEFAULT_PREVIEW_HEIGHT = 480;
     const SANDBOX_MIN_HEIGHT = 360;
@@ -12,20 +14,104 @@
     const MAX_PREVIEW_HEIGHT = 2400;
     const MAX_SCALE_SOURCE_WIDTH = 1800;
     const MAX_CANVAS_WIDTH = 4096;
-    const MIN_FIT_SCALE = 0.45;
+    const MIN_FIT_SCALE = 0.25;
     const HEIGHT_SAFETY_BUFFER = 24;
     const PREVIEW_BASE_STYLE = '<style>:where(html,body){box-sizing:border-box;}:where(img,svg){max-width:100%;height:auto;}</style>';
     const STATIC_STATUS_TEXT = '静态预览，脚本和外部资源未加载。';
 
-    const user = () => String(window.Pivot.legacy?.currentUser?.id || 'current-page');
-    const safeHtml = () => window.Pivot.legacy.PivotSafeHtml;
+    const ICONS = Object.freeze({
+        fileHtml: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="9 15 7 13 9 11"/><polyline points="15 11 17 13 15 15"/><line x1="13" y1="10.5" x2="11" y2="15.5"/></svg>',
+        preview: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6-10-6-10-6Z"/><circle cx="12" cy="12" r="3"/></svg>',
+        source: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="16 18 22 12 16 6"/><polyline points="8 6 2 12 8 18"/></svg>',
+        copy: '<svg class="icon-copy" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="13" height="13" rx="2" ry="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>',
+        check: '<svg class="icon-check" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>',
+        more: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="5" r="1.4"/><circle cx="12" cy="12" r="1.4"/><circle cx="12" cy="19" r="1.4"/></svg>',
+        run: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"/></svg>',
+        static: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"/></svg>',
+        rerun: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"/><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"/></svg>',
+        fullscreen: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"/><polyline points="9 21 3 21 3 15"/><line x1="21" y1="3" x2="14" y2="10"/><line x1="3" y1="21" x2="10" y2="14"/></svg>',
+        exitFullscreen: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"/><polyline points="20 10 14 10 14 4"/><line x1="14" y1="10" x2="21" y2="3"/><line x1="3" y1="21" x2="10" y2="14"/></svg>'
+    });
+
+    const user = () => String(window.Pivot?.legacy?.currentUser?.id || 'current-page');
+    const safeHtml = () => window.Pivot?.legacy?.PivotSafeHtml || window.Pivot?.html;
     const sandboxOffline = () => window.Pivot?.moduleApi?.('chat.sandboxOffline') || null;
+    const previewDrawer = () => window.Pivot?.moduleApi?.('chat.previewDrawer') || null;
+
+    function escapeHtml(value) {
+        if (safeHtml()?.escapeHtml) return safeHtml().escapeHtml(value);
+        return String(value ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function decodeBasicEntities(text) {
+        return String(text || '')
+            .replace(/&nbsp;/gi, ' ')
+            .replace(/&amp;/gi, '&')
+            .replace(/&lt;/gi, '<')
+            .replace(/&gt;/gi, '>')
+            .replace(/&quot;/gi, '"')
+            .replace(/&#39;|&apos;/gi, "'");
+    }
+
+    function sanitizeFilenameBase(raw) {
+        return decodeBasicEntities(String(raw || '').replace(/<[^>]+>/g, ' '))
+            .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .replace(/\.(?:html?|htm)$/i, '')
+            .slice(0, 42)
+            .trim();
+    }
+
+    function deriveHtmlFileMeta(source, pending = false) {
+        const text = String(source || '');
+        const titleMatch = text.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+        const headingMatch = !titleMatch ? text.match(/<h[12]\b[^>]*>([\s\S]*?)<\/h[12]>/i) : null;
+        const extracted = sanitizeFilenameBase(titleMatch?.[1] || headingMatch?.[1] || '');
+        const hasScript = /<script\b/i.test(text);
+        const hasCanvas = /<canvas\b|\bthree\b|webgl|OrbitControls/i.test(text);
+        const fallbackBase = hasCanvas ? '交互画布' : (hasScript ? '交互页面' : '网页预览');
+        const base = extracted || fallbackBase;
+        const filename = `${base}.html`;
+        const displayTitle = pending && !extracted ? '正在生成 HTML 页面…' : filename;
+        const description = pending
+            ? '正在接收 HTML 源码，完成后点击在右侧预览'
+            : (hasScript ? '离线交互网页 · 点击在右侧抽屉预览' : '静态 HTML 网页 · 点击在右侧抽屉预览');
+        return { filename, displayTitle, description, hasScript };
+    }
 
     function createToken() {
         try {
             if (typeof window.crypto?.randomUUID === 'function') return window.crypto.randomUUID();
-        } catch (_) { /* ignore */ }
+        } catch (_) { /* 降级使用随机令牌 */ }
         return `sbx_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 10)}`;
+    }
+
+    function cardMarkup(source, { language = 'html', pending = false } = {}) {
+        const normalizedLang = String(language || 'html').toLowerCase() === 'htm' ? 'htm' : 'html';
+        const meta = deriveHtmlFileMeta(source, pending);
+        const safeTitle = escapeHtml(meta.displayTitle);
+        const safeFilename = escapeHtml(meta.filename);
+        const safeDesc = escapeHtml(meta.description);
+        const safeCode = escapeHtml(source);
+        const actionLabel = pending ? '生成中' : '预览';
+        return `<section class="code-block code-preview-block chat-preview-file-card" data-code-preview data-code-language="${normalizedLang}" data-code-pending="${pending ? 'true' : 'false'}" data-preview-filename="${safeFilename}" aria-label="${safeTitle}">`
+            + `<button type="button" class="btn-secondary chat-preview-file-trigger" data-code-preview-open="1" aria-expanded="false"${pending ? ' disabled aria-busy="true"' : ''}>`
+            + `<span class="chat-preview-file-icon" data-file-icon="html" aria-hidden="true"></span>`
+            + `<span class="chat-preview-file-meta">`
+            + `<span class="chat-preview-file-name" title="${safeFilename}">${safeTitle}</span>`
+            + `<span class="chat-preview-file-desc">${safeDesc}</span>`
+            + `</span>`
+            + `<span class="chat-preview-file-badge">HTML</span>`
+            + `<span class="chat-preview-file-action" aria-hidden="true">${actionLabel}</span>`
+            + `</button>`
+            + `<pre class="code-preview-source hidden"><code class="language-${normalizedLang}">${safeCode}</code></pre>`
+            + `</section>`;
     }
 
     function markup(pending) {
@@ -39,54 +125,78 @@
             + `</div>`;
     }
 
-    function current(card, state) {
-        return card.isConnected && cards.get(card) === state && state.userId === user() && card.querySelector('code')?.textContent === state.source;
+    function isDrawerCurrent(state) {
+        if (!state || active !== state) return false;
+        if (!state.drawer?.isCurrent?.()) return false;
+        if (state.userId !== user()) return false;
+        if (state.card?.isConnected) {
+            return state.card.querySelector('code')?.textContent === state.source;
+        }
+        return Boolean(
+            state.virtualMessageKey
+            && window.Pivot?.moduleApi?.('chat.messageVirtualizer')?.isActive?.()
+            && String(window.Pivot?.legacy?.currentSessionId || '') === state.sessionId
+        );
     }
 
-    function exitPreviewFullscreen(card) {
-        if (document.fullscreenElement && document.fullscreenElement === card.querySelector('.code-preview-panel')) {
+    function exitPreviewFullscreen(state) {
+        const panel = state?.previewPanel;
+        if (panel && document.fullscreenElement && document.fullscreenElement === panel) {
             return document.exitFullscreen();
         }
+        return null;
     }
 
-    async function togglePreviewFullscreen(card, state) {
-        const panel = card.querySelector('.code-preview-panel');
+    async function togglePreviewFullscreen(state) {
+        const panel = state?.previewPanel;
         if (!panel) return;
         try {
             if (document.fullscreenElement === panel) {
-                await exitPreviewFullscreen(card);
+                await exitPreviewFullscreen(state);
             } else {
                 await panel.requestFullscreen();
-                if (!current(card, state) || state.mode !== 'sandbox') await exitPreviewFullscreen(card);
+                if (!isDrawerCurrent(state) || state.mode !== 'sandbox') await exitPreviewFullscreen(state);
             }
         } catch (_) {
-            window.Pivot.legacy?.showToast?.('当前环境无法切换全屏，请重试或检查浏览器的全屏权限。', 'warning');
+            window.Pivot?.legacy?.showToast?.('当前环境无法切换全屏，请重试或检查浏览器的全屏权限。', 'warning');
         }
     }
 
-    function dispose(card) {
-        const prev = cards.get(card);
-        if (prev?.resizeObserver) {
-            try { prev.resizeObserver.disconnect(); } catch (_) { /* ignore */ }
+    function disposeState(state) {
+        if (!state || state.disposed) return;
+        state.disposed = true;
+        if (active === state) active = null;
+        if (state.resizeObserver) {
+            try { state.resizeObserver.disconnect(); } catch (_) { /* 忽略监听注销异常 */ }
+            state.resizeObserver = null;
         }
-        if (prev?.resizeRaf) window.cancelAnimationFrame(prev.resizeRaf);
-        exitPreviewFullscreen(card)?.catch(() => {});
-        card.querySelector('.code-preview-content')?.replaceChildren();
-        card.querySelector('.code-preview-actions')?.replaceChildren();
-        const banner = card.querySelector('.code-preview-banner');
+        if (state.resizeRaf) {
+            window.cancelAnimationFrame(state.resizeRaf);
+            state.resizeRaf = 0;
+        }
+        exitPreviewFullscreen(state)?.catch(() => {});
+        state.previewPanel?.querySelector('.code-preview-content')?.replaceChildren();
+        state.previewPanel?.querySelector('.code-preview-actions')?.replaceChildren();
+        const banner = state.previewPanel?.querySelector('.code-preview-banner');
         if (banner) {
             banner.replaceChildren();
             banner.classList.add('hidden');
             banner.classList.remove('is-error', 'is-warning');
         }
-        cards.delete(card);
+        state.frame = null;
+        state.stage = null;
     }
 
     function cleanup() {
-        for (const [card, state] of cards) {
-            if (!card.isConnected) dispose(card);
-            else if (state.userId !== user()) {
-                dispose(card);
+        previewDrawer()?.checkOwner?.();
+        if (active && !isDrawerCurrent(active)) {
+            active.drawer.close({ restoreFocus: false, reason: 'invalidated' });
+        }
+        for (const [card, cardUser] of knownCards) {
+            if (!card.isConnected) {
+                knownCards.delete(card);
+            } else if (cardUser !== user()) {
+                knownCards.delete(card);
                 card.textContent = '账号已切换，请重新打开当前回复。';
             }
         }
@@ -211,10 +321,11 @@
         }
     }
 
-    function applyPreviewLayout(card, state) {
-        if (!current(card, state) || !state.frame || !state.stage) return;
-        const container = card.querySelector('.code-preview-content');
-        const availableWidth = Math.floor(container?.clientWidth || card.clientWidth || 0);
+    function applyPreviewLayout(state) {
+        if (!isDrawerCurrent(state) || !state.frame || !state.stage) return;
+        const container = state.previewPanel?.querySelector('.code-preview-content');
+        const availableWidth = Math.floor(container?.clientWidth || state.drawer.body.clientWidth || 0);
+        const containerHeight = Math.floor(container?.clientHeight || 0);
         if (availableWidth < 120) return;
 
         if (state.mode === 'sandbox') {
@@ -225,10 +336,12 @@
                 state.frame.style.transform = '';
                 return;
             }
-            const preferredCanvasHeight = Math.max(
-                SANDBOX_CANVAS_MIN_HEIGHT,
-                Math.min(SANDBOX_CANVAS_MAX_HEIGHT, Math.round(availableWidth * 0.6))
-            );
+            const preferredCanvasHeight = containerHeight >= SANDBOX_MIN_HEIGHT
+                ? Math.min(SANDBOX_CANVAS_MAX_HEIGHT, containerHeight)
+                : Math.max(
+                    SANDBOX_CANVAS_MIN_HEIGHT,
+                    Math.min(SANDBOX_CANVAS_MAX_HEIGHT, Math.round(availableWidth * 0.6))
+                );
             if (state.sandboxContainerWidth !== availableWidth) {
                 state.sandboxContainerWidth = availableWidth;
                 state.sandboxMeasuredWidth = 0;
@@ -241,9 +354,14 @@
                 Math.min(SANDBOX_CANVAS_STAGE_MAX_HEIGHT, Math.round((window.innerHeight || 900) * 0.78))
             );
             const maxStageHeight = canvas ? viewportCap : SANDBOX_STAGE_MAX_HEIGHT;
-            const naturalHeight = state.sandboxMeasuredHeight || (canvas ? preferredCanvasHeight : DEFAULT_PREVIEW_HEIGHT);
-            const height = Math.min(Math.floor(maxStageHeight / scale),
-                Math.max(canvas ? MIN_PREVIEW_HEIGHT : SANDBOX_MIN_HEIGHT, naturalHeight));
+            const defaultSandboxHeight = containerHeight >= SANDBOX_MIN_HEIGHT
+                ? Math.min(SANDBOX_CANVAS_MAX_HEIGHT, containerHeight)
+                : DEFAULT_PREVIEW_HEIGHT;
+            const naturalHeight = state.sandboxMeasuredHeight || (canvas ? preferredCanvasHeight : defaultSandboxHeight);
+            const height = Math.min(
+                Math.floor(maxStageHeight / scale),
+                Math.max(canvas ? MIN_PREVIEW_HEIGHT : SANDBOX_MIN_HEIGHT, naturalHeight)
+            );
             state.stage.style.height = `${Math.ceil(height * availableWidth / width)}px`;
             state.frame.style.width = `${width}px`;
             state.frame.style.height = `${height}px`;
@@ -257,7 +375,7 @@
         state.lastWidth = availableWidth;
 
         if (state.analysis?.isScriptDrivenEmpty) {
-            const compactHeight = 240;
+            const compactHeight = Math.max(260, Math.min(480, containerHeight || 320));
             state.stage.style.height = `${compactHeight}px`;
             state.frame.style.width = '100%';
             state.frame.style.height = `${compactHeight}px`;
@@ -289,29 +407,15 @@
         state.frame.style.transformOrigin = '';
     }
 
-    function scheduleLayout(card, state, force = false) {
+    function scheduleLayout(state, force = false) {
+        if (!state || state.disposed) return;
         if (force) state.lastWidth = 0;
         if (state.resizeRaf) window.cancelAnimationFrame(state.resizeRaf);
         state.resizeRaf = requestAnimationFrame(() => {
             state.resizeRaf = 0;
-            const scrollApi = window.Pivot?.moduleApi?.('chat.scroll');
-            const shouldKeepBottom = Boolean(
-                !state.fullscreen
-                && card.closest?.('#message-container')
-                && scrollApi?.isFollowingBottom?.(120)
-            );
-            applyPreviewLayout(card, state);
-            if (shouldKeepBottom) scrollApi.pinBottomNow?.();
+            applyPreviewLayout(state);
         });
     }
-
-    const SANDBOX_ACTION_ICONS = Object.freeze({
-        run: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="6 4 20 12 6 20 6 4"></polygon></svg>',
-        static: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="6" y="6" width="12" height="12" rx="2"></rect></svg>',
-        rerun: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="23 4 23 10 17 10"></polyline><path d="M20.49 15a9 9 0 1 1-2.12-9.36L23 10"></path></svg>',
-        fullscreen: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 3 21 3 21 9"></polyline><polyline points="9 21 3 21 3 15"></polyline><line x1="21" y1="3" x2="14" y2="10"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>',
-        exitFullscreen: '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="4 14 10 14 10 20"></polyline><polyline points="20 10 14 10 14 4"></polyline><line x1="14" y1="10" x2="21" y2="3"></line><line x1="3" y1="21" x2="10" y2="14"></line></svg>'
-    });
 
     function createActionButton(action, label, extraClass = '') {
         const btn = document.createElement('button');
@@ -329,12 +433,12 @@
         btn.dataset.codeSandbox = action;
         btn.title = label;
         btn.setAttribute('aria-label', label);
-        safeHtml()?.setHtml?.(btn, SANDBOX_ACTION_ICONS[iconKey] || '');
+        safeHtml()?.setHtml?.(btn, ICONS[iconKey] || '');
         return btn;
     }
 
-    function updateBanner(card, state) {
-        const banner = card.querySelector('.code-preview-banner');
+    function updateBanner(state) {
+        const banner = state?.previewPanel?.querySelector('.code-preview-banner');
         if (!banner) return;
         banner.replaceChildren();
         banner.classList.remove('is-error', 'is-warning');
@@ -370,16 +474,16 @@
         banner.classList.remove('hidden');
     }
 
-    function updateActionBar(card, state) {
-        const actions = card.querySelector('.code-preview-actions');
+    function updateActionBar(state) {
+        const actions = state?.previewPanel?.querySelector('.code-preview-actions');
         const runtime = sandboxOffline();
         const hasOfflineLibs = Boolean(runtime && state.analysis?.hasScript && (
             state.mode === 'static'
                 ? state.analysis.detectedLibraries?.length
                 : (state.mappedLibraries?.length || state.analysis.detectedLibraries?.length)
         ));
-        card.dataset.codeOfflineReady = hasOfflineLibs ? '1' : '0';
-        const offlineBtn = card.querySelector('.code-download-offline-btn');
+        state.drawer.panel.dataset.codeOfflineReady = hasOfflineLibs ? '1' : '0';
+        const offlineBtn = state.drawer.panel.querySelector('.code-download-offline-btn');
         if (offlineBtn) offlineBtn.hidden = !hasOfflineLibs;
 
         if (!actions) return;
@@ -430,9 +534,9 @@
         return overlay;
     }
 
-    function renderStaticMode(card, state) {
-        const status = card.querySelector('.code-preview-status');
-        const contentEl = card.querySelector('.code-preview-content');
+    function renderStaticMode(state) {
+        const status = state.previewPanel?.querySelector('.code-preview-status');
+        const contentEl = state.previewPanel?.querySelector('.code-preview-content');
         if (!contentEl) return;
 
         state.mode = 'static';
@@ -442,7 +546,7 @@
         state.sandboxMeasuredWidth = 0;
         state.mappedLibraries = [];
         state.unmappedExternalUrls = [];
-        exitPreviewFullscreen(card)?.catch(() => {});
+        exitPreviewFullscreen(state)?.catch(() => {});
 
         const stage = document.createElement('div');
         stage.className = 'code-preview-stage';
@@ -452,9 +556,9 @@
         frame.setAttribute('sandbox', '');
         frame.setAttribute('referrerpolicy', 'no-referrer');
         frame.onload = () => {
-            if (!current(card, state) || state.mode !== 'static') return;
+            if (!isDrawerCurrent(state) || state.mode !== 'static') return;
             if (status) status.textContent = STATIC_STATUS_TEXT;
-            scheduleLayout(card, state, false);
+            scheduleLayout(state, false);
         };
         const policy = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
         // 策略置于所有用户内容之前；页面 CSS 与 HTML 不进入聊天主文档。
@@ -469,15 +573,15 @@
         state.stage = stage;
         state.frame = frame;
         state.lastWidth = 0;
-        updateActionBar(card, state);
-        updateBanner(card, state);
-        applyPreviewLayout(card, state);
+        updateActionBar(state);
+        updateBanner(state);
+        applyPreviewLayout(state);
     }
 
-    function startInteractiveSandbox(card, state) {
+    function startInteractiveSandbox(state) {
         const runtime = sandboxOffline();
-        const status = card.querySelector('.code-preview-status');
-        const contentEl = card.querySelector('.code-preview-content');
+        const status = state.previewPanel?.querySelector('.code-preview-status');
+        const contentEl = state.previewPanel?.querySelector('.code-preview-content');
         if (!runtime || !contentEl) return;
 
         const token = createToken();
@@ -489,7 +593,6 @@
         state.mode = 'sandbox';
         state.sandboxToken = token;
         state.sandboxHtml = built.html;
-        state.sandboxHeightDelta = 0;
         state.sandboxDelivered = false;
         state.sandboxError = '';
         state.sandboxMeasuredHeight = 0;
@@ -511,7 +614,7 @@
         // 通过独立沙箱宿主页获得隔离 CSP，避免受主聊天页严格 nonce CSP 拦截或放宽主页面策略。
         frame.setAttribute('sandbox', 'allow-scripts');
         window.Pivot.moduleApi('chat.sandboxDelivery').bindFrame(frame, token, () =>
-            current(card, state) && state.mode === 'sandbox' && state.frame === frame && state.sandboxToken === token);
+            isDrawerCurrent(state) && state.mode === 'sandbox' && state.frame === frame && state.sandboxToken === token);
         frame.setAttribute('referrerpolicy', 'no-referrer');
         frame.src = `/common/sandbox-runner.html#${encodeURIComponent(token)}`;
 
@@ -522,12 +625,12 @@
         state.frame = frame;
         state.lastWidth = 0;
         if (status) status.textContent = '正在启动交互预览…';
-        updateActionBar(card, state);
-        updateBanner(card, state);
-        applyPreviewLayout(card, state);
+        updateActionBar(state);
+        updateBanner(state);
+        applyPreviewLayout(state);
     }
 
-    async function downloadStandaloneOfflineFile(card, state, button) {
+    async function downloadStandaloneOfflineFile(state, button) {
         const runtime = sandboxOffline();
         if (!runtime || !button || button.disabled) return;
         const labelEl = button.querySelector('span') || button;
@@ -540,7 +643,7 @@
                 if (!res.ok) throw new Error(`读取本地离线库失败：${assetUrl}`);
                 return res.text();
             });
-            if (!current(card, state)) return;
+            if (!isDrawerCurrent(state)) return;
             const blob = new Blob([packaged.html], { type: 'text/html;charset=utf-8' });
             const url = window.URL.createObjectURL(blob);
             const link = document.createElement('a');
@@ -572,206 +675,301 @@
         }
     }
 
+    function openDrawer(card, trigger = null) {
+        if (!card || !card.isConnected) return false;
+        cleanup();
+        const cardUser = knownCards.get(card);
+        if (cardUser && cardUser !== user()) {
+            cleanup();
+            return false;
+        }
+        if (card.dataset.codePending === 'true') {
+            window.Pivot?.legacy?.showToast?.('HTML 源码仍在接收中，完成后即可预览。', 'info');
+            return false;
+        }
+        if (active?.card === card && isDrawerCurrent(active)) {
+            active.drawer.closeBtn?.focus?.({ preventScroll: true });
+            return true;
+        }
+
+        const drawerApi = previewDrawer();
+        if (!drawerApi?.open) {
+            window.Pivot?.legacy?.showToast?.('右侧预览抽屉模块尚未就绪，请刷新后重试。', 'warning');
+            return false;
+        }
+
+        const source = card.querySelector('code')?.textContent || '';
+        const language = String(card.dataset.codeLanguage || 'html').toLowerCase() === 'htm' ? 'htm' : 'html';
+        const meta = deriveHtmlFileMeta(source, false);
+        const triggerBtn = trigger || card.querySelector('[data-code-preview-open]');
+
+        knownCards.set(card, user());
+
+        const drawer = drawerApi.open({
+            kind: 'html',
+            title: meta.filename,
+            badge: 'HTML',
+            iconHtml: ICONS.fileHtml,
+            trigger: triggerBtn,
+            activeCard: card,
+            panelClass: 'code-preview-drawer',
+            ariaLabel: `${meta.filename}预览`
+        });
+
+        drawer.panel.dataset.codePreviewDrawer = '1';
+        drawer.panel.dataset.codeLanguage = language;
+        drawer.panel.dataset.codeOfflineReady = '0';
+
+        // 抽屉顶栏操作组：预览 / 源码 / 复制 / 更多，保持与代码块一致的纯图标视觉。
+        const toolbarActions = document.createElement('div');
+        toolbarActions.className = 'code-toolbar-actions';
+        safeHtml().setHtml(
+            toolbarActions,
+            `<button type="button" class="btn-secondary code-icon-btn" data-code-view="preview" aria-pressed="true" title="预览" aria-label="预览">${ICONS.preview}</button>`
+            + `<button type="button" class="btn-secondary code-icon-btn" data-code-view="source" aria-pressed="false" title="源码" aria-label="源码">${ICONS.source}</button>`
+            + `<button type="button" class="btn-secondary code-icon-btn code-copy-btn" title="复制代码" aria-label="复制代码">${ICONS.copy}${ICONS.check}</button>`
+            + `<button type="button" class="btn-secondary code-icon-btn code-more-btn" data-code-more="1" title="更多操作" aria-label="更多操作" aria-haspopup="menu" aria-expanded="false">${ICONS.more}</button>`
+        );
+        drawer.actions.insertBefore(toolbarActions, drawer.closeBtn);
+
+        const moreMenu = document.createElement('div');
+        moreMenu.className = 'code-more-menu';
+        moreMenu.setAttribute('role', 'menu');
+        moreMenu.setAttribute('aria-label', '更多代码操作');
+        moreMenu.hidden = true;
+        safeHtml().setHtml(
+            moreMenu,
+            `<button type="button" class="btn-secondary code-more-item" role="menuitem" data-code-ux="wrap" aria-pressed="false" hidden><span>自动换行</span><small class="code-more-hint"></small></button>`
+            + `<button type="button" class="btn-secondary code-more-item code-download-btn" role="menuitem" title="下载源码文件"><span>下载源码</span></button>`
+            + `<button type="button" class="btn-secondary code-more-item code-download-offline-btn" role="menuitem" data-code-sandbox="download-offline" title="打包内置库并下载可离线运行的 HTML" hidden><span>下载离线版</span></button>`
+        );
+        drawer.panel.appendChild(moreMenu);
+
+        const previewWrap = document.createElement('div');
+        previewWrap.className = 'code-preview-drawer-body';
+        safeHtml().setHtml(previewWrap, markup(false));
+        const previewPanel = previewWrap.querySelector('.code-preview-panel');
+
+        const sourcePre = document.createElement('pre');
+        sourcePre.className = 'code-preview-source hidden';
+        const sourceCode = document.createElement('code');
+        sourceCode.className = `hljs language-${language}`;
+        sourceCode.textContent = source;
+        sourcePre.appendChild(sourceCode);
+        previewWrap.appendChild(sourcePre);
+        drawer.body.replaceChildren(previewWrap);
+
+        const state = {
+            card,
+            drawer,
+            previewPanel,
+            sourcePre,
+            source,
+            filename: meta.filename,
+            userId: user(),
+            sessionId: String(window.Pivot?.legacy?.currentSessionId || ''),
+            virtualMessageKey: drawer.virtualMessageKey,
+            mode: 'static',
+            fullscreen: false,
+            disposed: false,
+            sanitizedHtml: '',
+            analysis: null,
+            frame: null,
+            stage: null,
+            lastWidth: 0,
+            resizeObserver: null,
+            resizeRaf: 0,
+            sandboxToken: '',
+            sandboxError: '',
+            sandboxMeasuredHeight: 0,
+            sandboxMeasuredWidth: 0,
+            mappedLibraries: [],
+            unmappedExternalUrls: []
+        };
+        active = state;
+        drawer.setOnClose(() => disposeState(state));
+
+        const status = previewPanel.querySelector('.code-preview-status');
+        try {
+            if (new Blob([source]).size > 2 * 1024 * 1024) {
+                throw new Error('HTML 预览超过大小限制，请查看源码或下载文件。');
+            }
+            if (!window.DOMPurify) {
+                throw new Error('安全预览组件未就绪，请刷新后重试。');
+            }
+            const rawSanitized = safeHtml().sanitizeHtml(source, {
+                WHOLE_DOCUMENT: true,
+                USE_PROFILES: { html: true, svg: true },
+                FORBID_TAGS: ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'form', 'input', 'button', 'select', 'textarea', 'base', 'link', 'meta', 'audio', 'video', 'source', 'track'],
+                FORBID_ATTR: ['href', 'xlink:href', 'src', 'srcset', 'action', 'formaction', 'target', 'ping', 'autofocus', 'tabindex', 'poster', 'data', 'background']
+            });
+            state.sanitizedHtml = sanitizePreviewCssResources(rawSanitized);
+            state.analysis = sandboxOffline()?.analyzeHtmlForPreview?.(source) || {
+                hasScript: /<script\b/i.test(source),
+                hasCanvasOrWebgl: false,
+                isScriptDrivenEmpty: false,
+                detectedLibraries: [],
+                unmappedExternalUrls: []
+            };
+            renderStaticMode(state);
+            const contentEl = previewPanel.querySelector('.code-preview-content');
+            if (typeof window.ResizeObserver === 'function' && contentEl) {
+                state.resizeObserver = new window.ResizeObserver(() => scheduleLayout(state, false));
+                state.resizeObserver.observe(contentEl);
+            }
+        } catch (error) {
+            if (status) status.textContent = `${error.message || 'HTML 预览失败。'} 可切换到源码查看。`;
+        }
+        return true;
+    }
+
     function render(root = document) {
         cleanup();
         const elements = [...(root.querySelectorAll?.('[data-code-preview]') || [])];
         if (root.matches?.('[data-code-preview]')) elements.unshift(root);
         for (const card of elements) {
-            const source = card.querySelector('code')?.textContent || '';
-            const old = cards.get(card);
-            if (old?.source === source && old.userId === user()) continue;
-            dispose(card);
-            const state = {
-                source,
-                userId: user(),
-                mode: 'static',
-                fullscreen: false,
-                sanitizedHtml: '',
-                analysis: null,
-                frame: null,
-                stage: null,
-                lastWidth: 0,
-                resizeObserver: null,
-                resizeRaf: 0,
-                sandboxToken: '',
-                sandboxError: '',
-                sandboxMeasuredHeight: 0,
-                sandboxMeasuredWidth: 0,
-                mappedLibraries: [],
-                unmappedExternalUrls: []
-            };
-            cards.set(card, state);
-            const status = card.querySelector('.code-preview-status');
-            if (card.dataset.codePending === 'true') continue;
-            try {
-                if (new Blob([source]).size > 2 * 1024 * 1024) throw new Error('HTML 预览超过大小限制，请查看源码或下载文件。');
-                if (!window.DOMPurify) throw new Error('安全预览组件未就绪，请刷新后重试。');
-                const rawSanitized = safeHtml().sanitizeHtml(source, {
-                    WHOLE_DOCUMENT: true,
-                    USE_PROFILES: { html: true, svg: true },
-                    FORBID_TAGS: ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'form', 'input', 'button', 'select', 'textarea', 'base', 'link', 'meta', 'audio', 'video', 'source', 'track'],
-                    FORBID_ATTR: ['href', 'xlink:href', 'src', 'srcset', 'action', 'formaction', 'target', 'ping', 'autofocus', 'tabindex', 'poster', 'data', 'background']
-                });
-                state.sanitizedHtml = sanitizePreviewCssResources(rawSanitized);
-                state.analysis = sandboxOffline()?.analyzeHtmlForPreview?.(source) || {
-                    hasScript: /<script\b/i.test(source),
-                    hasCanvasOrWebgl: false,
-                    isScriptDrivenEmpty: false,
-                    detectedLibraries: [],
-                    unmappedExternalUrls: []
-                };
-                renderStaticMode(card, state);
-                const contentEl = card.querySelector('.code-preview-content');
-                if (typeof window.ResizeObserver === 'function' && contentEl) {
-                    state.resizeObserver = new window.ResizeObserver(() => scheduleLayout(card, state, false));
-                    state.resizeObserver.observe(contentEl);
-                }
-            } catch (error) {
-                if (status) status.textContent = `${error.message || 'HTML 预览失败。'} 可切换到源码查看。`;
-            }
+            if (!knownCards.has(card)) knownCards.set(card, user());
         }
     }
 
     document.addEventListener('click', event => {
-        const sandboxTrigger = event.target.closest?.('[data-code-sandbox]');
-        if (sandboxTrigger) {
-            const card = sandboxTrigger.closest('[data-code-preview]') || sandboxTrigger.closest('.code-more-menu')?._codeBlock;
+        const openTrigger = event.target?.closest?.('[data-code-preview-open]');
+        if (openTrigger) {
+            const card = openTrigger.closest('[data-code-preview]');
             if (!card) return;
+            event.preventDefault();
+            openDrawer(card, openTrigger);
+            return;
+        }
+
+        const sandboxTrigger = event.target?.closest?.('[data-code-sandbox]');
+        if (sandboxTrigger) {
+            const drawerPanel = sandboxTrigger.closest('[data-code-preview-drawer]') || sandboxTrigger.closest('.code-more-menu')?._codeBlock;
+            if (!drawerPanel || !active || active.drawer.panel !== drawerPanel) return;
             cleanup();
-            const state = cards.get(card);
-            if (!state || !current(card, state)) return;
+            const state = active;
+            if (!state || !isDrawerCurrent(state)) return;
             const action = sandboxTrigger.dataset.codeSandbox;
             if (action === 'run' || action === 'rerun') {
-                startInteractiveSandbox(card, state);
+                startInteractiveSandbox(state);
             } else if (action === 'static') {
-                renderStaticMode(card, state);
+                renderStaticMode(state);
             } else if (action === 'fullscreen') {
-                void togglePreviewFullscreen(card, state);
+                void togglePreviewFullscreen(state);
             } else if (action === 'download-offline') {
-                downloadStandaloneOfflineFile(card, state, sandboxTrigger);
+                downloadStandaloneOfflineFile(state, sandboxTrigger);
             }
             return;
         }
 
-        const trigger = event.target.closest?.('[data-code-view]');
-        const card = trigger?.closest('[data-code-preview]');
-        if (!card) return;
+        const viewTrigger = event.target?.closest?.('[data-code-view]');
+        const drawerPanel = viewTrigger?.closest('[data-code-preview-drawer]');
+        if (!drawerPanel || !active || active.drawer.panel !== drawerPanel) return;
         cleanup();
-        const panel = card.querySelector('.code-preview-panel');
-        if (!panel) return;
-        const showSource = trigger.dataset.codeView === 'source';
-        const state = cards.get(card);
+        const state = active;
+        if (!state || !isDrawerCurrent(state)) return;
+        const showSource = viewTrigger.dataset.codeView === 'source';
         if (showSource) {
-            exitPreviewFullscreen(card)?.catch(() => {});
+            exitPreviewFullscreen(state)?.catch(() => {});
         }
-        panel.classList.toggle('hidden', showSource);
-        card.querySelector('.code-preview-source').classList.toggle('hidden', !showSource);
-        card.querySelectorAll('[data-code-view]').forEach(button => button.setAttribute('aria-pressed', String(button === trigger)));
-        if (!showSource && state) scheduleLayout(card, state, true);
+        state.previewPanel.classList.toggle('hidden', showSource);
+        state.sourcePre.classList.toggle('hidden', !showSource);
+        drawerPanel.querySelectorAll('[data-code-view]').forEach(button => {
+            button.setAttribute('aria-pressed', String(button === viewTrigger));
+        });
+        if (!showSource) scheduleLayout(state, true);
     });
 
     document.addEventListener('fullscreenchange', () => {
-        for (const [card, state] of cards) {
-            const fullscreen = Boolean(document.fullscreenElement && document.fullscreenElement === card.querySelector('.code-preview-panel'));
-            if (state.fullscreen === fullscreen) continue;
-            state.fullscreen = fullscreen;
-            updateActionBar(card, state);
-            scheduleLayout(card, state, true);
-        }
+        if (!active) return;
+        const fullscreen = Boolean(document.fullscreenElement && document.fullscreenElement === active.previewPanel);
+        if (active.fullscreen === fullscreen) return;
+        active.fullscreen = fullscreen;
+        updateActionBar(active);
+        scheduleLayout(active, true);
     });
-
-    function closeFullscreenPreviews() {
-        for (const card of cards.keys()) exitPreviewFullscreen(card)?.catch(() => {});
-    }
-    document.addEventListener('pivot:chat-session-changing', closeFullscreenPreviews);
-    document.addEventListener('pivot:app-shown', closeFullscreenPreviews);
 
     window.addEventListener('message', event => {
         if (event.origin !== 'null') return;
         const data = event.data;
-        if (!data || !data.token) return;
+        if (!data || !data.token || !active) return;
+        const state = active;
+        if (state.mode !== 'sandbox' || state.sandboxToken !== data.token) return;
+        if (!state.frame || event.source !== state.frame.contentWindow) return;
+        if (!isDrawerCurrent(state)) return;
+
         if (data.type === 'pivot-sandbox-ready') {
-            for (const [card, state] of cards) {
-                if (state.mode !== 'sandbox' || state.sandboxToken !== data.token || state.sandboxDelivered) continue;
-                if (!state.frame || event.source !== state.frame.contentWindow) continue;
-                if (!current(card, state)) continue;
-                state.sandboxDelivered = true;
-                state.frame.contentWindow.postMessage({
-                    type: 'pivot-sandbox-load',
-                    token: state.sandboxToken,
-                    html: state.sandboxHtml || ''
-                }, '*');
-                const status = card.querySelector('.code-preview-status');
-                if (status) status.textContent = '交互预览运行中';
-                scheduleLayout(card, state, true);
-                break;
-            }
+            if (state.sandboxDelivered) return;
+            state.sandboxDelivered = true;
+            state.frame.contentWindow.postMessage({
+                type: 'pivot-sandbox-load',
+                token: state.sandboxToken,
+                html: state.sandboxHtml || ''
+            }, '*');
+            const status = state.previewPanel?.querySelector('.code-preview-status');
+            if (status) status.textContent = '交互预览运行中';
+            scheduleLayout(state, true);
             return;
         }
         if (data.type !== 'pivot-sandbox-event') return;
-        for (const [card, state] of cards) {
-            if (state.mode !== 'sandbox' || state.sandboxToken !== data.token) continue;
-            if (!state.frame || event.source !== state.frame.contentWindow) continue;
-            if (!current(card, state)) continue;
-            if (data.kind === 'error') {
-                const rawMessage = String(data.message || '脚本执行失败');
-                const syntaxError = data.syntaxError === true || /^Uncaught SyntaxError:/.test(rawMessage);
-                const detail = rawMessage
-                    .replace(/^Uncaught SyntaxError:\s*/, '')
-                    .replace(/^Failed to execute 'write' on 'Document':\s*/, '')
-                    .slice(0, 240);
-                const msg = syntaxError ? `HTML 脚本语法错误（${detail}）。请查看源码。` : detail;
-                if (state.sandboxError !== msg) {
-                    state.sandboxError = msg;
-                    updateBanner(card, state);
-                }
-            } else if (data.kind === 'resize') {
-                if (state.fullscreen || data.viewportWidth !== state.frame.clientWidth || data.viewportHeight !== state.frame.clientHeight) break;
-                const { width, height } = data;
-                if (!Number.isFinite(width) || !Number.isFinite(height) || height <= 0) break;
-                // 每个容器宽度只扩展一次，避免 100vw 加固定边距导致无限放大。
-                const maxWidth = state.analysis?.hasCanvasOrWebgl ? MAX_CANVAS_WIDTH : MAX_SCALE_SOURCE_WIDTH;
-                const expand = !state.sandboxMeasuredWidth && width > data.viewportWidth && width <= maxWidth;
-                if (expand) state.sandboxMeasuredWidth = Math.ceil(width);
-                if (data.viewportLocked) {
-                    if (expand) scheduleLayout(card, state, true);
-                    break;
-                }
-                const nextHeight = Math.ceil(height);
-                const prevViewport = data.viewportHeight;
-                const isGrowing = nextHeight > prevViewport + 2;
-                // 视口联动检测：若上次撑高后新视口下页面仍继续溢高（如 100vh/innerHeight 舞台叠字幕或控制栏），
-                // 立即锁定高度增长并回退至撑高前稳定高度，避免播放交互期间将预览区不断拉高。
-                if (!expand && isGrowing) {
-                    if (state.sandboxHeightLocked) break;
-                    const bouncedAfterGrow = state.sandboxLastExpandFrom > 0 && prevViewport > state.sandboxLastExpandFrom + 2;
-                    if (bouncedAfterGrow) {
-                        state.sandboxHeightLocked = true;
-                        state.sandboxMeasuredHeight = state.sandboxLastExpandHadMeasured
-                            ? (state.sandboxStableHeight || state.sandboxLastExpandFrom)
-                            : 0;
-                        state.sandboxLastExpandFrom = 0;
-                        scheduleLayout(card, state, true);
-                        break;
-                    }
-                    if (state.sandboxGrowthCount >= 2) {
-                        state.sandboxHeightLocked = true;
-                        break;
-                    }
-                    if (!state.sandboxStableHeight) state.sandboxStableHeight = prevViewport;
-                    state.sandboxLastExpandFrom = prevViewport;
-                    state.sandboxLastExpandHadMeasured = state.sandboxMeasuredHeight > 0;
-                    state.sandboxGrowthCount += 1;
-                } else if (!isGrowing) {
-                    state.sandboxLastExpandFrom = 0;
-                    if (nextHeight <= prevViewport) state.sandboxStableHeight = nextHeight;
-                }
-                if (expand || nextHeight !== state.sandboxMeasuredHeight) {
-                    state.sandboxMeasuredHeight = nextHeight;
-                    scheduleLayout(card, state, true);
-                }
+
+        if (data.kind === 'error') {
+            const rawMessage = String(data.message || '脚本执行失败');
+            const syntaxError = data.syntaxError === true || /^Uncaught SyntaxError:/.test(rawMessage);
+            const detail = rawMessage
+                .replace(/^Uncaught SyntaxError:\s*/, '')
+                .replace(/^Failed to execute 'write' on 'Document':\s*/, '')
+                .slice(0, 240);
+            const msg = syntaxError ? `HTML 脚本语法错误（${detail}）。请查看源码。` : detail;
+            if (state.sandboxError !== msg) {
+                state.sandboxError = msg;
+                updateBanner(state);
             }
-            break;
+        } else if (data.kind === 'resize') {
+            if (state.fullscreen || data.viewportWidth !== state.frame.clientWidth || data.viewportHeight !== state.frame.clientHeight) return;
+            const { width, height } = data;
+            if (!Number.isFinite(width) || !Number.isFinite(height) || height <= 0) return;
+            // 每个容器宽度只扩展一次，避免 100vw 加固定边距导致无限放大。
+            const maxWidth = state.analysis?.hasCanvasOrWebgl ? MAX_CANVAS_WIDTH : MAX_SCALE_SOURCE_WIDTH;
+            const expand = !state.sandboxMeasuredWidth && width > data.viewportWidth && width <= maxWidth;
+            if (expand) state.sandboxMeasuredWidth = Math.ceil(width);
+            if (data.viewportLocked) {
+                if (expand) scheduleLayout(state, true);
+                return;
+            }
+            const nextHeight = Math.ceil(height);
+            const prevViewport = data.viewportHeight;
+            const isGrowing = nextHeight > prevViewport + 2;
+            // 视口联动检测：若上次撑高后新视口下页面仍继续溢高（如 100vh/innerHeight 舞台叠字幕或控制栏），
+            // 立即锁定高度增长并回退至撑高前稳定高度，避免播放交互期间将预览区不断拉高。
+            if (!expand && isGrowing) {
+                if (state.sandboxHeightLocked) return;
+                const bouncedAfterGrow = state.sandboxLastExpandFrom > 0 && prevViewport > state.sandboxLastExpandFrom + 2;
+                if (bouncedAfterGrow) {
+                    state.sandboxHeightLocked = true;
+                    state.sandboxMeasuredHeight = state.sandboxLastExpandHadMeasured
+                        ? (state.sandboxStableHeight || state.sandboxLastExpandFrom)
+                        : 0;
+                    state.sandboxLastExpandFrom = 0;
+                    scheduleLayout(state, true);
+                    return;
+                }
+                if (state.sandboxGrowthCount >= 2) {
+                    state.sandboxHeightLocked = true;
+                    return;
+                }
+                if (!state.sandboxStableHeight) state.sandboxStableHeight = prevViewport;
+                state.sandboxLastExpandFrom = prevViewport;
+                state.sandboxLastExpandHadMeasured = state.sandboxMeasuredHeight > 0;
+                state.sandboxGrowthCount += 1;
+            } else if (!isGrowing) {
+                state.sandboxLastExpandFrom = 0;
+                if (nextHeight <= prevViewport) state.sandboxStableHeight = nextHeight;
+            }
+            if (expand || nextHeight !== state.sandboxMeasuredHeight) {
+                state.sandboxMeasuredHeight = nextHeight;
+                scheduleLayout(state, true);
+            }
         }
     });
 
@@ -779,14 +977,22 @@
     let scheduled = false;
     function start() {
         observer = new window.MutationObserver(() => {
+            // 源卡片被移除或账号切换时立即同步关闭并销毁抽屉中的沙箱，避免遗留旧文档 iframe。
+            if (active && !isDrawerCurrent(active)) {
+                active.drawer.close({ restoreFocus: false, reason: 'card-removed' });
+            }
             if (scheduled) return;
             scheduled = true;
             requestAnimationFrame(() => { scheduled = false; render(); });
         });
-        observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-theme'] });
+        observer.observe(document.body, { childList: true, subtree: true, attributes: true, attributeFilter: ['data-theme', 'class'] });
         render();
     }
     if (document.body) start(); else document.addEventListener('DOMContentLoaded', start, { once: true });
-    window.addEventListener('pagehide', () => { observer?.disconnect(); for (const card of cards.keys()) dispose(card); });
-    window.Pivot.exposeModule('chat.codePreview', { markup, render });
+    window.addEventListener('pagehide', () => {
+        observer?.disconnect();
+        if (active) active.drawer.close({ restoreFocus: false, reason: 'pagehide' });
+        knownCards.clear();
+    });
+    window.Pivot.exposeModule('chat.codePreview', { cardMarkup, markup, render, openDrawer, deriveHtmlFileMeta });
 })();

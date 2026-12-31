@@ -292,6 +292,36 @@ test('草稿同时写入时仅一个版本成功，恢复时过滤失效附件�
     }
 });
 
+test('压缩后默认从最后一条可见消息分叉，复制归档原文，不复制摘要', async () => {
+    const owner = createChatFixture({ prefix: 'branch_compacted', role: 'user' });
+    const api = await startHistoryApi(owner.user);
+    const endpoint = '/sessions/' + owner.sessionId + '/fork';
+    let target;
+    try {
+        await addMessage(owner, 'user', '原问题');
+        await addMessage(owner, 'assistant', '原回复');
+        await execute('UPDATE messages SET context_archived = 1 WHERE session_id = ?', [owner.sessionId]);
+        const last = await addMessage(owner, 'user', '后续问题');
+        const summary = await addMessage(owner, 'system', '早期摘要', { isSummary: 1 });
+        assert.equal((await api.request(endpoint, 'POST', { messageId: summary.id })).status, 404);
+        const result = await api.request(endpoint, 'POST', {});
+        assert.equal(result.status, 201);
+        const { session } = await result.json();
+        target = session.id;
+        assert.equal(String(session.forked_from_message_id), String(last.id));
+        const messages = await query('SELECT content, context_archived FROM messages WHERE session_id = ? ORDER BY id', [target]);
+        assert.deepEqual(messages.map(row => row.content), ['原问题', '原回复', '后续问题']);
+        assert.ok(messages.every(row => !Number(row.context_archived)));
+    } finally {
+        await api.close();
+        if (target) {
+            await execute('DELETE FROM messages WHERE session_id = ?', [target]);
+            await execute('DELETE FROM sessions WHERE id = ?', [target]);
+        }
+        owner.cleanup();
+    }
+});
+
 test('分支仅取得截点前的附件，清理源会话后仍能通过分支读到同一文件', async () => {
     const owner = createChatFixture({ prefix: 'branch_attachment', role: 'user' });
     const api = await startHistoryApi(owner.user);

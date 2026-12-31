@@ -40,11 +40,11 @@ function decisionAudit(value = {}) {
 }
 
 async function claimTurn({ userId, sessionId, requestKey, inputHash, content, modelId, existingUserMessageId = null, editMessageId = null,
-    usageRecordedSeparately = false, resumable = false }, executor = null) {
+    usageRecordedSeparately = false, resumable = false, toolPreference = '' }, executor = null) {
     const within = executor ? operation => operation(executor) : transaction;
     return within(async trx => {
         // 会话锁使消息落库与幂等认领原子化；服务进程重启后仍只保留一条用户消息。
-        const session = await trx.queryOne('SELECT id FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [sessionId, userId]);
+        const session = await trx.queryOne('SELECT id, chat_tools_disabled FROM sessions WHERE id = ? AND user_id = ? AND deleted_at IS NULL FOR UPDATE', [sessionId, userId]);
         if (!session) throw Object.assign(new Error('会话不存在或无权访问。'), { code: 'FORBIDDEN' });
         const id = `ct_${crypto.randomUUID()}`;
         const token = `ctl_${crypto.randomUUID()}`;
@@ -60,14 +60,20 @@ async function claimTurn({ userId, sessionId, requestKey, inputHash, content, mo
         if (!messageId) {
             const tokenCount = estimateTokens(content);
             const contextTokenCount = getStoredMessageContextTokens({ role: 'user', content, token_count: tokenCount });
-            const message = await trx.queryOne(`INSERT INTO messages (session_id,user_id,role,content,token_count,context_token_count,model_id,usage_recorded_separately,created_at) VALUES (?,?,'user',?,?,?,?,?,NOW()) RETURNING id`, [sessionId, userId, content, tokenCount, contextTokenCount, modelId, usageRecordedSeparately]);
+            const message = await trx.queryOne(`INSERT INTO messages (session_id,user_id,role,content,token_count,context_token_count,model_id,usage_recorded_separately,conversation_turn_id,created_at) VALUES (?,?,'user',?,?,?,?,?,?,NOW()) RETURNING id`, [sessionId, userId, content, tokenCount, contextTokenCount, modelId, usageRecordedSeparately, row.id]);
             messageId = message.id;
+            // 只在首次写入新提问时修改。断线重试、重新生成和编辑旧提问都不能覆盖后来的选择。
+            if (toolPreference === 'disabled' || toolPreference === 'allowed') {
+                session.chat_tools_disabled = toolPreference === 'disabled';
+                await trx.execute('UPDATE sessions SET chat_tools_disabled = ? WHERE id = ? AND user_id = ? AND deleted_at IS NULL',
+                    [session.chat_tools_disabled, sessionId, userId]);
+            }
         }
         await trx.execute(`UPDATE chat_conversation_turns SET user_message_id = ?, status = 'processing', lease_token = ?,
             lease_until = NOW() + INTERVAL '2 minutes', updated_at = NOW(), resumable = ?, stop_requested = FALSE,
             outcome = '{}'::jsonb, pending_edit = ?::jsonb WHERE id = ?`,
         [messageId, token, resumable, editBase ? JSON.stringify({ base: editBase, content }) : null, row.id]);
-        return { ...row, user_message_id: messageId, lease_token: token, resumable, editBase, status: 'processing',
+        return { ...row, sessionToolsDisabled: session.chat_tools_disabled === true, user_message_id: messageId, lease_token: token, resumable, editBase, status: 'processing',
             stop_requested: false, outcome: {}, decision: parseTurnDecision(row.decision) };
     });
 }

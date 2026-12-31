@@ -14,6 +14,11 @@ test('跨节点提示只保留业务对象标识，不携带正文与凭据', ()
     assert.deepEqual(buildHint(7, 'agent.streaming', { runId: 'run-1', step: 2, content: 'secret', partialToolCalls: [{ arguments: 'secret' }] }),
         { user: '7', type: 'agent.streaming', payload: { runId: 'run-1', step: 2, partialToolCalls: [{}], completed: false, metadataOnly: true } });
     assert.equal(buildHint(7, 'agent.event', {}), null);
+    const compaction = { id: '0e71ae7c-0ae6-4d78-ae31-235189b166eb', status: 'running', startedAt: 123456, automatic: true };
+    assert.deepEqual(buildHint(7, 'chat.context_compaction', { sessionId: 'session-1', compaction: { ...compaction, content: '摘要正文', userId: 8 } }),
+        { user: '7', type: 'chat.context_compaction', payload: { sessionId: 'session-1', compaction } });
+    assert.deepEqual(buildHint(7, 'chat.context_compacted', { sessionId: 'session-1' }),
+        { user: '7', type: 'chat.context_compacted', payload: { sessionId: 'session-1' } });
     assert.equal(buildHint(7, 'agent.channel', { deliveryId: '123', body: 'secret' }), null);
     assert.deepEqual(buildHint(7, 'presentation.access_revoked', { presentationId: 'doc-1' }),
         { user: '7', type: 'presentation.updated', payload: { presentationId: 'doc-1' } });

@@ -1,4 +1,4 @@
-/* global window, document, getComputedStyle -- 浏览器回归验证上下文 */
+/* global window, document, getComputedStyle, CustomEvent -- 浏览器回归验证上下文 */
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -61,6 +61,13 @@ async function createChatHarness(width = 1440, colorScheme = 'light') {
         'client/chat/chat-ux-advanced.js',
         'client/chat/chat-reply-versions.js'
     ]) {
+        if (file === 'client/chat/chat-context-compaction.js') {
+            await page.evaluate(() => {
+                window.Pivot.exposeModule('chat.tasks', {
+                    subscribe(listener) { window.Pivot.legacy._compactionEvent = listener; }
+                });
+            });
+        }
         await page.addScriptTag({ path: path.resolve(__dirname, '..', file) });
     }
     await page.evaluate(() => {
@@ -352,7 +359,6 @@ test('P0 布局：空对话迎宾态、居中阅读轨道、宽屏切换、取�
         for (const width of [1440, 1024, 390, 320]) {
             await page.setViewportSize({ width, height: 900 });
             const layout = await page.evaluate(() => {
-                const input = document.getElementById('user-input');
                 const reply = document.querySelector('.message.assistant .text-body');
                 const history = document.getElementById('message-container');
                 const composer = document.querySelector('.input-wrapper');
@@ -741,17 +747,93 @@ test('手动压缩先预览，旧会话的任务完成后不刷新当前会话',
             window.Pivot.legacy._compactionDone = window.Pivot.moduleApi('chat.contextCompaction').run();
         });
         await page.waitForFunction(() => Boolean(window.Pivot.legacy._finishCompaction));
+        assert.ok(await page.locator('#context-usage-pill').isDisabled());
+        assert.match(await page.locator('#chat-compaction-status').innerText(), /正在压缩上下文，可以继续发送/);
+        await page.evaluate(() => window.Pivot.moduleApi('chat.contextCompaction').run());
         const result = await page.evaluate(async () => {
             const legacy = window.Pivot.legacy;
+            document.dispatchEvent(new CustomEvent('pivot:chat-session-changing'));
             legacy.currentSessionId = 'another_session';
+            document.dispatchEvent(new CustomEvent('pivot:chat-session-updated'));
             legacy._finishCompaction();
             await legacy._compactionDone;
-            return { submitted: legacy._compactRequest, refreshed: legacy._compactRefreshes, toast: legacy._lastToast };
+            return { submitted: legacy._compactRequest, posts: legacy._compactPosts, refreshed: legacy._compactRefreshes, toast: legacy._lastToast || '' };
         });
+        assert.equal(result.posts, 1);
+        assert.ok(await page.locator('#context-usage-pill').isEnabled());
+        assert.ok(await page.locator('#chat-compaction-status').isHidden());
         assert.deepEqual(result.submitted, { modelId: 1, selectionId: 'a'.repeat(64), async: true });
         assert.deepEqual(result.refreshed, []);
         assert.doesNotMatch(result.toast, /已释放/);
     } finally { await page.close(); }
+});
+
+test('自动压缩实时提示、禁用重复压缩、发送可用，完成后恢复且忽略迟到事件', async () => {
+    for (const width of [1440, 375]) {
+        const page = await createChatHarness(width, width === 375 ? 'dark' : 'light');
+        try {
+            const status = page.locator('#chat-compaction-status');
+            const pill = page.locator('#context-usage-pill');
+            const compact = page.locator('.chat-context-popover-compact');
+            await page.evaluate(() => {
+                const legacy = window.Pivot.legacy;
+                legacy._compactionCalls = [];
+                legacy.apiFetch = async url => { legacy._compactionCalls.push(url); throw new Error('压缩期间不应重复请求'); };
+                legacy.refreshCurrentContextUsage = async id => { legacy._compactionCalls.push(id); };
+                legacy._emitJob = (id, status, sessionId = legacy.currentSessionId) => {
+                    const compaction = { id, startedAt: Number(id), status, automatic: true, releasedTokens: 1200 };
+                    legacy._compactionEvent(status === 'completed' ? 'chat.context_compacted' : 'chat.context_compaction',
+                        { data: JSON.stringify({ sessionId, compaction }) });
+                };
+                window.Pivot.moduleApi('chat.uxInteractions').toggleContextPopover();
+                legacy._emitJob('1', 'running', 'other');
+            });
+            assert.ok(await status.isHidden());
+            await page.evaluate(() => window.Pivot.legacy._emitJob('2', 'running'));
+            assert.ok(await status.isVisible());
+            assert.match(await status.innerText(), /正在自动压缩上下文，可以继续发送消息/);
+            assert.equal(await status.getAttribute('role'), 'status');
+            assert.ok(await pill.isDisabled());
+            assert.ok(await compact.isDisabled());
+            assert.equal(await pill.getAttribute('aria-busy'), 'true');
+            await page.evaluate(() => {
+                window.Pivot.moduleApi('chat.uxInteractions').toggleContextPopover();
+                return window.Pivot.moduleApi('chat.contextCompaction').run();
+            });
+            assert.deepEqual(await page.evaluate(() => window.Pivot.legacy._compactionCalls), []);
+            await page.locator('#user-input').fill('压缩时继续提问');
+            assert.ok(await page.locator('#send-btn').isEnabled());
+            assert.ok(await status.evaluate(node => {
+                const rect = node.getBoundingClientRect();
+                return rect.width > 0 && rect.left >= 0 && rect.right <= window.innerWidth && node.scrollWidth <= node.clientWidth
+                    && rect.bottom <= document.getElementById('user-input').getBoundingClientRect().top;
+            }), '压缩提示应在输入框上方完整显示');
+            await page.evaluate(() => {
+                window.Pivot.legacy._emitJob('2', 'completed');
+                window.Pivot.legacy._emitJob('2', 'running');
+                window.Pivot.legacy._emitJob('1', 'failed');
+            });
+            assert.match(await status.innerText(), /自动压缩完成.*1,200 Token/);
+            assert.ok(await pill.isEnabled());
+            assert.ok(await compact.isEnabled());
+            assert.deepEqual(await page.evaluate(() => window.Pivot.legacy._compactionCalls), ['sess_ux_test']);
+            assert.equal(await page.locator('#user-input').inputValue(), '压缩时继续提问');
+            await page.evaluate(() => {
+                window.Pivot.legacy._emitJob('3', 'running');
+                window.Pivot.legacy._emitJob('3', 'failed');
+            });
+            assert.ok(await pill.isEnabled());
+            assert.match(await status.innerText(), /自动压缩失败.*原文已保留/);
+            await page.evaluate(() => {
+                const api = window.Pivot.moduleApi('chat.contextCompaction');
+                api.sync({ id: '4', automatic: true, status: 'running', startedAt: 4 });
+                window.Pivot.legacy.currentUser = { id: 202 };
+                api.sync(null);
+            });
+            assert.ok(await status.isHidden());
+            assert.ok(await pill.isEnabled());
+        } finally { await page.close(); }
+    }
 });
 
 test('会话内搜索、目录历史加载、服务器版本对比、快捷模板与排队发送', async () => {
@@ -913,6 +995,152 @@ test('会话内搜索、目录历史加载、服务器版本对比、快捷模�
     } finally {
         await page.close();
     }
+});
+
+test('队首开始发送立即让出待发名额，清空队列不删除在途回执，失败只重试原消息', async () => {
+    const page = await createChatHarness(390, 'dark');
+    try {
+        await page.evaluate(() => {
+            document.querySelector('.sidebar').classList.add('collapsed');
+            const { legacy } = window.Pivot;
+            legacy._mockBusy = true;
+            legacy._sentCalls = [];
+            legacy._removed = [];
+            window.Pivot.exposeModule('chat.sendRecovery', {
+                save: async () => true,
+                remove: snapshot => legacy._removed.push(snapshot.requestId)
+            });
+            legacy.sendMessage = ({ snapshot, onRequest }) => {
+                legacy._sentCalls.push(snapshot);
+                onRequest(() => { legacy._sentCalls.push(snapshot); return true; });
+                return new Promise(resolve => { legacy._endRequest = resolve; });
+            };
+        });
+        const input = page.locator('#user-input');
+        const bar = page.locator('#chat-send-queue-bar');
+        const rows = bar.getByRole('listitem');
+        for (let i = 1; i <= 6; i++) {
+            await input.fill('问题' + i);
+            await input.press('Enter');
+        }
+        assert.equal(await rows.count(), 5);
+        assert.equal(await input.inputValue(), '问题6');
+        assert.match(await page.evaluate(() => window.Pivot.legacy._lastToast), /最多保留 5 条/);
+        await page.evaluate(() => {
+            window.Pivot.legacy._mockBusy = false;
+            const idle = () => document.dispatchEvent(new CustomEvent('pivot:chat-generation-state', { detail: { busy: false } }));
+            idle();
+            idle();
+            window.Pivot.legacy._mockBusy = true;
+        });
+        assert.equal(await rows.count(), 4);
+        assert.doesNotMatch(await bar.textContent(), /问题1/);
+        await input.press('Enter');
+        assert.equal(await input.inputValue(), '');
+        assert.equal(await rows.count(), 5);
+        assert.equal(await page.evaluate(() => window.Pivot.legacy._sentCalls.length), 1);
+        await rows.last().getByLabel('取消排队').click();
+        assert.equal(await rows.count(), 4);
+        await rows.first().getByLabel('更多排队操作').click();
+        await rows.first().getByText('清空队列').click();
+        assert.equal(await bar.isHidden(), true);
+        assert.equal(await page.evaluate(() => window.Pivot.legacy._removed.length), 5);
+        await page.evaluate(() => {
+            window.Pivot.legacy._mockBusy = false;
+            window.Pivot.legacy._endRequest(false);
+        });
+        assert.match(await bar.textContent(), /问题1/);
+        await bar.getByRole('button', { name: '重新发送' }).click();
+        assert.equal(await bar.isHidden(), true);
+        const { _removed, _sentCalls } = await page.evaluate(() => {
+            const { _removed, _sentCalls } = window.Pivot.legacy;
+            return { _removed, _sentCalls };
+        });
+        assert.equal(_sentCalls.length, 2);
+        assert.equal(_sentCalls[0].requestId, _sentCalls[1].requestId);
+        assert.deepEqual(_removed.slice(5), [_sentCalls[0].requestId]);
+    } finally { await page.close(); }
+});
+
+test('刷新队列排除服务端处理中的请求，保留等待授权和未提交项，续接失败恢复原按钮', async () => {
+    const page = await createChatHarness(375);
+    try {
+        await page.evaluate(() => {
+            document.querySelector('.sidebar').classList.add('collapsed');
+            const { legacy } = window.Pivot;
+            const rows = ['已受理', '等待选择', '未提交'].map((text, i) => ({
+                queued: true, requestId: 'item-' + i, consent: i === 1 ? { messageId: 88 } : null,
+                snapshot: { ...window.Pivot.moduleApi('chat.sendState').capture({ rawText: text }), requestId: 'item-' + i, createdAt: i }
+            }));
+            legacy._removed = [];
+            window.Pivot.exposeModule('chat.sendRecovery', {
+                read: async () => rows,
+                remove: snapshot => legacy._removed.push(snapshot.requestId)
+            });
+            legacy.apiFetch = async url => ({ ok: true, json: async () => ({
+                turn: url.includes('/item-0?') ? { status: 'processing', user_message_id: 87 }
+                    : url.includes('/item-1?') ? { status: 'released', outcome_status: 'awaiting_consent', user_message_id: 88 } : null
+            }) });
+            document.dispatchEvent(new CustomEvent('pivot:chat-session-updated'));
+        });
+        const bar = page.locator('#chat-send-queue-bar');
+        const skip = bar.getByRole('button', { name: '直接回答' });
+        await skip.waitFor();
+        assert.equal(await bar.getByRole('listitem').count(), 2);
+        assert.doesNotMatch(await bar.textContent(), /已受理/);
+        assert.match(await bar.textContent(), /未提交/);
+        assert.deepEqual(await page.evaluate(() => window.Pivot.legacy._removed), ['item-0']);
+        assert.equal(await bar.evaluate(node => node.scrollWidth <= node.clientWidth), true);
+        await skip.evaluate(button => {
+            button._retryContinuation = () => '同一续接请求';
+            window.Pivot.legacy._restoreConsent = window.Pivot.moduleApi('chat.uxComposer')
+                .suspendQueuedConsent(window.Pivot.legacy.currentSessionId, 88);
+        });
+        assert.equal(await skip.count(), 0);
+        await page.evaluate(() => window.Pivot.legacy._restoreConsent());
+        assert.equal(await skip.evaluate(button => button._retryContinuation()), '同一续接请求');
+        assert.equal(await page.evaluate(() => window.Pivot.legacy._sentCalls?.length || 0), 0);
+    } finally { await page.close(); }
+});
+
+test('编辑排队消息时暂停自动发送，保留附件、原模型、引用和新草稿', async () => {
+    const page = await createChatHarness();
+    try {
+        await page.evaluate(async () => {
+            const { legacy } = window.Pivot;
+            legacy._mockBusy = true;
+            legacy.showInputPrompt = () => new Promise(resolve => { legacy._edit = resolve; });
+            window.Pivot.exposeModule('chat.sendRecovery', {
+                save: async snapshot => { legacy._saved = snapshot; return true; }
+            });
+            legacy.pendingAttachments = [{ id: 'q', name: '原图.png' }];
+            window.Pivot.moduleApi('chat.uxInteractions').getQuotePrefix = () => '引用\n';
+            await window.Pivot.moduleApi('chat.uxComposer').enqueuePendingMessage('编辑前');
+            legacy._before = legacy._saved;
+            legacy.pendingAttachments = [];
+        });
+        const bar = page.locator('#chat-send-queue-bar');
+        await page.locator('#user-input').fill('新草稿');
+        await bar.getByLabel('更多排队操作').click();
+        await page.keyboard.press('Escape');
+        assert.equal(await bar.locator('details[open]').count(), 0);
+        await bar.getByLabel('更多排队操作').click();
+        await bar.getByText('编辑消息').click();
+        await page.evaluate(() => {
+            window.Pivot.legacy._mockBusy = false;
+            document.dispatchEvent(new CustomEvent('pivot:chat-generation-state', { detail: { busy: false } }));
+        });
+        assert.equal(await page.evaluate(() => window.Pivot.legacy._sentCalls?.length || 0), 0);
+        await page.evaluate(() => window.Pivot.legacy._edit('/ocr 编辑后'));
+        await bar.waitFor({ state: 'hidden' });
+        const { sent, before, saved } = await page.evaluate(() => {
+            const { _sentCalls, _before, _saved } = window.Pivot.legacy;
+            return { sent: _sentCalls[0].opts.snapshot, before: _before, saved: _saved };
+        });
+        assert.deepEqual(sent, saved);
+        assert.deepEqual(sent, { ...before, inputValue: '/ocr 编辑后', content: '引用\n/ocr 编辑后', documentApp: true });
+        assert.equal(await page.locator('#user-input').inputValue(), '新草稿');
+    } finally { await page.close(); }
 });
 
 test('流式生成期间用户向上滚动不被拉回底部，点击回到最新后恢复自动跟随', async () => {

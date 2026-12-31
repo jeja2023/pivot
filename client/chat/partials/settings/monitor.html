@@ -28,7 +28,7 @@
             <button id="monitor-requests-toggle" type="button" class="btn-secondary btn-xs" aria-expanded="false" aria-controls="monitor-requests-body">展开查看</button>
         </div>
         <div id="monitor-requests-body" class="monitor-requests-body hidden">
-            <p class="monitor-panel-description">只显示当前实例。推理满 10 分钟提示，满 30 分钟告警，均不会自动中断。非流式等待期间可能没有数据。</p>
+            <p class="monitor-panel-description">只显示当前实例。推理满 10 分钟提示，满 30 分钟告警。监控本身不会中断请求。普通对话连续无有效输出达到上限时会停止，同时到期时先记录提示或告警。非流式等待期间可能没有数据。</p>
             <div id="monitor-requests-list"></div>
             <div id="monitor-requests-pages" class="pagination workspace-pagination"></div>
         </div>

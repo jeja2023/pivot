@@ -255,8 +255,35 @@
                 </div>
                 <div id="chat-task-approval-dock" class="chat-task-approval-dock" aria-label="待处理的操作授权" hidden></div>
                 <div id="chat-task-control-dock" class="chat-task-control-dock" aria-label="任务继续与操作" hidden></div>
+                <div id="chat-compaction-status" class="chat-compaction-status chat-continuity-dock" role="status" aria-live="polite" aria-atomic="true" hidden></div>
                 <div id="chat-continuity-bar" class="chat-send-queue-bar chat-continuity-dock" aria-label="草稿同步和回答状态" hidden></div>
-                <div id="chat-send-queue-bar" class="chat-send-queue-bar chat-continuity-dock" aria-label="待发送队列" hidden></div>
+                <template id="chat-queued-message">
+                    <div class="chat-send-queue-item" role="listitem">
+                        <svg class="chat-queue-symbol" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4v11a3 3 0 0 0 3 3h13m-4-4 4 4-4 4M9 6h10M9 10h7"/></svg>
+                        <span class="chat-send-queue-item-text"></span>
+                        <span class="chat-queue-status"></span>
+                        <button class="btn-secondary icon-btn chat-queue-remove" type="button" aria-label="取消排队" title="取消排队">
+                            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h18M9 6V3h6v3m4 0-1 14a1 1 0 0 1-1 1H7a1 1 0 0 1-1-1L5 6m5 4v7m4-7v7"/></svg>
+                        </button>
+                        <details class="chat-queue-more">
+                            <summary aria-label="更多排队操作" title="更多操作">
+                                <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h.1m6.9 0h.1m6.9 0h.1" stroke-width="3.5"/></svg>
+                            </summary>
+                            <div class="chat-queue-menu">
+                                <button type="button" class="btn-secondary btn-xs" data-queue-action="edit">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 16 12-12a2.8 2.8 0 0 1 4 4L8 20l-5 1 1-5Zm10-10 4 4"/></svg>编辑消息
+                                </button>
+                                <button type="button" class="btn-secondary btn-xs" data-queue-action="copy">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><rect x="8" y="8" width="13" height="13" rx="2"/><path d="M15 5a2 2 0 0 0-2-2H5a2 2 0 0 0-2 2v8a2 2 0 0 0 2 2"/></svg>复制文本
+                                </button>
+                                <button type="button" class="btn-secondary btn-xs" data-queue-action="clear">
+                                    <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 6h17M3 12h9M3 18h6m6-4 6 6m0-6-6 6"/></svg>清空队列
+                                </button>
+                            </div>
+                        </details>
+                    </div>
+                </template>
+                <div id="chat-send-queue-bar" class="chat-pending-list chat-continuity-dock" role="list" aria-label="待发送队列" aria-live="polite" hidden></div>
                 <div class="input-wrapper">
                     <button type="button" id="chat-scroll-bottom-btn" class="btn-secondary chat-scroll-bottom-btn" title="回到最新回复" aria-label="回到最新回复" hidden>
                         <span class="chat-scroll-bottom-dot" aria-hidden="true"></span>
@@ -273,9 +300,9 @@
                     <!-- 附件预览区域 -->
                     <div id="attachment-preview" class="attachment-preview hidden"></div>
                     <input type="file" id="file-input" class="hidden" multiple
-                        accept=".png,.jpg,.jpeg,.gif,.webp,.bmp,.pdf,.txt,.md,.csv,.doc,.docx,.xls,.xlsx,.mp4,.mkv,.webm,.mov,.m4v,.avi,video/mp4,video/x-matroska,video/webm,video/quicktime,video/x-m4v,video/x-msvideo">
+                        accept=".png,.jpg,.jpeg,.gif,.webp,.bmp,.pdf,.txt,.md,.csv,.html,.htm,text/html,.doc,.docx,.xls,.xlsx,.mp4,.mkv,.webm,.mov,.m4v,.avi,video/mp4,video/x-matroska,video/webm,video/quicktime,video/x-m4v,video/x-msvideo">
                     <input type="file" id="folder-input" class="hidden" webkitdirectory directory multiple
-                        accept=".png,.jpg,.jpeg,.gif,.webp,.bmp,.pdf,.txt,.md,.csv,.doc,.docx,.xls,.xlsx,.mp4,.mkv,.webm,.mov,.m4v,.avi,video/mp4,video/x-matroska,video/webm,video/quicktime,video/x-m4v,video/x-msvideo">
+                        accept=".png,.jpg,.jpeg,.gif,.webp,.bmp,.pdf,.txt,.md,.csv,.html,.htm,text/html,.doc,.docx,.xls,.xlsx,.mp4,.mkv,.webm,.mov,.m4v,.avi,video/mp4,video/x-matroska,video/webm,video/quicktime,video/x-m4v,video/x-msvideo">
                     <textarea id="user-input" class="form-input" placeholder="输入消息… 需要指定资料或工具时可输入 @"></textarea>
                     <span id="chat-composer-send-status" class="chat-composer-meta is-active chat-composer-send-status" role="status"></span>
                     <div id="chat-route-mention-menu" class="chat-route-mention-menu" role="listbox" aria-label="选择知识库或工具" hidden></div>

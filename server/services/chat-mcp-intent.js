@@ -1,4 +1,4 @@
-const { currentRequestText } = require('./chat-request-constraints');
+const { currentRequestText, explicitlyExcludesTools, isExistingArtifactQuestion } = require('./chat-request-constraints');
 
 const TOOL_REQUEST_PREFIX_TOKENS = Object.freeze(['请', '帮我', '麻烦', '直接', '现在', '再', '就', '优先']);
 const TOOL_REQUEST_FILLER_TOKENS = Object.freeze(['本系统中的', '本系统中', '当前可用的', '当前可用', '现有的', '现有', 'MCP工具', 'mcp工具', '工具']);
@@ -54,6 +54,7 @@ function createMcpIntentHelpers(deps = {}) {
     // 生成普通文本。只有前者才应该中断本轮回答来请求 MCP 授权；否则用户会被
     // 迫使在“允许并继续/直接回答”间作一次没有意义的选择。
     function isInstructionalOrCodeRequest(userPrompt = '') {
+        if (isExistingArtifactQuestion(userPrompt)) return true;
         const prompt = String(userPrompt || '').toLowerCase().trim();
         if (!prompt) return false;
         const capabilityTopic = /(?:\bsql\b|代码|语句|脚本|\bapi\b|接口|webhook|\bmcp\b|工具库|能力库|工具调用|数据库表?|数据表)/i;
@@ -90,7 +91,7 @@ function createMcpIntentHelpers(deps = {}) {
         const prompt = String(userPrompt || '').toLowerCase();
         // 侧效操作必须具备外部目标，避免把“写一封通知”“创建一个方案”之类
         // 纯文本创作误送进工具授权。
-        return /(?:发送|通知|提交|发布|更新|写入|删除|创建|修改|审批).{0,48}(?:给|至|到|系统|平台|接口|webhook|邮箱|邮件|短信|群(?:聊)?|人员|客户|订单|记录|数据库)/i.test(prompt);
+        return /(?:发送|通知|提交|发布|更新|写入|删除|创建|修改|审批)[^。？！?!；;\n]{0,48}(?:给|至|到|系统|平台|接口|webhook|邮箱|邮件|短信|群(?:聊)?|人员|客户|订单|记录|数据库)|(?:请|把|将|帮我).{0,48}(?:发给|保存到)/i.test(prompt);
     }
 
     function detectTableInventoryIntent(userPrompt = '') {
@@ -149,6 +150,11 @@ function createMcpIntentHelpers(deps = {}) {
         return '';
     }
 
+    // 只有查询语句或明确读取指令中的 FROM 才能提供表名，避免从英文报错中提取对象名。
+    function matchQuerySource(prompt) {
+        return prompt.match(/(?:\bselect\s[\w.*(),\s]{1,512}?|^[ \t]*(?:please\s+)?(?:read|query|fetch)(?:\s+(?:data|rows|records))?)\s+from\s+['`"]?([A-Za-z_][\w.]*)/im);
+    }
+
     // 检测用户是否明确要求查询数据库（即使规划器返回 none 也应强行走数据工具）
     function detectStrongDataQueryIntent(userPrompt = '') {
         const prompt = String(userPrompt || '').toLowerCase();
@@ -159,7 +165,7 @@ function createMcpIntentHelpers(deps = {}) {
         }
         // 排除中文里包含“表”的常见非数据库表词汇（如代表、表现、表达、外表、一览表、课程表、时间表等）
         const nonDbTableExclude = /(?:代表|表现|表达|外表|列表|图表|发表|表格|课程表|时间表|时刻表|作息表|周期表|一览表|对比表)/;
-        const hasSqlKeywords = /\b(?:select\s+[\w.*,\s]+\s+from|from\s+[`"']?[a-zA-Z0-9_]{2,}[`"']?|group\s+by|order\s+by|show\s+tables|describe\s+[`"']?\w+[`"']?)\b/i.test(prompt);
+        const hasSqlKeywords = Boolean(matchQuerySource(prompt)) || /\b(?:group\s+by|order\s+by|show\s+tables|describe\s+[`"']?\w+[`"']?)\b/i.test(prompt);
         const hasDbTableRef = /(?:数据表|数据库表|系统表|业务表|库表)\s*[`"']?[\w.]*|数据库\s*[`"']?[\w.]*[`"']?\s*(?:中|里|的)?\s*(?:数据|表|查询)|\b[a-zA-Z0-9_]{2,}\s*表\b/i.test(prompt);
         const hasQueryTable = /(?:查询|查找|统计|从)\s*[`"']?([a-zA-Z0-9_]{2,})[`"']?\s*表(?:\s*(?:中|里|数据))?/i.test(prompt);
         const hasTableRef = hasSqlKeywords || hasDbTableRef || (hasQueryTable && !nonDbTableExclude.test(prompt));
@@ -181,6 +187,8 @@ function createMcpIntentHelpers(deps = {}) {
 
     function detectExplicitMcpCapabilityIntent(userPrompt = '') {
         const prompt = currentRequestText(userPrompt).toLowerCase();
+        if (explicitlyExcludesTools(userPrompt)) return false;
+        if (/(?:^|[，,。！？!?；;\n])\s*(?:请你?|麻烦你|帮我|现在|再|并|直接|实际)*(?:运行|执行)(?:一下|这段|这个|刚才的|上面的|该|提供的|\s)*(?:代码|脚本|程序|html文件)(?:验证|测试|看看|并|，|。|$)/iu.test(prompt)) return true;
         if (/(?:如何|怎么|教学|介绍|举例|不要|不用|无需|禁止|先别)\s*(?:再|实际|直接)?\s*(?:使用|调用|运行|执行)/u.test(prompt)) return false;
         if (isInstructionalOrCodeRequest(prompt)) return false;
         if (/^(?:请(?:帮我)?)?(?:写|编写|生成|起草|提供|润色|解释|优化).*(?:sql|代码|语句|脚本|demo)[片段示例演示]*$/i.test(prompt.trim())) {
@@ -209,7 +217,8 @@ function createMcpIntentHelpers(deps = {}) {
         const prompt = String(userPrompt || '');
         // 匹配 "xxx表" 或 "table_xxx" 或 "FROM xxx" 等模式
         const tableMatch = prompt.match(/数据表\s*[：:]*\s*['`"]?([A-Za-z_][\w.]*)/i) ||
-                          prompt.match(/(?:table|from)\s*[：:]*\s*['`"]?([A-Za-z_][\w.]*)/i) ||
+                          matchQuerySource(prompt) ||
+                          prompt.match(/table\s*[：:]*\s*['`"]?([A-Za-z_][\w.]*)/i) ||
                           prompt.match(/['`"]?([A-Za-z_][\w.]*)['`"]?\s*(?:表|table)/i) ||
                           prompt.match(/(?:表)\s*[：:]*\s*['`"]?([A-Za-z_][\w.]*)/i);
         return tableMatch ? tableMatch[1] : null;

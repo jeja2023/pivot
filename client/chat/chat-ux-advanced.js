@@ -386,6 +386,7 @@ function readStarredSet() {
         document.getElementById('chat-workspace-view')?.classList.toggle('chat-outline-open', next);
         if (next) {
             window.Pivot.moduleApi('chat.uxInteractions')?.closeCitationDrawer?.({ restoreFocus: false });
+            window.Pivot.moduleApi('chat.previewDrawer')?.close?.({ restoreFocus: false, reason: 'outline-open' });
             renderOutlineList();
             document.getElementById('chat-outline-close-btn')?.focus({ preventScroll: true });
         } else if (restoreFocus && btn?.isConnected) btn.focus({ preventScroll: true });

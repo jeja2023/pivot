@@ -61,12 +61,15 @@ async function planChatMcpTool({ history = [], userPrompt, tools, taskState, sel
         ? resolvePlannerTool(plan.tool, candidates, userPrompt) : null;
     const validInput = plan?.input === undefined || (plan.input && typeof plan.input === 'object' && !Array.isArray(plan.input));
     if (selected && validInput) return { plan, selected, diagram };
+    const allowDataFallback = plan?.action === 'none' && !diagram;
+    if (!targeted && !diagram && (plan?.action === 'none' || (plan?.action === 'tool' && !selected))) {
+        return { noMatch: true, allowDataFallback };
+    }
     const missing = plan?.action === 'clarify' || ((diagram || targeted) && plan?.action === 'none');
     const message = missing ? (diagram ? '请补充要绘制的主题、层级或步骤，再使用绘图工具。' : '请补充要处理的内容和必要参数后重试。')
-        : plan?.action === 'none' ? '本轮未选出可执行的工具，请指定工具和要处理的内容。'
-            : plan?.action === 'tool' && !selected ? '无法确定要调用的工具或服务，请用 @ 选择一个具体工具后重试。'
-                : '工具规划结果格式无效，本轮未调用工具，请重试。';
-    return { message, targeted, diagram, allowDataFallback: plan?.action === 'none' && !diagram };
+        : plan?.action === 'tool' && !selected ? '无法确定要调用的工具或服务，请用 @ 选择一个具体工具后重试。'
+            : '工具规划结果格式无效，本轮未调用工具，请重试。';
+    return { message, targeted, diagram, allowDataFallback };
 }
 
 module.exports = { planChatMcpTool };

@@ -1,6 +1,6 @@
 'use strict';
 
-const { currentRequestText, isPlanOnlyRequest } = require('./chat-request-constraints');
+const { currentRequestText, explicitlyExcludesTools, isPlanOnlyRequest, isExistingArtifactQuestion } = require('./chat-request-constraints');
 const { getChatAutoRouteConfig } = require('./chat-route-config');
 const { getCapabilityDecision } = require('./chat-capability-decision');
 const { resolveChatRequestScope, constrainChatDecision } = require('./chat-request-scope');
@@ -17,7 +17,7 @@ function detectChatRouteCorrection(prompt = '', { includeMixed = false } = {}) {
         || matches('(?:只需要|只要|直接)(?:回答|解释)(?:问题|一下)?(?:就好|即可|就行|吧)?');
     const planOnly = isPlanOnlyRequest(text);
     const requestScope = resolveChatRequestScope(prompt);
-    const excludeTools = answerOnly || planOnly || matches('(?:不要|不用|无需|先别)(?:再|继续)?(?:调用|使用|用)?(?:任何|外部)?工具(?:了|吧)?');
+    const excludeTools = answerOnly || planOnly || explicitlyExcludesTools(prompt);
     const excludeRag = answerOnly || planOnly || requestScope.excludeKnowledge;
     const excludeWeb = requestScope.excludeWeb;
     const excludeData = requestScope.excludeData;
@@ -42,7 +42,19 @@ function detectChatRouteCorrection(prompt = '', { includeMixed = false } = {}) {
     };
 }
 
+// 在计算请求哈希、认领回合之后生效，避免会话选择变化导致同一请求无法重放。
+function applyChatToolRestrictions(state, disabled = false) {
+    if (disabled) state.sessionToolsDisabled = true;
+    const explanation = state.chatMode === 'normal' && !state.routeOverrides?.tools?.length && isExistingArtifactQuestion(state.modelContent);
+    if (disabled || explanation || state.continuationKind === 'mcp_skipped' || explicitlyExcludesTools(state.modelContent)) {
+        state.routeOverrides = { ...state.routeOverrides, excludeTools: true, tools: [] };
+        state.mcpEnabled = false;
+    }
+    return state.mcpEnabled;
+}
+
 function applyAutomaticExecutionDecision(state, decision, config = getChatAutoRouteConfig()) {
+    if (state.regenerate || state.continuationKind === 'mcp_skipped') applyChatToolRestrictions(state);
     const requestScope = resolveChatRequestScope(state.modelContent, { ...state, ...(state.requestScope || {}), ...(decision.requestScope || {}) });
     decision = constrainChatDecision(decision, requestScope);
     state.requestScope = requestScope;
@@ -76,4 +88,4 @@ function correctionRetrievalQuery(prompt, history = []) {
     return String([...history].reverse().find(item => item.role === 'user')?.content || question).slice(0, 4000);
 }
 
-module.exports = { detectChatRouteCorrection, applyAutomaticExecutionDecision, correctionRetrievalQuery };
+module.exports = { detectChatRouteCorrection, applyAutomaticExecutionDecision, correctionRetrievalQuery, applyChatToolRestrictions };

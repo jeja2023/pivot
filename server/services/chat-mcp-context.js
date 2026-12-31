@@ -25,6 +25,7 @@ const { defaultToolPolicyEngine } = require('./tool-policy-engine');
 const { approvalFailure, approvalMessage } = require('./chat-tool-approval');
 const { OFFLINE_ENDPOINT } = require('./mcp-tool-risk');
 const { createMcpIntentHelpers } = require('./chat-mcp-intent');
+const { explicitlyExcludesTools, isExistingArtifactQuestion } = require('./chat-request-constraints');
 
 const MCP_CHAT_TOOL_TITLES = {
     'render_diagram': '绘图',
@@ -455,10 +456,10 @@ async function callChatMcpPlanner(modelCfg, messages, user = null, options = {})
 
 function buildMcpMissingToolHint(reason) {
     return [
-        '本轮用户请求需要工具库工具，但本轮允许范围内没有匹配的工具库工具，因此未实际调用。',
+        '本轮未实际调用工具。对于需要工具库工具才能完成的操作，本轮允许范围内没有匹配的工具库工具。',
         reason,
-        '如实说明本轮限制，继续回答可独立完成的部分。不能断言全系统缺少该工具，不能模拟调用或编造工具结果。'
-    ].join('\n');
+        '请直接回答用户的原问题，完成可独立回答的部分。仅在确实依赖工具的部分说明限制，不能断言全系统缺少该工具，不能模拟调用或编造工具结果。'
+    ].filter(Boolean).join('\n');
 }
 
 function getAxiosStatusCode(error) {
@@ -551,58 +552,25 @@ function buildMcpFailureHint(error, stage = 'planning') {
 
 async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, user, writeSse, log, localMcpBridgeDebug = null, signal = null, taskState = null, selectedNames = [], chatApproval }) {
     const executionScope = taskState?.toolIntent?.automaticReadScope || null;
-    const explicitToolIntent = selectedNames.length > 0 || taskState?.toolIntent?.requiresTool === true || detectExplicitMcpCapabilityIntent(userPrompt);
-    if (!tools.length) {
-        const reason = explicitToolIntent && detectReportFileInventoryIntent(userPrompt)
-            ? localBridgeReportMissingReason(tools, user, userPrompt, localMcpBridgeDebug)
-            : '';
-        writeSse(JSON.stringify({
-            type: 'mcp',
-            status: 'empty',
-            message: explicitToolIntent ? (reason || '没有可用的工具库工具，无法完成本轮工具调用') : '没有可用的工具库工具缓存',
-            reason
-        }));
-        return explicitToolIntent ? buildMcpMissingToolHint(reason || '没有可用的工具库工具缓存') : '';
-    }
-    const intentTools = filterMcpToolsForChatIntent(tools, userPrompt, selectedNames);
-    if (!intentTools.length) {
-        const reason = explicitToolIntent && detectReportFileInventoryIntent(userPrompt)
-            ? localBridgeReportMissingReason(tools, user, userPrompt, localMcpBridgeDebug)
-            : '';
-        writeSse(JSON.stringify({
-            type: 'mcp',
-            status: 'skipped',
-            message: explicitToolIntent
-                ? (reason || '没有匹配用户请求的工具库工具')
-                : '本轮没有匹配用户意图的工具库工具',
-            reason
-        }));
-        if (explicitToolIntent) {
-            return buildMcpMissingToolHint(reason || '没有匹配用户请求的工具库工具');
-        }
-        return '';
-    }
+    if (explicitlyExcludesTools(userPrompt) || (!selectedNames.length && isExistingArtifactQuestion(userPrompt))) return '';
+    // 自动只读范围约束可执行的工具，不能凭该范围或历史关键词判定用户本轮要求执行。
+    const explicitToolIntent = selectedNames.length > 0 || detectExplicitMcpCapabilityIntent(userPrompt);
+    const intentTools = tools.length ? filterMcpToolsForChatIntent(tools, userPrompt, selectedNames) : [];
     let mcpStage = 'planning';
     try {
-        writeSse(JSON.stringify({ type: 'mcp', status: 'planning', message: '正在判断是否需要调用工具库工具' }));
-        const plannerTools = pruneMcpPlannerCandidates(filterMcpToolsForPlanner(intentTools, userPrompt, selectedNames), taskState);
+        const plannerTools = intentTools.length
+            ? pruneMcpPlannerCandidates(filterMcpToolsForPlanner(intentTools, userPrompt, selectedNames), taskState) : [];
         if (!plannerTools.length) {
-            const reason = explicitToolIntent && detectReportFileInventoryIntent(userPrompt)
+            if (!explicitToolIntent) return '';
+            const reason = detectReportFileInventoryIntent(userPrompt)
                 ? localBridgeReportMissingReason(tools, user, userPrompt, localMcpBridgeDebug)
                 : '';
-            writeSse(JSON.stringify({
-                type: 'mcp',
-                status: 'skipped',
-                message: explicitToolIntent
-                    ? (reason || '没有适合本轮请求的工具库工具')
-                    : '本轮没有适合优先调用的工具库工具',
-                reason
-            }));
-            return explicitToolIntent
-                ? buildMcpMissingToolHint(reason || '工具过滤后没有适合本轮请求的工具')
-                : '';
+            const message = reason || (!tools.length ? '没有可用的工具库工具，无法完成本轮工具调用'
+                : !intentTools.length ? '没有匹配用户请求的工具库工具' : '没有适合本轮请求的工具库工具');
+            writeSse(JSON.stringify({ type: 'mcp', status: tools.length ? 'skipped' : 'empty', message, reason }));
+            return buildMcpMissingToolHint(message);
         }
-        mcpStage = 'planning';
+        writeSse(JSON.stringify({ type: 'mcp', status: 'planning', message: '正在判断是否需要调用工具库工具' }));
         const earlyBrowserFallback = buildDeterministicBrowserFallback(userPrompt, plannerTools);
         if (earlyBrowserFallback) {
             mcpStage = 'execution';
@@ -668,11 +636,15 @@ async function maybeBuildMcpChatContext({ modelCfg, history, userPrompt, tools, 
                     if (context) return context;
                 }
             }
+            if (decision.noMatch) {
+                if (!explicitToolIntent) return '';
+                writeSse(JSON.stringify({ type: 'mcp', status: 'skipped', message: '未匹配到合适的工具，将直接回答。' }));
+                return buildMcpMissingToolHint();
+            }
             if (explicitToolIntent || decision.targeted || decision.diagram) {
                 writeSse(JSON.stringify({ type: 'mcp', status: 'skipped', message: decision.message }));
                 return { answer: decision.message };
             }
-            writeSse(JSON.stringify({ type: 'mcp', status: 'skipped', message: '本轮不需要调用工具库工具' }));
             return '';
         }
         const trace = buildMcpTracePayload(selected);

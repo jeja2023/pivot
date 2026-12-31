@@ -308,7 +308,7 @@ async function acquireModelSlot(modelCfg, options = {}) {
             assertEndpointCircuitClosed(runtime);
             await runtime.semaphore.acquire(options);
         } catch (err) {
-            modelEntry.semaphore.release();
+            modelEntry.semaphore.release(options.yieldController);
             cleanupRetiredModelSemaphore(runtime, modelKey, modelEntry);
             throw err;
         }
@@ -322,9 +322,9 @@ async function acquireModelSlot(modelCfg, options = {}) {
     return () => {
         if (released) return;
         released = true;
-        runtime.semaphore.release();
+        runtime.semaphore.release(options.yieldController);
         if (modelEntry) {
-            modelEntry.semaphore.release();
+            modelEntry.semaphore.release(options.yieldController);
             cleanupRetiredModelSemaphore(runtime, modelKey, modelEntry);
         }
     };
@@ -340,15 +340,15 @@ function recordModelSuccess(modelCfg, latencyMs) {
 }
 
 // 交互请求的总排队预算从第一次申请全局名额开始，切换队列时不重新计时。
-async function acquireModelCapacity(modelCfg, { signal, timeoutMs, queueClass = 'interactive', onQueued } = {}) {
+async function acquireModelCapacity(modelCfg, { signal, timeoutMs, queueClass = 'interactive', onQueued, yieldController, interactiveDependency } = {}) {
     const waitForSignal = Boolean(signal) && (queueClass === 'background' || queueClass === 'auxiliary');
     const budget = Math.min(waitForSignal ? Infinity : aiSemaphore.queueTimeoutMs, timeoutMs > 0 ? timeoutMs : Infinity);
-    const options = { signal, waitForSignal, queueClass, deadline: Number.isFinite(budget) ? Date.now() + budget : null };
+    const options = { signal, waitForSignal, queueClass, yieldController, interactiveDependency, deadline: Number.isFinite(budget) ? Date.now() + budget : null };
     let globalAcquired = false, releaseEndpoint;
     const releaseGlobal = () => {
         if (!globalAcquired) return;
         globalAcquired = false;
-        aiSemaphore.release();
+        aiSemaphore.release(yieldController);
     };
     const releaseCapacity = () => {
         releaseEndpoint?.();

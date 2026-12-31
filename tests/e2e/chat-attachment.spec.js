@@ -37,14 +37,17 @@ test('一次发送文字和附件时保留运行中的沙箱，刷新后仍可�
     await page.evaluate(({ sessionId, messageId }) => window.Pivot.legacy.selectSession(sessionId, undefined, { targetMessageId: messageId }),
         { sessionId: session.id, messageId: previewId });
 
+    await page.locator('[data-code-preview-open]').first().click();
+    await expect(page.locator('.code-preview-drawer')).toBeVisible();
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
     const frameSelector = '.code-preview-frame-interactive';
     const frame = await page.locator(frameSelector).elementHandle();
     const counter = page.frameLocator(frameSelector).locator('#counter');
     await counter.click();
     await expect(counter).toHaveText('1');
+    // 滚动左侧消息列表时，右侧抽屉中的离线沙箱持续保持可见与运行状态
     await page.locator('#message-container').evaluate(container => { container.scrollTop = container.scrollHeight; });
-    await expect(page.locator(frameSelector)).toBeHidden();
+    await expect(page.locator(frameSelector)).toBeVisible();
     expect(await frame.evaluate(element => element.isConnected)).toBe(true);
 
     let releaseChat;

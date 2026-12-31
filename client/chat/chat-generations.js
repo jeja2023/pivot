@@ -6,7 +6,7 @@
     const session = () => String(window.Pivot.legacy.currentSessionId || '');
     const owned = entry => Boolean(entry && !entry.discarded && entry.userId === owner());
     const active = id => [...entries].reverse().find(entry => owned(entry) && !entry.finished && entry.sessionId === String(id));
-    const forRequest = (id, requestId) => [...entries].find(entry => owned(entry) && entry.sessionId === String(id) && entry.requestId === requestId);
+    const forRequest = (id, requestId) => [...entries].reverse().find(entry => owned(entry) && entry.sessionId === String(id) && entry.requestId === requestId);
 
     function syncControls() {
         for (const entry of entries) if (!owned(entry)) discard(entry);
@@ -89,6 +89,12 @@
         syncControls();
     }
 
+    function confirmUser(entry, id) {
+        entry.userMessageId = id;
+        if (entry.user) window.Pivot.legacy.setMessageActionId?.(entry.user, id);
+        window.Pivot.moduleApi('chat.sendState')?.acknowledge?.(entry);
+    }
+
     function restore(sessionId, records = []) {
         if (String(sessionId) !== session()) return;
         const container = document.getElementById('message-container');
@@ -99,29 +105,30 @@
         for (const entry of entries) {
             if (!owned(entry) || entry.sessionId !== String(sessionId) || !entry.assistant || entry.ephemeralVoice || entry.controller?.pivotAgentRunId) continue;
             const assistantId = String(entry.confirmedAssistantId || entry.assistant.dataset.messageId || '');
-            const sourceId = String(entry.user?.dataset.messageId || entry.userMessageId || '');
+            // 历史可能早于 SSE 回执。只按本次请求或数据库 ID 核对，不能按文字吞掉另一条同文消息。
+            const sameRequest = record => Boolean(entry.requestId && record.chat_request_id === entry.requestId);
+            const savedUser = records.find(record => record.role === 'user' && sameRequest(record));
+            if (savedUser && !entry.userMessageId) confirmUser(entry, savedUser.id);
+            const sourceId = String(entry.userMessageId || entry.user?.dataset.messageId || '');
             const sourceIndex = sourceId ? records.findIndex(record => record.role === 'user' && String(record.id) === sourceId) : -1;
             const following = sourceIndex < 0 || entry.regenerate ? [] : records.slice(sourceIndex + 1);
             const nextUser = following.findIndex(record => record.role === 'user');
-            // 保存通知与历史请求可乱序；原用户消息之后已有助手记录时，优先保留服务端正文。
-            const persisted = following.slice(0, nextUser < 0 ? following.length : nextUser).some(record => record.role === 'assistant');
+            const persisted = ids.has(assistantId) || records.some(record => record.role === 'assistant'
+                && (sameRequest(record) || (entry.finished && sourceId && String(record.source_user_message_id) === sourceId)))
+                || following.slice(0, nextUser < 0 ? following.length : nextUser).some(record =>
+                    record.role === 'assistant' && !record.chat_request_id && !record.source_user_message_id);
             if (persisted && !entry.consentMessageId) { if (entry.finished) entries.delete(entry); continue; }
-            if (entry.finished && assistantId && (ids.has(assistantId) || latestId >= Number(assistantId))) { entries.delete(entry); continue; }
+            if (entry.finished && !entry.consentMessageId && (nextUser >= 0 || (assistantId && latestId >= Number(assistantId))
+                || (sourceId && sourceIndex < 0 && latestId > Number(sourceId)))) { entries.delete(entry); continue; }
             if (!prepared) { window.Pivot.moduleApi('chat.messageVirtualizer').prepareForLiveAppend?.(); prepared = true; }
             for (const content of [entry.user, entry.assistant].filter(Boolean)) {
+                if (content === entry.user && (sourceIndex >= 0 || (sourceId && latestId > Number(sourceId)))) continue;
                 const message = content.closest('.message');
                 if (!message) continue;
                 const id = content.dataset.messageId || message.dataset.messageId;
                 if (id) {
                     for (const duplicate of container.querySelectorAll('.message')) {
                         if (duplicate !== message && String(duplicate.dataset.messageId || '') === id) duplicate.remove();
-                    }
-                } else if (content === entry.user && entry.userText) {
-                    // message_saved(user) 尚未到达前按末尾用户消息文本兜底去重，防止双份用户气泡。
-                    const userNodes = container.querySelectorAll('.message.user');
-                    const tailUser = userNodes[userNodes.length - 1];
-                    if (tailUser && tailUser !== message && (tailUser.querySelector('.text-body')?.textContent || '').trim() === entry.userText.trim()) {
-                        continue;
                     }
                 }
                 container.appendChild(message);
@@ -141,10 +148,7 @@
     function reconcile(id, turn) {
         const entry = forRequest(id, turn.request_key);
         if (!entry?.finished || !entry.needsReconciliation) return false;
-        if (turn.user_message_id) {
-            entry.userMessageId = turn.user_message_id;
-            window.Pivot.moduleApi('chat.sendState')?.acknowledge?.(entry);
-        }
+        if (turn.user_message_id) confirmUser(entry, turn.user_message_id);
         if (!turn.assistant_message_id) return false;
         entry.confirmedAssistantId = turn.assistant_message_id;
         entry.needsReconciliation = false;

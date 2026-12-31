@@ -64,6 +64,7 @@
     let slashSelectedIndex = 0;
     const queuedMessagesBySession = new Map();
     const restored = new Set();
+    const QUEUE_LIMIT = 5;
 
     function currentUserId() {
         return String(window.Pivot?.legacy?.currentUser?.id || 'anonymous');
@@ -256,8 +257,8 @@
             if (!current()) { restored.delete(key); return; }
             if (!row.queued) snapshot.inputRevision = revision;
             if (turn?.user_message_id && !row.queued) state.consume(snapshot);
-            if (turn && (!turn.user_message_id || turn.run_id || turn.assistant_message_id ||
-                (turn.status === 'processing' && !row.queued))) {
+            // 已接纳的进行中请求由对话状态栏跟踪，刷新后不可再作为待发消息提交。
+            if (turn && (!turn.user_message_id || turn.run_id || turn.assistant_message_id || turn.status === 'processing')) {
                 void recovery.remove(snapshot);
                 continue;
             }
@@ -298,56 +299,120 @@
         if (currentSessionKey() === id) void flushNextQueuedMessage();
     }
 
+    function isPending(entry) {
+        return !entry.sending && !entry.consent && !entry.failed && !entry.restored && !entry.retry;
+    }
+
+    function isQueueRow(entry) {
+        return !entry.continuing && (!entry.sending || entry.consent);
+    }
+
+    function suspendQueuedConsent(id, messageId) {
+        const entry = getSessionQueue(id)[0];
+        if (entry?.consent?.messageId !== messageId) return;
+        entry.continuing = true;
+        renderQueueBar();
+        return () => {
+            entry.continuing = false;
+            renderQueueBar();
+        };
+    }
+
+    async function editQueuedMessage(queue, entry) {
+        if (entry.editing || !isPending(entry)) return;
+        const { snapshot } = entry;
+        const current = () => queue === getSessionQueue() && queue.includes(entry);
+        entry.editing = true;
+        try {
+            const text = await window.Pivot.legacy.showInputPrompt({
+                title: '编辑排队消息', value: snapshot.inputValue, multiline: true, okText: '保存',
+                message: '保留原有附件、引用和发送设置。', required: !snapshot.attachments.length,
+                maxLength: Math.max(4000, snapshot.inputValue.length)
+            });
+            if (text == null || text === snapshot.inputValue || !current()) return;
+            const updated = { ...snapshot, ...window.Pivot.moduleApi('chat.sendState').draftText(text, snapshot.quote) };
+            const recovery = window.Pivot.moduleApi('chat.sendRecovery');
+            if (recovery?.save && !await recovery.save(updated, true)) {
+                // 修改未能持久化时禁止自动发出旧文本，允许用户明确重试或取消。
+                entry.failed = true;
+                return;
+            }
+            entry.snapshot = updated;
+        } finally {
+            entry.editing = false;
+            if (current()) {
+                renderQueueBar();
+                void flushNextQueuedMessage();
+            }
+        }
+    }
+
+    function bindQueueMenu(row, queue, entry) {
+        const menu = row.querySelector('details');
+        const { snapshot } = entry;
+        const edit = menu.querySelector('[data-queue-action="edit"]');
+        // 已提交的请求必须按原内容重试；带 @ 选择的消息不能在编辑时沿用已删除的授权目标。
+        const hasSelections = Object.values(snapshot.routeOverrides || {}).some(value => Array.isArray(value) && value.length);
+        edit.hidden = !isPending(entry) || hasSelections;
+        const copy = menu.querySelector('[data-queue-action="copy"]');
+        copy.hidden = !snapshot.inputValue;
+        menu.addEventListener('click', async event => {
+            const action = event.target.closest('button')?.dataset.queueAction;
+            if (!action || queue !== getSessionQueue()) return;
+            menu.open = false;
+            menu.querySelector('summary').focus();
+            const { legacy } = window.Pivot;
+            if (action === 'edit') await editQueuedMessage(queue, entry);
+            if (action === 'copy') {
+                try {
+                    await legacy.chatDialogHelpers.writeTextToClipboard(snapshot.inputValue);
+                    legacy.showToast('已复制消息', 'success');
+                } catch (_) { legacy.showToast('无法复制消息', 'warning'); }
+            }
+            if (action === 'clear') {
+                for (const item of queue.filter(isQueueRow)) removeEntry(queue, item);
+                renderQueueBar();
+                document.getElementById('user-input')?.focus();
+            }
+        });
+    }
+
     function renderQueueBar() {
         const bar = document.getElementById('chat-send-queue-bar');
-        if (!bar) return;
+        const template = document.getElementById('chat-queued-message');
+        if (!bar || !template) return;
         const queue = getSessionQueue();
+        const visible = queue.filter(isQueueRow);
+        const pending = visible.filter(isPending);
         bar.replaceChildren();
-        if (!queue.length) {
-            bar.hidden = true;
-            window.Pivot?.moduleApi?.('chat.uxInteractions')?.syncComposerBarsVisibility?.();
-            return;
-        }
-
-        const head = document.createElement('div');
-        head.className = 'chat-send-queue-head';
-        const label = document.createElement('span');
-        const status = queue[0].consent ? '等待选择' : queue[0].failed ? '等待重试' : '当前回复完成后自动发出';
-        label.textContent = `待发送队列（${queue.length} 条，${status}）`;
-        const clearBtn = document.createElement('button');
-        clearBtn.type = 'button';
-        clearBtn.className = 'btn-secondary btn-xs';
-        clearBtn.textContent = '清空队列';
-        clearBtn.addEventListener('click', () => {
-            for (const entry of [...queue]) removeEntry(queue, entry);
-            renderQueueBar();
-        });
-        head.append(label, clearBtn);
-        bar.appendChild(head);
-
-        queue.forEach((entry, index) => {
-            const row = document.createElement('div');
-            row.className = 'chat-send-queue-item';
-            const span = document.createElement('span');
-            span.className = 'chat-send-queue-item-text';
-            const preview = [entry.snapshot.content,
-                ...entry.snapshot.attachments.map(item => item.name)].filter(Boolean).join(' · ');
-            span.textContent = entry.consent ? '等待工具授权 · ' + preview : preview;
+        bar.hidden = !visible.length;
+        for (const entry of visible) {
+            const { snapshot } = entry;
+            const row = template.content.firstElementChild.cloneNode(true);
+            const span = row.querySelector('.chat-send-queue-item-text');
+            const preview = [snapshot.inputValue, ...snapshot.attachments.map(item => item.name)].filter(Boolean).join(' · ');
+            span.textContent = preview;
             span.title = preview;
-
-            const cancelBtn = document.createElement('button');
-            cancelBtn.type = 'button';
-            cancelBtn.className = 'btn-secondary btn-xs';
-            cancelBtn.textContent = '取消';
-            cancelBtn.addEventListener('click', () => {
-                removeEntry(queue, entry);
-                renderQueueBar();
-                if (!index) void flushNextQueuedMessage();
-            });
-            row.append(span);
+            const file = snapshot.attachments.find(item => item.file?.type?.startsWith('image/'))?.file;
+            if (file instanceof Blob) {
+                const thumb = document.createElement('img');
+                thumb.alt = '';
+                const url = URL.createObjectURL(file);
+                thumb.onload = thumb.onerror = () => URL.revokeObjectURL(url);
+                thumb.src = url;
+                span.before(thumb);
+            }
+            const status = row.querySelector('.chat-queue-status');
+            if (entry.consent) status.textContent = '等待工具授权';
+            else if (entry.failed) status.textContent = '等待重试';
+            else if (entry === pending[0]) {
+                status.textContent = `待发 ${pending.length}/${QUEUE_LIMIT}`;
+                status.title = '当前回复完成后按顺序自动发送';
+            }
             if (entry.consent && entry.restored) {
                 row.dataset.chatTraceItem = 'mcp-consent';
-                for (const [action, label] of [['mcp-consent', '允许并继续'], ['mcp-skip', '直接回答']]) {
+                // 复用按钮，保留续接失败后的原请求重试句柄。
+                entry.consentButtons ||= [['mcp-consent', '允许并继续'], ['mcp-skip', '直接回答']].map(([action, label]) => {
                     const button = document.createElement('button');
                     button.type = 'button';
                     button.className = 'btn-secondary btn-xs';
@@ -355,21 +420,34 @@
                     button.dataset.chatTraceAction = action;
                     button.dataset.chatTraceUserMessageId = String(entry.consent.messageId);
                     button.dataset.chatTraceRouteOverrides = JSON.stringify(entry.consent.routeOverrides);
-                    row.append(button);
-                }
-            } else if (entry.failed && !index) {
+                    return button;
+                });
+                status.after(...entry.consentButtons);
+            } else if (entry.failed && entry === queue[0]) {
                 const retry = document.createElement('button');
                 retry.type = 'button';
                 retry.className = 'btn-secondary btn-xs';
                 retry.textContent = '重新发送';
-                retry.addEventListener('click', () => { entry.failed = false; void flushNextQueuedMessage(); });
-                row.append(retry);
+                retry.addEventListener('click', () => {
+                    const generations = window.Pivot.moduleApi('chat.generations');
+                    if (generations.busy?.() || generations.waitingForConsent?.()) {
+                        window.Pivot.legacy.showToast?.('请先结束当前回复或处理工具授权。', 'info');
+                        return;
+                    }
+                    entry.failed = false;
+                    void flushNextQueuedMessage();
+                });
+                status.after(retry);
             }
-            row.append(cancelBtn);
+            row.querySelector('.chat-queue-remove').addEventListener('click', () => {
+                const first = entry === queue[0];
+                removeEntry(queue, entry);
+                renderQueueBar();
+                if (first) void flushNextQueuedMessage();
+            });
+            bindQueueMenu(row, queue, entry);
             bar.appendChild(row);
-        });
-
-        bar.hidden = false;
+        }
         window.Pivot?.moduleApi?.('chat.uxInteractions')?.syncComposerBarsVisibility?.();
     }
 
@@ -388,8 +466,8 @@
         }
         if (!snapshot || (!snapshot.content && !snapshot.attachments.length)) return false;
         const queue = getSessionQueue();
-        if (queue.length >= 5) {
-            window.Pivot?.legacy?.showToast?.('待发送队列最多保留 5 条消息', 'warning');
+        if (queue.filter(isPending).length >= QUEUE_LIMIT) {
+            window.Pivot?.legacy?.showToast?.(`待发送队列最多保留 ${QUEUE_LIMIT} 条消息`, 'warning');
             return false;
         }
         if (queue.some(entry => entry.storing)) return false;
@@ -423,23 +501,29 @@
         if (generations.busy?.() || generations.waitingForConsent?.()) return;
         const queue = getSessionQueue();
         const next = queue[0];
-        if (!next || next.sending || next.failed || next.storing || next.consent) return;
+        if (!next || next.sending || next.failed || next.storing || next.editing || next.consent) return;
+        // 发送中的队首仍负责串行和失败恢复，但立即从待发列表与可取消范围移除。
         next.sending = true;
+        next.generation = null;
+        renderQueueBar();
         let saved;
         try {
             saved = next.retry ? await next.retry() : await window.Pivot.legacy.sendMessage?.({
                 snapshot: next.snapshot,
                 recoverDraft: next.direct,
-                onRequest: retry => { next.retry = retry; }
+                onRequest: (retry, generation) => { next.retry = retry; next.generation = generation; }
             });
         } catch (error) {
             window.Pivot.legacy.showToast?.(error.message, 'warning');
         }
         next.sending = false;
-        if (saved) removeEntry(queue, next);
+        // 用户明确停止已接纳的回复时，问题已送达，不再提示重新发送。
+        const finished = saved || (next.generation?.stopped && next.generation.userMessageId);
+        next.generation = null;
+        if (finished) removeEntry(queue, next);
         else if (!next.consent) next.failed = true;
         renderQueueBar();
-        if (saved && queue === getSessionQueue()) void flushNextQueuedMessage();
+        if (finished && queue === getSessionQueue()) void flushNextQueuedMessage();
         return saved;
     }
 
@@ -648,11 +732,19 @@
 
         document.addEventListener('keydown', event => {
             if (event.key !== 'Escape') return;
+            const queueMenu = document.querySelector('.chat-queue-more[open]');
+            if (queueMenu) {
+                queueMenu.open = false;
+                queueMenu.querySelector('summary').focus();
+            }
             const slashMenu = document.getElementById('chat-slash-menu');
             if (slashMenu && !slashMenu.hidden) closeSlashMenu();
         });
 
         document.addEventListener('click', event => {
+            for (const menu of document.querySelectorAll('.chat-queue-more[open]')) {
+                if (!menu.contains(event.target)) menu.open = false;
+            }
             const slashMenu = document.getElementById('chat-slash-menu');
             const slashTrigger = document.getElementById('chat-slash-trigger-btn');
             if (
@@ -690,7 +782,7 @@
     }
 
     window.Pivot?.exposeModule?.('chat.uxComposer', {
-        discardQueue, waitForConsent, finishConsent, confirmQueuedRequest, retryRestored,
+        discardQueue, waitForConsent, suspendQueuedConsent, finishConsent, confirmQueuedRequest, retryRestored,
         closeSlashMenu,
         enqueuePendingMessage,
         renderQueueBar,

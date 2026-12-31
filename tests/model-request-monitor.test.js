@@ -15,6 +15,7 @@ const { getModelEndpointRuntimeStatus, acquireModelSlot } = require('../server/s
 const { callModelJson } = require('../server/services/agent-model');
 const { flushAllWrites } = require('../server/services/db-write-queue');
 const monitor = require('../server/services/model-request-monitor');
+const { trackChatStream } = require('../server/services/chat-stream-transport');
 const user = { id: 712, username: 'monitor-test' };
 const messages = [{ role: 'user', content: '不能写入监控的正文' }];
 const snapshot = () => monitor.listModelRequests().rows;
@@ -63,6 +64,34 @@ test('推理计时排除队列，十分钟提示与三十分钟告警各一次�
     t.mock.timers.tick(3600000);
     assert.equal(event.mock.callCount(), 2);
     assert.equal(snapshot().length, 0);
+});
+
+test('无进度中断移除活动请求后，十分钟提示和三十分钟告警仍以同一请求编号落库', async t => {
+    assert.match(process.env.PG_TEST_SCHEMA || '', /^pivot_test_/);
+    const previous = process.env.PIVOT_CHAT_STREAM_STALL_MS;
+    process.env.PIVOT_CHAT_STREAM_STALL_MS = '1800000';
+    t.after(() => {
+        if (previous === undefined) delete process.env.PIVOT_CHAT_STREAM_STALL_MS;
+        else process.env.PIVOT_CHAT_STREAM_STALL_MS = previous;
+    });
+    const events = t.mock.method(require('../server/services/observability'), 'recordObservabilityEvent');
+    t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
+    const task = trackChatStream({ id: 97 }, { user, signal: new AbortController().signal });
+    t.after(() => task.finish());
+    const id = snapshot()[0].id;
+    monitor.modelRequestSent(task.signal, true);
+    // 模拟一次延迟唤醒跨过两档，提交写入后立即恢复真实时钟，避免快进数据库连接超时。
+    t.mock.timers.tick(1800000);
+    t.mock.timers.reset();
+    assert.equal(task.signal.reason.code, 'MODEL_STREAM_STALLED');
+    assert.equal(snapshot().length, 0);
+    const rows = await Promise.all(events.mock.calls.map(call => call.result));
+    assert.ok(rows.every(Boolean), '监控事件应成功写入隔离数据库');
+    assert.deepEqual(rows.map(row => [row.severity, Number(row.threshold_ms)]), [['warning', 600000], ['critical', 1800000]]);
+    for (const row of rows) {
+        const details = typeof row.details === 'string' ? JSON.parse(row.details) : row.details;
+        assert.equal(details.requestId, id);
+    }
 });
 
 test('监控按请求分页，完成、重复停止、用户取消均不会中止兄弟请求', t => {

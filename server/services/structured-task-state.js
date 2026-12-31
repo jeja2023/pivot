@@ -1,7 +1,7 @@
 'use strict';
 
 const crypto = require('crypto');
-const { currentUserText, currentRequestText } = require('./chat-request-constraints');
+const { currentUserText, currentRequestText, explicitlyExcludesTools, isExistingArtifactQuestion } = require('./chat-request-constraints');
 const { resolveChatRequestScope } = require('./chat-request-scope');
 
 const TASK_STATE_SCHEMA_VERSION = 1;
@@ -20,7 +20,7 @@ function unique(values, max = MAX_ITEMS) {
 }
 
 function inferToolIntent(query) {
-    const value = text(query, MAX_QUERY_LENGTH);
+    const value = explicitlyExcludesTools(query) || isExistingArtifactQuestion(query) ? '' : text(query, MAX_QUERY_LENGTH);
     const capabilities = [];
     if (/(?:本机|本地|电脑|目录|文件|文档|报表|文件夹)/iu.test(value)) capabilities.push('filesystem.read_workspace');
     if (/(?:数据库|SQL|表格|数据表|查询|统计|汇总)/iu.test(value)) capabilities.push('data.query');
@@ -102,7 +102,7 @@ function normalizeTaskState(value = {}, fallback = {}) {
 function buildStructuredTaskState({ prompt = '', retrievalQuery = '', previousState = null, scope = {}, routeOverrides = {} } = {}) {
     const currentQuestion = text(currentUserText(prompt), MAX_QUERY_LENGTH);
     const previous = normalizeTaskState(previousState || {});
-    const toolIntent = inferToolIntent(currentQuestion);
+    const toolIntent = inferToolIntent(routeOverrides.excludeTools ? '' : currentQuestion);
     const state = normalizeTaskState({
         source: 'current_prompt',
         status: 'active',

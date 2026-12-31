@@ -8,6 +8,9 @@ const { logger } = require('../logger');
 const active = new Map();
 const bySignal = new WeakMap();
 const instance = randomUUID().slice(0, 8);
+const WARNING_MS = 10 * 60000;
+const CRITICAL_MS = 30 * 60000;
+const alertThresholds = [WARNING_MS, CRITICAL_MS];
 const sources = new Map(Object.entries({
     chat: '对话', openai: '对外补全', agent: '智能体', agent_planner: '智能体规划',
     agent_planner_streaming: '智能体流式规划', agent_summary: '任务总结', chat_verification: '任务核验',
@@ -51,30 +54,53 @@ function view(item, now) {
         taskId: item.taskId, purpose: item.purpose, page: item.page, stage: item.stage, queueClass: item.queueClass, stream: item.stream,
         startedAt: item.start, queueMs: Math.max(0, (item.admittedAt ?? now) - item.start), inferenceMs,
         lastDataMs: item.lastData == null ? null : Math.max(0, now - item.lastData),
-        severity: inferenceMs >= 1800000 ? 'critical' : inferenceMs >= 600000 ? 'warning' : 'normal'
+        severity: inferenceMs >= CRITICAL_MS ? 'critical' : inferenceMs >= WARNING_MS ? 'warning' : 'normal'
     };
 }
 
-function alert(item, minutes) {
-    if (!active.has(item.id)) return;
-    const data = view(item, Date.now());
-    const critical = minutes === 30;
+async function recordAlert(item, thresholdMs, now) {
+    const data = view(item, now);
+    const critical = thresholdMs === CRITICAL_MS;
     // 沿用现有观测事件和告警通道，不把用户名、任务内容或地址写入告警。
-    void require('./observability').recordObservabilityEvent({
+    await require('./observability').recordObservabilityEvent({
         type: 'model', source: 'model_request_' + item.modelId, severity: critical ? 'critical' : 'warning',
         message: critical ? '模型请求已持续 30 分钟，请检查端点运行状态' : '模型请求已持续 10 分钟，仍在等待完成',
-        durationMs: data.inferenceMs, thresholdMs: minutes * 60000,
+        durationMs: data.inferenceMs, thresholdMs,
         details: { instance, requestId: item.id, modelId: item.modelId, purpose: item.purpose, queueMs: data.queueMs, stage: item.stage }
-    }).catch(error => logger.warn({ code: error.code }, '写入模型等待提示失败'));
+    });
 }
 
-function trackModelRequest(model, { signal: parent, user, source, taskId, page, background = false } = {}) {
+// 同一请求只安排一次唤醒。有效输出只推迟静默截止，不能重置累计推理时长。
+function checkDeadlines(item) {
+    if (!active.has(item.id)) return;
+    const now = Date.now();
+    const elapsed = Math.min(now, item.stallAt) - item.sentAt;
+    // 回调可能延迟跨过多档。先按顺序提交所有到期事件，不等待数据库或告警通道返回。
+    while (item.nextAlert < alertThresholds.length && elapsed >= alertThresholds[item.nextAlert]) {
+        const thresholdMs = alertThresholds[item.nextAlert++];
+        void recordAlert(item, thresholdMs, now).catch(error => {
+            logger.warn({ code: error?.code, requestId: item.id, thresholdMs }, '写入模型等待提示失败');
+        });
+    }
+    if (now >= item.stallAt) {
+        item.stall.onStall(item.id);
+        return;
+    }
+    const nextAlertAt = item.sentAt + (alertThresholds[item.nextAlert] ?? Infinity);
+    const next = Math.min(nextAlertAt, item.stallAt);
+    if (!Number.isFinite(next)) return;
+    item.timer = setTimeout(() => checkDeadlines(item), next - now);
+    item.timer.unref?.();
+}
+
+function trackModelRequest(model, { signal: parent, user, source, taskId, page, background = false, stall = null } = {}) {
     const controller = new AbortController();
     const signal = parent ? AbortSignal.any([controller.signal, parent]) : controller.signal;
     const context = getRequestContext();
     const task = String(taskId || context.runId || '');
     const item = {
-        id: randomUUID(), start: Date.now(), queueClass: modelQueueClass(source, background), stage: 'global', stream: null, controller, timers: [],
+        id: randomUUID(), start: Date.now(), queueClass: modelQueueClass(source, background), stage: 'global', stream: null, controller,
+        timer: null, nextAlert: 0, stall, stallAt: Infinity,
         userId: Number(user?.id || context.userId) || null, username: String(user?.username || '').slice(0, 80),
         displayName: String(user?.display_name || user?.displayName || user?.nickname || '').slice(0, 80),
         modelId: Number(model?.id) || null, modelName: String(model?.name || model?.model_name || '').slice(0, 96),
@@ -85,14 +111,20 @@ function trackModelRequest(model, { signal: parent, user, source, taskId, page, 
         if (!active.delete(item.id)) return;
         bySignal.delete(signal);
         signal.removeEventListener('abort', unregisterModelCall);
-        for (const timer of item.timers) clearTimeout(timer);
+        clearTimeout(item.timer);
     };
     item.finish = unregisterModelCall;
     active.set(item.id, item);
     bySignal.set(signal, item);
     signal.addEventListener('abort', unregisterModelCall, { once: true });
     if (signal.aborted) unregisterModelCall();
-    return { signal, queueClass: item.queueClass, finish: unregisterModelCall };
+    return {
+        signal, queueClass: item.queueClass, finish: unregisterModelCall,
+        progress() {
+            if (Number.isFinite(item.stallAt)) item.stallAt = Date.now() + stall.timeoutMs;
+        },
+        stopWaiting() { item.stallAt = Infinity; }
+    };
 }
 
 function modelQueueStage(signal, stage) {
@@ -110,11 +142,8 @@ function modelRequestSent(signal, stream) {
     if (item.sentAt != null) return;
     item.sentAt = Date.now();
     item.admittedAt ??= item.sentAt;
-    for (const minutes of [10, 30]) {
-        const timer = setTimeout(() => alert(item, minutes), minutes * 60000);
-        timer.unref?.();
-        item.timers.push(timer);
-    }
+    if (item.stall) item.stallAt = item.sentAt + item.stall.timeoutMs;
+    checkDeadlines(item);
 }
 
 function modelRequestFinished(signal) {

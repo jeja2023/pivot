@@ -7,10 +7,11 @@ const inflateRaw = promisify(zlib.inflateRaw);
 const pdfParse = require('pdf-parse');
 const WordExtractor = require('word-extractor');
 const XLSX = require('@e965/xlsx');
+const { extractHtmlFileText, MAX_HTML_EXTRACT_BYTES } = require('./html-text');
 
 const TEXT_EXTENSIONS = new Set([
     '.txt', '.md', '.csv', '.json', '.js', '.ts', '.py', '.java', '.cpp',
-    '.c', '.h', '.html', '.htm', '.css', '.yaml', '.yml', '.sql', '.log'
+    '.c', '.h', '.css', '.yaml', '.yml', '.sql', '.log'
 ]);
 
 const CFB_FREE = 0xffffffff;
@@ -742,8 +743,9 @@ async function extractXlsBinaryText(filePath) {
 async function extractDocumentText(filePath, mimeType = '', originalName = '', options = {}) {
     const ext = path.extname(originalName || filePath || '').toLowerCase();
     const mime = String(mimeType || '').toLowerCase();
+    const baseMime = mime.split(';')[0].trim();
 
-    if (ext === '.pdf' || mime === 'application/pdf') return extractPdfText(filePath, options);
+    if (ext === '.pdf' || baseMime === 'application/pdf') return extractPdfText(filePath, options);
     if (ext === '.doc' || ext === '.docx') {
         try {
             return await extractWordText(filePath, options);
@@ -766,7 +768,13 @@ async function extractDocumentText(filePath, mimeType = '', originalName = '', o
         }
     }
     if (ext === '.ofd') return extractOfdText(filePath);
-    if (TEXT_EXTENSIONS.has(ext) || mime.startsWith('text/')) return readTextPrefix(filePath, options.maxChars);
+    if (ext === '.html' || ext === '.htm' || baseMime === 'text/html' || baseMime === 'application/xhtml+xml') {
+        return extractHtmlFileText(filePath, {
+            ...options,
+            maxBytes: Math.min(MAX_DOCUMENT_BUFFER_BYTES, MAX_HTML_EXTRACT_BYTES)
+        });
+    }
+    if (TEXT_EXTENSIONS.has(ext) || baseMime.startsWith('text/')) return readTextPrefix(filePath, options.maxChars);
     return '';
 }
 

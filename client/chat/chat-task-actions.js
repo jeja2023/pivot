@@ -9,10 +9,16 @@
         if (!activePreview) return;
         const preview = activePreview;
         activePreview = null;
+        if (preview.drawerHandle) {
+            preview.drawerHandle.close({ restoreFocus: true, reason: 'result-close' });
+            return;
+        }
         document.removeEventListener('keydown', preview.onKeydown);
         preview.cleanup?.();
         preview.panel.remove();
-        document.body.classList.remove('chat-result-preview-open');
+        if (!document.querySelector('.chat-result-preview')) {
+            document.body.classList.remove('chat-result-preview-open');
+        }
         if (preview.trigger?.isConnected) preview.trigger.focus();
     }
 
@@ -66,9 +72,45 @@
     function createResultPreview(artifact, trigger, runId) {
         closeResultPreview();
         const sequence = previewSequence;
+        const owner = currentUserKey();
+        const iconSvg = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>';
+        const format = String(artifact.rendition?.format || '').toUpperCase();
+        const drawerApi = window.Pivot?.moduleApi?.('chat.previewDrawer');
+        if (drawerApi?.open) {
+            const handle = drawerApi.open({
+                kind: 'result',
+                title: artifact.title || '结果文件预览',
+                badge: format,
+                iconHtml: iconSvg,
+                trigger,
+                owner,
+                ariaLabel: `${artifact.title || '结果文件'}预览`,
+                onClose: () => {
+                    if (activePreview?.drawerHandle === handle) {
+                        const prev = activePreview;
+                        activePreview = null;
+                        previewSequence++;
+                        prev.cleanup?.();
+                    }
+                }
+            });
+            if (artifact.rendition?.ready) {
+                const dlBtn = document.createElement('button');
+                dlBtn.type = 'button';
+                dlBtn.className = 'btn-secondary chat-result-preview-download-btn';
+                setSafeMarkup(dlBtn, '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载</span>');
+                dlBtn.title = '下载原文件';
+                dlBtn.addEventListener('click', () => {
+                    const delivery = window.Pivot.moduleApi('chat.codeDelivery');
+                    delivery?.downloadRendition?.(artifact.rendition, artifact.title, () => activePreview?.panel === handle.panel && owner === currentUserKey());
+                });
+                handle.actions.insertBefore(dlBtn, handle.closeBtn);
+            }
+            activePreview = { panel: handle.panel, body: handle.body, trigger, onKeydown: null, cleanup: null, runId, owner, drawerHandle: handle };
+            return { panel: handle.panel, body: handle.body, sequence };
+        }
         const panel = document.createElement('aside');
         panel.className = 'chat-result-preview';
-        const owner = currentUserKey();
         panel.setAttribute('data-preview-owner', owner);
         panel.setAttribute('role', 'region');
         panel.setAttribute('aria-label', `${artifact.title || '结果文件'}预览`);
@@ -81,14 +123,13 @@
 
         const icon = document.createElement('span');
         icon.className = 'chat-result-preview-header-icon';
-        setSafeMarkup(icon, '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><polyline points="10 9 9 9 8 9"/></svg>');
+        setSafeMarkup(icon, iconSvg);
 
         const title = document.createElement('strong');
         title.className = 'chat-result-preview-title';
         title.textContent = artifact.title || '结果文件预览';
         title.title = artifact.title || '结果文件预览';
 
-        const format = String(artifact.rendition?.format || '').toUpperCase();
         main.append(icon, title);
         if (format) {
             const badge = document.createElement('span');
@@ -130,7 +171,7 @@
         document.body.classList.add('chat-result-preview-open');
         const onKeydown = event => { if (event.key === 'Escape' && activePreview?.panel === panel) closeResultPreview(); };
         document.addEventListener('keydown', onKeydown);
-        activePreview = { panel, body, trigger, onKeydown, cleanup: null, runId, owner };
+        activePreview = { panel, body, trigger, onKeydown, cleanup: null, runId, owner, drawerHandle: null };
         return { panel, body, sequence };
     }
 

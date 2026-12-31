@@ -87,7 +87,7 @@ async function forwardChatCompletion({
         const response = await axios.post(url, payload, {
             headers,
             responseType: stream ? 'stream' : 'json',
-            // 生成由上游结束。只通过 signal 传递调用方取消、任务停止或辅助步骤截止。
+            // 转发层不设统一时限。调用方通过 signal 传递取消、任务停止、对话无进度或辅助步骤截止。
             timeout: 0,
             proxy: false,
             // 始终禁用自动重定向，防止恶意上游借 302/307 跳转到内网、回环或云元数据地址。

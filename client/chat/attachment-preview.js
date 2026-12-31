@@ -1,6 +1,12 @@
 /* global DocsAPI, apiFetch, authHeaders, PivotSafeHtml */
 /* 附件预览 */
 const ATTACHMENT_TEXT_LIMIT = 12000;
+const HTML_PREVIEW_MAX_BYTES = 2 * 1024 * 1024;
+const HTML_PREVIEW_CSP = "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
+const HTML_PREVIEW_BASE_STYLE = ':where(html){color-scheme:light;background:Canvas;color:CanvasText;}:where(html,body){box-sizing:border-box;}:where(body){margin:0;padding:24px 28px;line-height:1.7;font-family:system-ui,-apple-system,BlinkMacSystemFont,"Segoe UI","PingFang SC","Microsoft YaHei",sans-serif;overflow-wrap:anywhere;}:where(img,svg,table){max-width:100%;}:where(img,svg){height:auto;}:where(pre){overflow-x:auto;}:where(table){border-collapse:collapse;}';
+const SAFE_HTML_PREVIEW_IMAGE_URI_RE = /^data:image\/(?:png|jpe?g|gif|webp|bmp);base64,[a-z0-9+/=\s]+$/i;
+const HTML_PREVIEW_FORBID_TAGS = ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'form', 'input', 'button', 'select', 'textarea', 'base', 'link', 'meta', 'audio', 'video', 'source', 'track', 'noscript'];
+const HTML_PREVIEW_FORBID_ATTR = ['srcset', 'xlink:href', 'action', 'formaction', 'target', 'ping', 'autofocus', 'tabindex', 'poster', 'data', 'background'];
 let activeAttachmentOfficeEditor = null;
 let attachmentPreviewSeq = 0;
 let attachmentPreviewAbortController = null;
@@ -15,16 +21,18 @@ let currentAttachmentName = '';
 function guessAttachmentKind(url = '', mimeType = '', filename = '') {
     const lowerUrl = String(url || '').toLowerCase().split('?')[0];
     const lowerMime = String(mimeType || '').toLowerCase();
+    const baseMime = lowerMime.split(';')[0].trim();
     const lowerName = String(filename || '').toLowerCase().split('?')[0];
     const target = lowerName || lowerUrl;
 
     if (lowerMime.startsWith('video/') || /\.(mp4|mkv|webm|mov|m4v|avi)$/i.test(target) || /\.(mp4|mkv|webm|mov|m4v|avi)$/i.test(lowerUrl)) return 'video';
     if (lowerMime.startsWith('image/') || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(target) || /\.(png|jpe?g|gif|webp|bmp|avif)$/i.test(lowerUrl)) return 'image';
-    if (lowerMime === 'application/pdf' || lowerMime.includes('pdf') || /\.pdf$/i.test(target) || /\.pdf$/i.test(lowerUrl)) return 'pdf';
-    if (/\.(docx?|rtf)$/i.test(target) || /\.docx?$/i.test(lowerUrl) || lowerMime.includes('word') || lowerMime === 'application/msword' || lowerMime.includes('officedocument.wordprocessingml')) return 'word';
+    if (baseMime === 'application/pdf' || lowerMime.includes('pdf') || /\.pdf$/i.test(target) || /\.pdf$/i.test(lowerUrl)) return 'pdf';
+    if (/\.(docx?|rtf)$/i.test(target) || /\.docx?$/i.test(lowerUrl) || lowerMime.includes('word') || baseMime === 'application/msword' || lowerMime.includes('officedocument.wordprocessingml')) return 'word';
     if (/\.(xlsx?|ods)$/i.test(target) || /\.xlsx?$/i.test(lowerUrl) || lowerMime.includes('excel') || lowerMime.includes('spreadsheet') || lowerMime.includes('officedocument.spreadsheetml')) return 'excel';
     if (/\.(pptx?|odp)$/i.test(target) || /\.pptx?$/i.test(lowerUrl) || lowerMime.includes('powerpoint') || lowerMime.includes('presentation')) return 'slide';
-    if (lowerMime.startsWith('text/') || /\.(txt|md|csv|json|log|xml|yaml|yml|html?)$/i.test(target) || /\.(txt|md|csv|json|log|xml|yaml|yml|html?)$/i.test(lowerUrl)) return 'text';
+    if (baseMime === 'text/html' || baseMime === 'application/xhtml+xml' || /\.html?$/i.test(target) || /\.html?$/i.test(lowerUrl)) return 'html';
+    if (lowerMime.startsWith('text/') || /\.(txt|md|csv|json|log|xml|yaml|yml)$/i.test(target) || /\.(txt|md|csv|json|log|xml|yaml|yml)$/i.test(lowerUrl)) return 'text';
     return 'other';
 }
 
@@ -56,6 +64,7 @@ function setAttachmentPreviewMeta(modal, title, url, kind, mimeType) {
             : kind === 'word' ? 'Word 文档'
             : kind === 'excel' ? 'Excel 电子表格'
             : kind === 'slide' ? 'PPT 幻灯片'
+            : kind === 'html' ? 'HTML 网页'
             : kind === 'text' ? '文本'
             : '文件';
         metaEl.textContent = [kindLabel, mimeType || ''].filter(Boolean).join(' / ');
@@ -252,6 +261,284 @@ async function renderAttachmentTextPreview(content, url, name = '', { seq, signa
     `);
 }
 
+function normalizeHtmlPreviewCharset(label) {
+    const lower = String(label || '').trim().toLowerCase();
+    if (!lower) return '';
+    if (['utf-8', 'utf8', 'unicode-1-1-utf-8'].includes(lower)) return 'utf-8';
+    if (['gbk', 'gb2312', 'gb_2312', 'gb_2312-80', 'x-gbk', 'gb18030', 'csgb2312', 'chinese'].includes(lower)) return 'gb18030';
+    if (['big5', 'big5-hkscs', 'csbig5', 'x-x-big5'].includes(lower)) return 'big5';
+    if (['utf-16', 'utf-16le', 'utf16le'].includes(lower)) return 'utf-16le';
+    if (['utf-16be', 'utf16be'].includes(lower)) return 'utf-16be';
+    return '';
+}
+
+function tryDecodeHtmlBytes(bytes, encoding, fatal = false) {
+    if (typeof TextDecoder !== 'function') return null;
+    try {
+        return new TextDecoder(encoding, { fatal }).decode(bytes);
+    } catch (_) {
+        return null;
+    }
+}
+
+function decodeHtmlPreviewBytes(bytes) {
+    if (!bytes || !bytes.length) return '';
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+        return tryDecodeHtmlBytes(bytes.subarray(3), 'utf-8') ?? '';
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+        return tryDecodeHtmlBytes(bytes.subarray(2), 'utf-16le') ?? tryDecodeHtmlBytes(bytes, 'utf-8') ?? '';
+    }
+    if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+        return tryDecodeHtmlBytes(bytes.subarray(2), 'utf-16be') ?? tryDecodeHtmlBytes(bytes, 'utf-8') ?? '';
+    }
+
+    const headLen = Math.min(bytes.length, 4096);
+    let headAscii = '';
+    for (let i = 0; i < headLen; i += 1) headAscii += String.fromCharCode(bytes[i]);
+    const direct = headAscii.match(/<meta\b[^>]*\bcharset\s*=\s*["']?\s*([a-z0-9._-]+)/i);
+    const httpEquiv = direct ? null : headAscii.match(/<meta\b[^>]*\bcontent\s*=\s*["'][^"']*charset\s*=\s*([a-z0-9._-]+)/i);
+    const declared = normalizeHtmlPreviewCharset(direct?.[1] || httpEquiv?.[1] || '');
+    if (declared && declared !== 'utf-8') {
+        const decoded = tryDecodeHtmlBytes(bytes, declared, false);
+        if (decoded !== null) return decoded;
+    }
+
+    const strictUtf8 = tryDecodeHtmlBytes(bytes, 'utf-8', true);
+    if (strictUtf8 !== null) return strictUtf8;
+    const gbDecoded = tryDecodeHtmlBytes(bytes, 'gb18030', false);
+    if (gbDecoded !== null) return gbDecoded;
+    return tryDecodeHtmlBytes(bytes, 'utf-8', false) ?? '';
+}
+
+async function readBoundedHtmlResponse(response, maxBytes = HTML_PREVIEW_MAX_BYTES) {
+    if (response.body && typeof response.body.getReader === 'function') {
+        const reader = response.body.getReader();
+        const chunks = [];
+        let total = 0;
+        let exceeded = false;
+        try {
+            while (true) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                if (!value || !value.byteLength) continue;
+                const remaining = (maxBytes + 1) - total;
+                if (value.byteLength >= remaining) {
+                    chunks.push(value.subarray(0, remaining));
+                    total += remaining;
+                    if (total > maxBytes) {
+                        exceeded = true;
+                        await reader.cancel().catch(() => {});
+                        break;
+                    }
+                } else {
+                    chunks.push(value);
+                    total += value.byteLength;
+                }
+            }
+        } finally {
+            reader.releaseLock?.();
+        }
+        const merged = new Uint8Array(total);
+        let offset = 0;
+        for (const chunk of chunks) {
+            merged.set(chunk, offset);
+            offset += chunk.byteLength;
+        }
+        return { text: decodeHtmlPreviewBytes(merged), byteLength: total, exceeded };
+    }
+    if (typeof response.arrayBuffer === 'function') {
+        const raw = new Uint8Array(await response.arrayBuffer());
+        const exceeded = raw.byteLength > maxBytes;
+        const slice = exceeded ? raw.subarray(0, maxBytes) : raw;
+        return { text: decodeHtmlPreviewBytes(slice), byteLength: raw.byteLength, exceeded };
+    }
+    const text = await response.text();
+    const byteLength = typeof Blob === 'function' ? new Blob([text]).size : text.length;
+    return { text, byteLength, exceeded: byteLength > maxBytes };
+}
+
+// 净化预览样式中的外部资源引用，仅保留安全的光栅 data:image 内嵌图，杜绝外联请求与内网探测。
+function stripExternalHtmlPreviewCss(cssText) {
+    return String(cssText || '')
+        .replace(/<\/style/gi, '')
+        .replace(/@import\b[^;{}]*(?:;|\{[^}]*\})/gi, '')
+        .replace(/@font-face\s*\{[^}]*\}/gi, '')
+        .replace(/image-set\s*\([^)]*\)/gi, 'none')
+        .replace(/url\s*\(\s*(['"]?)([^)]*?)\1\s*\)/gi, (_match, _quote, uri) => {
+            const compact = String(uri || '').replace(/\s+/g, '');
+            return SAFE_HTML_PREVIEW_IMAGE_URI_RE.test(compact) ? `url("${compact}")` : 'none';
+        });
+}
+
+function buildSafeAttachmentHtmlDocument(rawHtml, { exceeded = false } = {}) {
+    const source = String(rawHtml ?? '');
+    if (exceeded || (typeof Blob === 'function' && new Blob([source]).size > HTML_PREVIEW_MAX_BYTES)) {
+        return {
+            supported: false,
+            reason: 'HTML 文件体积超过 2 MB 安全预览上限，已自动切换为源码预览，请下载查看完整文件。'
+        };
+    }
+    if (!window.DOMPurify || typeof PivotSafeHtml?.sanitizeHtml !== 'function') {
+        return {
+            supported: false,
+            reason: '安全预览组件未就绪，已切换为源码预览，请刷新页面后重试。'
+        };
+    }
+
+    const hasScript = /<script\b/i.test(source);
+    const hasDomParser = typeof DOMParser === 'function';
+    const sanitized = PivotSafeHtml.sanitizeHtml(source, {
+        WHOLE_DOCUMENT: true,
+        USE_PROFILES: { html: true, svg: true },
+        FORBID_TAGS: HTML_PREVIEW_FORBID_TAGS,
+        FORBID_ATTR: hasDomParser ? HTML_PREVIEW_FORBID_ATTR : [...HTML_PREVIEW_FORBID_ATTR, 'href', 'src']
+    });
+
+    if (!hasDomParser) {
+        const safeFallback = `<!doctype html><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${HTML_PREVIEW_CSP}"><style>${HTML_PREVIEW_BASE_STYLE}</style>${sanitized}`;
+        return { supported: true, html: safeFallback, hasScript, hasVisibleContent: Boolean(sanitized.trim()) };
+    }
+
+    const parsed = new DOMParser().parseFromString(sanitized, 'text/html');
+    for (const styleNode of parsed.querySelectorAll('style')) {
+        styleNode.textContent = stripExternalHtmlPreviewCss(styleNode.textContent || '');
+    }
+    for (const element of parsed.querySelectorAll('*')) {
+        const tagName = String(element.tagName || '').toLowerCase();
+        if (element.hasAttribute('style')) {
+            element.setAttribute('style', stripExternalHtmlPreviewCss(element.getAttribute('style') || ''));
+        }
+        if (element.hasAttribute('href')) {
+            const href = String(element.getAttribute('href') || '').trim();
+            if (!(tagName === 'a' && href.startsWith('#'))) {
+                element.removeAttribute('href');
+                if (tagName === 'a' && href && !element.getAttribute('title')) {
+                    element.setAttribute('title', '已禁用外部链接，请下载原文件访问');
+                }
+            }
+        }
+        if (element.hasAttribute('src')) {
+            const src = String(element.getAttribute('src') || '').trim();
+            if (!(tagName === 'img' && SAFE_HTML_PREVIEW_IMAGE_URI_RE.test(src))) {
+                element.removeAttribute('src');
+            }
+        }
+        for (const attr of Array.from(element.attributes || [])) {
+            const attrName = String(attr.name || '').toLowerCase();
+            if (attrName.endsWith(':href') || HTML_PREVIEW_FORBID_ATTR.includes(attrName)) {
+                element.removeAttribute(attr.name);
+            }
+        }
+    }
+
+    const head = parsed.head || parsed.documentElement?.firstElementChild;
+    if (head) {
+        const charsetMeta = parsed.createElement('meta');
+        charsetMeta.setAttribute('charset', 'utf-8');
+        const viewportMeta = parsed.createElement('meta');
+        viewportMeta.setAttribute('name', 'viewport');
+        viewportMeta.setAttribute('content', 'width=device-width, initial-scale=1');
+        const cspMeta = parsed.createElement('meta');
+        cspMeta.setAttribute('http-equiv', 'Content-Security-Policy');
+        cspMeta.setAttribute('content', HTML_PREVIEW_CSP);
+        const baseStyle = parsed.createElement('style');
+        baseStyle.textContent = HTML_PREVIEW_BASE_STYLE;
+        head.prepend(charsetMeta, viewportMeta, cspMeta, baseStyle);
+    }
+
+    const hasVisibleContent = Boolean(
+        (parsed.body?.textContent || '').trim()
+        || parsed.body?.querySelector?.('img, svg, table, hr')
+    );
+    const html = parsed.documentElement ? `<!doctype html>${parsed.documentElement.outerHTML}` : sanitized;
+    return { supported: true, html, hasScript, hasVisibleContent };
+}
+
+async function renderAttachmentHtmlPreview(content, url, { seq, signal } = {}) {
+    renderAttachmentPreviewLoading(content, '正在准备安全网页预览…');
+    const response = await apiFetch(url, {
+        headers: typeof authHeaders === 'function' ? authHeaders() : {},
+        signal
+    });
+    if (seq !== attachmentPreviewSeq) return;
+    if (!response.ok) throw new Error(`预览失败 (${response.status})`);
+    const { text: fullText, exceeded } = await readBoundedHtmlResponse(response, HTML_PREVIEW_MAX_BYTES);
+    if (seq !== attachmentPreviewSeq) return;
+
+    const preview = buildSafeAttachmentHtmlDocument(fullText, { exceeded });
+    const sourceTruncated = exceeded || fullText.length > ATTACHMENT_TEXT_LIMIT;
+    const sourceText = fullText.length > ATTACHMENT_TEXT_LIMIT ? fullText.slice(0, ATTACHMENT_TEXT_LIMIT) : fullText;
+    const defaultMode = preview.supported ? 'render' : 'source';
+
+    PivotSafeHtml.setHtml(content, `
+        <div class="attachment-preview-html-wrapper" data-html-preview-mode="${defaultMode}">
+            <div class="attachment-preview-html-bar" role="toolbar" aria-label="HTML 预览模式">
+                <div class="attachment-preview-html-modes">
+                    <button type="button" class="btn-secondary attachment-preview-html-mode-btn${defaultMode === 'render' ? ' is-active' : ''}" data-html-preview-switch="render" aria-pressed="${defaultMode === 'render' ? 'true' : 'false'}"${preview.supported ? '' : ' disabled'}>安全阅读</button>
+                    <button type="button" class="btn-secondary attachment-preview-html-mode-btn${defaultMode === 'source' ? ' is-active' : ''}" data-html-preview-switch="source" aria-pressed="${defaultMode === 'source' ? 'true' : 'false'}">查看源码</button>
+                </div>
+                <span class="attachment-preview-html-hint" role="status">静态安全预览（已禁用脚本与外部资源）</span>
+            </div>
+            <div class="attachment-preview-notice hidden" data-html-preview-notice role="status"></div>
+            <div class="attachment-preview-html-panel${defaultMode === 'render' ? '' : ' hidden'}" data-html-preview-panel="render"></div>
+            <div class="attachment-preview-html-panel attachment-preview-text-wrapper${defaultMode === 'source' ? '' : ' hidden'}" data-html-preview-panel="source">
+                <pre class="attachment-preview-text">${escapePreviewHtml(sourceText)}</pre>
+            </div>
+        </div>
+    `);
+
+    const wrapper = content.querySelector('.attachment-preview-html-wrapper');
+    const noticeEl = wrapper?.querySelector('[data-html-preview-notice]');
+    const renderPanel = wrapper?.querySelector('[data-html-preview-panel="render"]');
+    const sourcePanel = wrapper?.querySelector('[data-html-preview-panel="source"]');
+
+    if (preview.supported && renderPanel) {
+        const frame = document.createElement('iframe');
+        frame.className = 'attachment-preview-frame attachment-preview-html-frame';
+        frame.title = 'HTML 安全阅读预览';
+        frame.setAttribute('sandbox', '');
+        frame.setAttribute('referrerpolicy', 'no-referrer');
+        renderPanel.replaceChildren(frame);
+        PivotSafeHtml.setSrcdoc(frame, preview.html);
+    }
+
+    const syncHtmlPreviewMode = (mode) => {
+        const resolvedMode = mode === 'render' && preview.supported ? 'render' : 'source';
+        if (wrapper) wrapper.dataset.htmlPreviewMode = resolvedMode;
+        renderPanel?.classList.toggle('hidden', resolvedMode !== 'render');
+        sourcePanel?.classList.toggle('hidden', resolvedMode !== 'source');
+        wrapper?.querySelectorAll('[data-html-preview-switch]').forEach(btn => {
+            const active = btn.dataset.htmlPreviewSwitch === resolvedMode;
+            btn.classList.toggle('is-active', active);
+            btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+        });
+        if (!noticeEl) return;
+        let noticeText = '';
+        if (resolvedMode === 'render') {
+            if (preview.hasScript && !preview.hasVisibleContent) {
+                noticeText = '该 HTML 页面主要依赖脚本动态渲染，安全阅读模式已禁用脚本与外部资源；可切换「查看源码」或下载原文件查看。';
+            } else if (preview.hasScript) {
+                noticeText = '安全阅读模式已禁用页面脚本与外部资源，仅展示静态排版与内嵌图片；如需查看交互代码请切换「查看源码」。';
+            }
+        } else if (!preview.supported && preview.reason) {
+            noticeText = preview.reason;
+        } else if (sourceTruncated) {
+            noticeText = `内容较长，当前源码仅预览前 ${ATTACHMENT_TEXT_LIMIT} 字，请下载查看完整文件。`;
+        }
+        noticeEl.textContent = noticeText;
+        noticeEl.classList.toggle('hidden', !noticeText);
+    };
+
+    wrapper?.addEventListener('click', (event) => {
+        const button = event.target.closest?.('[data-html-preview-switch]');
+        if (!button || button.disabled) return;
+        syncHtmlPreviewMode(button.dataset.htmlPreviewSwitch);
+    });
+
+    syncHtmlPreviewMode(defaultMode);
+}
+
 async function renderAttachmentPreview(content, url, kind, title = '', options = {}) {
     if (kind === 'video' && /^\/uploads\//.test(url)) {
         const player = document.createElement('video');
@@ -280,6 +567,10 @@ async function renderAttachmentPreview(content, url, kind, title = '', options =
     }
     if (['word', 'excel', 'slide'].includes(kind)) {
         await renderOfficeOrDocPreview(content, url, options);
+        return;
+    }
+    if (kind === 'html') {
+        await renderAttachmentHtmlPreview(content, url, options);
         return;
     }
     if (kind === 'text') {

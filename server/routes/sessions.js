@@ -418,6 +418,7 @@ function createSessionsRouter({
             SELECT id
             FROM messages
             WHERE session_id = ? AND user_id = ? AND deleted_at IS NULL
+              AND COALESCE(is_summary, 0) = 0 AND role IN ('user', 'assistant')
             ORDER BY id DESC
             LIMIT 1
         `, [source.id, req.user.id]);
@@ -430,6 +431,7 @@ function createSessionsRouter({
             SELECT id
             FROM messages
             WHERE id = ? AND session_id = ? AND user_id = ? AND deleted_at IS NULL
+              AND COALESCE(is_summary, 0) = 0 AND role IN ('user', 'assistant')
         `, [forkedFromMessageId, source.id, req.user.id]);
         if (!forkMessage) return res.status(404).json({ error: '分叉消息不存在' });
 

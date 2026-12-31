@@ -1028,12 +1028,12 @@
 .preview-retry-btn {
     margin-top: 4px;
 }
-.message.assistant .message-content:has(.code-preview-block) {
+.message.assistant .message-content:has(.code-preview-block:not(.chat-preview-file-card)) {
     width: min(96%, 1160px);
     max-width: min(96%, 1160px);
 }
 @media (max-width: 720px) {
-    .message.assistant .message-content:has(.code-preview-block) {
+    .message.assistant .message-content:has(.code-preview-block:not(.chat-preview-file-card)) {
         width: calc(100% - 44px);
         max-width: calc(100% - 44px);
     }

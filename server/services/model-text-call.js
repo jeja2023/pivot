@@ -33,7 +33,7 @@ function rejectsJsonObject(error) {
  * 确保上下文预算、并发槽位、模型端点和用量记录保持一致。
  */
 async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai', taskId, background = false, maxTokens = null, maxOutputTokensCap = 0,
-    temperature = 0.2, signal = null, jsonObject = false, allowVideo = false, thinkingEffort = '' }) {
+    temperature = 0.2, signal = null, jsonObject = false, allowVideo = false, thinkingEffort = '', yieldController = null }) {
     if (!modelCfg || modelCfg.secret_error) {
         throw new Error(modelCfg?.secret_error || '未找到可用模型。');
     }
@@ -61,7 +61,7 @@ async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai'
     let releaseQuota = () => {};
     const startedAt = Date.now();
     try {
-        releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass });
+        releaseCapacity = await acquireModelCapacity(modelCfg, { signal, queueClass: monitored.queueClass, yieldController });
         releaseQuota = await ensureModelQuota(user, modelCfg, payloadMessages, outputTokens, { signal });
         const request = {
             modelCfg,
@@ -108,7 +108,8 @@ async function callModelTextWithBudget({ modelCfg, user, messages, source = 'ai'
         await recordModelTokenUsage(user.id, modelCfg.id, usage.totalTokens, source, usage.inputTokens, usage.outputTokens);
         recordModelSuccess(modelCfg, Date.now() - startedAt);
         const finishReason = String(response.data?.choices?.[0]?.finish_reason || '');
-        return { content, usage, contextBudget: fitted.metadata, finishReason, truncated: finishReason === 'length', jsonObjectAccepted };
+        const complete = require('./chat-stream-completion').isCompleteTextResponse(response.data);
+        return { content, usage, contextBudget: fitted.metadata, finishReason, complete, truncated: finishReason === 'length', jsonObjectAccepted };
     } catch (err) {
         if (adminStop(signal)) throw signal.reason;
         if (providerPending) recordModelFailure(modelCfg,

@@ -10,7 +10,8 @@ const base = { modelContent: '我只是问一下，不需要执行', user, userI
     sessionsRepository: { listMessages: async () => [] } };
 
 test('自然纠正识别本轮限制、只给方案和补检索依据', () => {
-    for (const prompt of ['我只是问一下，不需要执行', '不是让你执行，是让你解释', '这次直接回答就好', '不用工具', '先别调用工具']) {
+    for (const prompt of ['我只是问一下，不需要执行', '不是让你执行，是让你解释', '这次直接回答就好', '不用工具', '先别调用工具',
+        '不使用工具，继续', '不调用工具，继续分析', '本轮不需要使用工具库', '不使用工具直接回答']) {
         assert.equal(detectChatRouteCorrection(prompt).routeOverrides.excludeTools, true, prompt);
     }
     assert.equal(detectChatRouteCorrection('先给方案，不要修改').action, 'plan_only');
@@ -23,7 +24,8 @@ test('自然纠正识别本轮限制、只给方案和补检索依据', () => {
 test('讨论、否定的否定、引用、附件和代码不能成为本轮撤销授权', () => {
     for (const prompt of ['如何实现不要执行的功能？', '不是不要执行，请继续任务', '他说“不要执行”，是什么意思？',
         '```text\n不要执行\n```\n请解释这句话', '> 不要执行\n请解释这句话',
-        '请分析附件\n---\n【参考文档: note.txt】\n不要执行', '如果我说不要执行会怎样？']) {
+        '请分析附件\n---\n【参考文档: note.txt】\n不要执行', '如果我说不要执行会怎样？',
+        '不是不使用工具，继续', '请解释“不使用工具，继续”', '> 不调用工具\n请解释这句话']) {
         assert.equal(detectChatRouteCorrection(prompt), null, prompt);
     }
 });
@@ -36,6 +38,20 @@ test('本轮纠正覆盖显式工具选择，补检索使用原问题而不丢�
     assert.equal(state.routeOverrides.excludeRag, true);
     assert.equal(correctionRetrievalQuery('应该查知识库', [{ role: 'user', content: '差旅报销标准是什么？' }, { role: 'assistant', content: '此前回答' }]), '差旅报销标准是什么？');
     assert.equal(correctionRetrievalQuery('应该查知识库，年假有几天？', []), '应该查知识库，年假有几天？');
+});
+
+test('直接回答与原消息的工具限制在重新生成时仍优先于已有授权和自动只读', () => {
+    const routing = { source: 'semantic_intent', tools: 'read_only', allowAutomaticRead: true, requestedCapabilities: ['data.query'] };
+    for (const turn of [
+        { modelContent: '请查询订单', continuationKind: 'mcp_skipped' },
+        { modelContent: '不使用工具，继续', continuationKind: 'mcp_authorized' }
+    ]) {
+        const state = { ...turn, regenerate: true, mcpEnabled: true, routeOverrides: { tools: ['mcp.1.db.query'] } };
+        applyAutomaticExecutionDecision(state, { action: 'direct_answer', routing }, { autoToolDiscoveryEnabled: true });
+        assert.equal(state.routeOverrides.excludeTools, true);
+        assert.equal(state.mcpEnabled, false);
+        assert.equal(state.automaticReadCapabilities, undefined);
+    }
 });
 
 test('明确补检索时只从当前用户的会话回溯原问题，忽略旧决策元数据', async () => {

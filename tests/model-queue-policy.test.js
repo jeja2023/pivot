@@ -28,6 +28,25 @@ function controlled(t, timeout = 900000) {
     t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
 }
 
+test('全局名额不足时只中止可让位的压缩，后台请求不抢占，不提前归还名额', async t => {
+    controlled(t);
+    const yieldController = new AbortController();
+    const release = await acquireModelCapacity(main, { signal: yieldController.signal, queueClass: 'background', yieldController });
+    const background = new AbortController();
+    const second = acquireModelCapacity(other, { signal: background.signal, queueClass: 'background' });
+    assert.equal(yieldController.signal.aborted, false);
+    const foreground = acquireModelCapacity(other);
+    assert.ok(yieldController.signal.aborted);
+    assert.equal(aiSemaphore.getStatus().queued, 2);
+    assert.equal(aiSemaphore.getStatus().active, 1);
+    release();
+    const done = await foreground;
+    assert.equal(aiSemaphore.getStatus().backgroundQueued, 1);
+    done();
+    (await second)();
+    assert.equal(aiSemaphore.yieldControllers.size, 0);
+});
+
 test('交互排队内置 15 分钟，切换到端点后只使用全局剩余时间', async t => {
     assert.equal(definitions.ai_queue_timeout_ms.defaultValue, 900000);
     assert.equal(definitions.model_endpoint_queue_timeout_ms.defaultValue, 900000);

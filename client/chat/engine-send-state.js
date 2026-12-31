@@ -6,6 +6,11 @@
 
     const newRequestId = () => globalThis.crypto?.randomUUID?.() || `${Date.now()}-${Math.random().toString(36).slice(2)}`;
 
+    function draftText(inputValue, quote) {
+        const text = inputValue.trim();
+        return { inputValue, quote, content: quote + text, documentApp: /^\s*\/(?:ocr|pdf)(?:\s|$)/i.test(text) };
+    }
+
     function capture({ rawText, includeComposer = true, routeOverrides, overrideModelId, overrideThinkingEffort } = {}) {
         const inputValue = String(rawText ?? document.getElementById('user-input')?.value ?? '');
         const text = inputValue.trim();
@@ -23,13 +28,12 @@
             mcpToolAllowlist: inputMenu?.getMcpToolAllowlist?.() ?? null
         }));
         return {
-            ...settings, inputValue, inputRevision, quote, content: quote + text, requestId: newRequestId(), createdAt: Date.now(),
+            ...settings, ...draftText(inputValue, quote), inputRevision, requestId: newRequestId(), createdAt: Date.now(),
             ownerId: String(window.Pivot.legacy.currentUser?.id || 'current-page'),
             sessionId: String(window.Pivot.legacy.currentSessionId || ''),
             modelId: String(overrideModelId || document.getElementById('model-selector')?.value || ''),
             attachments: includeComposer ? window.Pivot.legacy.pendingAttachments.map(item => ({ ...item })) : [],
-            mcpEnabled: includeComposer && window.Pivot.legacy.hasChatMcpConsent?.() === true && isChatToolEnabled('chat-mcp-enabled', 'pivot_chat_mcp_enabled'),
-            documentApp: /^\s*\/(?:ocr|pdf)(?:\s|$)/i.test(text)
+            mcpEnabled: includeComposer && window.Pivot.legacy.hasChatMcpConsent?.() === true && isChatToolEnabled('chat-mcp-enabled', 'pivot_chat_mcp_enabled')
         };
     }
 
@@ -238,6 +242,6 @@
         return true;
     }
 
-    window.Pivot.exposeModule('chat.sendState', { run, capture, consume, revision: () => inputRevision, sameDraft,
+    window.Pivot.exposeModule('chat.sendState', { run, capture, draftText, consume, revision: () => inputRevision, sameDraft,
         prepareDraft, acknowledge, createRequest, retry, continueMcpRouteMessage });
 })();
