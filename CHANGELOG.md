@@ -1,3 +1,27 @@
+## [v0.10.37] - 2026-12-31
+
+### 对话内 PPT、Word、PDF 与 Excel 文档右侧抽屉预览
+
+- **对话内办公文稿与演示文稿收敛为紧凑文件卡片**（[render.js](client/chat/render.js)、[render-office.js](client/chat/render-office.js)、[render-presentation.js](client/chat/render-presentation.js)、[message-virtualizer.js](client/chat/message-virtualizer.js)）：
+  - 对话直出的 `pivot-ppt`、`pivot-word`（兼容 `pivot-docx`）、`pivot-pdf` 与 `pivot-excel`（兼容 `pivot-xlsx`）不再在消息流中间直接展开整块幻灯片播放器、A4 公文纸张或工作簿表格，统一改为与 HTML 离线沙箱、SVG、Mermaid 一致的紧凑文件卡片（`.chat-preview-file-card`）。
+  - 自动从文稿结构派生文件名（如 `项目进展.pptx`、`工作安排.docx`、`项目汇报.pdf`、`项目台账.xlsx`）、摘要（PPT 页数/文稿库版本、PDF 页数、Excel 工作表数）与格式徽标；流式接收阶段显示禁用态「生成中」卡片，数据不完整或校验失败时仍保留源码与错误提示；同步更新消息虚拟列表的高度估算。
+- **复用共享右侧非模态分屏抽屉并保留完整交互与导出链路**（[chat-preview-drawer.js](client/chat/chat-preview-drawer.js)、[scripts.html](client/chat/partials/scripts.html)、[presentation-viewer.js](client/chat/presentation-viewer.js)、[artifact-viewer.css](client/chat/styles/artifact-viewer.css)、[office-viewer.css](client/chat/styles/base/office-viewer.css)、[presentation-viewer.css](client/chat/styles/base/presentation-viewer.css)、[chat.shell.css](client/chat/chat.shell.css)）：
+  - 点击紧凑文件卡片后按需在右侧非模态分屏抽屉（`chat.previewDrawer`）中展开预览，并与 HTML 沙箱、SVG、Mermaid、任务结果、知识来源及对话目录抽屉保持互斥；关闭抽屉、切换卡片、切换会话/账号或源卡片被移除时立即释放预览实例并中止未完成请求。
+  - **Word / PDF / Excel 抽屉**：完整保留公文标准 Word/PDF 排版、PDF 成品画布分页预览（`pdf.js`）、Excel 多工作表与键盘切换、查看源码、全屏及确认下载，按卡片缓存 `rendition` 并在流式收尾重绘时保持已打开抽屉及当前工作表不重置；通过 `.chat-office` 容器查询（`container-type: inline-size`）在宽屏抽屉保持 `210mm` A4 公文版式与 `37/27/35/27mm` 页边距，在中等分屏与 360px 窄屏自动适配且无横向溢出。
+  - **PPT 抽屉**：完整保留 10 套模板实时切换、缩略图条、键盘翻页、自动播放（播放中按 `Esc` 优先停止播放，未播放时按 `Esc` 关闭抽屉）、讲稿备注、逐页文字、保存到文稿库、编辑本页、AI 改写本页、工作台精修与 PPTX/PDF/HTML 导出；关闭重开保留页码、模板与文稿库状态，在抽屉关闭状态下通过对话输入框发起单页改写（如「把第 2 页改为…」）时会自动唤起右侧抽屉并进入改写确认。
+  - 去除右侧抽屉内嵌套卡片边框与阴影，补齐 `docx`/`pdf`/`xlsx`/`pptx` 卡片图标，离线沙箱导出办公文件的 `sandbox()` 本地预览链路保持不变。
+- **稳定性与依赖安全修复（继 v0.10.36 后合入）**：
+  - 升级生产依赖 `ws` 至 `8.23.4` 并更新嵌套 `js-yaml` 至 `4.3.3`，消除高危依赖审计告警；
+  - 补齐 `chat-preview-drawer.js` / `chat-task-actions.js` 在无 `document.querySelector` 桩环境下的守卫，并在更多操作菜单展开时禁用抽屉内 iframe 指针事件以消除跨进程沙箱菜单点击竞争。
+
+#### 验证与范围
+
+- 通过数据库引导与 Playwright Chromium 真实浏览器测试：[对话 Office 文档抽屉与原生导出](tests/chat-office.test.js)（3/3）、[对话 PPT 抽屉、模板切换、单页改写与导出](tests/chat-presentation.test.js)（4/4）、[HTML 离线沙箱与 PPT 抽屉](tests/code-preview-browser.test.js)（29/29）、[Mermaid 与 SVG 抽屉](tests/mermaid-preview-browser.test.js)（11/11）、[结果文件预览](tests/chat-diagram-preview.test.js)（5/5）、[消息卡片与操作栏](tests/chat-message-actions-collapse.test.js)（4/4）、[聊天工作区模板](tests/chat-workspace-template.test.js)（13/13）及[代码交付格式](tests/code-delivery-language.test.js)（7/7）全部通过。
+- 已通过 `npm run build:chat-css`、改动文件 ESLint、开发规范检查、`check:chat-assets`、`check:safe-html`、`check:window-globals`、`check:large-files` 与 `check:text`。
+- 未执行全量 `npm test` 与隔离 PostgreSQL `npm run test:e2e`。用户手动上传的附件卡片点击预览仍沿用现有附件预览弹窗（与文字识别/PDF 工具/工作流交接及管理端附件列表共用）。
+
+参见[查看与保存回答里的成果](使用帮助.md#27-查看与保存回答里的成果)和[升级与回退说明](docs/生产环境离线部署.md#v01037-升级与回退)。
+
 ## [v0.10.36] - 2026-12-31
 
 ### 对话内 HTML 离线沙箱、SVG 与 Mermaid 思维导图右侧抽屉预览

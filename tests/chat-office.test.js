@@ -108,11 +108,11 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
     app.use('/chat', express.static('client/chat'));
     require('../server/routes/document-preview-assets').registerDocumentPreviewAssets(app);
     const scripts = ['common/vendor/marked.min', 'common/vendor/purify.min', 'chat/pivot-core', 'chat/safe-html', 'common/code-formats',
-        'common/sandbox-office', 'common/sandbox-documents', 'common/chat-office', 'common/official-writing-format', 'chat/presentation-viewer', 'chat/office-viewer', 'chat/render-office',
+        'common/sandbox-office', 'common/sandbox-documents', 'common/chat-office', 'common/official-writing-format', 'chat/chat-preview-drawer', 'chat/presentation-viewer', 'chat/office-viewer', 'chat/render-office',
         'chat/render-markdown-emphasis', 'chat/render', 'chat/render-charts', 'chat/render-messages', 'chat/engine-streaming', 'chat/code-delivery', 'chat/chat-task-actions'];
     app.get('/', (_req, res) => res.send(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.shell.css">
-        <link rel="stylesheet" href="/chat/styles/artifact-viewer.css"></head><body><main id="message-container"></main>
+        <link rel="stylesheet" href="/chat/styles/artifact-viewer.css"></head><body><main id="message-container" class="chat-container"></main>
         ${scripts.map(file => '<script src="/' + file + '.js"></script>').join('')}</body></html>`));
     app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
     const service = app.listen(0, '127.0.0.1');
@@ -149,25 +149,33 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
                 stream(reply.content.slice(0, -3));
                 if (body.querySelector('.chat-office') || !body.querySelector('[data-code-pending="true"]')) throw new Error('未闭合的工作簿应等待完整数据。');
                 stream(reply.content);
-                if (!body.querySelector('.chat-office')) throw new Error('完整的工作簿应直接展示。');
+                if (body.querySelector('.chat-office') || !body.querySelector('[data-chat-office-open]:not([disabled])')) throw new Error('完整的工作簿应渲染为可点击的文件卡片。');
             } else html.setHtml(body, legacy.renderMarkdown(reply.content));
             legacy.renderPivotCharts(body);
             legacy.renderPivotCharts(body);
         }
     }, { sessionId, user, replies });
     const button = name => page.getByRole('button', { name, exact: true });
-    assert.equal(await page.locator('.chat-office').count(), 3, errors.join(' '));
-    assert.equal(await page.locator('.chat-office-paper.is-pdf').count(), 2);
-    await page.getByText('— 2 —', { exact: true }).waitFor();
-    const previewMetrics = await page.evaluate(() => {
-        const paper = document.querySelector('.chat-office-paper.is-official');
+    assert.equal(await page.locator('.chat-office').count(), 0, errors.join(' '));
+    assert.equal(await page.locator('.chat-office-block.chat-preview-file-card').count(), 3, errors.join(' '));
+    const officeCards = page.locator('[data-chat-office-open]');
+    assert.match(await officeCards.nth(0).innerText(), /工作安排\.docx/);
+    assert.match(await officeCards.nth(1).innerText(), /项目台账\.xlsx/);
+    assert.match(await officeCards.nth(2).innerText(), /项目汇报\.pdf/);
+
+    // 1. 宽屏下在右侧抽屉打开 Word 文档，核验 A4 公文版式与隔离样式
+    await page.setViewportSize({ width: 1680, height: 900 });
+    await officeCards.nth(0).click();
+    const drawer = page.locator('.chat-office-drawer.chat-result-preview');
+    await drawer.waitFor({ state: 'visible' });
+    assert.equal(await page.locator('.chat-office-block').nth(0).evaluate(el => el.classList.contains('is-preview-active')), true);
+    const wordMetrics = await page.evaluate(() => {
+        const paper = document.querySelector('.chat-office-drawer .chat-office-paper.is-official');
         const title = paper.querySelector('.chat-office-title');
         const h1 = paper.querySelector('.chat-office-h1');
         const paragraph = paper.querySelector('.chat-office-paragraph');
         const th = paper.querySelector('.chat-office-doc-table th');
         const td = paper.querySelector('.chat-office-doc-table td');
-        const footer = document.querySelector('.chat-office-pdf-page-num');
-        const h2 = document.querySelector('.chat-office-h2');
         const style = el => {
             const s = window.getComputedStyle(el);
             return { fontFamily: s.fontFamily, fontSize: s.fontSize, lineHeight: s.lineHeight, fontWeight: s.fontWeight, textAlign: s.textAlign, textIndent: s.textIndent };
@@ -175,27 +183,25 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
         const ps = window.getComputedStyle(paper);
         return {
             paper: { width: ps.width, paddingTop: ps.paddingTop, paddingRight: ps.paddingRight, paddingBottom: ps.paddingBottom, paddingLeft: ps.paddingLeft },
-            title: style(title), h1: style(h1), h2: style(h2), paragraph: style(paragraph), th: style(th), td: style(td), footer: style(footer)
+            title: style(title), h1: style(h1), paragraph: style(paragraph), th: style(th), td: style(td)
         };
     });
-    assert.match(previewMetrics.title.fontFamily, /方正小标宋_GBK/);
-    assert.equal(previewMetrics.title.textAlign, 'center');
-    assert.equal(previewMetrics.title.fontWeight, '400');
-    assert.ok(Math.abs(parseFloat(previewMetrics.title.fontSize) - 22 * 96 / 72) < 0.5, previewMetrics.title.fontSize);
-    assert.match(previewMetrics.h1.fontFamily, /方正黑体_GBK/);
-    assert.equal(previewMetrics.h1.fontWeight, '400');
-    assert.match(previewMetrics.h2.fontFamily, /方正楷体_GBK/);
-    assert.equal(previewMetrics.h2.fontWeight, '400');
-    assert.match(previewMetrics.paragraph.fontFamily, /方正仿宋_GBK/);
-    assert.ok(Math.abs(parseFloat(previewMetrics.paragraph.fontSize) - 16 * 96 / 72) < 0.5, previewMetrics.paragraph.fontSize);
-    assert.ok(Math.abs(parseFloat(previewMetrics.paragraph.lineHeight) - 28 * 96 / 72) < 0.5, previewMetrics.paragraph.lineHeight);
-    assert.ok(parseFloat(previewMetrics.paragraph.textIndent) > 35, previewMetrics.paragraph.textIndent);
-    assert.match(previewMetrics.th.fontFamily, /方正黑体_GBK/);
-    assert.equal(previewMetrics.th.textAlign, 'center');
-    assert.match(previewMetrics.td.fontFamily, /方正仿宋_GBK/);
-    assert.equal(previewMetrics.td.textAlign, 'left');
+    assert.match(wordMetrics.title.fontFamily, /方正小标宋_GBK/);
+    assert.equal(wordMetrics.title.textAlign, 'center');
+    assert.equal(wordMetrics.title.fontWeight, '400');
+    assert.ok(Math.abs(parseFloat(wordMetrics.title.fontSize) - 22 * 96 / 72) < 0.5, wordMetrics.title.fontSize);
+    assert.match(wordMetrics.h1.fontFamily, /方正黑体_GBK/);
+    assert.equal(wordMetrics.h1.fontWeight, '400');
+    assert.match(wordMetrics.paragraph.fontFamily, /方正仿宋_GBK/);
+    assert.ok(Math.abs(parseFloat(wordMetrics.paragraph.fontSize) - 16 * 96 / 72) < 0.5, wordMetrics.paragraph.fontSize);
+    assert.ok(Math.abs(parseFloat(wordMetrics.paragraph.lineHeight) - 28 * 96 / 72) < 0.5, wordMetrics.paragraph.lineHeight);
+    assert.ok(parseFloat(wordMetrics.paragraph.textIndent) > 35, wordMetrics.paragraph.textIndent);
+    assert.match(wordMetrics.th.fontFamily, /方正黑体_GBK/);
+    assert.equal(wordMetrics.th.textAlign, 'center');
+    assert.match(wordMetrics.td.fontFamily, /方正仿宋_GBK/);
+    assert.equal(wordMetrics.td.textAlign, 'left');
     const isolation = await page.evaluate(() => {
-        const paper = document.querySelector('.chat-office-paper.is-official');
+        const paper = document.querySelector('.chat-office-drawer .chat-office-paper.is-official');
         const wrap = paper.querySelector('.chat-office-table');
         const list = paper.querySelector('.chat-office-list');
         const marker = window.getComputedStyle(list.querySelector('li'), '::marker');
@@ -210,56 +216,80 @@ test('对话中直览 Word 和 Excel，确认后下载原生文件，任务可�
     assert.equal(isolation.tableBorder, '0px');
     assert.equal(isolation.listPaddingLeft, '0px');
     assert.equal(isolation.markerWeight, '400');
-    assert.match(previewMetrics.footer.fontFamily, /宋体|SimSun/);
-    assert.ok(Math.abs(parseFloat(previewMetrics.footer.fontSize) - 14 * 96 / 72) < 0.5, previewMetrics.footer.fontSize);
-    assert.ok(Math.abs(parseFloat(previewMetrics.paper.width) - 210 * 96 / 25.4) < 1, previewMetrics.paper.width);
-    assert.ok(Math.abs(parseFloat(previewMetrics.paper.paddingTop) - 37 * 96 / 25.4) < 1, previewMetrics.paper.paddingTop);
-    assert.ok(Math.abs(parseFloat(previewMetrics.paper.paddingLeft) - 27 * 96 / 25.4) < 1, previewMetrics.paper.paddingLeft);
-    assert.ok(Math.abs(parseFloat(previewMetrics.paper.paddingBottom) - 35 * 96 / 25.4) < 1, previewMetrics.paper.paddingBottom);
-    assert.equal(await page.locator('.chat-office-paper img').count(), 0);
-    assert.match(await page.locator('.chat-office-paper').first().innerText(), /核对 <img src=x> & 文本/);
-    assert.equal(await page.locator('.chat-office-paper').first().locator('ol li').count(), 2);
-    await page.getByRole('tab', { name: '进度' }).press('ArrowRight');
+    assert.ok(Math.abs(parseFloat(wordMetrics.paper.width) - 210 * 96 / 25.4) < 1, wordMetrics.paper.width);
+    assert.ok(Math.abs(parseFloat(wordMetrics.paper.paddingTop) - 37 * 96 / 25.4) < 1, wordMetrics.paper.paddingTop);
+    assert.ok(Math.abs(parseFloat(wordMetrics.paper.paddingLeft) - 27 * 96 / 25.4) < 1, wordMetrics.paper.paddingLeft);
+    assert.ok(Math.abs(parseFloat(wordMetrics.paper.paddingBottom) - 35 * 96 / 25.4) < 1, wordMetrics.paper.paddingBottom);
+    assert.equal(await drawer.locator('.chat-office-paper img').count(), 0);
+    assert.match(await drawer.locator('.chat-office-paper').first().innerText(), /核对 <img src=x> & 文本/);
+    assert.equal(await drawer.locator('.chat-office-paper').first().locator('ol li').count(), 2);
+    await button('下载 DOCX').click();
+    await page.getByText('已取消导出。').waitFor();
+    assert.equal(requests.length, 0);
+
+    // 2. 切换到 PDF 文档卡片，核验双页公文版式、二级标题与页脚
+    await officeCards.nth(2).click();
+    assert.equal(await page.locator('.chat-office-block').nth(0).evaluate(el => el.classList.contains('is-preview-active')), false);
+    assert.equal(await page.locator('.chat-office-block').nth(2).evaluate(el => el.classList.contains('is-preview-active')), true);
+    assert.equal(await drawer.locator('.chat-office-paper.is-pdf').count(), 2);
+    await drawer.getByText('— 2 —', { exact: true }).waitFor();
+    const pdfMetrics = await page.evaluate(() => {
+        const footer = document.querySelector('.chat-office-drawer .chat-office-pdf-page-num');
+        const h2 = document.querySelector('.chat-office-drawer .chat-office-h2');
+        const style = el => {
+            const s = window.getComputedStyle(el);
+            return { fontFamily: s.fontFamily, fontSize: s.fontSize, fontWeight: s.fontWeight };
+        };
+        return { footer: style(footer), h2: style(h2) };
+    });
+    assert.match(pdfMetrics.h2.fontFamily, /方正楷体_GBK/);
+    assert.equal(pdfMetrics.h2.fontWeight, '400');
+    assert.match(pdfMetrics.footer.fontFamily, /宋体|SimSun/);
+    assert.ok(Math.abs(parseFloat(pdfMetrics.footer.fontSize) - 14 * 96 / 72) < 0.5, pdfMetrics.footer.fontSize);
+
+    // 3. 切换到 Excel 工作簿卡片，验证流式收尾重绘不重置抽屉标签页、源码切换、全屏与桌面/移动端无溢出
+    await officeCards.nth(1).click();
+    await drawer.getByRole('tab', { name: '进度' }).press('ArrowRight');
     await page.evaluate(content => {
         const body = document.querySelectorAll('.message-content')[1];
         window.Pivot.moduleApi('chat.streaming').applyAssistantMessageHtml(body, window.Pivot.legacy.renderMarkdown(content), { preserveThought: false });
     }, replies[1].content);
-    await page.getByText('待核对', { exact: true }).waitFor();
-    await button('查看源码').nth(1).click();
-    assert.equal(await page.locator('.chat-office-source:visible').textContent(), JSON.stringify(excel));
+    await drawer.getByText('待核对', { exact: true }).waitFor();
+    await button('查看源码').click();
+    assert.equal(await drawer.locator('.chat-office-source:visible').textContent(), JSON.stringify(excel));
     await button('返回预览').click();
-    await button('全屏').last().click();
+    await button('全屏').click();
     await button('退出全屏').click();
     for (const width of [1080, 360]) {
         await page.setViewportSize({ width, height: 800 });
-        assert.ok(await page.locator('.chat-office-short-sheet').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+        assert.ok(await drawer.locator('.chat-office-short-sheet').evaluate(el => el.scrollWidth <= el.clientWidth + 1));
         if (process.env.PIVOT_OFFICE_PREVIEW_SCREENSHOT) await page.screenshot({ path: process.env.PIVOT_OFFICE_PREVIEW_SCREENSHOT + width + '.png', fullPage: true });
-        assert.ok(await page.locator('.chat-office').evaluateAll(cards => cards.every(card =>
-            card.getBoundingClientRect().right <= window.innerWidth && card.scrollWidth <= card.clientWidth + 1
-            && Array.from(card.querySelectorAll('.chat-ppt-actions button')).every(b => b.getBoundingClientRect().right <= card.getBoundingClientRect().right + 1))));
+        assert.ok(await drawer.locator('.chat-office').evaluate(card =>
+            card.getBoundingClientRect().right <= window.innerWidth + 1 && card.scrollWidth <= card.clientWidth + 1
+            && Array.from(card.querySelectorAll('.chat-ppt-actions button')).every(b => b.getBoundingClientRect().right <= card.getBoundingClientRect().right + 1)));
     }
-    await button('下载 DOCX').click();
-    await page.getByText('已取消导出。').waitFor();
-    assert.equal(requests.length, 0);
+    await page.setViewportSize({ width: 1080, height: 840 });
     await page.evaluate(() => { window.Pivot.legacy.showConfirm = async () => true; });
     const { officialFontsOrSkip } = require('./helpers/official-writing-rendering');
     const hasOfficialFonts = Boolean(await officialFontsOrSkip({ skip: reason => t.diagnostic(reason) }));
     let xlsx;
+    const cardIndexByFormat = { docx: 0, xlsx: 1, pdf: 2 };
     for (const format of ['docx', 'xlsx', 'pdf']) {
         if (!hasOfficialFonts && format !== 'xlsx') { t.diagnostic(`缺少公文字体，跳过 ${format.toUpperCase()} 渲染下载断言`); continue; }
+        await officeCards.nth(cardIndexByFormat[format]).click();
         const response = format === 'pdf' ? null : page.waitForResponse(r => r.url() === endpoint);
         if (format === 'pdf') {
             const pdfRes = page.waitForResponse(r => r.url() === endpoint);
             await button('预览成品 PDF').click();
             const createdPdf = await pdfRes;
             assert.equal(createdPdf.status(), 201);
-            await page.locator('.chat-office-pdf-canvas-wrap canvas').waitFor({ timeout: 15000 }).catch(async err => {
-                const notice = await page.locator('.chat-office .chat-ppt-notice').last().textContent().catch(() => '');
+            await drawer.locator('.chat-office-pdf-canvas-wrap canvas').waitFor({ timeout: 15000 }).catch(async err => {
+                const notice = await drawer.locator('.chat-office .chat-ppt-notice').last().textContent().catch(() => '');
                 throw new Error(err.message + ' ｜ 提示=' + notice + ' ｜ 错误=' + errors.join('; '));
             });
-            await page.getByText(/已加载真实 PDF 分页成品（共 2 页）/).waitFor();
+            await drawer.getByText(/已加载真实 PDF 分页成品（共 2 页）/).waitFor();
             await button('返回版式预览').click();
-            await page.locator('.chat-office-paper.is-pdf').first().waitFor();
+            await drawer.locator('.chat-office-paper.is-pdf').first().waitFor();
         }
         const download = page.waitForEvent('download');
         await button('下载 ' + format.toUpperCase()).click();

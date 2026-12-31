@@ -72,7 +72,7 @@ async function show(page, language, content, streaming = false) {
     }, { language, content, streaming });
 }
 
-test('对话文稿在桌面与窄屏直接预览，支持键盘翻页、讲稿、全屏与停止播放', async () => fixture(async ({ page }) => {
+test('对话文稿在桌面与窄屏以文件卡片打开右侧抽屉预览，支持键盘翻页、讲稿、全屏与停止播放', async () => fixture(async ({ page }) => {
     const source = JSON.stringify({ title: '项目进展', slides: [
         { title: '季度项目', points: ['从目标到落地'] },
         { title: '重点工作', points: ['评估进度', '确认验收'], speakerNotes: '说明验收安排。' },
@@ -80,8 +80,16 @@ test('对话文稿在桌面与窄屏直接预览，支持键盘翻页、讲稿�
     ] });
     await show(page, 'pivot-ppt', source, true);
     assert.equal(await page.locator('.chat-ppt').count(), 0);
+    assert.equal(await page.locator('[data-chat-ppt-open]').isDisabled(), true);
     await show(page, 'pivot-ppt', source);
-    const viewer = page.locator('.chat-ppt');
+    assert.equal(await page.locator('.chat-ppt').count(), 0);
+    assert.equal(await page.locator('.chat-ppt-block.chat-preview-file-card').count(), 1);
+    assert.match(await page.locator('[data-chat-ppt-open]').innerText(), /项目进展\.pptx/);
+    assert.match(await page.locator('[data-chat-ppt-open]').innerText(), /PPTX/);
+    await page.locator('[data-chat-ppt-open]').click();
+    const drawer = page.locator('.chat-ppt-drawer.chat-result-preview');
+    await drawer.waitFor({ state: 'visible' });
+    const viewer = drawer.locator('.chat-ppt');
     const slide = viewer.locator('.chat-ppt-stage canvas');
     await slide.waitFor({ timeout: 3000 });
     assert.equal(await viewer.locator('.chat-ppt-strip button').count(), 3);
@@ -103,7 +111,8 @@ test('对话文稿在桌面与窄屏直接预览，支持键盘翻页、讲稿�
         assert.ok((await slide.boundingBox()).height > 135);
     }
     await show(page, 'pivot-ppt', '{"title":"不完整"}');
-    assert.equal(await viewer.count(), 0);
+    assert.equal(await page.locator('.chat-ppt').count(), 0);
+    assert.equal(await page.locator('.chat-result-preview').count(), 0);
     assert.match(await page.locator('.chat-ppt-block').textContent(), /1 至 40 页/);
 }));
 

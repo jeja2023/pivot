@@ -1,4 +1,4 @@
-// 对话右侧非模态预览抽屉：统一承载离线 HTML 沙箱、SVG、Mermaid/思维导图与任务结果文件预览。
+// 对话右侧非模态预览抽屉：统一承载离线 HTML 沙箱、SVG、Mermaid/思维导图、PPT/Word/PDF/Excel 文档与任务结果文件预览。
 (function initializeChatPreviewDrawer() {
     'use strict';
 

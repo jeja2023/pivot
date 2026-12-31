@@ -210,7 +210,7 @@
             if (!deck || box.getAttribute('aria-busy') === 'true' || event.ctrlKey || event.altKey || event.metaKey || event.target.closest('input,textarea,select')) return;
             const target = { ArrowLeft: index - 1, PageUp: index - 1, ArrowRight: index + 1, PageDown: index + 1, Home: 0, End: deck.slides.length - 1 };
             if (Object.hasOwn(target, event.key)) { event.preventDefault(); event.stopPropagation(); void go(target[event.key]); }
-            if (event.key === 'Escape') stop();
+            if (event.key === 'Escape' && playing) { event.preventDefault(); stop(); }
         });
         box.addEventListener('fullscreenchange', () => { full.textContent = document.fullscreenElement === box ? '退出全屏' : '全屏'; });
         document.addEventListener('visibilitychange', () => { if (document.hidden) stop(); }, { signal });

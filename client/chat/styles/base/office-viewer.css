@@ -1,4 +1,4 @@
-.message.assistant .message-content:has(.chat-office-block) {
+.message.assistant .message-content:has(.chat-office-block:not(.chat-preview-file-card)) {
     width: min(96%, 1060px);
     max-width: min(96%, 1060px);
 }
@@ -17,6 +17,7 @@
     border-radius: var(--radius-md);
     line-height: 1.6;
     overflow: hidden;
+    container-type: inline-size;
 }
 .chat-office .chat-ppt-title { flex-basis: 8rem; }
 .chat-office .chat-ppt-actions { justify-content: flex-end; }
@@ -183,7 +184,7 @@
     line-height: 1;
     color: var(--doc-paper-ink);
 }
-@media (min-width: 900px) {
+@container (min-width: 820px) {
     .chat-office-paper.is-official {
         width: 210mm;
         min-height: 297mm;
@@ -287,12 +288,28 @@
     height: 100%;
     max-height: none;
 }
+@container (max-width: 480px) {
+    .chat-office-scroll-hint { display: inline; }
+    .chat-office-paper.is-official {
+        width: 100%;
+        min-height: auto;
+        margin: 0;
+        border: 0;
+        padding: 24px 18px 22px;
+        font-size: 15px;
+        line-height: 1.75;
+    }
+    .chat-office-paper.is-official.is-pdf {
+        padding: 24px 18px 20px;
+    }
+    .chat-office .chat-ppt-actions { gap: 6px; padding: 8px; }
+}
 @media (max-width: 720px) {
     .chat-office-scroll-hint { display: inline; }
     .attachment-excel-container .attachment-excel-sheet-wrapper { padding: 6px; }
     .attachment-excel-container .attachment-excel-table :is(th,td) { padding: 6px; }
     .attachment-excel-container .attachment-excel-table .excel-row-num { width: 2.5em; }
-    .message.assistant .message-content:has(.chat-office-block) { width: calc(100% - 44px); max-width: calc(100% - 44px); }
+    .message.assistant .message-content:has(.chat-office-block:not(.chat-preview-file-card)) { width: calc(100% - 44px); max-width: calc(100% - 44px); }
     .chat-office-paper.is-official {
         width: 100%;
         min-height: auto;

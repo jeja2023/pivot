@@ -1,11 +1,155 @@
 /* global apiFetch */
+/* 对话内 PPT 演示文稿以紧凑文件卡片展示，点击后在右侧非模态抽屉按需预览、切换模板、编辑与导出。 */
 (function (scope) {
     'use strict';
     const api = name => scope.Pivot.moduleApi(name);
-    const { viewer, node, button, sandboxHost } = api('chat.presentationViewer');
+    const { viewer, node, button, dispose, sandboxHost } = api('chat.presentationViewer');
     const legacy = scope.Pivot.legacy;
     const endpoint = '/api/apps/presentations';
-    const mounted = new WeakMap();
+    const cardRecords = new Map();
+    let active = null;
+    let observer = null;
+
+    const ICONS = Object.freeze({
+        pptx: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="6" y1="9" x2="13" y2="9"/><line x1="6" y1="13" x2="10" y2="13"/></svg>'
+    });
+
+    const user = () => String(legacy.currentUser?.id || 'current-page');
+    const currentSession = () => String(legacy.currentSessionId || '');
+    const safeHtml = () => legacy.PivotSafeHtml || scope.Pivot?.html;
+    const previewDrawer = () => scope.Pivot?.moduleApi?.('chat.previewDrawer') || null;
+
+    function escapeHtml(value) {
+        if (safeHtml()?.escapeHtml) return safeHtml().escapeHtml(value);
+        return String(value ?? '')
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;')
+            .replace(/'/g, '&#39;');
+    }
+
+    function peekRawTitle(source) {
+        const match = String(source || '').match(/"title"\s*:\s*"((?:\\.|[^"\\])*)"/);
+        if (!match) return '';
+        try {
+            return String(JSON.parse(`"${match[1]}"`) || '').trim();
+        } catch (_) {
+            return match[1].replace(/\\"/g, '"').trim();
+        }
+    }
+
+    function sanitizeFilenameBase(raw) {
+        return String(raw || '')
+            .replace(/[\\/:*?"<>|\r\n\t]+/g, ' ')
+            .replace(/\s+/g, ' ')
+            .trim()
+            .replace(/\.(?:pptx?|ppt)$/i, '')
+            .slice(0, 48)
+            .trim();
+    }
+
+    function derivePresentationFileMeta(source, { pending = false, data = null, doc = null } = {}) {
+        const extracted = sanitizeFilenameBase(doc?.title || data?.title || peekRawTitle(source));
+        const base = extracted || '演示文稿';
+        const filename = `${base}.pptx`;
+        const displayTitle = pending && !extracted ? '正在生成 PPT 文稿…' : filename;
+        let description;
+        if (pending) {
+            description = '正在接收逐页演示文稿，完成后点击在右侧预览';
+        } else if (doc) {
+            const count = doc.content?.slides?.length || data?.slides?.length || 0;
+            description = `文稿库 · 版本 ${doc.version}${count ? ` · 共 ${count} 页` : ''} · 点击在右侧抽屉预览`;
+        } else if (data?.slides?.length) {
+            description = `共 ${data.slides.length} 页演示文稿 · 点击在右侧抽屉预览`;
+        } else {
+            description = '演示文稿 · 点击在右侧抽屉预览';
+        }
+        return {
+            badge: 'PPTX',
+            filename,
+            displayTitle,
+            description
+        };
+    }
+
+    function buildTriggerInnerHtml(meta, pending = false) {
+        const safeFilename = escapeHtml(meta.filename);
+        const safeTitle = escapeHtml(meta.displayTitle);
+        const safeDesc = escapeHtml(meta.description);
+        const actionLabel = pending ? '生成中' : '预览';
+        return `<span class="chat-preview-file-icon" data-file-icon="pptx" aria-hidden="true"></span>`
+            + `<span class="chat-preview-file-meta">`
+            + `<span class="chat-preview-file-name" title="${safeFilename}">${safeTitle}</span>`
+            + `<span class="chat-preview-file-desc">${safeDesc}</span>`
+            + `</span>`
+            + `<span class="chat-preview-file-badge">${meta.badge}</span>`
+            + `<span class="chat-preview-file-action" aria-hidden="true">${actionLabel}</span>`;
+    }
+
+    function cardMarkup(source, { pending = false } = {}) {
+        const safeCode = escapeHtml(source);
+        if (pending) {
+            const meta = derivePresentationFileMeta(source, { pending: true });
+            const safeTitle = escapeHtml(meta.displayTitle);
+            const safeFilename = escapeHtml(meta.filename);
+            return `<section class="chat-ppt-block chat-preview-file-card" data-chat-ppt data-code-pending="true" data-preview-filename="${safeFilename}" aria-label="${safeTitle}">`
+                + `<button type="button" class="btn-secondary chat-preview-file-trigger" data-chat-ppt-open="1" aria-expanded="false" disabled aria-busy="true">`
+                + buildTriggerInnerHtml(meta, true)
+                + `</button>`
+                + `<pre hidden><code>${safeCode}</code></pre>`
+                + `</section>`;
+        }
+        try {
+            const data = api('chat.presentationData').parse(source);
+            const meta = derivePresentationFileMeta(source, { pending: false, data });
+            const safeTitle = escapeHtml(meta.displayTitle);
+            const safeFilename = escapeHtml(meta.filename);
+            return `<section class="chat-ppt-block chat-preview-file-card" data-chat-ppt data-code-pending="false" data-preview-filename="${safeFilename}" aria-label="${safeTitle}">`
+                + `<button type="button" class="btn-secondary chat-preview-file-trigger" data-chat-ppt-open="1" aria-expanded="false">`
+                + buildTriggerInnerHtml(meta, false)
+                + `</button>`
+                + `<pre hidden><code>${safeCode}</code></pre>`
+                + `</section>`;
+        } catch (error) {
+            return `<div class="chat-ppt-block" data-chat-ppt data-code-pending="false">`
+                + `<p role="status">${escapeHtml(error.message || '文稿数据不完整，请重新生成。')}</p>`
+                + `<pre><code>${safeCode}</code></pre>`
+                + `</div>`;
+        }
+    }
+
+    function syncCompactCard(card, meta, { expanded = false } = {}) {
+        card.classList.add('chat-preview-file-card');
+        card.dataset.previewFilename = meta.filename;
+        card.setAttribute('aria-label', meta.displayTitle);
+        card.querySelector(':scope > [role="status"]')?.remove();
+        let trigger = card.querySelector(':scope > [data-chat-ppt-open]');
+        if (!trigger) {
+            trigger = document.createElement('button');
+            trigger.type = 'button';
+            trigger.className = 'btn-secondary chat-preview-file-trigger';
+            trigger.dataset.chatPptOpen = '1';
+            card.prepend(trigger);
+        }
+        trigger.disabled = false;
+        trigger.removeAttribute('aria-busy');
+        trigger.setAttribute('aria-expanded', expanded ? 'true' : 'false');
+        safeHtml()?.setHtml?.(trigger, buildTriggerInnerHtml(meta, false));
+    }
+
+    function showCardError(card, pre, message) {
+        card.classList.remove('chat-preview-file-card', 'is-preview-active');
+        card.querySelector(':scope > [data-chat-ppt-open]')?.remove();
+        let status = card.querySelector(':scope > [role="status"]');
+        if (!status) {
+            status = document.createElement('p');
+            status.setAttribute('role', 'status');
+            card.prepend(status);
+        }
+        status.textContent = message || '文稿数据不完整，请重新生成。';
+        if (pre) pre.hidden = false;
+    }
 
     const CHAT_TEMPLATES = [
         { id: 'executive-clean', name: '曜石决策' },
@@ -398,17 +542,156 @@
         };
     }
 
-    function init(card, source, data) {
-        const owner = legacy.currentUser?.id;
-        const sessionId = legacy.currentSessionId;
+    function isDrawerCurrent(state) {
+        if (!state || active !== state || state.disposed) return false;
+        if (!state.drawer?.isCurrent?.()) return false;
+        if (state.userId !== user() || state.sessionId !== currentSession()) return false;
+        if (state.card?.isConnected) {
+            return state.card.querySelector('code')?.textContent === state.source;
+        }
+        return Boolean(
+            state.virtualMessageKey
+            && scope.Pivot?.moduleApi?.('chat.messageVirtualizer')?.isActive?.()
+            && currentSession() === state.sessionId
+        );
+    }
+
+    function resolveMessageId(state) {
+        if (state.card?.isConnected) {
+            const found = Number(state.card.closest('.message-content[data-message-id],.message[data-message-id]')?.dataset.messageId);
+            if (Number.isSafeInteger(found) && found > 0) state.messageId = found;
+        }
+        return state.messageId || 0;
+    }
+
+    function cleanup() {
+        previewDrawer()?.checkOwner?.();
+        if (active && !isDrawerCurrent(active)) {
+            active.drawer.close({ restoreFocus: false, reason: 'invalidated' });
+        }
+        for (const [card, record] of cardRecords) {
+            if (!card.isConnected) {
+                cardRecords.delete(card);
+            } else if (record.userId !== user()) {
+                cardRecords.delete(card);
+                card.textContent = '账号已切换，请重新打开当前回复。';
+            }
+        }
+    }
+
+    function ensureCardRecord(card) {
+        if (!card || card.dataset.codePending === 'true') return null;
+        const codeEl = card.querySelector('pre code');
+        if (!codeEl) return null;
+        const source = codeEl.textContent || '';
+        const existing = cardRecords.get(card);
+        if (existing && existing.userId === user() && existing.sessionId === currentSession() && existing.source === source) {
+            return existing;
+        }
+        const data = api('chat.presentationData').parse(source);
+        const record = {
+            userId: user(),
+            sessionId: currentSession(),
+            rawSessionId: legacy.currentSessionId,
+            source,
+            data,
+            doc: null,
+            selectedTemplateId: data.templateId || 'executive-clean',
+            templateVersion: undefined,
+            lastPages: null,
+            lastPreviewSlides: null,
+            lastIndex: 0
+        };
+        cardRecords.set(card, record);
+        return record;
+    }
+
+    function openDrawer(card, trigger = null, { autoLoad = true, focusViewer = true } = {}) {
+        if (!card || !card.isConnected) return null;
+        cleanup();
+        const existingRecord = cardRecords.get(card);
+        if (existingRecord && existingRecord.userId !== user()) {
+            cleanup();
+            return null;
+        }
+        if (card.dataset.codePending === 'true') {
+            legacy.showToast?.('演示文稿仍在生成中，完成后即可预览。', 'info');
+            return null;
+        }
+        if (active?.card === card && isDrawerCurrent(active)) {
+            if (focusViewer) active.view.box?.focus?.({ preventScroll: true });
+            else active.drawer.closeBtn?.focus?.({ preventScroll: true });
+            return active;
+        }
+        const drawerApi = previewDrawer();
+        if (!drawerApi?.open) {
+            legacy.showToast?.('右侧预览抽屉模块尚未就绪，请刷新后重试。', 'warning');
+            return null;
+        }
+
+        let record;
+        try {
+            record = ensureCardRecord(card);
+        } catch (error) {
+            showCardError(card, card.querySelector('pre'), error.message);
+            return null;
+        }
+        if (!record) return null;
+
+        const { source, data } = record;
+        const meta = derivePresentationFileMeta(source, { pending: false, data, doc: record.doc });
+        const triggerBtn = trigger || card.querySelector('[data-chat-ppt-open]');
+        const drawer = drawerApi.open({
+            kind: 'ppt',
+            title: meta.filename,
+            badge: 'PPTX',
+            iconHtml: ICONS.pptx,
+            trigger: triggerBtn,
+            activeCard: card,
+            panelClass: 'chat-ppt-drawer',
+            ariaLabel: `${meta.filename}预览`
+        });
+        drawer.panel.dataset.chatPptDrawer = '1';
+
         const host = node('div', 'chat-ppt-host');
-        card.append(host);
-        const view = viewer(host, () => owner === legacy.currentUser?.id && sessionId === legacy.currentSessionId
-            && card.querySelector('code')?.textContent === source);
+        drawer.body.replaceChildren(host);
+
+        const initialMsgId = Number(card.closest('.message-content[data-message-id],.message[data-message-id]')?.dataset.messageId) || 0;
+        const state = {
+            card,
+            drawer,
+            host,
+            record,
+            source,
+            data,
+            userId: user(),
+            sessionId: currentSession(),
+            rawSessionId: legacy.currentSessionId,
+            virtualMessageKey: drawer.virtualMessageKey,
+            messageId: initialMsgId,
+            linked: 0,
+            disposed: false,
+            view: null,
+            load: null,
+            revision: null,
+            getMessageId: () => resolveMessageId(state)
+        };
+        active = state;
+
+        const view = viewer(host, () => isDrawerCurrent(state));
+        state.view = view;
         const { actions, signal, notice, valid } = view;
-        const id = () => Number(card.closest('.message-content[data-message-id],.message[data-message-id]')?.dataset.messageId);
-        let doc, busy = false, editor, linked = 0, templateVersion, selectedTemplateId = data.templateId || 'executive-clean', lastPages = null, lastPreviewSlides = null;
-        let visible = !scope.IntersectionObserver;
+        const id = () => resolveMessageId(state);
+        const sessionId = state.rawSessionId;
+        let doc = record.doc || null;
+        let busy = false;
+        let editor = null;
+        let templateVersion = record.templateVersion;
+        let selectedTemplateId = record.selectedTemplateId || data.templateId || 'executive-clean';
+        let lastPages = record.lastPages || null;
+        let lastPreviewSlides = record.lastPreviewSlides || null;
+        let initialLoadPromise = null;
+
         const tplWrap = node('label', 'chat-ppt-template-wrap');
         tplWrap.append(node('span', 'chat-ppt-template-label', '模板'));
         const tplSelect = node('select', 'form-input chat-ppt-template-select');
@@ -416,20 +699,40 @@
         CHAT_TEMPLATES.forEach(item => tplSelect.append(new Option(item.name, item.id)));
         tplSelect.value = selectedTemplateId;
         tplWrap.append(tplSelect);
+        tplWrap.hidden = Boolean(doc);
         view.header.append(tplWrap);
+
         const setNotice = (msg, isError = false) => {
             notice.textContent = msg;
             notice.classList.toggle('is-error', isError);
         };
+        const syncRecordMeta = () => {
+            record.doc = doc;
+            record.selectedTemplateId = selectedTemplateId;
+            record.templateVersion = templateVersion;
+            record.lastPages = lastPages;
+            record.lastPreviewSlides = lastPreviewSlides;
+            const nextMeta = derivePresentationFileMeta(source, { pending: false, data, doc });
+            if (isDrawerCurrent(state)) drawer.setTitle(nextMeta.filename);
+            if (card.isConnected) syncCompactCard(card, nextMeta, { expanded: active === state && !state.disposed });
+        };
+
         const readout = node('details', 'chat-ppt-notes');
         readout.append(node('summary', '', '逐页文字'));
         view.box.append(readout);
-        function display(deck) {
+
+        function display(deck, startIndex) {
             readout.replaceChildren(readout.firstChild);
             deck.slides.forEach((s, i) => readout.append(node('strong', '', (i + 1) + ' · ' + (s.title || '')), node('div', 'chat-ppt-script', s.description)));
-            return view.show(deck);
+            return startIndex === undefined ? view.show(deck) : view.show(deck, startIndex);
         }
-        void display(draftView(data, card, null, selectedTemplateId));
+
+        if (doc) {
+            void display(documentView(doc), record.lastIndex || 0);
+        } else {
+            void display(draftView(data, host, lastPages, selectedTemplateId, lastPreviewSlides), record.lastIndex || 0);
+        }
+
         tplSelect.addEventListener('change', () => {
             if (doc || busy || !valid()) { tplSelect.value = selectedTemplateId; return; }
             const nextTemplateId = tplSelect.value || 'executive-clean';
@@ -448,7 +751,8 @@
                 templateVersion = undefined;
                 lastPages = null;
                 lastPreviewSlides = null;
-                void display(draftView(data, card, null, selectedTemplateId));
+                syncRecordMeta();
+                void display(draftView(data, host, null, selectedTemplateId));
                 setNotice('已切换本地模板预览：' + templatePalette(selectedTemplateId).name + '。', false);
             }
         });
@@ -473,6 +777,7 @@
                 if (valid()) view.sync();
             }
         }
+
         async function refresh(create, { templateId: requestedTemplateId } = {}) {
             const messageId = id();
             if (!messageId || !sessionId) throw new Error('请等待回复保存后再操作，或在原会话中打开文稿。');
@@ -480,7 +785,7 @@
             const versionToSend = requestedTemplateId && requestedTemplateId !== selectedTemplateId ? undefined : templateVersion;
             const result = await request('/chat/document', { body: { source, messageId, sessionId, create, templateId: targetTemplateId, templateVersion: versionToSend }, signal });
             if (!valid() || messageId !== id()) throw new Error('原回复已变化，请重新打开。');
-            linked = messageId;
+            state.linked = messageId;
             doc = result.presentation;
             const warnText = Array.isArray(result.warnings) && result.warnings.length ? ' · 提示：' + result.warnings[0] : '';
             if (doc) {
@@ -489,6 +794,7 @@
                     selectedTemplateId = result.templateId;
                     tplSelect.value = result.templateId;
                 }
+                syncRecordMeta();
                 await display(documentView(doc));
                 save.textContent = '刷新文稿';
                 setNotice((result.created ? '已保存到文稿库。预览和下载使用同一版本。' : '已加载最新保存版本。') + warnText, false);
@@ -499,19 +805,22 @@
                 templateVersion = result.templateVersion;
                 lastPages = result.pages;
                 lastPreviewSlides = result.previewSlides || null;
-                await display(draftView(data, card, lastPages, selectedTemplateId, lastPreviewSlides));
+                syncRecordMeta();
+                await display(draftView(data, host, lastPages, selectedTemplateId, lastPreviewSlides));
                 save.textContent = '保存到文稿库';
                 setNotice('已按工作台模板预览（' + (result.templateName || templatePalette(selectedTemplateId).name) + '）· 编辑或导出时保存到文稿库。' + warnText, false);
             }
             return doc;
         }
+
         const ensureSaved = async () => doc || await refresh(true);
-        const save = button('保存到文稿库', () => run(async () => {
+        const save = button(doc ? '刷新文稿' : '保存到文稿库', () => run(async () => {
             if (editor && !await legacy.showConfirm('刷新文稿', '尚未保存的本页修改会被丢弃。继续刷新吗？')) { notice.textContent = '已保留修改。'; return; }
             if (!valid()) return;
             await refresh(!doc);
             editor?.remove(); editor = null;
         }, '正在读取文稿…'));
+
         function edit(index, slide, message) {
             editor?.remove();
             const base = doc;
@@ -539,6 +848,7 @@
                 });
                 if (!valid()) return;
                 doc = result.presentation;
+                syncRecordMeta();
                 panel.remove(); editor = null;
                 await display(documentView(doc));
                 const slideId = doc.content.slides[index]?.id;
@@ -552,6 +862,7 @@
             notice.textContent = message;
             panel.querySelector('textarea')?.focus();
         }
+
         function action(label, task, primary = false) {
             return button(label, () => run(async () => {
                 if (editor) throw new Error('请先保存本页修改或取消编辑。');
@@ -560,21 +871,24 @@
                 if (valid()) await task(file, index);
             }, '正在准备文稿…'), primary);
         }
+
         function editable(file, index) {
             const slide = file.content.slides[index];
             if (!slide || slide.review?.status === 'approved') throw new Error('该页已批准或已移除，请在工作台核对后再修改。');
             return slide;
         }
+
         const manual = action('编辑本页', (file, i) => edit(i, structuredClone(editable(file, i)), '修改只作用于所选页面。'));
+
         async function rewrite(i, initial = '', model = document.getElementById('model-selector')?.value) {
             if (editor) throw new Error('请先保存本页修改或取消编辑。');
-            const active = doc?.content || (lastPages && Array.isArray(lastPreviewSlides) && lastPreviewSlides.length === lastPages.length
+            const currentDeck = doc?.content || (lastPages && Array.isArray(lastPreviewSlides) && lastPreviewSlides.length === lastPages.length
                 ? { title: data.title, slides: lastPreviewSlides }
                 : data);
-            if (!active.slides[i]) throw new Error('页码超出范围，请核对文稿页数。');
+            if (!currentDeck.slides[i]) throw new Error('页码超出范围，请核对文稿页数。');
             if (!model) throw new Error('请先选择对话模型。');
             const instruction = await legacy.showInputPrompt({ title: '改写第 ' + (i + 1) + ' 页', value: initial,
-                message: '《' + active.title + '》' + (doc ? '' : '将先保存到文稿库。') + '核对改写建议后再保存本页。', multiline: true, maxLength: 2000, okText: '生成建议' });
+                message: '《' + currentDeck.title + '》' + (doc ? '' : '将先保存到文稿库。') + '核对改写建议后再保存本页。', multiline: true, maxLength: 2000, okText: '生成建议' });
             if (!valid() || !instruction?.trim()) { notice.textContent = '已取消改写。'; return; }
             const file = await ensureSaved();
             if (!valid()) return;
@@ -590,6 +904,7 @@
             edit(i, { ...proposal, id: slide.id, index: i }, '这是 AI 改写建议，保存后才会替换本页。');
             return true;
         }
+
         const ai = button('AI 改写本页', () => run(() => rewrite(view.index()), '准备改写本页…'));
         const open = action('工作台精修', async file => {
             await api('workspaces.navigation').openAppsWorkbench({ app: 'presentations', presentationId: file.id });
@@ -606,19 +921,31 @@
             await api('chat.codeDelivery').downloadRendition(result.rendition, file.title + '.' + format, valid);
             if (valid()) notice.textContent = '已提交下载请求。';
         }, format === 'pptx');
+
         const manageGroup = node('div', 'chat-ppt-actions-group');
         const exportGroup = node('div', 'chat-ppt-actions-export');
         manageGroup.append(save, manual, ai, open);
         exportGroup.append(download('pptx'), download('pdf'), download('html'));
         actions.append(manageGroup, exportGroup);
+
         function load() {
-            if (visible && valid() && id() && sessionId && linked !== id() && !busy) {
-                linked = id();
-                void run(() => refresh(false), '正在检查已保存版本…');
+            const msgId = id();
+            if (valid() && msgId && sessionId && state.linked !== msgId && !busy) {
+                state.linked = msgId;
+                const task = run(() => refresh(false), '正在检查已保存版本…');
+                initialLoadPromise = task.finally(() => {
+                    if (initialLoadPromise === task) initialLoadPromise = null;
+                });
+                return initialLoadPromise;
             }
+            return null;
         }
-        setNotice('本地预览 · 编辑或导出时保存到 PPT 制作并按模板排版。', false);
-        mounted.set(card, { load, valid, revision: async (i, snapshot) => {
+        state.load = load;
+
+        state.revision = async (i, snapshot) => {
+            if (initialLoadPromise) {
+                try { await initialLoadPromise; } catch (_) { /* 初始同步失败不影响改写流程 */ }
+            }
             if (busy || !valid()) {
                 legacy.showToast?.('文稿正在加载或已失效，请稍后重试。', 'warning');
                 return false;
@@ -626,45 +953,61 @@
             let proposed = false;
             await run(async () => { proposed = await rewrite(i, snapshot.content, snapshot.modelId); }, '准备改写指定页…');
             return proposed && valid();
-        } });
-        // 长会话只加载进入视口的文稿。返回对话后再核对工作台版本，保留尚未提交的输入。
-        if (scope.IntersectionObserver) {
-            const observer = new scope.IntersectionObserver(entries => {
-                visible = entries.at(-1).isIntersecting;
-                if (!visible) { view.stop(); return; }
-                load();
-            });
-            observer.observe(card);
-            signal.addEventListener('abort', () => observer.disconnect(), { once: true });
-        }
+        };
+
+        setNotice(doc
+            ? '已加载最新保存版本。'
+            : '本地预览 · 编辑或导出时保存到 PPT 制作并按模板排版。', false);
+
         const workspace = new scope.MutationObserver(() => {
             if (document.body.dataset.activeWorkspace !== 'chat') { view.stop(); return; }
-            if (doc && valid() && !editor && !busy) { linked = 0; load(); }
+            if (doc && valid() && !editor && !busy) { state.linked = 0; load(); }
         });
         workspace.observe(document.body, { attributes: true, attributeFilter: ['data-active-workspace'] });
         signal.addEventListener('abort', () => workspace.disconnect(), { once: true });
-        load();
+
+        drawer.setOnClose(() => {
+            if (state.disposed) return;
+            record.lastIndex = view.index();
+            record.doc = doc;
+            record.selectedTemplateId = selectedTemplateId;
+            record.templateVersion = templateVersion;
+            record.lastPages = lastPages;
+            record.lastPreviewSlides = lastPreviewSlides;
+            state.disposed = true;
+            if (active === state) active = null;
+            dispose(host);
+        });
+
+        if (autoLoad) load();
+        if (focusViewer) view.box.focus({ preventScroll: true });
+        return state;
     }
 
-    function render(root) {
-        for (const card of root.querySelectorAll?.('[data-chat-ppt]') || []) {
+    function render(root = document) {
+        cleanup();
+        const cards = [...(root.querySelectorAll?.('[data-chat-ppt]') || [])];
+        if (root.matches?.('[data-chat-ppt]')) cards.unshift(root);
+        for (const card of cards) {
             if (card.dataset.codePending === 'true' || !card.querySelector('pre code')) continue;
-            const existing = mounted.get(card);
-            if (existing?.valid()) { existing.load(); continue; }
             card.querySelector('.chat-ppt-host')?.remove();
-            const source = card.querySelector('pre code').textContent;
+            const pre = card.querySelector('pre');
             try {
-                const data = api('chat.presentationData').parse(source);
-                card.querySelector('pre').hidden = true;
-                card.querySelector('[role="status"]')?.remove();
-                init(card, source, data);
+                const record = ensureCardRecord(card);
+                if (!record) continue;
+                if (pre) pre.hidden = true;
+                const meta = derivePresentationFileMeta(record.source, { pending: false, data: record.data, doc: record.doc });
+                syncCompactCard(card, meta, { expanded: active?.card === card && isDrawerCurrent(active) });
+                if (active?.card === card && isDrawerCurrent(active) && !active.linked && active.getMessageId()) {
+                    active.load?.();
+                }
             } catch (error) {
-                card.querySelector('pre').hidden = false;
-                const status = card.querySelector('[role="status"]');
-                if (status) status.textContent = error.message;
+                cardRecords.delete(card);
+                showCardError(card, pre, error.message);
             }
         }
     }
+
     async function sandbox(frame, file, name, current, download) {
         const { root, back } = sandboxHost(frame);
         const view = viewer(root, current);
@@ -695,6 +1038,7 @@
             }
         }
     }
+
     // 仅将紧接唯一文稿的明确单页请求带入改写框。保留普通问答、附件、其他来源与任务的发送流程。
     function pageRevision(snapshot) {
         if (!snapshot.sessionId || snapshot.quote || snapshot.attachments.length || snapshot.content.length > 2000
@@ -711,9 +1055,58 @@
         if (cards?.length !== 1) return null;
         const virtual = api('chat.messageVirtualizer');
         if (virtual?.isActive?.() && (virtual.hasNewer() || Number(virtual.getRecords().at(-1)?.id) !== Number(latest.dataset.messageId))) return null;
-        const state = mounted.get(cards[0]);
-        if (!state?.valid()) return null;
-        return state.revision(Number(match[1]) - 1, snapshot);
+        const card = cards[0];
+        if (card.dataset.codePending === 'true') return null;
+        let record;
+        try {
+            record = ensureCardRecord(card);
+        } catch (_) {
+            return null;
+        }
+        if (!record || record.userId !== user() || record.sessionId !== currentSession()) return null;
+        const pageIndex = Number(match[1]) - 1;
+        if (active?.card === card && isDrawerCurrent(active)) {
+            return active.revision(pageIndex, snapshot);
+        }
+        const opened = openDrawer(card, card.querySelector('[data-chat-ppt-open]'), { autoLoad: false, focusViewer: false });
+        if (!opened) return null;
+        return opened.revision(pageIndex, snapshot);
     }
-    scope.Pivot.exposeModule('chat.presentations', { render, sandbox, pageRevision });
+
+    document.addEventListener('click', event => {
+        const trigger = event.target?.closest?.('[data-chat-ppt-open]');
+        if (!trigger) return;
+        const card = trigger.closest('[data-chat-ppt]');
+        if (!card) return;
+        event.preventDefault();
+        openDrawer(card, trigger);
+    });
+
+    function startObserver() {
+        if (observer || typeof scope.MutationObserver !== 'function' || !document.body) return;
+        observer = new scope.MutationObserver(() => {
+            if (active && !isDrawerCurrent(active)) {
+                active.drawer.close({ restoreFocus: false, reason: 'card-removed' });
+            }
+        });
+        observer.observe(document.body, { childList: true, subtree: true });
+    }
+    if (document.body) startObserver();
+    else document.addEventListener('DOMContentLoaded', startObserver, { once: true });
+
+    scope.addEventListener?.('pagehide', () => {
+        observer?.disconnect();
+        if (active) active.drawer.close({ restoreFocus: false, reason: 'pagehide' });
+        cardRecords.clear();
+    });
+
+    scope.Pivot.exposeModule('chat.presentations', {
+        cardMarkup,
+        render,
+        sandbox,
+        pageRevision,
+        openDrawer,
+        cleanup,
+        derivePresentationFileMeta
+    });
 })(window);

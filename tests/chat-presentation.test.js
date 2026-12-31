@@ -163,13 +163,13 @@ test('浏览器对话卡片调用真实工作台，改写一页后重新打开�
     app.use('/chat', express.static('client/chat'));
     app.get('/', (_req, res) => res.send(`<!doctype html><html lang="zh-CN"><head><meta charset="utf-8">
         <link rel="stylesheet" href="/common/styles/theme.css"><link rel="stylesheet" href="/chat/chat.shell.css"></head><body>
-        <main id="message-container"><div class="message assistant"><div class="message-content" data-message-id="${messageId}"><div class="text-body" id="reply"></div></div></div></main>
+        <main id="message-container" class="chat-container"><div class="message assistant"><div class="message-content" data-message-id="${messageId}"><div class="text-body" id="reply"></div></div></div></main>
         <textarea id="user-input"></textarea>
         <select id="model-selector"><option value="${modelId}">对话模型</option></select>${inputPromptMarkup}
         <div class="modal-overlay hidden" id="confirm-container"><h2 id="confirm-title"></h2><p id="confirm-message"></p>
         <button id="confirm-ok-btn">确认</button><button id="modal-confirm-cancel">取消</button></div>
         ${['common/vendor/marked.min','common/vendor/purify.min','chat/pivot-core','chat/safe-html','common/code-formats',
-        'common/chat-presentation','common/sandbox-office','common/sandbox-presentation','chat/presentation-viewer','chat/render-presentation','chat/render-markdown-emphasis',
+        'common/chat-presentation','common/sandbox-office','common/sandbox-presentation','chat/chat-preview-drawer','chat/presentation-viewer','chat/render-presentation','chat/render-markdown-emphasis',
         'chat/render','chat/render-charts','chat/code-delivery','chat/app/dialogs','chat/engine-send-state','chat/chat-task-actions'].map(file => '<script src="/' + file + '.js"></script>').join('')}
         </body></html>`));
     app.use((error, _req, res, _next) => res.status(error.status || 500).json({ error: error.message }));
@@ -199,6 +199,11 @@ test('浏览器对话卡片调用真实工作台，改写一页后重新打开�
     const button = name => page.getByRole('button', { name, exact: true });
     try {
         await open();
+        assert.equal(await page.locator('.chat-ppt').count(), 0);
+        assert.equal(await page.locator('.chat-ppt-block.chat-preview-file-card').count(), 1);
+        assert.match(await page.locator('[data-chat-ppt-open]').innerText(), /季度项目\.pptx/);
+        await page.locator('[data-chat-ppt-open]').click();
+        await page.locator('.chat-ppt-drawer.chat-result-preview').waitFor({ state: 'visible' });
         await page.getByText(/已按工作台模板预览/).waitFor();
         await page.locator('.chat-ppt-stage canvas').waitFor();
         const templateAlign = await page.evaluate(() => {
@@ -225,8 +230,12 @@ test('浏览器对话卡片调用真实工作台，改写一页后重新打开�
         await button('编辑本页').click();
         await page.locator('.chat-ppt-editor textarea').first().fill('人工修订页');
         await button('保存本页').click();
-        await page.getByText('文稿库 · 版本 2').waitFor();
+        await page.locator('.chat-ppt-drawer').getByText('文稿库 · 版本 2', { exact: true }).waitFor();
+        assert.match(await page.locator('[data-chat-ppt-open]').innerText(), /文稿库 · 版本 2/);
         await button('上一页').click();
+        // 关闭抽屉后再通过对话输入发起单页改写，验证自动唤起右侧抽屉并带入改写框。
+        await page.locator('.chat-result-preview-close').click();
+        assert.equal(await page.locator('.chat-result-preview').count(), 0);
         const skipUnrelated = await page.evaluate(() => {
             const slides = window.Pivot.moduleApi('chat.presentations');
             const snapshot = { sessionId: window.Pivot.legacy.currentSessionId, content: '把第2页改为工作安排', attachments: [] };
@@ -249,14 +258,18 @@ test('浏览器对话卡片调用真实工作台，改写一页后重新打开�
         });
         const input = page.locator('#input-prompt-container textarea');
         await input.waitFor();
+        assert.equal(await page.locator('.chat-ppt-drawer.chat-result-preview').isVisible(), true);
         assert.equal(await input.inputValue(), '把第2页改为工作安排');
         await page.locator('#modal-input-prompt-ok').click();
         assert.equal(await sending, true);
         assert.equal(await page.locator('#user-input').inputValue(), '');
         await button('保存本页').click();
-        await page.getByText('文稿库 · 版本 3').waitFor();
+        await page.locator('.chat-ppt-drawer').getByText('文稿库 · 版本 3', { exact: true }).waitFor();
         await open();
-        await page.getByText('文稿库 · 版本 3').waitFor();
+        assert.equal(await page.locator('.chat-ppt').count(), 0);
+        await page.locator('[data-chat-ppt-open]').click();
+        await page.locator('.chat-ppt-drawer.chat-result-preview').waitFor({ state: 'visible' });
+        await page.locator('.chat-ppt-drawer').getByText('文稿库 · 版本 3', { exact: true }).waitFor();
         await button('下一页').click();
         await page.locator('.chat-ppt-stage canvas[aria-label*="改写后的工作安排"]').waitFor();
         await button('下载 PPTX').click();

@@ -43,7 +43,7 @@
         const codeBonus = Math.floor(fenceCount / 2) * 140;
         const previewBonus = /```pivot-echart\b/i.test(visibleText)
             ? 260
-            : (/```(?:html|htm|mermaid|mmd|svg)\b/i.test(visibleText) ? 84 : 0);
+            : (/```(?:html|htm|mermaid|mmd|svg|pivot-ppt|pivot-word|pivot-docx|pivot-pdf|pivot-excel|pivot-xlsx)\b/i.test(visibleText) ? 84 : 0);
         const thoughtBonus = hasThought ? 48 : 0;
         return Math.min(2000, 82 + wrappedLines * 22 + codeBonus + previewBonus + thoughtBonus) + MESSAGE_GAP_PX;
     }

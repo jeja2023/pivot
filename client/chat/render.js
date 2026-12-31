@@ -538,9 +538,17 @@ customRenderer.code = (code, infostring, _escaped) => {
         const end = raw.trimEnd().split('\n').at(-1).trim();
         const incomplete = !fence || !end.startsWith(fence) || !/^(`+|~+)$/.test(end);
         const waiting = markdownIsStreaming && incomplete;
+        const office = window.Pivot.moduleApi('chat.office');
+        if (office?.cardMarkup) {
+            return office.cardMarkup(code, { language: normalizedLanguage, incomplete, pending: waiting });
+        }
         return `<div class="chat-office-block" data-chat-office="${normalizedLanguage}" data-incomplete="${incomplete}" data-code-pending="${waiting}"><p role="status">${waiting ? '正在接收文稿…' : '正在准备文稿…'}</p><pre hidden><code>${escapeCodeHtml(code)}</code></pre></div>`;
     }
     if (normalizedLanguage === 'pivot-ppt' && window.Pivot?.moduleApi?.('chat.presentations')?.render) {
+        const presentations = window.Pivot.moduleApi('chat.presentations');
+        if (presentations?.cardMarkup) {
+            return presentations.cardMarkup(code, { pending });
+        }
         return `<div class="chat-ppt-block" data-chat-ppt data-code-pending="${pending}"><p role="status">${pending ? '正在接收逐页内容…' : '正在准备文稿…'}</p><pre hidden><code>${escapeCodeHtml(code)}</code></pre></div>`;
     }
     if (['mermaid', 'mmd', 'svg'].includes(normalizedLanguage) || extension === 'svg') {
