@@ -116,8 +116,8 @@ test('一次发送文字和附件时保留运行中的沙箱，刷新后仍可�
     const link = page.locator('#message-container [data-attachment-preview]').filter({ hasText: '独立样本.txt' }).first();
     await expect(link).toBeVisible();
     await link.click();
-    await expect(page.locator('#attachment-preview-modal')).toBeVisible();
-    await expect(page.locator('#attachment-preview-content')).toContainText('E2E_ATTACHMENT_独立样本文本');
+    await expect(page.locator('.chat-attachment-drawer.chat-result-preview')).toBeVisible();
+    await expect(page.locator('.chat-attachment-drawer [data-attachment-preview-content]')).toContainText('E2E_ATTACHMENT_独立样本文本');
 });
 
 test('附件处理和本机工具检查区分发送状态，取消后复用已上传的附件', async ({ page }) => {

@@ -1,3 +1,27 @@
+## [v0.10.38] - 2026-12-31
+
+### 对话内上传附件、ECharts 图表、任务 PDF 与交互空间统一右侧非模态抽屉预览
+
+- **对话内上传附件改为右侧非模态分屏抽屉预览**（[attachment-preview.js](client/chat/attachment-preview.js)、[artifact-viewer.css](client/chat/styles/artifact-viewer.css)、[chat.shell.css](client/chat/chat.shell.css)）：
+  - 点击对话消息区（`#message-container`）内已上传的文档、HTML 网页、PDF、Excel、Word、图片、视频及纯文本附件后，改为在共享右侧非模态抽屉（`.chat-result-preview.chat-attachment-drawer`）中展开预览，左侧对话区保持可继续滚动与输入；管理端附件列表等非对话场景继续沿用居中弹窗 `#attachment-preview-modal` 回退。
+  - 完整保留既有附件渲染器（HTML 网页安全阅读与源码切换、ONLYOFFICE、Excel 工作簿、PDF 内联帧、Word 公文页、Markdown/纯文本、图片与视频）以及抽屉顶栏「下载」与「文字识别」「PDF 工具」「用于工作流」转交入口；修复连续快速切换附件时旧抽屉关闭回调误取消新请求序号的竞态问题。
+- **对话内 ECharts 数据图表彻底收起为紧凑卡片并在右侧抽屉交互**（[render.js](client/chat/render.js)、[render-charts.js](client/chat/render-charts.js)、[chat-chart-viewer.js](client/chat/chat-chart-viewer.js)、[message-virtualizer.js](client/chat/message-virtualizer.js)、[engine-streaming.js](client/chat/engine-streaming.js)）：
+  - 对话 Markdown 中的 `pivot-echart` / `pivot-chart` / `chart` / `charts` 统一收敛为紧凑卡片（`.pivot-echart-block.chat-preview-file-card[data-chat-chart-card="1"]`），展示标题、系列与数据项摘要及图表类型徽章（柱状图/折线图/面积图/饼图），对话消息流不再直接挂载 300px+ 画布或预初始化 ECharts 实例；无效配置保留原错误提示，数据建模与智能体步骤详情中的非对话 `.pivot-echart-block` 保持原地渲染。
+  - 点击卡片在右侧抽屉（`.chat-chart-drawer.chat-result-preview`）中按需渲染 ECharts（或无 ECharts 时的 Canvas 回退），内置「查看数据 / 返回图表」数据表视图（支持 `decimal_string` 精确数值）、TSV「复制数据」与 PNG「下载图片」；关闭抽屉、切换卡片/会话/账号或卡片移除时自动调用 `teardownPivotCharts` 释放实例与监听；同步收紧虚拟列表卡片高度估算与流式终态卡片保活。
+- **任务 PDF 产物直览与 `ArtifactViewer` 交互空间统一右侧抽屉化**（[chat-task-render.js](client/chat/chat-task-render.js)、[chat-task-actions.js](client/chat/chat-task-actions.js)、[artifact-viewer.js](client/chat/artifact-viewer.js)、[artifact-renderer.css](client/chat/styles/artifact-renderer.css)、[chat-preview-drawer.js](client/chat/chat-preview-drawer.js)、[chat-ux-interactions.js](client/chat/chat-ux-interactions.js)、[chat-ux-advanced.js](client/chat/chat-ux-advanced.js)）：
+  - 任务结果卡片为 `PDF` 产物启用直接预览，优先加载 `apps.pdfPreview` 进行画布分页渲染（支持上下翻页，关闭时中止请求并销毁 PDF 实例），缺少画布组件时回退 `blob:` iframe 并在关闭时释放临时地址，严格拦截非 `application/pdf` MIME。
+  - 将 `ArtifactViewer` 交互空间由深色全屏阻塞遮罩弹窗重构为与 `.chat-result-preview` 一致的非模态右侧分屏抽屉（`role="region"`、桌面 `min(880px, 50vw)`、全屏及移动端 `100vw`、同步 `body.chat-result-preview-open`），全面切换为全局语义 CSS 变量、补齐与预览/引用/目录抽屉之间的互斥关闭，并修复自适应高度容器内 `ArtifactRenderer` 沙箱 iframe 塌陷问题。
+- **架构治理模块拆分**（[presentation-viewer.js](client/chat/presentation-viewer.js)、[render-presentation.js](client/chat/render-presentation.js)）：
+  - 将对话 PPT 本地 Canvas 2D 草稿页绘制职责抽离至 `presentation-viewer.js`（导出 `draftDeck`），使 `render-presentation.js` 从 1113 行降至 845 行，满足生产 JS 单文件 1000 行架构治理阈值。
+
+#### 验证与范围
+
+- 通过单元测试与 Playwright Chromium 真实浏览器测试：[结果文件与任务 PDF 预览](tests/chat-diagram-preview.test.js)（8/8）、[HTML 安全阅读与对话上传附件抽屉](tests/html-document-support.test.js)（6/6）、[对话图表卡片抽屉与 ArtifactViewer 抽屉](tests/chat-ux-enhancements.test.js)（17/17）、[HTML 离线沙箱、PPT 抽屉与 JSX 交互空间](tests/code-preview-browser.test.js)（27/28 并发首轮 + 修复 `artifact-renderer.css` 后单项复测与 PPT 抽屉均通过）、[Mermaid 与 SVG 抽屉](tests/mermaid-preview-browser.test.js)（11/11）、[消息卡片与操作栏](tests/chat-message-actions-collapse.test.js)（4/4）、[PPT 主题与版式扩展](tests/presentation-phase4-expansion.test.js)（15/15），以及经数据库引导的 [chat-office.test.js](tests/chat-office.test.js)、[chat-presentation.test.js](tests/chat-presentation.test.js)、[p1-p2-batch4-optimizations.test.js](tests/p1-p2-batch4-optimizations.test.js)、[security-agent.test.js](tests/security-agent.test.js)、[client-ai-analysis-history.test.js](tests/client-ai-analysis-history.test.js) 与 [security-chat.test.js](tests/security-chat.test.js)（169/169）全部通过。
+- 已通过 `npm run build:chat-css`、改动文件 ESLint（0 错误）、`npm run check:governance`（1943 个生产 JS 通过）、`npm run check:large-files`、开发规范增量检查、`check:chat-assets`、`check:safe-html`、`check:window-globals`（276/276）与 `node scripts/check_syntax.js`（3181 个 JS 文件）。
+- 已同步更新 [chat-attachment.spec.js](tests/e2e/chat-attachment.spec.js)、[chat-task-execution.spec.js](tests/e2e/chat-task-execution.spec.js) 与 [workflow-monthly.spec.js](tests/e2e/workflow-monthly.spec.js) 中的附件抽屉选择器；未执行全量 `npm test` 与隔离 PostgreSQL `npm run test:e2e`。单图大图灯箱（`#image-viewer-modal`）保持原有居中查看方式。
+
+参见[上传文件与附件抽屉预览](使用帮助.md#23-上传文件图片与短视频提问)、[查看与保存回答里的成果](使用帮助.md#27-查看与保存回答里的成果)和[升级与回退说明](docs/生产环境离线部署.md#v01038-升级与回退)。
+
 ## [v0.10.37] - 2026-12-31
 
 ### 对话内 PPT、Word、PDF 与 Excel 文档右侧抽屉预览

@@ -610,7 +610,10 @@ function renderPivotCharts(root = document) {
     window.Pivot?.moduleApi?.('chat.codePreview')?.render?.(root);
     window.Pivot?.moduleApi?.('chat.presentations')?.render?.(root);
     window.Pivot?.moduleApi?.('chat.office')?.render?.(root);
+    window.Pivot?.moduleApi?.('chat.chartViewer')?.render?.(root);
     root.querySelectorAll?.('.pivot-echart-block[data-pivot-echart]').forEach(block => {
+        // 对话消息内图表收起为紧凑卡片，不直接挂载画布，点击后再于右侧抽屉中渲染。
+        if (block.dataset.chatChartCard === '1') return;
         if (block.dataset.rendered === '1') return;
         const spec = normalizePivotChartSpec(block.dataset.pivotEchart || '');
         const canvas = block.querySelector('canvas');
@@ -631,7 +634,9 @@ function renderPivotCharts(root = document) {
             return;
         }
         block.classList.remove('is-error');
-        window.Pivot?.moduleApi?.('chat.chartViewer')?.addZoomButton?.(block, spec.title);
+        if (!block.closest?.('.chat-chart-drawer')) {
+            window.Pivot?.moduleApi?.('chat.chartViewer')?.addZoomButton?.(block, spec.title);
+        }
         const rendered = renderEcharts(block, spec);
         canvas.hidden = rendered;
         if (title) {
@@ -656,6 +661,11 @@ function renderPivotCharts(root = document) {
 
 window.Pivot.legacy.renderPivotCharts = renderPivotCharts;
 window.Pivot.legacy.teardownPivotCharts = teardownPivotCharts;
+window.Pivot?.exposeModule?.('chat.charts', {
+    normalizeSpec: normalizePivotChartSpec,
+    render: renderPivotCharts,
+    teardown: teardownPivotCharts
+});
 
 function compactChartErrorText(raw) {
     const text = String(raw || '').trim();

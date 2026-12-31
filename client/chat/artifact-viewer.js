@@ -19,8 +19,9 @@
             this.sourceReady = false;
             this.renderer = new window.Pivot.ArtifactRenderer();
             this.initDOM();
-            window.addEventListener('pagehide', () => this.close());
-            document.addEventListener('pivot:app-shown', () => { if (this.openedAccount && this.openedAccount !== this.account()) this.close(); });
+            window.addEventListener('pagehide', () => this.close({ restoreFocus: false }));
+            document.addEventListener('pivot:chat-session-changing', () => this.close({ restoreFocus: false }));
+            document.addEventListener('pivot:app-shown', () => { if (this.openedAccount && this.openedAccount !== this.account()) this.close({ restoreFocus: false }); });
         }
 
         account() { return String(window.Pivot?.legacy?.currentUser?.id || 'current-page'); }
@@ -51,11 +52,16 @@
 
         begin(id) {
             this.initDOM();
+            window.Pivot?.moduleApi?.('chat.previewDrawer')?.close?.({ restoreFocus: false, reason: 'artifact-open' });
+            window.Pivot?.moduleApi?.('chat.uxInteractions')?.closeCitationDrawer?.({ restoreFocus: false });
+            window.Pivot?.moduleApi?.('chat.uxAdvanced')?.setOutlineOpen?.(false, { restoreFocus: false });
+            window.Pivot?.moduleApi?.('chat.taskActions')?.closeResultPreview?.();
             if (!this.modalEl.contains(document.activeElement)) this.returnFocus = document.activeElement;
             this.clearContent();
             this.openedId = String(id || 'preview');
             this.openedAccount = this.account();
             this.modalEl.classList.add('active');
+            document.body.classList.add('chat-result-preview-open');
             this.modalEl.querySelector('#pivot-artifact-action-close')?.focus();
         }
 
@@ -72,8 +78,7 @@
             const overlay = document.createElement('div');
             overlay.id = 'pivot-artifact-modal-overlay';
             overlay.className = 'pivot-artifact-modal-overlay';
-            overlay.setAttribute('role', 'dialog');
-            overlay.setAttribute('aria-modal', 'true');
+            overlay.setAttribute('role', 'region');
             overlay.setAttribute('aria-labelledby', 'pivot-artifact-header-title');
 
             PivotSafeHtml.setHtml(overlay, `
@@ -150,7 +155,7 @@
                         <!-- 3. 版本历史 Tab -->
                         <div class="pivot-artifact-tab-pane" id="pivot-artifact-pane-versions">
                             <div class="pivot-artifact-versions-view" id="pivot-artifact-versions-container">
-                                <div style="color: #94a3b8; text-align: center; padding: 40px;">正在加载版本历史...</div>
+                                <div class="pivot-artifact-placeholder">正在加载版本历史...</div>
                             </div>
                         </div>
 
@@ -158,11 +163,11 @@
                         <div class="pivot-artifact-tab-pane" id="pivot-artifact-pane-comments">
                             <div class="pivot-artifact-comments-view">
                                 <div class="pivot-artifact-comments-list" id="pivot-artifact-comments-list">
-                                    <div style="color: #94a3b8; text-align: center; padding: 40px;">暂无讨论</div>
+                                    <div class="pivot-artifact-placeholder">暂无讨论</div>
                                 </div>
                                 <form class="pivot-artifact-comment-form" id="pivot-artifact-comment-form">
                                     <input type="text" class="pivot-artifact-comment-input" id="pivot-artifact-comment-input" placeholder="发表评论或修改批注..." autocomplete="off">
-                                    <button type="submit" class="pivot-artifact-action-btn" style="background:#0284c7;color:#fff;border-color:#38bdf8;">发送</button>
+                                    <button type="submit" class="btn-primary btn-sm">发送</button>
                                 </form>
                             </div>
                         </div>
@@ -182,22 +187,14 @@
          * 绑定各种视图交互事件
          */
         bindEvents() {
-            this.modalEl.addEventListener('keydown', event => {
-                if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); this.close(); return; }
-                if (event.key !== 'Tab') return;
-                const controls = Array.from(this.modalEl.querySelectorAll('button:not([disabled]), textarea, input, a[href], [tabindex="0"]'))
-                    .filter(node => node.offsetParent !== null);
-                if (!controls.length) return;
-                const first = controls[0], last = controls.at(-1);
-                if (event.shiftKey && document.activeElement === first) { event.preventDefault(); last.focus(); }
-                else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first.focus(); }
-            });
-            // 点击遮罩外部关闭
-            this.modalEl.addEventListener('click', (e) => {
-                if (e.target === this.modalEl) {
-                    this.close();
-                }
-            });
+            const hasBlockingModal = () => {
+                if (document.fullscreenElement) return true;
+                const confirmEl = document.getElementById('confirm-container');
+                if (confirmEl && !confirmEl.classList.contains('hidden')) return true;
+                const promptEl = document.getElementById('input-prompt-container');
+                if (promptEl && !promptEl.classList.contains('hidden')) return true;
+                return Boolean(document.querySelector('.modal-overlay:not(.hidden)'));
+            };
 
             // 关闭按钮
             const closeBtn = this.modalEl.querySelector('#pivot-artifact-action-close');
@@ -205,11 +202,12 @@
                 closeBtn.addEventListener('click', () => this.close());
             }
 
-            // Esc 键关闭
+            // Esc 键关闭非模态交互空间抽屉（存在模态确认弹窗时不抢占）
             window.addEventListener('keydown', (e) => {
-                if (e.key === 'Escape' && this.modalEl.classList.contains('active')) {
-                    this.close();
-                }
+                if (e.key !== 'Escape' || e.defaultPrevented || !this.modalEl.classList.contains('active')) return;
+                if (hasBlockingModal()) return;
+                e.preventDefault();
+                this.close();
             });
 
             // 全屏切换
@@ -218,6 +216,7 @@
                 fsBtn.addEventListener('click', () => {
                     this.isFullscreen = !this.isFullscreen;
                     this.drawerEl.classList.toggle('fullscreen', this.isFullscreen);
+                    this.modalEl.classList.toggle('is-fullscreen', this.isFullscreen);
                 });
             }
 
@@ -357,11 +356,16 @@
         /**
          * 关闭视图
          */
-        close() {
+        close({ restoreFocus = true } = {}) {
             this.clearContent();
             this.openedId = '';
-            this.modalEl?.classList.remove('active');
-            if (this.returnFocus?.isConnected) this.returnFocus.focus();
+            this.isFullscreen = false;
+            this.drawerEl?.classList.remove('fullscreen');
+            this.modalEl?.classList.remove('active', 'is-fullscreen');
+            if (typeof document.querySelector !== 'function' || !document.querySelector('.chat-result-preview')) {
+                document.body.classList.remove('chat-result-preview-open');
+            }
+            if (restoreFocus && this.returnFocus?.isConnected) this.returnFocus.focus({ preventScroll: true });
             this.returnFocus = null;
         }
 

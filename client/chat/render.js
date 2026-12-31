@@ -519,6 +519,47 @@ function pivotChartMarkup(raw) {
     return `<div class="pivot-echart-block" data-pivot-echart="${escapeAttrValue(raw)}"><div class="pivot-echart-title">图表</div><div class="pivot-echart-canvas"></div><canvas height="300"></canvas><pre class="pivot-echart-error-text"></pre></div>`;
 }
 
+const PIVOT_CHART_TYPE_LABELS = Object.freeze({
+    bar: '柱状图',
+    line: '折线图',
+    area: '面积图',
+    pie: '饼图'
+});
+
+function compactChartCardErrorText(raw) {
+    const text = String(raw || '').trim();
+    if (!text) return '图表配置为空';
+    return text.length > 360 ? `${text.slice(0, 360)}\n...` : text;
+}
+
+function pivotChartCardMarkup(raw) {
+    const spec = typeof normalizePivotChartSpec === 'function' ? normalizePivotChartSpec(raw) : null;
+    const safeRaw = escapeAttrValue(raw);
+    if (!spec) {
+        return `<div class="pivot-echart-block is-error" data-pivot-echart="${safeRaw}"><div class="pivot-echart-title">图表渲染失败</div><pre class="pivot-echart-error-text">${escapeCodeHtml(compactChartCardErrorText(raw))}</pre></div>`;
+    }
+    const titleText = String(spec.title || '数据图表').trim().slice(0, 120) || '数据图表';
+    const badgeText = PIVOT_CHART_TYPE_LABELS[spec.chartType] || '图表';
+    const seriesCount = Array.isArray(spec.series) ? spec.series.length : 0;
+    const labelCount = Array.isArray(spec.labels) ? spec.labels.length : 0;
+    const descText = `${seriesCount} 组系列 · ${labelCount} 项数据 · 点击在右侧抽屉预览`;
+    const safeTitle = escapeCodeHtml(titleText);
+    const safeTitleAttr = escapeAttrValue(titleText);
+    const safeDesc = escapeCodeHtml(descText);
+    const safeBadge = escapeCodeHtml(badgeText);
+    return `<section class="pivot-echart-block chat-preview-file-card" data-pivot-echart="${safeRaw}" data-chat-chart-card="1" data-preview-filename="${safeTitleAttr}" aria-label="${safeTitleAttr}">`
+        + `<button type="button" class="btn-secondary chat-preview-file-trigger" data-chat-chart-open="1" aria-expanded="false" aria-label="预览图表 ${safeTitleAttr}">`
+        + `<span class="chat-preview-file-icon" data-file-icon="chart" aria-hidden="true"></span>`
+        + `<span class="chat-preview-file-meta">`
+        + `<span class="chat-preview-file-name" title="${safeTitleAttr}">${safeTitle}</span>`
+        + `<span class="chat-preview-file-desc">${safeDesc}</span>`
+        + `</span>`
+        + `<span class="chat-preview-file-badge">${safeBadge}</span>`
+        + `<span class="chat-preview-file-action" aria-hidden="true">预览</span>`
+        + `</button>`
+        + `</section>`;
+}
+
 const customRenderer = new marked.Renderer();
 let markdownIsStreaming = false;
 let markdownHasDiagramFiles = false;
@@ -559,7 +600,7 @@ customRenderer.code = (code, infostring, _escaped) => {
     const isRenderableChart = normalizedLanguage === 'pivot-echart' || (chartLanguages.has(normalizedLanguage) && normalizePivotChartSpec(code));
     if (isRenderableChart) {
         if (window.Pivot.legacy._deferPivotCharts) return '';
-        return pivotChartMarkup(code);
+        return pivotChartCardMarkup(code);
     }
     const preview = extension === 'html' ? window.Pivot?.moduleApi?.('chat.codePreview') : null;
     if (preview?.cardMarkup) {
@@ -947,7 +988,10 @@ function renderMarkdown(content, options = {}) {
 
 if (window.Pivot && window.Pivot.legacy) {
     window.Pivot.legacy.renderMarkdown = renderMarkdown;
-    window.Pivot.exposeModule?.('chat.markdown', { chartMarkup: pivotChartMarkup });
+    window.Pivot.exposeModule?.('chat.markdown', {
+        chartMarkup: pivotChartMarkup,
+        chartCardMarkup: pivotChartCardMarkup
+    });
 }
 
 

@@ -41,9 +41,7 @@
         const wrappedLines = Math.max(explicitLines, Math.ceil(visibleText.length / (record?.role === 'assistant' ? 68 : 88)));
         const fenceCount = (visibleText.match(/```/g) || []).length;
         const codeBonus = Math.floor(fenceCount / 2) * 140;
-        const previewBonus = /```pivot-echart\b/i.test(visibleText)
-            ? 260
-            : (/```(?:html|htm|mermaid|mmd|svg|pivot-ppt|pivot-word|pivot-docx|pivot-pdf|pivot-excel|pivot-xlsx)\b/i.test(visibleText) ? 84 : 0);
+        const previewBonus = /```(?:html|htm|mermaid|mmd|svg|pivot-echart|pivot-chart|chart|charts|pivot-ppt|pivot-word|pivot-docx|pivot-pdf|pivot-excel|pivot-xlsx)\b/i.test(visibleText) ? 84 : 0;
         const thoughtBonus = hasThought ? 48 : 0;
         return Math.min(2000, 82 + wrappedLines * 22 + codeBonus + previewBonus + thoughtBonus) + MESSAGE_GAP_PX;
     }

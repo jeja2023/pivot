@@ -6,7 +6,7 @@ const fs = require('node:fs');
 const vm = require('node:vm');
 const path = require('node:path');
 
-function harness(responseType = 'image/svg+xml', config = null) {
+function harness(responseType = 'image/svg+xml', config = null, extraModules = {}) {
     const created = [];
     const revoked = [];
     const requests = [];
@@ -26,6 +26,7 @@ function harness(responseType = 'image/svg+xml', config = null) {
         return el;
     } };
     const tasks = { renderEntry() {}, refresh: async () => {} };
+    const modules = { 'chat.tasks': tasks, ...extraModules };
     const context = { document, URL: { createObjectURL: () => 'blob:test', revokeObjectURL: value => revoked.push(value) }, API_BASE: '/api',
         AbortController, setTimeout, clearTimeout, showToast: text => toasts.push(text),
         PivotSafeHtml: { setSrcdoc(frame, html) { frame.srcdoc = html; }, setHtml(el, markup) { el.innerHTML = markup; } },
@@ -34,7 +35,7 @@ function harness(responseType = 'image/svg+xml', config = null) {
             return url.endsWith('/download-token')
             ? { ok: true, json: async () => ({ token: 'one-use' }) }
             : { ok: true, blob: async () => ({ type: responseType }) }; },
-        window: { Pivot: { legacy: {}, moduleApi: () => tasks, exposeModule: (_name, exposed) => { api = exposed; } } } };
+        window: { Pivot: { legacy: {}, moduleApi: name => (Object.prototype.hasOwnProperty.call(modules, name) ? modules[name] : tasks), exposeModule: (_name, exposed) => { api = exposed; } } } };
     Object.defineProperty(context, 'DocsAPI', {
         get() { return context.window.DocsAPI; },
         set(v) { context.window.DocsAPI = v; },
@@ -109,4 +110,61 @@ test('切换到新文件后，旧预览的迟到失败不会覆盖新面板或�
     const titleEl = (h.created[1].children[0].children[0].children || []).find(c => c.tag === 'strong') || h.created[1].children[0].children[0];
     assert.equal(titleEl.textContent, '新文档');
     assert.deepEqual(h.toasts, []);
+});
+
+test('任务结果 PDF 产物优先使用画布分页预览并在关闭时释放 PDF 实例', async () => {
+    const renderedPages = [];
+    let destroyed = false;
+    let loadSignal = null;
+    const pdfPreview = {
+        load: async (_blob, signal) => {
+            loadSignal = signal;
+            return { numPages: 2, destroy: async () => { destroyed = true; } };
+        },
+        renderPage: async (_doc, pageNum, _width, label) => {
+            renderedPages.push({ pageNum, label });
+            return { tag: 'canvas', pageNum, label };
+        }
+    };
+    const h = harness('application/pdf', null, { 'apps.pdfPreview': pdfPreview, 'chat.codeDelivery': null });
+    const entry = { state: { artifacts: [{ id: '201', title: '年度汇总', rendition: { id: '25', format: 'pdf', ready: true } }] } };
+    await h.api.perform(entry, 'preview', { dataset: { taskArtifact: '201', taskRendition: '25' } });
+    assert.deepEqual(h.requests, ['/api/agents/renditions/25/download-token', '/api/agents/renditions/25/download?token=one-use']);
+    assert.equal(renderedPages.length, 1);
+    assert.equal(renderedPages[0].pageNum, 1);
+    const wrap = h.created[0].children[1].children[1];
+    assert.match(wrap.className, /chat-result-preview-pdf/);
+    const toolbar = wrap.children[0];
+    const nextBtn = toolbar.children[2];
+    const pager = toolbar.children[1];
+    assert.equal(pager.textContent, '1 / 2');
+    nextBtn.events.click();
+    await new Promise(resolve => setTimeout(resolve, 10));
+    assert.equal(renderedPages.length, 2);
+    assert.equal(renderedPages[1].pageNum, 2);
+    assert.equal(pager.textContent, '2 / 2');
+    const closeBtn = (h.created[0].children[0].children[1].children || []).find(c => c.tag === 'button' && c.textContent.includes('关闭'));
+    closeBtn.events.click();
+    assert.equal(loadSignal.aborted, true);
+    assert.equal(destroyed, true);
+});
+
+test('任务结果 PDF 在缺少画布组件时回退 iframe 预览并释放临时地址', async () => {
+    const h = harness('application/pdf', null, { 'apps.pdfPreview': null, 'chat.codeDelivery': null });
+    const entry = { state: { artifacts: [{ id: '202', title: '汇报材料', rendition: { id: '26', format: 'pdf', ready: true } }] } };
+    await h.api.perform(entry, 'preview', { dataset: { taskArtifact: '202', taskRendition: '26' } });
+    const frame = h.created[0].children[1].children[1];
+    assert.equal(frame.tag, 'iframe');
+    assert.equal(frame.src, 'blob:test');
+    const closeBtn = (h.created[0].children[0].children[1].children || []).find(c => c.tag === 'button' && c.textContent.includes('关闭'));
+    closeBtn.events.click();
+    assert.deepEqual(h.revoked, ['blob:test']);
+});
+
+test('非 PDF MIME 的任务结果不会展示为 PDF 预览', async () => {
+    const h = harness('text/html', null, { 'apps.pdfPreview': null, 'chat.codeDelivery': null });
+    const entry = { state: { artifacts: [{ id: '203', title: '伪装文档', rendition: { id: '27', format: 'pdf', ready: true } }] } };
+    await h.api.perform(entry, 'preview', { dataset: { taskArtifact: '203', taskRendition: '27' } });
+    assert.equal(h.created[0].children[1].children[0].textContent, '结果文件不是受支持的 PDF 格式。');
+    assert.match(h.toasts[0], /不是受支持的 PDF 格式/);
 });

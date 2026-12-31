@@ -30,7 +30,7 @@
             try { window.URL.revokeObjectURL(url); } catch (_) { /* 忽略释放异常 */ }
         });
         drawer.panel.remove();
-        if (!document.querySelector('.chat-result-preview')) {
+        if (!document.querySelector('.chat-result-preview, #pivot-artifact-modal-overlay.active')) {
             document.body.classList.remove('chat-result-preview-open');
         }
         document.body.classList.remove('chat-citation-preview-open');
@@ -41,6 +41,7 @@
         window.Pivot?.moduleApi?.('chat.uxAdvanced')?.setOutlineOpen?.(false, { restoreFocus: false });
         closeCitationDrawer({ restoreFocus: false });
         window.Pivot?.moduleApi?.('chat.previewDrawer')?.close?.({ restoreFocus: false, reason: 'citation-open' });
+        window.Pivot?.ArtifactViewer?.close?.({ restoreFocus: false });
         window.Pivot?.moduleApi?.('chat.taskActions')?.closeResultPreview?.();
         const owner = String(window.Pivot?.legacy?.currentUser?.id || '');
         const panel = document.createElement('aside');

@@ -270,10 +270,11 @@ body.mermaid-more-menu-open .chat-result-preview iframe {
     pointer-events: none;
 }
 
-/* 对话内紧凑生成文件卡片（HTML 离线沙箱 / SVG / Mermaid 与思维导图 / PPT / Word / PDF / Excel） */
+/* 对话内紧凑生成文件卡片（HTML 离线沙箱 / SVG / Mermaid 与思维导图 / PPT / Word / PDF / Excel / ECharts 图表） */
 .chat-preview-file-card,
 .chat-preview-file-card.code-block,
-.mermaid-card.chat-preview-file-card.code-block {
+.mermaid-card.chat-preview-file-card.code-block,
+body .pivot-echart-block.chat-preview-file-card {
     width: min(100%, 420px);
     max-width: 100%;
     margin: 10px 0;
@@ -289,12 +290,15 @@ body.mermaid-more-menu-open .chat-result-preview iframe {
 .chat-preview-file-card:hover,
 .chat-preview-file-card.is-preview-active,
 .chat-preview-file-card.code-block:hover,
-.chat-preview-file-card.code-block.is-preview-active {
+.chat-preview-file-card.code-block.is-preview-active,
+body .pivot-echart-block.chat-preview-file-card:hover,
+body .pivot-echart-block.chat-preview-file-card.is-preview-active {
     border-color: var(--primary);
 }
 
 .chat-preview-file-card.is-preview-active,
-.chat-preview-file-card.code-block.is-preview-active {
+.chat-preview-file-card.code-block.is-preview-active,
+body .pivot-echart-block.chat-preview-file-card.is-preview-active {
     background: color-mix(in srgb, var(--primary) 7%, var(--surface));
 }
 
@@ -388,6 +392,10 @@ body.mermaid-more-menu-open .chat-result-preview iframe {
 
 .chat-preview-file-icon[data-file-icon="pptx"]::before {
     --preview-file-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Crect x='2' y='4' width='20' height='13' rx='2'/%3E%3Cline x1='12' y1='17' x2='12' y2='21'/%3E%3Cline x1='8' y1='21' x2='16' y2='21'/%3E%3Cline x1='6' y1='9' x2='13' y2='9'/%3E%3Cline x1='6' y1='13' x2='10' y2='13'/%3E%3C/svg%3E");
+}
+
+.chat-preview-file-icon[data-file-icon="chart"]::before {
+    --preview-file-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 3v18h18'/%3E%3Crect x='7' y='11' width='3' height='7' rx='0.6'/%3E%3Crect x='12.5' y='7' width='3' height='11' rx='0.6'/%3E%3Crect x='18' y='4' width='3' height='14' rx='0.6'/%3E%3C/svg%3E");
 }
 
 .chat-preview-file-meta {
@@ -609,19 +617,188 @@ body.mermaid-more-menu-open .chat-result-preview iframe {
     margin-inline: 16px;
 }
 
-/* 全屏遮罩与抽屉容器 */
+/* 右侧抽屉中的上传附件预览视图 */
+.doc-card-wrap.is-preview-active .doc-card,
+.doc-card-link.is-preview-active .doc-card,
+.message-image-tile.is-preview-active {
+    border-color: var(--primary);
+    box-shadow: 0 0 0 1px var(--primary);
+}
+
+.chat-attachment-drawer .chat-result-preview-body {
+    overflow: hidden;
+    background: var(--surface);
+}
+
+.chat-attachment-drawer-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-side);
+    flex-shrink: 0;
+}
+
+.chat-attachment-drawer-meta {
+    min-width: 0;
+    font-size: 0.78rem;
+    color: var(--text-muted);
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+}
+
+.chat-attachment-drawer-handoffs {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-left: auto;
+}
+
+.chat-attachment-drawer-handoffs .btn-secondary {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 0.76rem;
+    border-radius: var(--radius-sm);
+}
+
+.chat-attachment-drawer-content {
+    flex: 1 1 0;
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+    background: var(--bg-secondary);
+}
+
+.chat-attachment-drawer .attachment-preview-doc-wrapper {
+    padding: 16px;
+}
+
+.chat-attachment-drawer .attachment-preview-doc-sheet {
+    min-height: 0;
+    padding: 24px 20px;
+}
+
+/* 右侧抽屉中的 ECharts 数据图表视图 */
+.chat-chart-drawer .chat-result-preview-body {
+    overflow: hidden;
+    background: var(--surface);
+}
+
+.chat-chart-drawer-toolbar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px;
+    padding: 8px 16px;
+    border-bottom: 1px solid var(--border);
+    background: var(--bg-side);
+    flex-shrink: 0;
+}
+
+.chat-chart-drawer-summary {
+    font-size: 0.78rem;
+    color: var(--text-muted);
+}
+
+.chat-chart-drawer-actions {
+    display: inline-flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-left: auto;
+}
+
+.chat-chart-drawer-actions .btn-secondary {
+    height: 28px;
+    padding: 0 10px;
+    font-size: 0.76rem;
+    border-radius: var(--radius-sm);
+}
+
+.chat-chart-drawer-actions .btn-secondary[aria-pressed="true"] {
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    color: var(--primary);
+}
+
+.chat-chart-drawer-stage {
+    flex: 1 1 0;
+    min-height: 0;
+    width: 100%;
+    display: flex;
+    flex-direction: column;
+    padding: 16px;
+    overflow: auto;
+    box-sizing: border-box;
+    background: var(--surface);
+}
+
+.chat-chart-drawer-stage.hidden,
+.chat-chart-drawer-data.hidden {
+    display: none;
+}
+
+.chat-chart-drawer .chat-chart-drawer-stage .pivot-echart-block {
+    flex: 1 1 auto;
+    width: 100%;
+    max-width: none;
+    min-height: 360px;
+    margin: 0;
+    border: 0;
+    border-radius: 0;
+    box-shadow: none;
+    display: flex;
+    flex-direction: column;
+}
+
+.chat-chart-drawer-stage .pivot-echart-canvas,
+.chat-chart-drawer-stage .pivot-echart-block > canvas {
+    flex: 1 1 0;
+    min-height: 360px;
+    height: clamp(360px, 60dvh, 640px);
+}
+
+.chat-chart-drawer-data {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+    padding: 14px 16px;
+    background: var(--surface);
+}
+
+.chat-chart-drawer-table-wrap {
+    margin: 0;
+}
+
+/* 任务结果中的 PDF 画布分页预览 */
+.chat-result-preview-pdf {
+    flex: 1 1 0;
+    min-height: 0;
+    overflow: auto;
+}
+
+/* 非模态右侧分屏交互空间抽屉（与 .chat-result-preview 统一样式语义与分屏宽度） */
 .pivot-artifact-modal-overlay {
     position: fixed;
-    inset: 0;
-    background: rgba(3, 7, 18, 0.72);
-    backdrop-filter: blur(8px);
+    inset: 0 0 0 auto;
+    width: min(880px, 50vw);
+    background: transparent;
+    backdrop-filter: none;
     z-index: 6300;
     display: flex;
     align-items: stretch;
     justify-content: flex-end;
     opacity: 0;
     pointer-events: none;
-    transition: opacity 0.25s cubic-bezier(0.16, 1, 0.3, 1);
+    transition: opacity 0.2s ease, width 0.2s ease;
 }
 
 body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
@@ -636,17 +813,22 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
     pointer-events: auto;
 }
 
+.pivot-artifact-modal-overlay.is-fullscreen {
+    width: 100vw;
+}
+
 /* 抽屉工作区主体 */
 .pivot-artifact-drawer {
-    width: min(880px, 92vw);
-    height: 100vh;
-    background: #0b1120;
-    border-left: 1px solid rgba(56, 189, 248, 0.2);
-    box-shadow: -10px 0 40px rgba(0, 0, 0, 0.65);
+    width: 100%;
+    height: 100%;
+    background: var(--surface);
+    color: var(--text-main);
+    border-left: 1px solid var(--border);
+    box-shadow: var(--shadow-md);
     display: flex;
     flex-direction: column;
     transform: translateX(100%);
-    transition: transform 0.3s cubic-bezier(0.16, 1, 0.3, 1), width 0.2s ease;
+    transition: transform 0.24s cubic-bezier(0.16, 1, 0.3, 1);
     overflow: hidden;
 }
 
@@ -656,7 +838,7 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
 
 /* 全屏模式切换 */
 .pivot-artifact-drawer.fullscreen {
-    width: 100vw;
+    width: 100%;
     border-left: none;
 }
 
@@ -665,32 +847,34 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 12px 20px;
-    background: #0f172a;
-    border-bottom: 1px solid rgba(56, 189, 248, 0.15);
-    min-height: 56px;
+    flex-wrap: wrap;
+    padding: 10px 16px;
+    background: var(--surface);
+    border-bottom: 1px solid var(--border);
+    min-height: 54px;
     box-sizing: border-box;
-    gap: 16px;
+    gap: 10px 14px;
+    flex-shrink: 0;
 }
 
 .pivot-artifact-header-left {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
     min-width: 0;
-    flex: 1;
+    flex: 1 1 180px;
 }
 
 .pivot-artifact-header-icon {
     width: 32px;
     height: 32px;
-    border-radius: 8px;
-    background: linear-gradient(135deg, rgba(56, 189, 248, 0.2), rgba(59, 130, 246, 0.2));
-    border: 1px solid rgba(56, 189, 248, 0.4);
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    border: 1px solid color-mix(in srgb, var(--primary) 26%, var(--border));
     display: flex;
     align-items: center;
     justify-content: center;
-    color: #38bdf8;
+    color: var(--primary);
     flex-shrink: 0;
 }
 
@@ -701,9 +885,9 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
 }
 
 .pivot-artifact-header-title {
-    font-size: 15px;
+    font-size: 0.94rem;
     font-weight: 600;
-    color: #f8fafc;
+    color: var(--text-main);
     margin: 0;
     white-space: nowrap;
     overflow: hidden;
@@ -714,17 +898,17 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
 .pivot-artifact-header-meta {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     margin-top: 2px;
-    font-size: 11.5px;
-    color: #94a3b8;
+    font-size: 0.74rem;
+    color: var(--text-muted);
 }
 
 .pivot-artifact-version-pill {
-    background: rgba(56, 189, 248, 0.12);
-    color: #38bdf8;
+    background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+    color: var(--primary);
     padding: 1px 6px;
-    border-radius: 4px;
+    border-radius: var(--radius-sm);
     font-weight: 600;
 }
 
@@ -732,84 +916,86 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
 .pivot-artifact-tabs {
     display: flex;
     align-items: center;
-    background: rgba(30, 41, 59, 0.6);
-    border: 1px solid rgba(148, 163, 184, 0.15);
-    border-radius: 8px;
-    padding: 3px;
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
+    padding: 2px;
     gap: 2px;
 }
 
 .pivot-artifact-tab-btn {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 5px 12px;
+    gap: 5px;
+    padding: 4px 10px;
     border: none;
     background: transparent;
-    color: #94a3b8;
-    font-size: 12.5px;
+    color: var(--text-muted);
+    font-size: 0.78rem;
     font-weight: 500;
-    border-radius: 6px;
+    border-radius: var(--radius-sm);
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, color 0.15s ease;
 }
 
 .pivot-artifact-tab-btn:hover {
-    color: #e2e8f0;
-    background: rgba(255, 255, 255, 0.05);
+    color: var(--text-main);
+    background: var(--surface);
 }
 
 .pivot-artifact-tab-btn.active {
-    color: #38bdf8;
-    background: #0f172a;
-    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.3);
+    color: var(--primary);
+    background: var(--surface);
+    box-shadow: var(--shadow-sm);
 }
 
 /* 头部操作动作 */
 .pivot-artifact-header-actions {
     display: flex;
     align-items: center;
-    gap: 8px;
+    gap: 6px;
     flex-shrink: 0;
 }
 
 .pivot-artifact-icon-btn {
-    width: 32px;
-    height: 32px;
+    width: 30px;
+    height: 30px;
     display: flex;
     align-items: center;
     justify-content: center;
-    border-radius: 6px;
-    border: 1px solid rgba(148, 163, 184, 0.2);
-    background: rgba(30, 41, 59, 0.5);
-    color: #cbd5e1;
+    border-radius: var(--radius-sm);
+    border: 1px solid var(--border);
+    background: var(--surface);
+    color: var(--text-muted);
     cursor: pointer;
-    transition: all 0.15s ease;
+    transition: background-color 0.15s ease, color 0.15s ease, border-color 0.15s ease;
 }
 
 .pivot-artifact-icon-btn:hover {
-    background: rgba(51, 65, 85, 0.7);
-    color: #38bdf8;
-    border-color: rgba(56, 189, 248, 0.3);
+    background: var(--bg-side);
+    color: var(--primary);
+    border-color: var(--primary);
 }
 
 .pivot-artifact-close-btn {
-    color: #f87171;
-    border-color: rgba(239, 68, 68, 0.3);
+    color: var(--danger);
+    border-color: color-mix(in srgb, var(--danger) 35%, var(--border));
 }
 
 .pivot-artifact-close-btn:hover {
-    background: rgba(239, 68, 68, 0.15);
-    color: #ef4444;
-    border-color: rgba(239, 68, 68, 0.5);
+    background: color-mix(in srgb, var(--danger) 10%, var(--surface));
+    color: var(--danger);
+    border-color: var(--danger);
 }
 
 /* 主工作区视图切换体 */
 .pivot-artifact-body {
-    flex: 1;
+    flex: 1 1 0;
+    min-height: 0;
     position: relative;
     overflow: hidden;
     display: flex;
+    background: var(--bg-secondary);
 }
 
 .pivot-artifact-tab-pane {
@@ -830,7 +1016,7 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
     flex-direction: column;
     width: 100%;
     height: 100%;
-    background: #090d16;
+    background: var(--surface);
 }
 
 .pivot-artifact-source-toolbar {
@@ -838,10 +1024,10 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
     align-items: center;
     justify-content: space-between;
     padding: 8px 16px;
-    background: #0f172a;
-    border-bottom: 1px solid rgba(148, 163, 184, 0.12);
-    font-size: 12px;
-    color: #94a3b8;
+    background: var(--bg-side);
+    border-bottom: 1px solid var(--border);
+    font-size: 0.78rem;
+    color: var(--text-muted);
 }
 
 .pivot-artifact-source-textarea {
@@ -851,17 +1037,17 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
     outline: none;
     resize: none;
     padding: 16px;
-    background: transparent;
-    color: #f1f5f9;
-    font-family: ui-monospace, SFMono-Regular, "JetBrains Mono", Consolas, monospace;
-    font-size: 13px;
+    background: var(--surface);
+    color: var(--text-main);
+    font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace);
+    font-size: 0.84rem;
     line-height: 1.6;
     box-sizing: border-box;
 }
 
 /* 版本历史视图 */
 .pivot-artifact-versions-view {
-    padding: 24px;
+    padding: 20px;
     max-width: 800px;
     margin: 0 auto;
     width: 100%;
@@ -872,17 +1058,17 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
     display: flex;
     align-items: center;
     justify-content: space-between;
-    padding: 14px 18px;
-    margin-bottom: 12px;
-    background: rgba(30, 41, 59, 0.5);
-    border: 1px solid rgba(148, 163, 184, 0.15);
-    border-radius: 8px;
-    transition: all 0.2s ease;
+    padding: 12px 16px;
+    margin-bottom: 10px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    transition: border-color 0.16s ease, background-color 0.16s ease;
 }
 
 .pivot-artifact-version-card:hover {
-    border-color: rgba(56, 189, 248, 0.35);
-    background: rgba(30, 41, 59, 0.75);
+    border-color: var(--primary);
+    background: var(--bg-side);
 }
 
 .pivot-artifact-version-info {
@@ -893,13 +1079,13 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
 
 .pivot-artifact-version-tag {
     font-weight: 600;
-    color: #38bdf8;
-    font-size: 14px;
+    color: var(--primary);
+    font-size: 0.88rem;
 }
 
 .pivot-artifact-version-time {
-    color: #94a3b8;
-    font-size: 12px;
+    color: var(--text-muted);
+    font-size: 0.76rem;
 }
 
 .pivot-artifact-version-actions {
@@ -916,24 +1102,24 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
     height: 100%;
     max-width: 800px;
     margin: 0 auto;
-    padding: 20px;
+    padding: 18px;
     box-sizing: border-box;
 }
 
 .pivot-artifact-comments-list {
     flex: 1;
     overflow-y: auto;
-    padding-right: 8px;
+    padding-right: 6px;
     display: flex;
     flex-direction: column;
-    gap: 12px;
+    gap: 10px;
 }
 
 .pivot-artifact-comment-item {
-    padding: 12px 16px;
-    background: rgba(30, 41, 59, 0.6);
-    border: 1px solid rgba(148, 163, 184, 0.12);
-    border-radius: 8px;
+    padding: 12px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
     display: flex;
     flex-direction: column;
     gap: 6px;
@@ -943,21 +1129,21 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
     display: flex;
     align-items: center;
     justify-content: space-between;
-    font-size: 12px;
+    font-size: 0.76rem;
 }
 
 .pivot-artifact-comment-author {
     font-weight: 600;
-    color: #38bdf8;
+    color: var(--primary);
 }
 
 .pivot-artifact-comment-time {
-    color: #64748b;
+    color: var(--text-muted);
 }
 
 .pivot-artifact-comment-content {
-    font-size: 13.5px;
-    color: #e2e8f0;
+    font-size: 0.86rem;
+    color: var(--text-main);
     line-height: 1.5;
     word-break: break-word;
 }
@@ -965,24 +1151,42 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
 .pivot-artifact-comment-form {
     display: flex;
     gap: 8px;
-    margin-top: 16px;
-    padding-top: 16px;
-    border-top: 1px solid rgba(148, 163, 184, 0.15);
+    margin-top: 14px;
+    padding-top: 14px;
+    border-top: 1px solid var(--border);
 }
 
 .pivot-artifact-comment-input {
     flex: 1;
-    background: rgba(15, 23, 42, 0.8);
-    border: 1px solid rgba(148, 163, 184, 0.25);
-    border-radius: 6px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-sm);
     padding: 8px 12px;
-    color: #f1f5f9;
-    font-size: 13px;
+    color: var(--text-main);
+    font-size: 0.84rem;
     outline: none;
 }
 
 .pivot-artifact-comment-input:focus {
-    border-color: #38bdf8;
+    border-color: var(--primary);
+}
+
+@media (max-width: 700px) {
+    .pivot-artifact-modal-overlay {
+        width: 100vw;
+    }
+    .pivot-artifact-header {
+        padding: 8px 12px;
+    }
+    .pivot-artifact-tabs {
+        order: 3;
+        width: 100%;
+        justify-content: space-between;
+    }
+    .pivot-artifact-tab-btn {
+        flex: 1;
+        justify-content: center;
+    }
 }
 
 /* 消息内嵌入的 Artifact 引导卡片 */
@@ -990,35 +1194,32 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
     display: flex;
     align-items: center;
     justify-content: space-between;
-    margin: 12px 0;
-    padding: 12px 16px;
-    background: linear-gradient(135deg, rgba(15, 23, 42, 0.95), rgba(30, 41, 59, 0.9));
-    border: 1px solid rgba(56, 189, 248, 0.3);
-    border-radius: 10px;
-    box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
-    transition: all 0.2s ease;
+    margin: 10px 0;
+    padding: 10px 14px;
+    background: var(--surface);
+    border: 1px solid var(--border);
+    border-radius: var(--radius-md);
+    transition: border-color 0.16s ease, background-color 0.16s ease;
     cursor: pointer;
 }
 
 .pivot-artifact-chat-card:hover {
-    border-color: #38bdf8;
-    transform: translateY(-1px);
-    box-shadow: 0 6px 20px rgba(56, 189, 248, 0.15);
+    border-color: var(--primary);
+    background: color-mix(in srgb, var(--primary) 6%, var(--surface));
 }
 
 .pivot-artifact-card-left {
     display: flex;
     align-items: center;
-    gap: 12px;
+    gap: 10px;
 }
 
 .pivot-artifact-card-icon {
-    width: 36px;
-    height: 36px;
-    border-radius: 8px;
-    background: rgba(56, 189, 248, 0.15);
-    border: 1px solid rgba(56, 189, 248, 0.35);
-    color: #38bdf8;
+    width: 34px;
+    height: 34px;
+    border-radius: var(--radius-sm);
+    background: color-mix(in srgb, var(--primary) 11%, var(--surface));
+    color: var(--primary);
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1026,33 +1227,33 @@ body.pivot-desktop-runtime .pivot-artifact-modal-overlay,
 
 .pivot-artifact-card-title {
     font-weight: 600;
-    color: #f8fafc;
-    font-size: 14px;
+    color: var(--text-main);
+    font-size: 0.88rem;
 }
 
 .pivot-artifact-card-type {
-    font-size: 11px;
-    color: #94a3b8;
+    font-size: 0.74rem;
+    color: var(--text-muted);
     margin-top: 2px;
 }
 
 .pivot-artifact-card-btn {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 6px 12px;
-    background: rgba(56, 189, 248, 0.15);
-    border: 1px solid rgba(56, 189, 248, 0.4);
-    color: #38bdf8;
-    border-radius: 6px;
-    font-size: 12.5px;
-    font-weight: 500;
+    gap: 5px;
+    padding: 6px 10px;
+    background: var(--bg-side);
+    border: 1px solid var(--border);
+    color: var(--primary);
+    border-radius: var(--radius-sm);
+    font-size: 0.78rem;
+    font-weight: 600;
 }
 
 .pivot-artifact-placeholder {
-    color: var(--text-secondary);
+    color: var(--text-muted);
     text-align: center;
-    padding: 40px;
+    padding: 36px 20px;
 }
 
 .pivot-artifact-error {

@@ -42,6 +42,7 @@ async function createChatHarness(width = 1440, colorScheme = 'light') {
         'client/common/vendor/purify.min.js',
         'client/chat/pivot-core.js',
         'client/chat/safe-html.js',
+        'client/chat/chat-preview-drawer.js',
         'client/chat/render-markdown-emphasis.js',
         'client/chat/render.js',
         'client/chat/render-charts.js',
@@ -377,56 +378,133 @@ test('P0 布局：空对话迎宾态、居中阅读轨道、宽屏切换、取�
     }
 });
 
-test('对话图表可单独放大，保留原图并在关闭时释放实例', async () => {
+test('对话图表收起为紧凑卡片并在右侧抽屉中渲染、切换数据表与释放实例', async () => {
     const page = await createChatHarness(1440, 'dark');
     try {
         const spec = { type: 'pivot_chart', chartType: 'bar', title: '月度支出', labels: ['一月', '二月'], series: [{ name: '支出', data: [100, 110] }] };
         await page.evaluate(spec => window.appendMessage('assistant', ['```pivot-echart', JSON.stringify(spec), '```'].join('\n'), 41), spec);
-        const trigger = page.getByRole('button', { name: '放大图表 月度支出' });
-        const dialog = page.getByRole('dialog', { name: '放大图表 月度支出' });
+
+        // 对话内只展示紧凑卡片，不直接挂载 300px+ 画布
+        const card = page.locator('#message-container .pivot-echart-block.chat-preview-file-card[data-chat-chart-card="1"]');
+        await card.waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#message-container .pivot-echart-block canvas').count(), 0);
+        assert.equal(await page.locator('#message-container .pivot-echart-canvas').count(), 0);
+
+        const trigger = card.getByRole('button', { name: '预览图表 月度支出' });
+        const drawer = page.locator('.chat-chart-drawer.chat-result-preview');
         await trigger.click();
-        assert.equal(await dialog.locator('.pivot-echart-block > canvas').isVisible(), true);
+        await drawer.waitFor({ state: 'visible' });
+        assert.equal(await page.evaluate(() => document.body.classList.contains('chat-result-preview-open')), true);
+        assert.equal(await drawer.locator('.pivot-echart-block > canvas').isVisible(), true);
         assert.equal(
-            await dialog.getByRole('button', { name: '关闭' }).evaluate(btn => btn.classList.contains('btn-danger-outline')),
+            await drawer.getByRole('button', { name: '关闭预览' }).evaluate(btn => btn.classList.contains('btn-danger-outline')),
             true,
-            '图表放大预览关闭按钮应带红色描边红字语义类 btn-danger-outline'
+            '图表抽屉关闭按钮应带红色描边红字语义类 btn-danger-outline'
         );
-        const fallback = await dialog.locator('.pivot-echart-block > canvas').boundingBox();
-        assert.ok(fallback.width > 800);
+
+        // 数据表切换视图与返回图表视图
+        await drawer.getByRole('button', { name: '查看数据' }).click();
+        const dataPane = drawer.locator('.chat-chart-drawer-data');
+        await dataPane.waitFor({ state: 'visible' });
+        assert.match(await dataPane.innerText(), /一月[\s\S]*100[\s\S]*二月[\s\S]*110/);
+        await drawer.getByRole('button', { name: '返回图表' }).click();
+        assert.equal(await drawer.locator('.chat-chart-drawer-stage').isVisible(), true);
+
         await page.keyboard.press('Escape');
-        await dialog.waitFor({ state: 'detached' });
+        await drawer.waitFor({ state: 'detached' });
+        assert.equal(await page.evaluate(() => document.body.classList.contains('chat-result-preview-open')), false);
         assert.equal(await trigger.evaluate(button => button === document.activeElement), true);
 
+        // 加载 ECharts 后在右侧抽屉渲染并在移动端无横向溢出
         await page.addScriptTag({ path: path.resolve(__dirname, '../client/common/vendor/echarts.min.js') });
         await trigger.click();
-        await dialog.locator('.pivot-echart-canvas canvas').first().waitFor();
+        await drawer.locator('.pivot-echart-canvas canvas').first().waitFor();
         await page.setViewportSize({ width: 390, height: 844 });
         await page.waitForFunction(() => {
-            const mount = document.querySelector('.chat-chart-viewer .pivot-echart-canvas');
+            const mount = document.querySelector('.chat-chart-drawer .pivot-echart-canvas');
             return mount && Math.abs(window.echarts.getInstanceByDom(mount).getWidth() - mount.clientWidth) < 2;
         });
-        const liveChart = await dialog.evaluate(element => {
+        const liveChart = await drawer.evaluate(element => {
             const slot = element.querySelector('.pivot-echart-canvas');
             const chart = window.echarts.getInstanceByDom(slot);
             const options = chart.getOption();
             const bounds = element.getBoundingClientRect();
             return {
                 title: options.title[0].text, animation: options.animation,
-                dialogWidth: bounds.width, height: bounds.height, center: bounds.left + bounds.width / 2,
-                overflow: slot.scrollWidth - slot.clientWidth
+                drawerWidth: bounds.width, height: bounds.height,
+                overflow: slot.scrollWidth - slot.clientWidth,
+                pageOverflow: document.documentElement.scrollWidth - document.documentElement.clientWidth
             };
         });
         assert.equal(liveChart.title, '月度支出');
         assert.equal(liveChart.animation, false);
-        assert.ok(liveChart.dialogWidth < 390);
-        assert.ok(liveChart.height < 720);
-        assert.ok(Math.abs(liveChart.center - 195) < 2);
+        assert.ok(liveChart.drawerWidth <= 390);
         assert.equal(liveChart.overflow, 0);
-        const chartMount = await dialog.locator('.pivot-echart-canvas').elementHandle();
+        assert.equal(liveChart.pageOverflow, 0);
+
+        const chartMount = await drawer.locator('.pivot-echart-canvas').elementHandle();
         await page.evaluate(() => document.dispatchEvent(new window.CustomEvent('pivot:chat-session-changing')));
-        await dialog.waitFor({ state: 'detached' });
+        await drawer.waitFor({ state: 'detached' });
         assert.equal(await chartMount.evaluate(node => Boolean(window.echarts.getInstanceByDom(node))), false);
         assert.equal(await trigger.isVisible(), true);
+
+        // 非对话卡片消费者（如数据建模 / Agent 步骤详情）仍保留原地渲染
+        const inlineMounted = await page.evaluate(spec => {
+            const host = document.createElement('div');
+            host.id = 'modeling-consumer-result';
+            window.Pivot.legacy.PivotSafeHtml.setHtml(host, window.Pivot.moduleApi('chat.markdown').chartMarkup(JSON.stringify(spec)));
+            document.body.appendChild(host);
+            window.Pivot.legacy.renderPivotCharts(host);
+            const slot = host.querySelector('.pivot-echart-canvas');
+            const mounted = Boolean(slot && window.echarts.getInstanceByDom(slot));
+            window.Pivot.legacy.teardownPivotCharts(host);
+            host.remove();
+            return mounted;
+        }, spec);
+        assert.equal(inlineMounted, true, '非对话卡片的 pivot-echart-block 仍应在原地渲染');
+
+        // ArtifactViewer 统一为非模态右侧分屏抽屉并与预览抽屉互斥
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.addScriptTag({ path: path.resolve(__dirname, '../client/chat/artifact-renderer.js') });
+        await page.addScriptTag({ path: path.resolve(__dirname, '../client/chat/artifact-viewer.js') });
+        await page.evaluate(() => {
+            window.Pivot.legacy.apiFetch = async (url) => {
+                if (String(url).includes('/api/artifacts/art-drawer-1/versions')) {
+                    return { ok: true, json: async () => ({ versions: [{ id: 1, version_number: 1, created_at: '2026-12-31T10:00:00Z' }] }) };
+                }
+                if (String(url).includes('/api/artifacts/art-drawer-1/comments')) {
+                    return { ok: true, json: async () => ({ comments: [] }) };
+                }
+                return {
+                    ok: true,
+                    json: async () => ({
+                        artifact: {
+                            id: 'art-drawer-1',
+                            title: '季度经营报告',
+                            type: 'markdown',
+                            version: 1,
+                            content: '# 季度总结\n\n整体达成预期。',
+                            created_at: '2026-12-31T10:00:00Z'
+                        }
+                    })
+                };
+            };
+        });
+        await trigger.click();
+        await drawer.waitFor({ state: 'visible' });
+        await page.evaluate(() => window.Pivot.openArtifact('art-drawer-1'));
+        const artifactOverlay = page.locator('#pivot-artifact-modal-overlay.active');
+        await artifactOverlay.waitFor({ state: 'visible' });
+        assert.equal(await drawer.count(), 0, '打开 ArtifactViewer 右侧抽屉应自动关闭图表抽屉');
+        assert.equal(await artifactOverlay.getAttribute('role'), 'region');
+        assert.equal(await page.evaluate(() => document.body.classList.contains('chat-result-preview-open')), true);
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+
+        await page.setViewportSize({ width: 390, height: 844 });
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+        await page.keyboard.press('Escape');
+        await page.locator('#pivot-artifact-modal-overlay.active').waitFor({ state: 'detached' });
+        assert.equal(await page.evaluate(() => document.body.classList.contains('chat-result-preview-open')), false);
     } finally {
         await page.close();
     }

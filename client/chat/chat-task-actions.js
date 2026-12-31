@@ -16,7 +16,7 @@
         document.removeEventListener('keydown', preview.onKeydown);
         preview.cleanup?.();
         preview.panel.remove();
-        if (typeof document.querySelector !== 'function' || !document.querySelector('.chat-result-preview')) {
+        if (typeof document.querySelector !== 'function' || !document.querySelector('.chat-result-preview, #pivot-artifact-modal-overlay.active')) {
             document.body.classList.remove('chat-result-preview-open');
         }
         if (preview.trigger?.isConnected) preview.trigger.focus();
@@ -213,6 +213,9 @@
             if (artifact.rendition?.ready && String(artifact.rendition.format).toLowerCase() === 'pptx') {
                 return await previewPresentationRendition(artifact, button, entry.runId);
             }
+            if (artifact.rendition?.ready && String(artifact.rendition.format || '').toLowerCase() === 'pdf') {
+                return await previewPdfRendition(artifact, button, entry.runId);
+            }
             if (artifact.rendition?.ready && ['svg', 'png', 'jpg', 'jpeg', 'webp', 'gif'].includes(String(artifact.rendition.format || '').toLowerCase())) {
                 return await previewImageRendition(artifact, button, entry.runId);
             }
@@ -358,6 +361,117 @@
         const editor = new docsApi.DocEditor(host.id, config.editor);
         if (previewIsCurrent(preview)) activePreview.cleanup = () => editor.destroyEditor?.();
         else editor.destroyEditor?.();
+    }
+
+    async function previewPdfRendition(artifact, trigger, runId) {
+        const preview = createResultPreview(artifact, trigger, runId);
+        const current = () => previewIsCurrent(preview);
+        const notice = createNoticeElement('正在加载 PDF 预览…');
+        preview.body.appendChild(notice);
+        try {
+            const rendition = artifact.rendition;
+            const delivery = window.Pivot?.moduleApi?.('chat.codeDelivery');
+            let blob;
+            if (typeof delivery?.readRenditionFile === 'function') {
+                const file = await delivery.readRenditionFile(rendition, current, 32 * 1024 * 1024);
+                if (!file || !current()) return;
+                blob = file.blob;
+            } else {
+                const tokenRes = await apiFetch(`${API_BASE}/agents/renditions/${encodeURIComponent(rendition.id)}/download-token`, {
+                    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}'
+                });
+                const issued = await tokenRes.json().catch(() => ({}));
+                if (!tokenRes.ok || !issued.token) throw new Error(issued.error || '获取预览许可失败，请刷新后重试。');
+                if (!current()) return;
+                const file = await apiFetch(`${API_BASE}/agents/renditions/${encodeURIComponent(rendition.id)}/download?token=${encodeURIComponent(issued.token)}`);
+                if (!file.ok) throw new Error('读取预览文件失败，请刷新后重试。');
+                blob = await file.blob();
+            }
+            if (!current()) return;
+            const mime = String(blob?.type || '').split(';')[0].toLowerCase();
+            if (mime !== 'application/pdf') throw new Error('结果文件不是受支持的 PDF 格式。');
+
+            let pdfPreview = window.Pivot?.moduleApi?.('apps.pdfPreview');
+            if (!pdfPreview?.load && typeof window.Pivot?.loadScriptOnce === 'function') {
+                try {
+                    await window.Pivot.loadScriptOnce('/chat/apps-workbench-pdf-preview.js');
+                    pdfPreview = window.Pivot?.moduleApi?.('apps.pdfPreview');
+                } catch (_) { pdfPreview = null; }
+            }
+            if (!current()) return;
+
+            if (typeof pdfPreview?.load === 'function' && typeof pdfPreview?.renderPage === 'function') {
+                const controller = new AbortController();
+                let pdfDoc = null;
+                activePreview.cleanup = () => {
+                    controller.abort();
+                    void pdfDoc?.destroy?.().catch(() => {});
+                };
+                pdfDoc = await pdfPreview.load(blob, controller.signal);
+                if (!current()) {
+                    void pdfDoc?.destroy?.().catch(() => {});
+                    return;
+                }
+                const wrap = document.createElement('div');
+                wrap.className = 'chat-office-pdf-rendered chat-result-preview-pdf';
+                const toolbar = document.createElement('div');
+                toolbar.className = 'chat-office-pdf-toolbar';
+                const prevBtn = document.createElement('button');
+                prevBtn.type = 'button';
+                prevBtn.className = 'btn-secondary btn-sm';
+                prevBtn.textContent = '上一页';
+                const pager = document.createElement('span');
+                pager.className = 'chat-office-pdf-pager';
+                pager.textContent = `1 / ${pdfDoc.numPages}`;
+                const nextBtn = document.createElement('button');
+                nextBtn.type = 'button';
+                nextBtn.className = 'btn-secondary btn-sm';
+                nextBtn.textContent = '下一页';
+                const canvasHost = document.createElement('div');
+                canvasHost.className = 'chat-office-pdf-canvas-wrap';
+                let pageNum = 1;
+                let rendering = false;
+                const renderPage = async target => {
+                    if (!current() || controller.signal.aborted || rendering || target < 1 || target > pdfDoc.numPages) return;
+                    rendering = true;
+                    pageNum = target;
+                    prevBtn.disabled = pageNum <= 1;
+                    nextBtn.disabled = pageNum >= pdfDoc.numPages;
+                    pager.textContent = `${pageNum} / ${pdfDoc.numPages}`;
+                    try {
+                        const width = Math.max(280, Math.min(820, (preview.body.clientWidth || 720) - 36));
+                        const canvas = await pdfPreview.renderPage(pdfDoc, pageNum, width, `${artifact.title || 'PDF 文档'} 第 ${pageNum} 页`, controller.signal);
+                        if (!current() || controller.signal.aborted) return;
+                        canvasHost.replaceChildren(canvas);
+                    } catch (error) {
+                        if (current() && !controller.signal.aborted) setNoticeText(notice, error.message || '渲染 PDF 页面失败。', true);
+                    } finally {
+                        rendering = false;
+                    }
+                };
+                prevBtn.addEventListener('click', () => void renderPage(pageNum - 1));
+                nextBtn.addEventListener('click', () => void renderPage(pageNum + 1));
+                toolbar.append(prevBtn, pager, nextBtn);
+                wrap.append(toolbar, canvasHost);
+                setNoticeText(notice, `PDF 预览（共 ${pdfDoc.numPages} 页）· 可点击右上角下载原文件。`);
+                preview.body.appendChild(wrap);
+                await renderPage(1);
+                return;
+            }
+
+            const url = URL.createObjectURL(blob);
+            activePreview.cleanup = () => URL.revokeObjectURL(url);
+            notice.remove();
+            const frame = document.createElement('iframe');
+            frame.className = 'chat-result-preview-frame';
+            frame.title = artifact.title || 'PDF 预览';
+            frame.src = url;
+            preview.body.appendChild(frame);
+        } catch (error) {
+            if (!current()) return;
+            setNoticeText(notice, error.message || 'PDF 预览加载失败。', true);
+            throw error;
+        }
     }
 
     async function previewImageRendition(artifact, trigger, runId) {

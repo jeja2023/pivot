@@ -562,6 +562,10 @@ function trackStreamingThoughtTiming(textBody, content) {
 
 function getInteractiveCardPreservationKey(card) {
     if (!card || !card.dataset) return '';
+    if (card.dataset.chatChartCard === '1') {
+        const chartSource = card.dataset.pivotEchart || '';
+        return chartSource ? `chart\0${chartSource}` : '';
+    }
     const source = card.querySelector('code')?.textContent || '';
     if (!source) return '';
     if (card.hasAttribute('data-mermaid-card')) {
@@ -679,7 +683,7 @@ function patchTopLevelBlocks(textBody, html, startAt = 0) {
 }
 
 // 终态重绘保留已完成的预览，避免重建隔离页或重置用户选中的工作表。
-const completedInteractiveCards = '[data-mermaid-card][data-mermaid-pending="false"], [data-code-preview][data-code-pending="false"], [data-chat-office][data-incomplete="false"], [data-chat-ppt][data-code-pending="false"]';
+const completedInteractiveCards = '[data-mermaid-card][data-mermaid-pending="false"], [data-code-preview][data-code-pending="false"], [data-chat-office][data-incomplete="false"], [data-chat-ppt][data-code-pending="false"], [data-chat-chart-card="1"]';
 function collectCompletedInteractiveCards(root) {
     const preserved = new Map();
     if (!root?.querySelectorAll) return preserved;

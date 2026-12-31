@@ -176,7 +176,7 @@ test('普通账号从对话附件和数据分析复用已发布月报并带入�
     }, { session, attachment });
     const picker = page.locator('#published-workflow-picker');
     await page.setViewportSize({ width: 390, height: 880 });
-    await page.locator('#attachment-preview-workflow').click();
+    await page.locator('.chat-attachment-drawer [data-attachment-drawer-action="workflow"]').click();
     await expect(picker).toContainText('待带入的来源');
     expect(await picker.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
     await picker.getByRole('button', { name }).click();

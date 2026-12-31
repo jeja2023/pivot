@@ -1,5 +1,5 @@
 'use strict';
-/* global window */
+/* global window, document */
 
 const test = require('node:test');
 const assert = require('node:assert/strict');
@@ -340,6 +340,122 @@ test('真实浏览器附件预览默认进入安全阅读模式、阻断脚本�
         await page.evaluate(() => window.Pivot.legacy.openAttachmentPreview('/uploads/1/s1/script-only.html', 'script-only.html', 'text/html'));
         await iframeEl.waitFor({ state: 'visible' });
         assert.match(await page.locator('[data-html-preview-notice]').innerText(), /主要依赖脚本动态渲染/);
+    } finally {
+        await browser?.close();
+        service.closeAllConnections?.();
+        await new Promise(resolve => service.close(resolve));
+    }
+});
+
+test('对话内上传附件点击后在右侧非模态抽屉预览，管理端仍保留居中弹窗回退', async () => {
+    const app = express();
+    app.use('/common', express.static(path.join(__dirname, '../client/common')));
+    app.use('/chat', express.static(path.join(__dirname, '../client/chat')));
+
+    const modalMarkup = readAttachmentPreviewModalMarkup();
+
+    app.get('/uploads/1/s1/report.html', (_req, res) => {
+        res.type('text/html; charset=utf-8').send('<!doctype html><html><body><h1>抽屉网页标题</h1><p>正文内容</p><script>window.parent.__drawerXss=true;</script></body></html>');
+    });
+    app.get('/uploads/1/s1/monthly.csv', (_req, res) => {
+        res.type('text/csv; charset=utf-8').send('地区,金额\n华东,120\n华南,240\n');
+    });
+    app.get('/uploads/1/s1/memo.pdf', (_req, res) => {
+        res.type('application/pdf').send(Buffer.from('%PDF-1.4\n%%EOF\n'));
+    });
+
+    app.get('/fixture.js', (_req, res) => res.type('js').send(`
+        const modules = {};
+        window.__workflowCalls = [];
+        window.Pivot = {
+            legacy: { currentUser: { id: 7 } },
+            exposeModule: (name, api) => { modules[name] = api; Object.assign(window.Pivot.legacy, api); },
+            registerModule: (name, api) => { modules[name] = api; },
+            moduleApi: (name) => modules[name] || {}
+        };
+        window.Pivot.registerModule('agent.workflowLauncher', {
+            open: (payload) => { window.__workflowCalls.push(payload); }
+        });
+        window.Pivot.registerModule('chat.inputMenu', {
+            isStandaloneApplicationEnabled: () => true
+        });
+        window.apiFetch = fetch;
+        window.authHeaders = (extra = {}) => ({ ...extra });
+    `));
+
+    app.get('/', (_req, res) => {
+        res.setHeader('Content-Security-Policy', "default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; img-src 'self' data: blob:; frame-src 'self' blob:");
+        res.send(`<!doctype html>
+<html lang="zh-CN">
+<head>
+    <meta charset="utf-8">
+    <link rel="stylesheet" href="/common/styles/theme.css">
+    <link rel="stylesheet" href="/chat/chat.shell.css">
+</head>
+<body data-active-workspace="chat">
+    <div class="chat-container">
+        <main id="message-container">
+            <div class="doc-card-wrap"><button type="button" data-attachment-preview="1" data-attachment-url="/uploads/1/s1/report.html" data-attachment-name="report.html" data-attachment-type="text/html">report.html</button></div>
+            <div class="doc-card-wrap"><button type="button" data-attachment-preview="1" data-attachment-url="/uploads/1/s1/monthly.csv" data-attachment-name="monthly.csv" data-attachment-type="text/csv">monthly.csv</button></div>
+            <div class="doc-card-wrap"><button type="button" data-attachment-preview="1" data-attachment-url="/uploads/1/s1/memo.pdf" data-attachment-name="memo.pdf" data-attachment-type="application/pdf">memo.pdf</button></div>
+        </main>
+    </div>
+    <aside id="admin-attachments">
+        <button type="button" id="admin-open-csv" data-attachment-preview="1" data-attachment-url="/uploads/1/s1/monthly.csv" data-attachment-name="monthly.csv" data-attachment-type="text/csv">管理端查看</button>
+    </aside>
+    ${modalMarkup}
+    <script src="/common/vendor/purify.min.js"></script>
+    <script src="/fixture.js"></script>
+    <script src="/chat/safe-html.js"></script>
+    <script src="/chat/chat-preview-drawer.js"></script>
+    <script src="/chat/attachment-preview.js"></script>
+</body>
+</html>`);
+    });
+
+    const service = http.createServer(app);
+    await new Promise(resolve => service.listen(0, '127.0.0.1', resolve));
+    let browser;
+    try {
+        browser = await chromium.launch({
+            headless: true,
+            executablePath: require('../server/services/agent-browser').resolveChromiumExecutable(chromium)
+        });
+        const page = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+        await page.goto(`http://127.0.0.1:${service.address().port}/`);
+
+        // 1. 对话内 HTML 附件进入右侧非模态抽屉，且居中弹窗保持隐藏
+        await page.locator('#message-container [data-attachment-name="report.html"]').click();
+        const drawer = page.locator('.chat-attachment-drawer.chat-result-preview');
+        await drawer.waitFor({ state: 'visible' });
+        assert.equal(await page.locator('#attachment-preview-modal').isVisible(), false);
+        assert.equal(await page.evaluate(() => document.body.classList.contains('chat-result-preview-open')), true);
+        assert.equal(await page.frameLocator('.chat-attachment-drawer .attachment-preview-html-frame').locator('h1').innerText(), '抽屉网页标题');
+        assert.equal(await page.evaluate(() => window.__drawerXss), undefined);
+
+        // 2. 切换至 PDF 附件展示转交按钮并直接渲染 PDF iframe
+        await page.locator('#message-container [data-attachment-name="memo.pdf"]').click();
+        await drawer.locator('.attachment-preview-frame').waitFor({ state: 'visible' });
+        assert.equal(await drawer.getByRole('button', { name: '文字识别', exact: true }).isVisible(), true);
+        assert.equal(await drawer.getByRole('button', { name: 'PDF 工具', exact: true }).isVisible(), true);
+
+        // 3. 切换至 CSV 附件在移动端无溢出并支持「用于工作流」
+        await page.locator('#message-container [data-attachment-name="monthly.csv"]').click();
+        await page.waitForFunction(() => (document.querySelector('.chat-attachment-drawer [data-attachment-preview-content]')?.textContent || '').includes('华南,240'));
+        await page.setViewportSize({ width: 390, height: 844 });
+        assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true);
+        await drawer.locator('[data-attachment-drawer-action="workflow"]').click();
+        await drawer.waitFor({ state: 'detached' });
+        const workflowCalls = await page.evaluate(() => window.__workflowCalls);
+        assert.equal(workflowCalls.length, 1);
+        assert.equal(workflowCalls[0].source.name, 'monthly.csv');
+
+        // 4. 非对话触发器（如管理端附件列表）仍回退到居中弹窗模式
+        await page.setViewportSize({ width: 1440, height: 900 });
+        await page.locator('#admin-open-csv').click();
+        await page.locator('#attachment-preview-modal').waitFor({ state: 'visible' });
+        assert.equal(await drawer.count(), 0);
+        assert.match(await page.locator('#attachment-preview-content').innerText(), /华东,120/);
     } finally {
         await browser?.close();
         service.closeAllConnections?.();

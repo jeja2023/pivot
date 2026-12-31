@@ -367,7 +367,7 @@ test('待发图片和 PDF 不显示工具入口，发出后仍可从预览带入
     await page.locator('#user-input').fill('请查看例会纪要');
     await page.locator('#send-btn').click();
     await page.locator('#message-container [data-attachment-preview]').filter({ hasText: '例会纪要.pdf' }).click();
-    const sentPreview = page.locator('#attachment-preview-modal');
+    const sentPreview = page.locator('.chat-attachment-drawer.chat-result-preview');
     await expect(sentPreview.getByRole('button', { name: '文字识别', exact: true })).toBeVisible();
     await sentPreview.getByRole('button', { name: 'PDF 工具', exact: true }).click();
 

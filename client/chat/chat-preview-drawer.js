@@ -36,7 +36,7 @@
     }
 
     function syncBodyOpenClass() {
-        if (typeof document.querySelector !== 'function' || !document.querySelector('.chat-result-preview')) {
+        if (typeof document.querySelector !== 'function' || !document.querySelector('.chat-result-preview, #pivot-artifact-modal-overlay.active')) {
             document.body.classList.remove('chat-result-preview-open');
         }
     }
@@ -86,6 +86,7 @@
         close({ restoreFocus: false, reason: 'switch' });
         window.Pivot?.moduleApi?.('chat.uxInteractions')?.closeCitationDrawer?.({ restoreFocus: false });
         window.Pivot?.moduleApi?.('chat.uxAdvanced')?.setOutlineOpen?.(false, { restoreFocus: false });
+        window.Pivot?.ArtifactViewer?.close?.({ restoreFocus: false });
         if (options.kind !== 'result') {
             window.Pivot?.moduleApi?.('chat.taskActions')?.closeResultPreview?.();
         }

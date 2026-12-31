@@ -4,12 +4,13 @@
 
 - Status: Active
 - Last refreshed: 2026-12-31
-- Release baseline: v0.10.37（源码，制品以各自构建版本为准）
+- Release baseline: v0.10.38（源码，制品以各自构建版本为准）
 - Primary product surfaces: 个人工作台、对话、专业应用、自动化。知识库、工具库、设置和帮助提供支持。
 - 产品定位和架构原则见[项目总纲](../../README.md#架构基线)。新增工作区和跨应用交接遵循[分层混合架构](分层混合架构.md)，交互与界面细节遵循本文。建设顺序与验收目标见[发展路线图](../roadmap.md)。
 - 第二至第四阶段的工作项索引、共享数据计算、输出交付与能力准入遵循[分层混合架构演进契约](分层混合架构演进契约.md)。
 - 公文在共享结果弹窗核对原文和改写，可分别采纳相邻改写句。已发生修订的选区按原文和邻近文本复核。历史版本预览标明恢复正文或一并恢复原材料，服务端在同次请求保存恢复结果与恢复前快照，保存确认后更新编辑器。 [第四阶段交付与验收](../reports/professional-collaboration-phase4.md#v085-收尾复测)
 - Evidence reviewed:
+  - [v0.10.38 对话内上传附件、ECharts 图表、任务 PDF 与交互空间统一右侧非模态抽屉预览](../../CHANGELOG.md#对话内上传附件echarts-图表任务-pdf-与交互空间统一右侧非模态抽屉预览)　对话内上传附件点击改由共享 `chat.previewDrawer` 右侧非模态抽屉承载并保留 HTML 安全阅读、Office/PDF/媒体预览与文字识别/PDF 工具/工作流转交（管理端等非对话入口保留居中弹窗回退）；对话内 ECharts 图表彻底收敛为紧凑卡片并在右侧抽屉按需渲染、切换精确数据表、复制 TSV 与导出 PNG（数据建模与 Agent 步骤详情保持原地渲染）；任务结果 `PDF` 产物支持画布分页直览与严格 MIME 校验；`ArtifactViewer` 交互空间统一为语义主题变量驱动的非模态右侧分屏抽屉并与各抽屉互斥；同步将 `render-presentation.js` 本地草稿绘制逻辑拆至 `presentation-viewer.js` 以满足 1000 行架构治理阈值。
   - [v0.10.37 对话内 PPT、Word、PDF 与 Excel 文档右侧抽屉预览](../../CHANGELOG.md#对话内-pptwordpdf-与-excel-文档右侧抽屉预览)　对话直出 `pivot-ppt`、`pivot-word`/`pivot-docx`、`pivot-pdf`、`pivot-excel`/`pivot-xlsx` 统一改为自动派生文件名、页数/表数摘要与格式徽标的紧凑文件卡片，点击后按需复用共享 `chat.previewDrawer` 右侧非模态分屏抽屉预览并保留模板切换、单页改写自动唤起抽屉、公文 A4 容器自适应排版、PDF 成品画布分页、Excel 多表切换与原生导出；同步收录 `ws` 8.23.4 / `js-yaml` 4.3.3 依赖安全升级及跨进程沙箱菜单点击竞争修复。
   - [v0.10.36 对话内 HTML 离线沙箱、SVG 与 Mermaid 思维导图右侧抽屉预览](../../CHANGELOG.md#对话内-html-离线沙箱svg-与-mermaid-思维导图右侧抽屉预览)　对话内 `html`/`htm` 离线沙箱、`svg` 与 `mermaid`/`mmd`（含 `mindmap` 思维导图）改为自动派生文件名与类型徽标的紧凑文件卡片；抽离共享 `chat.previewDrawer` 统一复用 `.chat-result-preview` 右侧非模态分屏抽屉并与任务结果/知识来源/目录抽屉互斥；按需渲染、关闭抽屉立即销毁沙箱 iframe 与 Blob URL，并保留静态隔离预览、交互沙箱、源码切换、缩放、导出确认与移动端 390px 适配。
   - [v0.10.35 手动与自动压缩上下文](../../CHANGELOG.md#手动与自动压缩上下文)　同一会话压缩期间禁用重复操作，在输入框上方提示状态和结果。聊天请求优先，异常摘要不归档，默认分支从最后一条可见消息创建。

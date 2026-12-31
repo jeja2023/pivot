@@ -8,8 +8,20 @@ const SAFE_HTML_PREVIEW_IMAGE_URI_RE = /^data:image\/(?:png|jpe?g|gif|webp|bmp);
 const HTML_PREVIEW_FORBID_TAGS = ['script', 'iframe', 'frame', 'frameset', 'object', 'embed', 'applet', 'form', 'input', 'button', 'select', 'textarea', 'base', 'link', 'meta', 'audio', 'video', 'source', 'track', 'noscript'];
 const HTML_PREVIEW_FORBID_ATTR = ['srcset', 'xlink:href', 'action', 'formaction', 'target', 'ping', 'autofocus', 'tabindex', 'poster', 'data', 'background'];
 let activeAttachmentOfficeEditor = null;
+let activeAttachmentDrawer = null;
 let attachmentPreviewSeq = 0;
 let attachmentPreviewAbortController = null;
+
+const ATTACHMENT_DRAWER_ICONS = Object.freeze({
+    pdf: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><rect x="7.5" y="12" width="9" height="5.5" rx="1"/><line x1="10" y1="14.75" x2="14" y2="14.75"/></svg>',
+    word: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="8" y1="13" x2="16" y2="13"/><line x1="8" y1="17" x2="14" y2="17"/><line x1="8" y1="9" x2="10" y2="9"/></svg>',
+    excel: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="3" y1="10" x2="21" y2="10"/><line x1="3" y1="15" x2="21" y2="15"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="15" y1="10" x2="15" y2="20"/></svg>',
+    slide: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="4" width="20" height="13" rx="2"/><line x1="12" y1="17" x2="12" y2="21"/><line x1="8" y1="21" x2="16" y2="21"/><line x1="6" y1="9" x2="13" y2="9"/><line x1="6" y1="13" x2="10" y2="13"/></svg>',
+    html: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><polyline points="9 15 7 13 9 11"/><polyline points="15 11 17 13 15 15"/><line x1="13" y1="10.5" x2="11" y2="15.5"/></svg>',
+    image: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="1.5"/><path d="M21 16l-5-5-4 4-2-2-5 5"/></svg>',
+    video: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="2" y="5" width="15" height="14" rx="2"/><polygon points="22 7 17 12 22 17 22 7"/></svg>',
+    other: '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/></svg>'
+});
 
 const escapePreviewHtml = (value) => window.Pivot.legacy.PivotSafeHtml
     ? window.Pivot.legacy.PivotSafeHtml.escapeHtml(value)
@@ -585,23 +597,172 @@ async function renderAttachmentPreview(content, url, kind, title = '', options =
     `);
 }
 
-const openAttachmentPreview = async function(url, title = '', mimeType = '') {
-    const modal = document.getElementById('attachment-preview-modal');
-    const content = document.getElementById('attachment-preview-content');
-    if (!modal || !content || !url) return;
+function describeAttachmentKind(kind) {
+    if (kind === 'image') return { label: '图片', badge: '图片' };
+    if (kind === 'video') return { label: '视频', badge: '视频' };
+    if (kind === 'pdf') return { label: 'PDF', badge: 'PDF' };
+    if (kind === 'word') return { label: 'Word 文档', badge: 'DOCX' };
+    if (kind === 'excel') return { label: 'Excel 电子表格', badge: 'XLSX' };
+    if (kind === 'slide') return { label: 'PPT 幻灯片', badge: 'PPTX' };
+    if (kind === 'html') return { label: 'HTML 网页', badge: 'HTML' };
+    if (kind === 'text') return { label: '文本', badge: '文本' };
+    return { label: '文件', badge: '文件' };
+}
+
+function shouldUseAttachmentDrawer(trigger = null, options = {}) {
+    if (options?.mode === 'modal') return false;
+    const drawerApi = window.Pivot?.moduleApi?.('chat.previewDrawer');
+    if (!drawerApi?.open) return false;
+    if (options?.mode === 'drawer') return true;
+    if (trigger?.closest?.('#message-container')) return true;
+    if (!trigger && document.body?.dataset?.activeWorkspace === 'chat') return true;
+    return false;
+}
+
+function cleanupAttachmentPreviewResources() {
+    if (attachmentPreviewAbortController) {
+        try { attachmentPreviewAbortController.abort(); } catch (_) {}
+        attachmentPreviewAbortController = null;
+    }
     if (activeAttachmentOfficeEditor) {
         try { activeAttachmentOfficeEditor.destroyEditor?.(); } catch (_) {}
         activeAttachmentOfficeEditor = null;
     }
-    if (attachmentPreviewAbortController) {
-        try { attachmentPreviewAbortController.abort(); } catch (_) {}
+}
+
+function openAttachmentInDrawer({ url, title, mimeType, kind, trigger }) {
+    const drawerApi = window.Pivot?.moduleApi?.('chat.previewDrawer');
+    if (!drawerApi?.open) return null;
+    const cleanTitle = window.Pivot?.moduleApi?.('chat.text')?.extractAttachmentBasename?.(title) || String(title || '').trim();
+    const displayTitle = cleanTitle || '附件预览';
+    currentAttachmentUrl = url || '';
+    currentAttachmentName = cleanTitle || '';
+    const info = describeAttachmentKind(kind);
+    const activeCard = trigger?.closest?.('.doc-card-wrap') || trigger || null;
+    const drawer = drawerApi.open({
+        kind: 'attachment',
+        title: displayTitle,
+        badge: info.badge,
+        iconHtml: ATTACHMENT_DRAWER_ICONS[kind] || ATTACHMENT_DRAWER_ICONS.other,
+        trigger: trigger || null,
+        activeCard,
+        panelClass: 'chat-attachment-drawer',
+        ariaLabel: `${displayTitle}预览`,
+        onClose: () => {
+            if (activeAttachmentDrawer === drawer) {
+                activeAttachmentDrawer = null;
+                attachmentPreviewSeq += 1;
+                cleanupAttachmentPreviewResources();
+                drawer.body.replaceChildren();
+            }
+        }
+    });
+    drawer.panel.dataset.attachmentDrawer = '1';
+    drawer.panel.dataset.attachmentKind = kind;
+    activeAttachmentDrawer = drawer;
+
+    if (url) {
+        const dlBtn = document.createElement('button');
+        dlBtn.type = 'button';
+        dlBtn.className = 'btn-secondary chat-result-preview-download-btn';
+        dlBtn.dataset.attachmentDrawerAction = 'download';
+        dlBtn.title = `下载附件：${title || displayTitle}`;
+        PivotSafeHtml.setHtml(dlBtn, '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg><span>下载</span>');
+        dlBtn.addEventListener('click', () => void downloadCurrentAttachment());
+        drawer.actions.insertBefore(dlBtn, drawer.closeBtn);
     }
+
+    const canHandoff = (kind === 'image' || kind === 'pdf') && /^\/uploads\//.test(String(url || '').trim());
+    const showOcr = canHandoff && isPreviewHandoffAppEnabled('ocr');
+    const showPdfTools = canHandoff && isPreviewHandoffAppEnabled('pdf-tools');
+    const showWorkflow = /^\/uploads\//.test(String(url || '').trim()) && /\.(csv|xlsx?)$/i.test(cleanTitle);
+    const metaText = [info.label, mimeType || ''].filter(Boolean).join(' / ');
+
+    if (metaText || showOcr || showPdfTools || showWorkflow) {
+        const toolbar = document.createElement('div');
+        toolbar.className = 'chat-attachment-drawer-toolbar';
+        const metaEl = document.createElement('span');
+        metaEl.className = 'chat-attachment-drawer-meta';
+        metaEl.dataset.attachmentPreviewMeta = '1';
+        metaEl.textContent = metaText;
+        metaEl.title = metaText;
+        toolbar.appendChild(metaEl);
+
+        if (showOcr || showPdfTools || showWorkflow) {
+            const handoffs = document.createElement('div');
+            handoffs.className = 'chat-attachment-drawer-handoffs';
+            const addHandoffButton = (appId, label, tooltip) => {
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'btn-secondary';
+                btn.textContent = label;
+                btn.title = tooltip;
+                btn.dataset.handoffApp = appId;
+                btn.dataset.handoffUrl = String(url || '').trim();
+                btn.dataset.handoffName = title || displayTitle;
+                btn.dataset.handoffType = kind === 'image' ? 'image' : (mimeType || '');
+                handoffs.appendChild(btn);
+            };
+            if (showOcr) addHandoffButton('ocr', '文字识别', '带入文字识别应用处理');
+            if (showPdfTools) addHandoffButton('pdf-tools', 'PDF 工具', '带入文档工具应用处理');
+            if (showWorkflow) {
+                const wfBtn = document.createElement('button');
+                wfBtn.type = 'button';
+                wfBtn.className = 'btn-secondary';
+                wfBtn.dataset.attachmentDrawerAction = 'workflow';
+                wfBtn.textContent = '用于工作流';
+                wfBtn.addEventListener('click', () => {
+                    const source = { kind: 'attachment', url: currentAttachmentUrl, name: currentAttachmentName };
+                    closeAttachmentPreview();
+                    void window.Pivot.moduleApi('agent.workflowLauncher').open({ from: 'chat', source });
+                });
+                handoffs.appendChild(wfBtn);
+            }
+            toolbar.appendChild(handoffs);
+        }
+        drawer.body.appendChild(toolbar);
+    }
+
+    const content = document.createElement('div');
+    content.className = 'chat-attachment-drawer-content';
+    content.dataset.attachmentPreviewContent = '1';
+    drawer.body.appendChild(content);
+    return { drawer, content };
+}
+
+const openAttachmentPreview = async function(url, title = '', mimeType = '', options = {}) {
+    if (!url) return;
+    const trigger = options?.trigger || null;
+    const useDrawer = shouldUseAttachmentDrawer(trigger, options);
+    const modal = document.getElementById('attachment-preview-modal');
+    const modalContent = document.getElementById('attachment-preview-content');
+    if (!useDrawer && (!modal || !modalContent)) return;
+
+    cleanupAttachmentPreviewResources();
+    const kind = guessAttachmentKind(url, mimeType, title);
+
+    let content = modalContent;
+    if (useDrawer) {
+        if (modal) modal.classList.add('hidden');
+        if (modalContent) PivotSafeHtml.setHtml(modalContent, '');
+        const opened = openAttachmentInDrawer({ url, title, mimeType, kind, trigger });
+        if (!opened) return;
+        content = opened.content;
+    } else {
+        if (activeAttachmentDrawer) {
+            const prevDrawer = activeAttachmentDrawer;
+            activeAttachmentDrawer = null;
+            prevDrawer.close({ restoreFocus: false, reason: 'attachment-modal' });
+        }
+        window.Pivot?.moduleApi?.('chat.previewDrawer')?.close?.({ restoreFocus: false, reason: 'attachment-modal' });
+        setAttachmentPreviewMeta(modal, title, url, kind, mimeType);
+        modal.classList.remove('hidden');
+    }
+
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
     attachmentPreviewAbortController = controller;
     const seq = ++attachmentPreviewSeq;
-    const kind = guessAttachmentKind(url, mimeType, title);
-    setAttachmentPreviewMeta(modal, title, url, kind, mimeType);
-    modal.classList.remove('hidden');
+
     renderAttachmentPreviewLoading(content);
     try {
         await renderAttachmentPreview(content, url, kind, title, { seq, signal: controller?.signal });
@@ -609,7 +770,7 @@ const openAttachmentPreview = async function(url, title = '', mimeType = '') {
         if (seq !== attachmentPreviewSeq || e?.name === 'AbortError') return;
         PivotSafeHtml.setHtml(content, `
             <div class="attachment-preview-empty">
-                <div>预览失败：${escapePreviewHtml(e.message || 'unknown error')}</div>
+                <div>预览失败：${escapePreviewHtml(e.message || '未知错误')}</div>
                 <div><a href="${escapePreviewHtml(url)}" target="_blank" rel="noopener noreferrer">在新标签页打开</a></div>
             </div>
         `);
@@ -620,13 +781,11 @@ const openAttachmentPreview = async function(url, title = '', mimeType = '') {
 
 const closeAttachmentPreview = function() {
     attachmentPreviewSeq += 1;
-    if (attachmentPreviewAbortController) {
-        try { attachmentPreviewAbortController.abort(); } catch (_) {}
-        attachmentPreviewAbortController = null;
-    }
-    if (activeAttachmentOfficeEditor) {
-        try { activeAttachmentOfficeEditor.destroyEditor?.(); } catch (_) {}
-        activeAttachmentOfficeEditor = null;
+    cleanupAttachmentPreviewResources();
+    if (activeAttachmentDrawer) {
+        const drawer = activeAttachmentDrawer;
+        activeAttachmentDrawer = null;
+        drawer.close({ restoreFocus: true, reason: 'attachment-close' });
     }
     const modal = document.getElementById('attachment-preview-modal');
     const content = document.getElementById('attachment-preview-content');
@@ -643,7 +802,8 @@ document.addEventListener('click', (event) => {
     openAttachmentPreview(
         url,
         trigger.dataset.attachmentName || trigger.textContent || '',
-        trigger.dataset.attachmentType || ''
+        trigger.dataset.attachmentType || '',
+        { trigger }
     );
 });
 
