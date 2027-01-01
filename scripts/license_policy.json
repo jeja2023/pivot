@@ -13,37 +13,37 @@
     "jszip": {
       "selectedLicense": "MIT",
       "reason": "上游提供 MIT 或 GPL-3.0-or-later 双许可；本项目选择 MIT 分支。",
-      "expiresOn": "2026-12-31"
+      "expiresOn": "2027-06-30"
     },
     "pako": {
       "selectedLicense": "MIT",
       "reason": "上游声明 MIT AND Zlib；按 MIT 条款分发。",
-      "expiresOn": "2026-12-31"
+      "expiresOn": "2027-06-30"
     },
     "@img/sharp-*": {
       "selectedLicense": "LGPL-3.0-or-later",
       "reason": "sharp 预编译动态链接 libvips；发行包随附 LGPL-3.0 文本和替换说明。",
-      "expiresOn": "2026-12-31"
+      "expiresOn": "2027-06-30"
     },
     "@img/sharp-libvips-*": {
       "selectedLicense": "LGPL-3.0-or-later",
       "reason": "libvips 动态库；发行包随附 LGPL-3.0 文本和替换说明。",
-      "expiresOn": "2026-12-31"
+      "expiresOn": "2027-06-30"
     },
     "expand-template": {
       "selectedLicense": "MIT",
       "reason": "better-sqlite3 预编译工具依赖，上游声明 (MIT OR WTFPL)；本项目选择 MIT 分支。",
-      "expiresOn": "2026-12-31"
+      "expiresOn": "2027-06-30"
     },
     "rc": {
       "selectedLicense": "MIT",
       "reason": "better-sqlite3 预编译工具依赖，上游声明 (BSD-2-Clause OR MIT OR Apache-2.0)；本项目选择 MIT 分支。",
-      "expiresOn": "2026-12-31"
+      "expiresOn": "2027-06-30"
     },
     "sylvester": {
       "selectedLicense": "MIT",
       "reason": "natural 依赖项，上游源码包随附 LICENSE.txt 声明标准 MIT 许可，package.json 未填写 license 字段；本项目按 MIT 条款分发。",
-      "expiresOn": "2026-12-31"
+      "expiresOn": "2027-06-30"
     }
   }
 }

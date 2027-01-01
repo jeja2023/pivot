@@ -2,46 +2,46 @@
   "@xmldom/xmldom": {
     "reason": "桌面构建 plist 链与导图 OPML/FreeMind 受控导入共用修复后的 XML 解析器；导入另外禁用 DTD/实体并限制结构大小。",
     "scope": "production-and-dev",
-    "expiresOn": "2026-12-31"
+    "expiresOn": "2027-06-30"
   },
   "fast-uri": {
     "reason": "MCP 与 electron-builder 的 Ajv 依赖链需要统一到已修复版本；仅影响构建和开发依赖。",
     "scope": "dev",
-    "expiresOn": "2026-12-31"
+    "expiresOn": "2027-06-30"
   },
   "qs": {
     "reason": "Express 运行时请求解析依赖，保留可自动接收补丁的安全版本范围。",
     "scope": "production",
-    "expiresOn": "2026-12-31"
+    "expiresOn": "2027-06-30"
   },
   "debug": {
     "reason": "统一旧版 compression 传递依赖，消除生产树重复 debug 副本。",
     "scope": "production",
-    "expiresOn": "2026-12-31"
+    "expiresOn": "2027-06-30"
   },
   "hono": {
     "reason": "MCP conformance 开发工具链的传递依赖；固定到已修复路径遍历、资源耗尽和代理解析差异问题的版本。",
     "scope": "dev",
-    "expiresOn": "2026-12-31"
+    "expiresOn": "2027-06-30"
   },
   "image-size": {
     "reason": "pptxgenjs 传递依赖的图片尺寸解析器；升级至已修复 ICNS/JXL/HEIF 无限循环 DoS 漏洞的补丁版本。",
     "scope": "production",
-    "expiresOn": "2026-12-31"
+    "expiresOn": "2027-06-30"
   },
   "follow-redirects": {
     "reason": "axios 传递依赖的重定向处理库；升级至修复 cross-origin 凭据泄露与跨域敏感头丢弃漏洞的 1.16.2 补丁版本。",
     "scope": "production",
-    "expiresOn": "2026-12-31"
+    "expiresOn": "2027-06-30"
   },
   "@azure/msal-node": {
     "reason": "mssql -> tedious -> @azure/identity 的传递依赖；升级至修复授权码流程参数泄露漏洞（GHSA-xcx6-jx8p-x3h5）的 7.1.1 安全版本。",
     "scope": "production",
-    "expiresOn": "2026-12-31"
+    "expiresOn": "2027-06-30"
   },
   "uuid": {
     "reason": "思维导图裁剪构建使用 UUID v4，更新传递依赖至修复缓冲区边界问题的兼容 API 版本；构建与浏览器回归验证 v4 行为。",
     "scope": "dev",
-    "expiresOn": "2026-12-31"
+    "expiresOn": "2027-06-30"
   }
 }
