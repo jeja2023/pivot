@@ -199,7 +199,8 @@ test('易用性 · 画布双击、快捷键、对象选择及表格图表的候�
     await slides.first().click();
     await one('object-select').selectOption('title');
     await expect(one('element-text')).toHaveValue(doc.title);
-    await one('stage').locator('[data-presentation-element-id="title"]').click();
+    // 再次单击已选中的文字会进入画布内编辑，这里改为单击未选中的副标题以验证选中并聚焦画布。
+    await one('stage').locator('[data-presentation-element-id="subtitle"]').click();
     await expect(one('stage')).toBeFocused();
     await one('add-table-btn').click();
     const dialog = one('data-editor');

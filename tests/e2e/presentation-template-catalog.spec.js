@@ -120,7 +120,23 @@ test('统一模板入口保留历史版本，深色封面在画布、缩略图�
     const tokenResponse = await page.request.post('/api/agents/renditions/' + rendition.id + '/download-token', { headers: await csrf() }); expect(tokenResponse.ok()).toBeTruthy();
     const token = (await tokenResponse.json()).token, download = await page.request.get('/api/agents/renditions/' + rendition.id + '/download?token=' + encodeURIComponent(token)); expect(download.ok()).toBeTruthy();
     const pptx = await download.body(); await fs.writeFile(path.join(evidence, 'readable-cover.pptx'), pptx);
-    const zip = await Zip.loadAsync(pptx), source = await zip.file('ppt/slides/slide1.xml').async('string'); expect(source).toContain(darkDocument.content.slides[0].background.fill.replace('#', ''));
+    const zip = await Zip.loadAsync(pptx), source = await zip.file('ppt/slides/slide1.xml').async('string');
+    const expectedFill = darkDocument.content.slides[0].background.fill.replace('#', '').toUpperCase();
+    // 带纹样的背景会预合成为不透明 PNG（blipFill），此时按背景图平均色核对深色底色。
+    const backgroundBlock = source.match(/<p:bgPr\b[^>]*>[\s\S]*?<\/p:bgPr>/)?.[0] || '';
+    const backgroundEmbed = backgroundBlock.match(/<a:blip[^>]*r:embed="([^"]+)"/)?.[1];
+    if (backgroundEmbed) {
+        const relations = await zip.file('ppt/slides/_rels/slide1.xml.rels').async('string');
+        const relation = relations.match(/<Relationship\b[^>]*>/g)?.find(tag => tag.includes(`Id="${backgroundEmbed}"`));
+        const target = relation?.match(/\bTarget="([^"]+)"/)?.[1];
+        expect(target).toBeTruthy();
+        const mediaPath = target.startsWith('/') ? target.slice(1) : path.posix.normalize(path.posix.join('ppt/slides', target));
+        const stats = await sharp(await zip.file(mediaPath).async('nodebuffer')).stats();
+        const expected = [0, 2, 4].map(offset => Number.parseInt(expectedFill.slice(offset, offset + 2), 16));
+        stats.channels.slice(0, 3).forEach((channel, index) => expect(Math.abs(channel.mean - expected[index])).toBeLessThan(6));
+    } else {
+        expect(source.toUpperCase()).toContain(expectedFill);
+    }
     await page.reload({ waitUntil: 'domcontentloaded' }); await page.waitForFunction(() => Boolean(window.Pivot?.moduleApi('workspaces.navigation')));
     await page.evaluate(id => window.Pivot.moduleApi('workspaces.navigation').openAppsWorkbench({ app: 'presentations', presentationId: id }), darkDocument.id);
     const restored = (await (await page.request.get('/api/apps/presentations/' + darkDocument.id)).json()).presentation;

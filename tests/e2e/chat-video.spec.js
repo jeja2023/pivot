@@ -85,7 +85,8 @@ test('通过验证的模型可接收聊天 MP4，视频可在历史消息中播�
     await page.waitForFunction(() => Boolean(window.Pivot?.legacy?.selectSession));
     await page.evaluate(id => window.Pivot.legacy.selectSession(id), session.id);
     await page.locator('#message-container [data-attachment-preview]').filter({ hasText: '录屏[样本].mp4' }).click();
-    const playback = page.locator('#attachment-preview-content video');
+    // 对话内上传附件自 v0.10.38 起在右侧非模态抽屉中预览。
+    const playback = page.locator('.chat-attachment-drawer [data-attachment-preview-content] video');
     await expect(playback).toBeVisible();
     await expect.poll(() => playback.evaluate(player => player.readyState)).toBeGreaterThanOrEqual(1);
 
