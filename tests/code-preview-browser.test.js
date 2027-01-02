@@ -876,7 +876,7 @@ test('扩展兼容库在沙箱和单文件中渲染图表、画板、图标、�
     });
 }));
 
-test('历史 PptxGenJS 下载按钮先打开本地预览，返回网页、撤销导入和切换账号都不产生下载', { timeout: 30000 }, async () => fixture(async ({ page }) => {
+test('历史 PptxGenJS 下载按钮先打开本地预览，返回网页、撤销导入和切换账号都不产生下载', { timeout: 45000 }, async () => fixture(async ({ page }) => {
     const downloads = [], outbound = [], errors = [];
     page.on('download', item => downloads.push(item));
     page.on('request', request => {
@@ -898,11 +898,15 @@ test('历史 PptxGenJS 下载按钮先打开本地预览，返回网页、撤销
     await show(page, 'html', source);
     await openHtmlDrawer(page);
     await page.getByRole('button', { name: '离线沙箱运行', exact: true }).click();
+    await page.locator('.code-preview-status', { hasText: '交互预览运行中' }).waitFor();
     const frame = page.frameLocator('.code-preview-frame-interactive');
     const generate = frame.locator('#old');
+    // 等待离线库装载完成（按钮解除禁用）与首轮尺寸适配合成帧提交，避免跨进程 iframe 吞掉首轮点击。
+    await frame.locator('#old:enabled').waitFor({ timeout: 10000 });
+    await page.evaluate(() => new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve))));
     await generate.click();
     const card = page.locator('.chat-ppt');
-    await card.locator('.chat-ppt-stage canvas').waitFor({ timeout: 6000 });
+    await card.locator('.chat-ppt-stage canvas').waitFor({ timeout: 10000 });
     await card.getByText('下一页').click();
     await card.locator('.chat-ppt-stage canvas').waitFor({ timeout: 3000 });
     await card.getByText('原稿编辑').click();
@@ -911,8 +915,10 @@ test('历史 PptxGenJS 下载按钮先打开本地预览，返回网页、撤销
     await card.getByText('返回网页').click();
     await generate.waitFor({ state: 'visible' });
     await page.waitForTimeout(1050);
+    // 返回网页后沙箱 iframe 重新显示，同样等待合成帧提交再点击。
+    await page.evaluate(() => new Promise(resolve => window.requestAnimationFrame(() => window.requestAnimationFrame(resolve))));
     await generate.click();
-    await card.locator('.chat-ppt-stage canvas').waitFor({ timeout: 6000 });
+    await card.locator('.chat-ppt-stage canvas').waitFor({ timeout: 10000 });
     await card.getByText('下载 PPTX').click();
     await page.locator('#confirm-ok-btn').waitFor();
     await page.evaluate(() => { window.Pivot.legacy.currentUser = { id: 88 }; document.body.setAttribute('data-theme', 'dark'); });
